@@ -5,26 +5,28 @@ HTML-версии форм живут в шаблонах ``change_permission_pr
 страницы и PDF-выгрузку через reportlab — библиотеку, уже принятую в
 проекте для печатных форм (см. PDF «Матрицы заданий»).
 
-Размеры граф: A4 альбомная, поля 10 мм, рабочая ширина 277 мм.
-Графы 1–8 (28/45/52/11/14/88/10/29 мм) сняты по пропорциям форм 9/9а
-приложения К; страница 1 — форма 9, последующие — форма 9а.
+Размеры граф: A4 книжная (210×297), поля 10 мм, рабочая ширина 190 мм.
+Графы 1–8 (19/31/36/8/10/59/7/20 мм) — пропорции форм 9/9а приложения К,
+пересчитанные с альбомного листа; страница 1 — форма 9, последующие —
+форма 9а. Форма 10 (приложение М) — тоже книжная: ширина таблицы
+пересчитана от альбомной суммы 257 мм с коэффициентом 0,686.
 """
 
 from io import BytesIO
 
 
-# Ширина граф 1–8, мм. Сумма — 277 мм (297 − 2×10).
-RVI_COLUMN_WIDTHS_MM = (28, 45, 52, 11, 14, 88, 10, 29)
+# Ширина граф 1–8, мм. Сумма — 190 мм (210 − 2×10), книжная A4.
+RVI_COLUMN_WIDTHS_MM = (19, 31, 36, 8, 10, 59, 7, 20)
 
 RVI_FIRST_PAGE_CAPACITY_MM = 104
 RVI_NEXT_PAGE_CAPACITY_MM = 142
 
 
 def _content_lines(text: str) -> int:
-    """Оценка числа строк содержания при ширине графы 6 (88 мм)."""
+    """Оценка числа строк содержания при ширине графы 6 (59 мм)."""
     lines = 0
     for part in (text or '').splitlines() or ['']:
-        lines += max(1, (len(part) + 84) // 85)
+        lines += max(1, (len(part) + 56) // 57)
     return lines
 
 
@@ -145,10 +147,10 @@ def _escape(text: str) -> str:
 
 
 def build_change_permission_pdf(data: dict) -> BytesIO:
-    """PDF формы 9 (первый лист) и 9а (последующие), альбомная A4."""
+    """PDF формы 9 (первый лист) и 9а (последующие), книжная A4."""
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER, TA_RIGHT
-    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
@@ -197,7 +199,7 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
-        pagesize=landscape(A4),
+        pagesize=A4,
         leftMargin=10 * mm,
         rightMargin=10 * mm,
         topMargin=8 * mm,
@@ -301,7 +303,7 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
                 ),
             ],
         ]
-        sign_widths = [46 * mm, 26 * mm, 30 * mm, 59 * mm, 58 * mm, 58 * mm]
+        sign_widths = [31 * mm, 18 * mm, 21 * mm, 40 * mm, 40 * mm, 40 * mm]
         sign_table = Table(sign_data, colWidths=sign_widths)
         sign_table.setStyle(TableStyle([
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -319,7 +321,7 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
                 ['13', '14', '15', '16'],
                 ['—', '—', '—', '—'],
             ],
-            colWidths=[69.25 * mm] * 4,
+            colWidths=[47.5 * mm] * 4,
         )
         approvals.setStyle(TableStyle([
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
@@ -347,7 +349,7 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
 def build_document_change_table_pdf(document, rows) -> BytesIO:
     """PDF формы 10 (таблица регистрации изменений, приложение М)."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.platypus import (
@@ -401,7 +403,7 @@ def build_document_change_table_pdf(document, rows) -> BytesIO:
         ])
 
     widths = [
-        16 * mm, 35 * mm, 24 * mm, 36 * mm, 36 * mm, 30 * mm, 45 * mm, 35 * mm,
+        11 * mm, 24 * mm, 16 * mm, 25 * mm, 25 * mm, 21 * mm, 31 * mm, 24 * mm,
     ]
     table = Table(table_data, colWidths=widths, repeatRows=1)
     table.setStyle(TableStyle([
@@ -416,7 +418,7 @@ def build_document_change_table_pdf(document, rows) -> BytesIO:
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
-        pagesize=landscape(A4),
+        pagesize=A4,
         leftMargin=12 * mm,
         rightMargin=12 * mm,
         topMargin=10 * mm,
