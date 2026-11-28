@@ -3964,6 +3964,20 @@ def upload_document(
         doc.updated_at = timezone.now()
         doc.save(update_fields=['current_version', 'updated_at'])
 
+        # W5-2: возврат архивного документа в Архив новой версией (статус А)
+        # автоматически закрывает открытые выдачи копий по документу —
+        # без ручной операции «Отметить возврат». Согласование цикла не
+        # меняется: только автозакрытие выдач.
+        if (
+            not created
+            and doc.state == Document.STATE_ARCHIVED
+            and approval_outcome(doc) == 'A'
+        ):
+            DocumentCopyIssue.objects.filter(
+                document=doc,
+                returned_at__isnull=True,
+            ).update(returned_at=timezone.now())
+
         # SPEC 2.0 w0 п. 7 (решение владельца): «рождение» документа сразу в
         # утверждённом состоянии легально (запись в PUBLISHED — только админ).
         # Одобрение фиксируется после появления текущей версии: у нового
@@ -7736,6 +7750,123 @@ def annul_change_permission(
         )
     permission.refresh_from_db()
     return permission
+
+
+def issue_document_copy(
+    user: User,
+    change_permission: ChangePermission,
+    document: Document,
+    issued_to: User,
+    basis: str = '',
+) -> DocumentCopyIssue:
+    """Выдаёт электронную копию архивного документа по утверждённому РВИ.
+
+    Канон процесса (постановка W5-2, п. 1–7):
+    1. доступно только для РВИ по документу в Архиве (state ARCHIVED) с
+       утверждённым РВИ (status APPROVED);
+    2. выдаёт только Руководитель организации (UserProfile.role='manager');
+    3. получатель — любой пользователь с доступом к проекту
+       (``get_accessible_documents`` / видимость РВИ по матрице W4-2);
+    4. выдач может быть несколько — каждая строка журнала, constraint на
+       «одну открытую выдачу» отсутствует намеренно;
+    5. выдача самому себе НЕ запрещается.
+
+    Запись insert-only после создания, кроме ``returned_at`` (автозакрытие
+    в точке загрузки версии со статусом А в Архив — существующий механизм
+    W4-2, без ручной операции).
+    """
+    if change_permission is None:
+        raise ValidationError("РВИ не существует")
+    if document is None:
+        raise ValidationError("Документ не существует")
+    if not ChangePermission.objects.filter(pk=change_permission.pk).exists():
+        raise ValidationError("РВИ не существует")
+    if not Document.objects.filter(pk=document.pk).exists():
+        raise ValidationError("Документ не существует")
+    if change_permission.status != ChangePermission.STATUS_APPROVED:
+        raise ValidationError("Выдача копии возможна только по утверждённому РВИ")
+    if document.state != Document.STATE_ARCHIVED:
+        raise ValidationError(
+            "Выдача электронной копии возможна только для документа в Архиве"
+    )
+    if not ChangePermissionDocument.objects.filter(
+        permission=change_permission, document=document,
+    ).exists():
+        raise ValidationError("Документ не входит в это РВИ")
+    if not _is_organization_manager(user, change_permission.organization):
+        raise PermissionDenied(
+            "Выдавать электронную копию архивного документа может только "
+            "Руководитель организации"
+        )
+    if issued_to is None or not issued_to.is_authenticated:
+        raise ValidationError("Получатель копии обязателен")
+    if not can_view_change_permission(issued_to, change_permission):
+        raise PermissionDenied("Получатель не имеет доступа к проекту РВИ")
+
+    basis = (basis or '').strip()
+    if not basis:
+        raise ValueError("Основание выдачи (ссылка на РВИ) обязательно")
+
+    with transaction.atomic():
+        issue = DocumentCopyIssue.objects.create(
+            change_permission=change_permission,
+            document=document,
+            issued_to=issued_to,
+            issued_by=user,
+            issued_at=timezone.now(),
+            basis=basis,
+        )
+    return issue
+
+
+def close_document_copy_issues_on_archive_return(document: Document) -> int:
+    """Автозакрытие открытых выдач при возврате документа в Архив (W5-2 п.5).
+
+    Вызывается в точке загрузки версии со статусом А в Архив (существующий
+    механизм W4-2): ``returned_at`` заполняется автоматически, без ручной
+    операции. Согласование цикла не меняется. Возвращает число закрытых
+    выдач.
+    """
+    if document is None or document.state != Document.STATE_ARCHIVED:
+        return 0
+    return DocumentCopyIssue.objects.filter(
+        document=document,
+        returned_at__isnull=True,
+    ).update(returned_at=timezone.now())
+
+
+def can_issue_document_copy(user: User, change_permission: ChangePermission) -> bool:
+    """Может ли пользователь выдать копию (только Руководитель организации)."""
+    if user is None or not user.is_authenticated:
+        return False
+    if change_permission is None:
+        return False
+    return _is_organization_manager(user, change_permission.organization)
+
+
+def get_visible_document_copy_issues(user: User):
+    """Журнал выдач копий, видимый пользователю (по доступу к проекту РВИ)."""
+    if user is None or not user.is_authenticated:
+        return DocumentCopyIssue.objects.none()
+    return DocumentCopyIssue.objects.filter(
+        change_permission__in=get_visible_change_permissions(user),
+    ).select_related('document', 'change_permission', 'issued_to', 'issued_by')
+
+
+def get_document_copy_issues_for_user(user: User, document: Document):
+    """Выдачи по документу, видимые пользователю (доступ к проекту)."""
+    if user is None or not user.is_authenticated:
+        return DocumentCopyIssue.objects.none()
+    if not get_accessible_documents(user).filter(pk=document.pk).exists():
+        return DocumentCopyIssue.objects.none()
+    return document.copy_issues.select_related(
+        'change_permission', 'issued_to', 'issued_by',
+    ).order_by('-issued_at', '-pk')
+
+
+def can_download_change_permission_original(user: User, original: ChangePermissionOriginal) -> bool:
+    """Скачивание PDF 9/9а открыто всем с доступом к проекту РВИ (W5-2 п.7)."""
+    return can_view_change_permission(user, original.permission)
 
 
 # ---------------------------------------------------------------------

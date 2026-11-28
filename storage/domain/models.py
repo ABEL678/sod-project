@@ -1233,6 +1233,91 @@ class ChangePermissionRegistry(models.Model):
         return f'{self.organization}: {self.last_number}'
 
 
+class DocumentCopyIssue(models.Model):
+    """Выдача электронной копии архивного документа по РВИ (ГОСТ Р 21.1003).
+
+    Отдельная сущность от подлинника РВИ: подлинник (форма 9/9а) хранится
+    в Архиве вечно и никому не выдаётся. Движение — это выдача электронной
+    копии архивного документа для внесения изменений после утверждения РВИ.
+
+    Выдач по одному документу/РВИ может быть несколько — каждая строка
+    регистрационного журнала (кому, кем, когда, по какому РВИ). Constraint
+    «одна открытая выдача» отсутствует намеренно.
+
+    Запись insert-only после создания, кроме ``returned_at`` (null → дата):
+    автозакрытие происходит в точке загрузки версии со статусом А в Архив
+    (существующий механизм W4-2), без ручной операции. Изменение прочих
+    полей после создания — исключение.
+    """
+
+    change_permission = models.ForeignKey(
+        ChangePermission,
+        on_delete=models.CASCADE,
+        related_name='document_copy_issues',
+        verbose_name="РВИ (основание выдачи)",
+    )
+    document = models.ForeignKey(
+        Document,
+        on_delete=models.CASCADE,
+        related_name='copy_issues',
+        verbose_name="Архивный документ",
+    )
+    issued_to = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='document_copy_issues_received',
+        verbose_name="Кому выдано",
+    )
+    issued_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='document_copy_issues_issued',
+        verbose_name="Кем выдано",
+    )
+    issued_at = models.DateTimeField(
+        verbose_name="Дата выдачи",
+    )
+    returned_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="Дата возврата",
+    )
+    basis = models.TextField(
+        blank=True,
+        default='',
+        verbose_name="Основание выдачи (ссылка на РВИ)",
+    )
+
+    class Meta:
+        verbose_name = "Выдача электронной копии архивного документа"
+        verbose_name_plural = "Выдачи электронных копий архивных документов"
+
+    def __str__(self):
+        return (
+            f'Копия {self.document.code} по РВИ '
+            f'{self.change_permission.code or self.change_permission_id} → '
+            f'{self.issued_to.username} ({self.issued_at.date()})'
+        )
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            allowed = {'returned_at'}
+            changed = set(kwargs.get('update_fields', [])) | {
+                f for f in self.__dict__ if not f.startswith('_')
+            }
+            if changed - allowed:
+                raise ValidationError(
+                    "Запись выдачи копии неизменяема после создания "
+                    "(кроме даты возврата)"
+                )
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Запись выдачи копии нельзя удалить"
+        )
+
+
 class ChangePermissionOriginal(models.Model):
     """Подлинник РВИ — электронный документ архива организации.
 
