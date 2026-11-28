@@ -40,6 +40,16 @@
             <i class="bi bi-list-ul" aria-hidden="true"></i>
         </button>
         <ul class="dropdown-menu dropdown-menu-end">
+            {# W6-1: «Управление» на мобильном — в меню «ещё», как и остальные вкладки #}
+            {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' or user.is_superuser %}
+                {% if request.resolver_match.url_name == 'project_list' %}
+                    <li>
+                        <a class="dropdown-item" href="{% url 'storage:dashboard' %}">
+                            <i class="bi bi-gear me-2" aria-hidden="true"></i>Управление
+                        </a>
+                    </li>
+                {% endif %}
+            {% endif %}
             {% if topbar_project %}
                 <li>
                     <a class="dropdown-item" href="{% url 'issues:issue_registry' topbar_project.pk %}">
@@ -65,7 +75,7 @@
 
         {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' or user.is_superuser %}
             {% if request.resolver_match.url_name == 'project_list' %}
-                <a href="{% url 'storage:dashboard' %}" class="btn btn-sm btn-outline-secondary"
+                <a href="{% url 'storage:dashboard' %}" class="btn btn-sm btn-outline-secondary topbar-action-desktop"
                    title="Только для администратора и ГИП"
                    aria-label="Управление (только для администратора и ГИП)">
                     <i class="bi bi-gear" aria-hidden="true"></i> Управление
@@ -94,9 +104,11 @@
             </a>
         {% endif %}
 
-        {# W4-2: раздел «РВИ» — отдельная вкладка на странице проектов (не в топбаре) #}
-        {# W5-2-b: кнопка «РВИ» из верхнего хедера убрана по решению владельца;
-           вкладка «РВИ» в project_list.html остаётся. #}
+        {% comment %}
+            W4-2: раздел «РВИ» — отдельная вкладка на странице проектов (не в топбаре).
+            W5-2-b: кнопка «РВИ» из верхнего хедера убрана по решению владельца;
+            вкладка «РВИ» в project_list.html остаётся.
+        {% endcomment %}
 
         {# Вкладка «Помощь» (H1: статичная ссылка на start; контекстность — H3) #}
         <a href="{% url 'help:article' 'start' %}"
