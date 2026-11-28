@@ -40,6 +40,7 @@ from storage.domain.models import (
     Customer,
     DesignTaskStatusLog,
     Document,
+    DocumentCopyIssue,
     DocumentVersion,
     DocumentView,
     Feedback,
