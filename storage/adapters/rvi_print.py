@@ -5,18 +5,30 @@ HTML-версии форм живут в шаблонах ``change_permission_pr
 страницы и PDF-выгрузку через reportlab — библиотеку, уже принятую в
 проекте для печатных форм (см. PDF «Матрицы заданий»).
 
-Размеры граф: A4 книжная (210×297), поля 10 мм, рабочая ширина 190 мм.
-Графы 1–8 (19/31/36/8/10/59/7/20 мм) — пропорции форм 9/9а приложения К,
-пересчитанные с альбомного листа; страница 1 — форма 9, последующие —
-форма 9а. Форма 10 (приложение М) — тоже книжная: ширина таблицы
-пересчитана от альбомной суммы 257 мм с коэффициентом 0,686.
+Размеры: A4 книжная (210×297), поля 10 мм, рабочая ширина 190 мм.
+Базовые пропорции граф 1–8 (19/31/36/8/10/59/7/20 мм) — от альбомного
+оригинала формы 9/9а приложения К ГОСТ Р 21.101-2026. W6-3: шапка
+(графы 1–3) вынесена НАД таблицей в 2 строки (имена граф + значения),
+таблица данных — только графы 4–8; обе группы масштабируются на
+рабочую ширину 190 мм. Основная надпись (вертикально по левому краю,
+185 мм) не рисуется — задача W7: колонка под неё в списке ширин не
+задействована, левый край листа (поле 10 мм) таблицы не занимают.
+Страница 1 — форма 9, последующие — форма 9а. Форма 10 (приложение М) —
+тоже книжная: ширина таблицы пересчитана от альбомной суммы 257 мм
+с коэффициентом 0,686.
 """
 
 from io import BytesIO
 
 
-# Ширина граф 1–8, мм. Сумма — 190 мм (210 − 2×10), книжная A4.
+# Базовые пропорции граф 1–8, мм (от альбомного оригинала прил. К).
+# Шапка (графы 1–3) и таблица данных (графы 4–8) масштабируются каждую
+# на рабочую ширину 190 мм (см. _scaled_widths_mm). Колонки под основную
+# надпись в списке НЕТ (W7): место под неё в ширинах не задействовано.
 RVI_COLUMN_WIDTHS_MM = (19, 31, 36, 8, 10, 59, 7, 20)
+
+# Рабочая ширина листа, мм (210 − 2×10 поля).
+RVI_WORK_WIDTH_MM = 190
 
 RVI_FIRST_PAGE_CAPACITY_MM = 104
 RVI_NEXT_PAGE_CAPACITY_MM = 142
@@ -33,6 +45,18 @@ def _content_lines(text: str) -> int:
 def _row_height_mm(row: dict) -> float:
     """Оценка высоты строки: шапка документа + содержание + отбивка."""
     return 8.0 + _content_lines(row.get('content')) * 4.6 + 4.0
+
+
+def _scaled_widths_mm(
+    widths: tuple[float, ...], total_mm: float = RVI_WORK_WIDTH_MM,
+) -> list[float]:
+    """Масштабирует пропорции граф на рабочую ширину, возвращает мм.
+
+    Без перевода в пункты: при передаче в reportlab результат нужно
+    умножить на ``mm`` (см. build_change_permission_pdf).
+    """
+    scale = total_mm / sum(widths)
+    return [width * scale for width in widths]
 
 
 def build_change_permission_pages(data: dict) -> list[list[dict]]:
@@ -192,7 +216,6 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
         ),
     }
 
-    col_widths = [width * mm for width in RVI_COLUMN_WIDTHS_MM]
     pages = build_change_permission_pages(data)
     permission = data['permission']
 
@@ -216,42 +239,29 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
         story.append(Paragraph(f'Форма {form_no}', styles['form']))
         story.append(Spacer(1, 2 * mm))
 
-        table_data = [
-            [str(number) for number in range(1, 9)],
+        # Шапка формы 9 (графы 1–3) над таблицей данных, 2 строки: имена
+        # граф и значения. По прил. К это шапка формы, а не колонки таблицы.
+        # Flowables нельзя переиспользовать между страницами — шапка
+        # строится на каждую страницу, вплотную к таблице (как в HTML).
+        header_widths = [
+            width * mm for width in _scaled_widths_mm(RVI_COLUMN_WIDTHS_MM[:3])
+        ]
+        header_data = [
             [
                 Paragraph('Разрешение', styles['head']),
                 Paragraph('Обозначение', styles['head']),
                 Paragraph(
                     'Наименование объекта строительства', styles['head'],
                 ),
-                Paragraph('Изм.', styles['head']),
-                Paragraph('Лист', styles['head']),
-                Paragraph('Содержание изменения', styles['head']),
-                Paragraph('Код', styles['head']),
-                Paragraph('Примечание', styles['head']),
+            ],
+            [
+                Paragraph(_escape(data['code']), styles['cell']),
+                Paragraph(_escape(data['designations']), styles['cell']),
+                Paragraph(_escape(data['project_name']), styles['cell']),
             ],
         ]
-        for row_index, row in enumerate(rows):
-            content = (
-                f'<u>{_escape(row["document_code"])}</u><br/>'
-                f'{_escape(row["content"])}'
-            )
-            table_data.append([
-                Paragraph(_escape(data['code']), styles['cell'])
-                if row_index == 0 else '',
-                Paragraph(_escape(data['designations']), styles['cell'])
-                if row_index == 0 else '',
-                Paragraph(_escape(data['project_name']), styles['cell'])
-                if row_index == 0 else '',
-                Paragraph(str(row['change_number']), styles['cell']),
-                Paragraph(_escape(row['sheets']), styles['cell']),
-                Paragraph(content, styles['content']),
-                Paragraph(_escape(row['reason_code']), styles['cell']),
-                Paragraph(_escape(row['note']), styles['cell']),
-            ])
-        table = Table(table_data, colWidths=col_widths, repeatRows=2)
-        last_row = len(table_data) - 1
-        style_commands = [
+        header_table = Table(header_data, colWidths=header_widths)
+        header_table.setStyle(TableStyle([
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
             ('FONTNAME', (0, 0), (-1, -1), font),
             ('FONTSIZE', (0, 0), (-1, -1), 6.5),
@@ -261,14 +271,47 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
             ('RIGHTPADDING', (0, 0), (-1, -1), 1.2 * mm),
             ('TOPPADDING', (0, 0), (-1, -1), 0.8 * mm),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 0.8 * mm),
+        ]))
+        story.append(header_table)
+
+        col_widths = [
+            width * mm for width in _scaled_widths_mm(RVI_COLUMN_WIDTHS_MM[3:])
         ]
-        if len(rows) > 1:
-            style_commands.extend([
-                ('SPAN', (0, 2), (0, last_row)),
-                ('SPAN', (1, 2), (1, last_row)),
-                ('SPAN', (2, 2), (2, last_row)),
+        table_data = [
+            [str(number) for number in range(4, 9)],
+            [
+                Paragraph('Изм.', styles['head']),
+                Paragraph('Лист', styles['head']),
+                Paragraph('Содержание изменения', styles['head']),
+                Paragraph('Код', styles['head']),
+                Paragraph('Примечание', styles['head']),
+            ],
+        ]
+        for row in rows:
+            content = (
+                f'<u>{_escape(row["document_code"])}</u><br/>'
+                f'{_escape(row["content"])}'
+            )
+            table_data.append([
+                Paragraph(str(row['change_number']), styles['cell']),
+                Paragraph(_escape(row['sheets']), styles['cell']),
+                Paragraph(content, styles['content']),
+                Paragraph(_escape(row['reason_code']), styles['cell']),
+                Paragraph(_escape(row['note']), styles['cell']),
             ])
-        table.setStyle(TableStyle(style_commands))
+        table = Table(table_data, colWidths=col_widths, repeatRows=2)
+        # SPAN для граф 1–3 больше не нужен: шапка вынесена из таблицы.
+        table.setStyle(TableStyle([
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+            ('FONTNAME', (0, 0), (-1, -1), font),
+            ('FONTSIZE', (0, 0), (-1, -1), 6.5),
+            ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 1.2 * mm),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 1.2 * mm),
+            ('TOPPADDING', (0, 0), (-1, -1), 0.8 * mm),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 0.8 * mm),
+        ]))
         story.append(table)
         story.append(Spacer(1, 2 * mm))
 
