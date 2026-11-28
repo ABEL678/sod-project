@@ -1305,11 +1305,12 @@ class DocumentCopyIssue(models.Model):
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
-            allowed = {'returned_at'}
-            changed = set(kwargs.get('update_fields', [])) | {
-                f for f in self.__dict__ if not f.startswith('_')
-            }
-            if changed - allowed:
+            # Insert-only: после создания разрешена единственная правка —
+            # простановка даты возврата (автозакрытие при возврате в Архив).
+            # Явный update_fields обязателен: так исключается молчаливая
+            # запись изменённых в памяти полей (basis и т. п.).
+            update_fields = kwargs.get('update_fields')
+            if update_fields is None or set(update_fields) != {'returned_at'}:
                 raise ValidationError(
                     "Запись выдачи копии неизменяема после создания "
                     "(кроме даты возврата)"

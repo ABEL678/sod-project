@@ -23,6 +23,7 @@ from storage.domain.models import (
     Company,
     Document,
     Project,
+    ProjectMembership,
     Section,
     UserProfile,
 )
@@ -97,13 +98,26 @@ class DocumentCopyIssueTestBase(TestCase):
             code='COPY-001',
             name='Объект копий',
             gip=self.gip,
-            created_by=self.manager,
+            created_by=self.admin,
         )
         self.section = Section.objects.create(
             project=self.project,
             code='АР',
             name='Архитектурные решения',
             order=1,
+        )
+        # Получатель копии должен иметь доступ к проекту РВИ: разработчик и
+        # наблюдатель — участники проекта (матрица доступа W4-2 без изменений;
+        # наблюдателю РВИ по-прежнему не видно, поэтому получателем он не будет).
+        ProjectMembership.objects.create(
+            project=self.project,
+            user=self.developer,
+            role_in_project='developer',
+        )
+        ProjectMembership.objects.create(
+            project=self.project,
+            user=self.viewer,
+            role_in_project='viewer',
         )
         self.document = Document.objects.create(
             project=self.project,
@@ -121,18 +135,21 @@ class DocumentCopyIssueTestBase(TestCase):
             reason_code='1',
             note='Примечание',
         )
-        self.approved = approve_change_permission(self.manager, self.permission)
         ChangePermissionDocument.objects.create(
-            permission=self.approved,
+            permission=self.permission,
             document=self.document,
             change_number=1,
             sheets='1',
         )
+        self.approved = approve_change_permission(self.manager, self.permission)
 
     def _upload_archive_version(self, user, document, **kwargs):
-        from io import BytesIO
-        file = BytesIO(b'%PDF-1.4 archive-return')
-        file.name = 'archive_return.pdf'
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        file = SimpleUploadedFile(
+            'archive_return.pdf',
+            b'%PDF-1.4 archive-return',
+            content_type='application/pdf',
+        )
         return upload_document(
             user=user,
             project=document.project,
@@ -142,6 +159,8 @@ class DocumentCopyIssueTestBase(TestCase):
             doc_type=document.doc_type,
             file=file,
             folder=document.folder,
+            reason_type='other',
+            reason_text='Возврат в Архив',
             **kwargs,
         )
 
@@ -166,7 +185,7 @@ class IssueDocumentCopyTests(DocumentCopyIssueTestBase):
             self.manager, self.approved, self.document, self.developer, basis='первая',
         )
         second = issue_document_copy(
-            self.manager, self.approved, self.document, self.viewer, basis='вторая',
+            self.manager, self.approved, self.document, self.gip, basis='вторая',
         )
 
         self.assertNotEqual(first.pk, second.pk)
@@ -176,8 +195,12 @@ class IssueDocumentCopyTests(DocumentCopyIssueTestBase):
         )
 
     def test_issue_requires_document_in_archive(self):
-        self.document.state = Document.STATE_WIP_DRAFT
-        self.document.save(update_fields=['state'])
+        # Обход FSM: прямая запись состояния (переход Архив→WIP недоступен без
+        # прав администратора, тесту нужен документ вне Архива).
+        Document.objects.filter(pk=self.document.pk).update(
+            state=Document.STATE_WIP_DRAFT,
+        )
+        self.document.refresh_from_db()
 
         with self.assertRaises(ValidationError):
             issue_document_copy(
@@ -269,10 +292,12 @@ class AutoCloseCopyIssuesTests(DocumentCopyIssueTestBase):
             self.manager, self.approved, self.document, self.developer, basis='первая',
         )
         issue_document_copy(
-            self.manager, self.approved, self.document, self.viewer, basis='вторая',
+            self.manager, self.approved, self.document, self.gip, basis='вторая',
         )
 
-        version = self._upload_archive_version(self.manager, self.document)
+        version = self._upload_archive_version(
+            self.admin, self.document, change_permission=self.approved,
+        )
 
         self.document.refresh_from_db()
         open_issues = self.document.copy_issues.filter(returned_at__isnull=True)
@@ -291,7 +316,9 @@ class AutoCloseCopyIssuesTests(DocumentCopyIssueTestBase):
             returned_at=timezone.now() - timezone.timedelta(days=1),
         )
 
-        self._upload_archive_version(self.manager, self.document)
+        self._upload_archive_version(
+            self.admin, self.document, change_permission=self.approved,
+        )
 
         issue.refresh_from_db()
         self.assertLess(issue.returned_at, timezone.now())
@@ -321,9 +348,10 @@ class CopyIssueInsertOnlyTests(DocumentCopyIssueTestBase):
 
 class OriginalDownloadAccessTests(DocumentCopyIssueTestBase):
     def test_download_pdf_open_to_project_access(self):
-        from storage.domain.services import _write_change_permission_original
-        original = _write_change_permission_original(
-            self.approved, ChangePermissionOriginal.TYPE_APPROVAL,
+        # Подлинник формы 9/9а записан при утверждении РВИ (W4-2) и неизменяем.
+        original = ChangePermissionOriginal.objects.get(
+            permission=self.approved,
+            record_type=ChangePermissionOriginal.TYPE_APPROVAL,
         )
 
         self.assertTrue(can_download_change_permission_original(self.manager, original))
