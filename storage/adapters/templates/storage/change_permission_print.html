@@ -1,10 +1,24 @@
 {% extends 'storage/base.html' %}
 {% comment %}
-SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — форма 9
-(первый лист) и 9а (последующие), приложение К ГОСТ Р 21.101-2026.
-Наименования граф — дословно. Размеры — A4 альбомная, рабочая
-ширина 277 мм (поля 10 мм); графы 1–8: 28/45/52/11/14/88/10/29 мм.
-Графы 13–16 (согласования/нормоконтроль) — прочерки.
+W5-2-b (решение владельца, вариант а): печатная форма РВИ — форма 9
+(первый лист) и 9а (последующие), приложение К ГОСТ Р 21.101-2026,
+оригинал стр. 48–49. Ориентация — книжная, 210×297 (A4 portrait).
+Графы 1–3 («Разрешение», «Обозначение», «Наименование объекта
+строительства») — шапка НАД таблицей в 2 строки (отдельная .rvi-header),
+не колонки таблицы. Таблица данных — только колонки 4–8: Изм. 15мм,
+Лист 15мм, Содержание изменения 100мм, Код 15мм, Примечание 40мм
+(colgroup 15/15/100/15/40). Подписной блок — 9–11 строками по оригиналу.
+Графы 13–16 — вертикальный блок по ГОСТ (Согласовано / Н.контр.),
+заполнение прочерками; .rvi-approvals margin-top:0 — блок вплотную под
+верхним блоком без зазора. В печатную область не попадает ничего кроме
+формы и её реквизитов (строка «Согласования / нормоконтроль / <объект> ·
+Форма 9» убрана из .rvi-footer — остаётся только «Форма 9/9а»).
+
+build_change_permission_pages: графы 17/18 «Лист»/«Листов» заполняются из
+данных страниц (18 по ГОСТ всегда, 17 — со второго листа), не прочерками
+всегда (шаблон: page.17/page.18 вместо «—»).
+
+Причина 1 — «Введение усовершенствований» (models.py, коммит 8eb46dd).
 {% endcomment %}
 {% block title %}{{ permission.code|default:"РВИ" }} — печатная форма{% endblock %}
 {% block topbar %}{% endblock %}
@@ -16,7 +30,7 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
     overflow-x: auto;
   }
   .rvi-print-toolbar {
-    max-width: 277mm;
+    max-width: 190mm;
     margin: 0 auto 4mm;
     display: flex;
     flex-wrap: wrap;
@@ -24,8 +38,8 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
     align-items: center;
   }
   .rvi-page {
-    width: 277mm;
-    min-height: 190mm;
+    width: 190mm;
+    min-height: 260mm;
     margin: 0 auto 8mm;
     padding: 0;
     background: #fff;
@@ -46,6 +60,25 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
     font-size: 11pt;
     font-weight: 700;
     line-height: 1.2;
+  }
+  .rvi-header {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    margin-bottom: 0;
+  }
+  .rvi-header th,
+  .rvi-header td {
+    border: 0.5pt solid #000;
+    padding: 1mm;
+    vertical-align: top;
+    font-size: 6.5pt;
+    line-height: 1.25;
+    word-wrap: break-word;
+  }
+  .rvi-header th {
+    text-align: center;
+    font-weight: 700;
   }
   .rvi-table,
   .rvi-signatures,
@@ -92,7 +125,7 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
     text-align: center;
   }
   .rvi-approvals {
-    margin-top: 1.5mm;
+    margin-top: 0;
   }
   .rvi-approvals td {
     text-align: center;
@@ -105,7 +138,7 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
     font-size: 6.5pt;
   }
   @page {
-    size: A4 landscape;
+    size: A4 portrait;
     margin: 8mm;
   }
   @media print {
@@ -149,26 +182,32 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
       <div class="rvi-form-line">Форма {% if forloop.first %}9{% else %}9а{% endif %}</div>
       <h1 class="rvi-title">Разрешение на внесение изменений</h1>
 
+      <table class="rvi-header">
+        <tr>
+          <th>1</th>
+          <th>2</th>
+          <th>3</th>
+        </tr>
+        <tr>
+          <td>{{ print_data.code }}</td>
+          <td>{{ print_data.designations }}</td>
+          <td>{{ print_data.project_name }}</td>
+        </tr>
+      </table>
+
       <table class="rvi-table">
         <colgroup>
-          <col style="width:28mm">
-          <col style="width:45mm">
-          <col style="width:52mm">
-          <col style="width:11mm">
-          <col style="width:14mm">
-          <col style="width:88mm">
-          <col style="width:10mm">
-          <col style="width:29mm">
+          <col style="width:15mm">
+          <col style="width:15mm">
+          <col style="width:100mm">
+          <col style="width:15mm">
+          <col style="width:40mm">
         </colgroup>
         <thead>
           <tr class="rvi-graph-numbers">
-            <th>1</th><th>2</th><th>3</th><th>4</th>
-            <th>5</th><th>6</th><th>7</th><th>8</th>
+            <th>4</th><th>5</th><th>6</th><th>7</th><th>8</th>
           </tr>
           <tr>
-            <th>Разрешение</th>
-            <th>Обозначение</th>
-            <th>Наименование объекта строительства</th>
             <th>Изм.</th>
             <th>Лист</th>
             <th>Содержание изменения</th>
@@ -179,11 +218,6 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
         <tbody>
           {% for row in page %}
             <tr data-role="rvi-print-row">
-              {% if forloop.first %}
-                <td rowspan="{{ page|length }}">{{ print_data.code }}</td>
-                <td rowspan="{{ page|length }}">{{ print_data.designations }}</td>
-                <td rowspan="{{ page|length }}">{{ print_data.project_name }}</td>
-              {% endif %}
               <td>{{ row.change_number }}</td>
               <td>{{ row.sheets }}</td>
               <td class="rvi-content">
@@ -208,8 +242,8 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
         </tr>
         <tr>
           <td>{{ print_data.author.get_full_name|default:print_data.author.username }}</td>
-          <td>—</td>
-          <td>—</td>
+          <td>{{ page.17|default:"—" }}</td>
+          <td>{{ page.18|default:"—" }}</td>
           <td>
             {{ print_data.author.get_full_name|default:print_data.author.username }}<br>
             {{ print_data.created_at|date:"d.m.y" }}
@@ -233,9 +267,8 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма РВИ — 
         <tr><th>13</th><th>14</th><th>15</th><th>16</th></tr>
         <tr><td>—</td><td>—</td><td>—</td><td>—</td></tr>
       </table>
-      <div class="rvi-approvals-caption">Согласования / нормоконтроль</div>
+      <div class="rvi-approvals-caption">Согласовано / Н.контр.</div>
       <div class="rvi-footer">
-        {{ print_data.project_code }} · {{ print_data.code }} ·
         Форма {% if forloop.first %}9{% else %}9а{% endif %}
       </div>
     </section>
