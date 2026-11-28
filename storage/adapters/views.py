@@ -4826,7 +4826,212 @@ class DocumentDetailView(LoginRequiredMixin, DetailView):
             self.request.user, self.object,
         )
         context['code_updated'] = self.request.GET.get('code') == 'saved'
+
+        # W5-2: учёт движения документов — статус копии и регистрационный
+        # журнал выдач (кому, кем, когда, РВИ, возврат). Кнопка «Выдать
+        # копию» видна только Руководителю организации.
+        copy_issues = list(
+            DocumentCopyIssue.objects
+            .filter(document=self.object)
+            .select_related('change_permission', 'issued_to', 'issued_by')
+            .order_by('-issued_at', '-pk')
+        )
+        open_copy_issue = next(
+            (issue for issue in copy_issues if issue.returned_at is None),
+            None,
+        )
+        context['copy_issues'] = copy_issues
+        context['open_copy_issue'] = open_copy_issue
+        context['copy_issue_status_text'] = (
+            f'выдана копия по РВИ №{open_copy_issue.change_permission.code or open_copy_issue.change_permission_id}'
+            if open_copy_issue is not None
+            else 'в Архиве'
+        )
+        context['can_issue_document_copy'] = (
+            self.object.state == Document.STATE_ARCHIVED
+            and self.object.change_permission_links.filter(
+                permission__status=ChangePermission.STATUS_APPROVED,
+            ).exists()
+            and can_issue_document_copy(
+                self.request.user,
+                self.object.change_permission_links.filter(
+                    permission__status=ChangePermission.STATUS_APPROVED,
+                ).first().permission,
+            )
+        )
+        context['issue_copy_modal_url'] = reverse(
+            'storage:document_copy_issue_modal',
+            args=[self.object.pk],
+        )
+        context['issue_copy_partial_url'] = reverse(
+            'storage:document_copy_issues_partial',
+            args=[self.object.pk],
+        )
         return context
+
+
+class DocumentCopyIssuePartialView(LoginRequiredMixin, DetailView):
+    """HTMX-фрагмент регистрационного журнала выдач копий документа (W5-2).
+
+    Отдаёт только таблицу журнала для ``hx-get`` из карточки документа.
+    """
+    model = Document
+    template_name = 'storage/_document_copy_issues.html'
+    context_object_name = 'document'
+
+    def get_queryset(self):
+        return get_accessible_documents(self.request.user).select_related(
+            'project', 'section',
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['copy_issues'] = list(
+            DocumentCopyIssue.objects
+            .filter(document=self.object)
+            .select_related('change_permission', 'issued_to', 'issued_by')
+            .order_by('-issued_at', '-pk')
+        )
+        context['can_issue_document_copy'] = (
+            self.object.state == Document.STATE_ARCHIVED
+            and self.object.change_permission_links.filter(
+                permission__status=ChangePermission.STATUS_APPROVED,
+            ).exists()
+            and can_issue_document_copy(
+                self.request.user,
+                self.object.change_permission_links.filter(
+                    permission__status=ChangePermission.STATUS_APPROVED,
+                ).first().permission,
+            )
+        )
+        context['issue_copy_modal_url'] = reverse(
+            'storage:document_copy_issue_modal',
+            args=[self.object.pk],
+        )
+        return context
+
+
+class DocumentCopyIssueCreateView(LoginRequiredMixin, View):
+    def post(self, request, document_id: int):
+        document = get_object_or_404(
+            get_accessible_documents(request.user).select_related('project', 'section'),
+            pk=document_id,
+            is_deleted=False,
+        )
+        approved_link = (
+            document.change_permission_links
+            .filter(permission__status=ChangePermission.STATUS_APPROVED)
+            .select_related('permission')
+            .first()
+        )
+        if approved_link is None:
+            return HttpResponseForbidden('Нет утверждённого РВИ по документу')
+        if not can_issue_document_copy(request.user, approved_link.permission):
+            return HttpResponseForbidden(
+                'Выдавать копию может только Руководитель организации'
+            )
+
+        issued_to_id = request.POST.get('issued_to')
+        basis = (request.POST.get('basis') or '').strip()
+        if not issued_to_id or not basis:
+            return HttpResponseBadRequest('Получатель и основание обязательны')
+        issued_to = get_object_or_404(User, pk=issued_to_id)
+
+        try:
+            issue = issue_document_copy(
+                request.user,
+                approved_link.permission,
+                document,
+                issued_to,
+                basis=basis,
+            )
+        except (ValidationError, PermissionDenied, ValueError) as exc:
+            return HttpResponseBadRequest(str(exc))
+
+        response = HttpResponse(status=204)
+        response['HX-Trigger'] = 'copyIssueChanged'
+        return response
+
+
+class DocumentCopyIssueModalView(LoginRequiredMixin, DetailView):
+    """HTMX-модалка «Выдать копию» (W5-2): получатель + основание (ссылка на РВИ).
+
+    Видна только Руководителю организации (``can_issue_document_copy``).
+    """
+    model = Document
+    template_name = 'storage/_document_copy_issue_modal.html'
+    context_object_name = 'document'
+
+    def get_queryset(self):
+        return get_accessible_documents(self.request.user).select_related(
+            'project', 'section',
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        approved_link = (
+            self.object.change_permission_links
+            .filter(permission__status=ChangePermission.STATUS_APPROVED)
+            .select_related('permission')
+            .first()
+        )
+        context['can_issue_document_copy'] = (
+            self.object.state == Document.STATE_ARCHIVED
+            and approved_link is not None
+            and can_issue_document_copy(self.request.user, approved_link.permission)
+        )
+        context['approved_change_permission'] = (
+            approved_link.permission if approved_link is not None else None
+        )
+        return context
+
+
+class DocumentCopyIssueCreateView(LoginRequiredMixin, View):
+    """Создание записи выдачи электронной копии (W5-2).
+
+    POST из модалки; после успеха — HTMX-обновление журнала и статуса
+    (``HX-Trigger: copyIssueChanged``), модалка закрывается на клиенте.
+    """
+
+    def post(self, request, document_id: int):
+        document = get_object_or_404(
+            get_accessible_documents(request.user).select_related('project', 'section'),
+            pk=document_id,
+            is_deleted=False,
+        )
+        approved_link = (
+            document.change_permission_links
+            .filter(permission__status=ChangePermission.STATUS_APPROVED)
+            .select_related('permission')
+            .first()
+        )
+        if approved_link is None:
+            return HttpResponseForbidden('Нет утверждённого РВИ по документу')
+        if not can_issue_document_copy(request.user, approved_link.permission):
+            return HttpResponseForbidden(
+                'Выдавать копию может только Руководитель организации'
+            )
+
+        issued_to_id = request.POST.get('issued_to')
+        basis = (request.POST.get('basis') or '').strip()
+        if not issued_to_id or not basis:
+            return HttpResponseBadRequest('Получатель и основание обязательны')
+        issued_to = get_object_or_404(User, pk=issued_to_id)
+
+        try:
+            issue = issue_document_copy(
+                request.user,
+                approved_link.permission,
+                document,
+                issued_to,
+                basis=basis,
+            )
+        except (ValidationError, PermissionDenied, ValueError) as exc:
+            return HttpResponseBadRequest(str(exc))
+
+        response = HttpResponse(status=204)
+        response['HX-Trigger'] = 'copyIssueChanged'
+        return response
 
 
 def _document_code_edit_allowed(user, document: Document) -> bool:

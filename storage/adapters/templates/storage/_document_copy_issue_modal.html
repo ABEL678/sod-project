@@ -1,0 +1,35 @@
+{% load static %}
+<div class="modal-body">
+  <div class="alert alert-danger d-none" id="issueCopyFormError"></div>
+  <div class="mb-3">
+    <label class="form-label small" for="issueCopyRecipient">Получатель</label>
+    <select class="form-select form-select-sm" id="issueCopyRecipient" name="issued_to" required>
+      <option value="">— выберите получателя —</option>
+      {% for membership in project_memberships %}
+        <option value="{{ membership.user.pk }}">
+          {{ membership.user.username }} — {{ membership.get_role_in_project_display }}
+        </option>
+      {% endfor %}
+    </select>
+    <div class="form-text">Любой пользователь с доступом к проекту.</div>
+  </div>
+  <div class="mb-3">
+    <label class="form-label small" for="issueCopyBasis">Основание (ссылка на РВИ)</label>
+    <input type="text" class="form-control form-control-sm" id="issueCopyBasis"
+           name="basis" value="РВИ {{ approved_change_permission.code }}" required>
+    <div class="form-text">Утверждённое РВИ по документу в Архиве.</div>
+  </div>
+</div>
+<div class="modal-footer">
+  <button type="button" class="btn btn-sm btn-outline-secondary"
+          data-bs-dismiss="modal">Отмена</button>
+  <button type="button" class="btn btn-sm btn-primary"
+          hx-post="{% url 'storage:document_copy_issue_create' document.pk %}"
+          hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+          hx-target="#documentCopyIssuesBar"
+          hx-swap="outerHTML"
+          hx-trigger="click"
+          id="issueCopySubmit">
+    <i class="bi bi-check-lg me-1" aria-hidden="true"></i>Выдать
+  </button>
+</div>

@@ -176,6 +176,21 @@ urlpatterns = [
     ),
     path('documents/<int:pk>/', views.DocumentDetailView.as_view(), name='document_detail'),
     path(
+        'documents/<int:document_id>/copy-issues/',
+        views.DocumentCopyIssuePartialView.as_view(),
+        name='document_copy_issues_partial',
+    ),
+    path(
+        'documents/<int:document_id>/copy-issue/modal/',
+        views.DocumentCopyIssueModalView.as_view(),
+        name='document_copy_issue_modal',
+    ),
+    path(
+        'documents/<int:document_id>/copy-issue/',
+        views.DocumentCopyIssueCreateView.as_view(),
+        name='document_copy_issue_create',
+    ),
+    path(
         'documents/<int:document_id>/changes-table/',
         views.DocumentChangeTablePrintView.as_view(),
         name='document_changes_table',

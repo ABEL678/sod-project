@@ -1,0 +1,42 @@
+{% load static %}
+<div class="doc-info-bar d-flex flex-wrap align-items-center gap-3 px-3 py-2 border-bottom bg-white small" id="documentCopyIssuesBar">
+  <span class="text-muted small">Выдача копий:</span>
+  <span class="badge text-bg-light border" id="copyIssueStatusBadge">{{ copy_issue_status_text }}</span>
+  {% if copy_issues %}
+    <table class="table table-sm table-borderless mb-0 align-middle" id="documentCopyIssuesTable">
+      <thead>
+        <tr>
+          <th class="text-muted small">Кому</th>
+          <th class="text-muted small">Кем</th>
+          <th class="text-muted small">Когда</th>
+          <th class="text-muted small">РВИ</th>
+          <th class="text-muted small">Возврат</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for issue in copy_issues %}
+          <tr>
+            <td>{{ issue.issued_to.username }}</td>
+            <td>{{ issue.issued_by.username }}</td>
+            <td>{{ issue.issued_at|date:"d.m.Y H:i" }}</td>
+            <td>{{ issue.change_permission.code|default:"РВИ без обозначения" }}</td>
+            <td>
+              {% if issue.returned_at %}
+                <span class="badge text-bg-success">{{ issue.returned_at|date:"d.m.Y H:i" }}</span>
+              {% else %}
+                <span class="badge text-bg-warning text-dark">открыта</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+  {% if can_issue_document_copy %}
+    <button type="button" class="btn btn-sm btn-outline-primary ms-auto"
+            data-bs-toggle="modal" data-bs-target="#issueCopyModal"
+            aria-label="Выдать электронную копию документа">
+      <i class="bi bi-box-arrow-right me-1" aria-hidden="true"></i>Выдать копию
+    </button>
+  {% endif %}
+</div>

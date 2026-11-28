@@ -174,7 +174,39 @@
 </script>
 {% endif %}
 
-{# SPEC 2.0, волна 0, п. 5: причина выбранной версии и состав изменений. #}
+{# W5-2: учёт движения документов — статус копии и регистрационный журнал. #}
+{% if not public_view and document.state == 'archived' %}
+<div class="doc-info-bar d-flex flex-wrap align-items-center gap-3 px-3 py-2 border-bottom bg-white small" id="documentCopyIssuesBar">
+  <span class="text-muted small">Выдача копий:</span>
+  <span class="badge text-bg-light border" id="copyIssueStatusBadge">{{ copy_issue_status_text }}</span>
+  {% if can_issue_document_copy %}
+    <button type="button" class="btn btn-sm btn-outline-primary"
+            data-bs-toggle="modal" data-bs-target="#issueCopyModal"
+            hx-get="{{ issue_copy_modal_url }}"
+            hx-target="#issueCopyModalBody"
+            hx-swap="innerHTML"
+            aria-label="Выдать электронную копию документа">
+      <i class="bi bi-box-arrow-right me-1" aria-hidden="true"></i>Выдать копию
+    </button>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if not public_view %}
+<div class="modal fade" id="issueCopyModal" tabindex="-1" aria-labelledby="issueCopyModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="issueCopyModalLabel">Выдача электронной копии</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div id="issueCopyModalBody">
+        <div class="modal-body text-muted small">Загрузка формы…</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
 {% if selected_version and not public_view %}
   {% with reason=selected_version.get_reason_object %}
   <div class="doc-info-bar d-flex flex-wrap align-items-center gap-3 px-3 py-2 border-bottom bg-white small" id="versionReasonBar">
