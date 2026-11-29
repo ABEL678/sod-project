@@ -83,7 +83,14 @@ RVI_ZONE_BOTTOM_9_MM = RVI_BOTTOM_BLOCK_TOP_MM
 RVI_ZONE_BOTTOM_9A_MM = 15      # верх полосы «Лист» формы 9а (y 5…15)
 
 # Вместимость зоны данных страницы, мм (запас 6 мм на оценку строки).
-RVI_FIRST_PAGE_CAPACITY_MM = RVI_ZONE_TOP_MM - RVI_ZONE_BOTTOM_9_MM - 6
+# W7: на первом листе HTML-версии нижний штамп поднят на y 20…40 мм —
+# под ним полоса y 5…20 мм занята основной надписью по форме 3. Поэтому
+# из вместимости вычитается ещё 15 мм; PDF-версия остаётся с прежней
+# геометрией штампа (y 5…25), для неё это лишь небольшой запас.
+RVI_FORM3_HEIGHT_MM = 15
+RVI_FIRST_PAGE_CAPACITY_MM = (
+    RVI_ZONE_TOP_MM - RVI_ZONE_BOTTOM_9_MM - 6 - RVI_FORM3_HEIGHT_MM
+)
 RVI_NEXT_PAGE_CAPACITY_MM = RVI_ZONE_TOP_MM - RVI_ZONE_BOTTOM_9A_MM - 6
 
 

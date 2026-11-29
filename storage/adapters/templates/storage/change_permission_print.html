@@ -73,6 +73,11 @@ W6-3-g (правки по замечаниям к рендеру: задвоен
   10 мм, прилегает к нижней стороне рамки (угловой блок 20×10 мм
   удалён); вертикали граф заканчиваются на верхней линии полосы
   (bottom: 10 мм), без зазора и без задвоения.
+W7 (правки по приёмке владельца 29.11.2026):
+- основная надпись по форме 3 — y 5…20 мм (низ — сторона рамки),
+  ширина 185 мм; многострочный комментарий не попадает в рендер;
+- нижний штамп формы 9 поднят на y 20…40 мм, чтобы не перекрывать
+  основную надпись; вертикали зоны данных доходят до y 40 мм.
 {% endcomment %}
 {% block title %}{{ permission.code|default:"РВИ" }} — печатная форма{% endblock %}
 {% block topbar %}{% endblock %}
@@ -159,6 +164,20 @@ W6-3-g (правки по замечаниям к рендеру: задвоен
     border-right: 0;
   }
   .rvi-list-table tr:last-child td {
+    border-bottom: 0;
+  }
+  /* Основная надпись по форме 3 (W7): внешние границы — стороны рамки
+     листа, внутренняя сетка рисуется ячейками. */
+  .rvi-form3-table td {
+    height: 7.5mm;
+  }
+  .rvi-form3-table td:first-child {
+    border-left: 0;
+  }
+  .rvi-form3-table td:last-child {
+    border-right: 0;
+  }
+  .rvi-form3-table tr:last-child td {
     border-bottom: 0;
   }
   /* Полоса «Лист» формы 9а: прилегает к нижней стороне рамки —
@@ -279,13 +298,13 @@ W6-3-g (правки по замечаниям к рендеру: задвоен
        уходит на 0.25pt вправо и печатается задвоением. */
     margin-left: -0.25pt;
   }
-  /* Нижний блок формы 9 (штамп): прилегает к нижней стороне рамки,
-     высота 20 мм — 4 строки подписей по 5 мм (по оригиналу стр. 48
-     прил. K штамп стоит на нижней полосе рамки, резерва под ним
-     нет). */
+  /* Нижний блок формы 9 (штамп): по оригиналу стр. 48 прил. K — ячейки
+     y 20…40 мм; под ним полоса y 5…20 мм отведена под основную надпись
+     формы 3 (W7). */
   .rvi-bottom {
     position: relative;
     margin-top: auto;
+    margin-bottom: 15mm;
     width: 185mm;
     height: 20mm;
   }
@@ -429,23 +448,24 @@ W6-3-g (правки по замечаниям к рендеру: задвоен
              data-form="{% if forloop.first %}9{% else %}9а{% endif %}">
       <div class="rvi-frame">
         {% comment %}Основная надпись по форме 3 (прил. K ГОСТ Р 21.101-2026):
-           снизу листа, y 5…20 мм, ширина 185 мм (x 20…205 мм).
-           Графы по оригиналу ГОСТ; заполнение доступными данными РВИ
-           (обозначение, наименование, организация, даты); подписи — пусто.{% endcomment %}
-        <div class="rvi-form3" style="position:absolute; left:0; bottom:5mm; width:185mm; height:15mm;">
+           снизу листа, y 5…20 мм (низ — сторона рамки), ширина 185 мм
+           (x 20…205). Графы по оригиналу ГОСТ; заполнение доступными
+           данными РВИ (обозначение, наименование, организация, даты);
+           подписи — пусто.{% endcomment %}
+        <div class="rvi-form3" style="position:absolute; left:0; bottom:0; width:185mm; height:15mm;">
           <table class="rvi-gost rvi-form3-table rvi-bleed">
             <colgroup>
               <col style="width:10mm"><col style="width:55mm"><col style="width:10mm">
               <col style="width:20mm"><col style="width:20mm"><col style="width:20mm">
               <col style="width:20mm"><col style="width:30mm">
             </colgroup>
-            <tr class="rvi-b5">
+            <tr>
               <td class="rvi-label">Обозначение</td>
               <td class="rvi-value-left">{{ print_data.code }}</td>
               <td class="rvi-label">Наименование</td>
               <td class="rvi-value-left" colspan="5">{{ print_data.project_name }}</td>
             </tr>
-            <tr class="rvi-b5">
+            <tr>
               <td class="rvi-label">Организация</td>
               <td class="rvi-value-left" colspan="3">{{ print_data.organization }}</td>
               <td class="rvi-label">Дата</td>
@@ -456,10 +476,10 @@ W6-3-g (правки по замечаниям к рендеру: задвоен
           </table>
         </div>
         {% comment %}Вертикали граф в открытой зоне: до верха нижнего
-           блока (форма 9, 20 мм от низа рамки) или до верхней линии
-           полосы «Лист» (форма 9а, 10 мм от низа рамки).{% endcomment %}
+           блока формы 9 (y 40 мм) или до верхней линии полосы «Лист»
+           (форма 9а, y 15 мм).{% endcomment %}
         <div class="rvi-zone-lines"
-             style="bottom: {% if forloop.first %}20mm{% else %}10mm{% endif %}"
+             style="bottom: {% if forloop.first %}35mm{% else %}10mm{% endif %}"
              aria-hidden="true">
           <i class="rvi-vline" style="left: 15mm"></i>
           <i class="rvi-vline" style="left: 30mm"></i>
