@@ -13,12 +13,13 @@ HTML-версии форм живут в шаблонах ``change_permission_pr
 объекта строительства» / поле; строки 10 и 20 мм, строка наименований
 граф 15 мм. Таблица данных — графы 4–8: Изм. 15, Лист 15, Содержание
 изменения 100, Код 15, Примечание 40 мм; зона данных открыта —
-вертикали граф спускаются до нижнего блока. Первый лист — форма 9:
-нижний блок (полоса «Согласовано/Н. контр.» 5…20 мм, y 5…85; ячейки
-нижнего блока y 15…35: подписная таблица 4×5 мм «Изм.
-внес»/«Составил»/«ГИП»/«Утв.», графа 12 95×20 мм — наименование
-проектной организации, «Лист» 10 мм + «Листов» 15 мм — заголовок и
-значения по 10 мм; полоса листа ниже блока y 5…15 остаётся пустой).
+вертикали граф спускаются до верха нижнего блока (y 40 мм). Первый
+лист — форма 9: нижний блок y 20…40 (полоса «Согласовано/Н. контр.»
+x 5…20, y 5…90, строки 5/30/20/20/10 мм; подписная таблица 4×5 мм:
+ярлык 20 мм, ФИО 20 мм, пустая графа подписи 15 мм, дата 10 мм;
+графа 12 95×20 мм — наименование проектной организации, «Лист» 10 мм +
+«Листов» 15 мм — заголовок и значения по 10 мм); полоса y 5…20 мм под
+блоком пустая (место под основную надпись — W7).
 Последующие листы — форма 9а: внизу полоса 10 мм — пустое поле 165 мм,
 «Лист» 10 мм и номер листа 10 мм; создаётся, когда содержание не
 помещается на первом листе. Номер листа (графа 17) не заполняется,
@@ -41,7 +42,7 @@ RVI_HEADER_WIDTHS_MM = (30, 35, 120)
 RVI_DATA_WIDTHS_MM = (15, 15, 100, 15, 40)
 
 # Нижний блок формы 9, мм: полоса «Согласовано» 3 колонки по 5,
-# ярлык 20, подпись 20, расшифровка 15, дата 10, поле 95,
+# ярлык 20, ФИО 20, подпись 15, дата 10, поле 95,
 # «Лист» 10, «Листов» 15 (от x = 5 до 205).
 RVI_BOTTOM_WIDTHS_MM = (5, 5, 5, 20, 20, 15, 10, 95, 10, 15)
 
@@ -70,9 +71,9 @@ RVI_HEADER_BLOCK_MM = (
 # Открытая зона данных: от низа строки наименований граф до верха
 # нижнего блока (форма 9) или полосы «Лист» (форма 9а).
 RVI_ZONE_TOP_MM = RVI_FRAME_TOP_MM - RVI_HEADER_BLOCK_MM       # 242
-RVI_BOTTOM_BLOCK_TOP_MM = 35     # верх ячеек нижнего блока (y 15…35)
-RVI_BOTTOM_BLOCK_BOTTOM_MM = 15  # низ ячеек нижнего блока
-RVI_STRIP_TOP_MM = 85            # верх полосы «Согласовано» (10+20+20+30)
+RVI_BOTTOM_BLOCK_TOP_MM = 40     # верх ячеек нижнего блока (y 20…40)
+RVI_BOTTOM_BLOCK_BOTTOM_MM = 20  # низ ячеек нижнего блока
+RVI_STRIP_TOP_MM = 90            # верх полосы «Согласовано» (5+30+20+20+10)
 RVI_ZONE_BOTTOM_9_MM = RVI_BOTTOM_BLOCK_TOP_MM
 RVI_ZONE_BOTTOM_9A_MM = 15       # верх полосы «Лист» формы 9а (10 мм)
 
@@ -218,10 +219,14 @@ def _short_name(user) -> str:
 
 def _draw_rvi_bottom_block(canvas, font, total_pages: int) -> None:
     """Нижний блок формы 9 на канве: полоса «Согласовано»/«Н. контр.»,
-    ячейки блока y 15…35 мм — подписная таблица 4×5 мм, графа 12
+    ячейки блока y 20…40 мм — подписная таблица 4×5 мм (ярлык 20 мм,
+    ФИО 20 мм, пустая графа подписи 15 мм, дата 10 мм), графа 12
     (наименование проектной организации) 95×20 мм, «Лист»/«Листов»;
-    полоса листа y 5…15 мм остаётся пустой. Размеры в мм от низа листа
-    — по оригиналу прил. K. Номера граф — маркировка образца ГОСТ и на
+    полоса y 5…20 мм под блоком остаётся пустой (место под основную
+    надпись — задача W7). Полоса «Согласовано»: x 5…20 мм, y 5…90 мм,
+    строки (снизу вверх) 5/30/20/20/10 мм, линии строк — через всю
+    ширину полосы. Размеры в мм от низа листа — по оригиналу прил. K
+    ГОСТ Р 21.101-2026. Номера граф — маркировка образца ГОСТ и на
     рабочей форме не печатаются."""
     from reportlab.lib import colors
     from reportlab.lib.units import mm
@@ -253,39 +258,39 @@ def _draw_rvi_bottom_block(canvas, font, total_pages: int) -> None:
         canvas.drawCentredString(0, -1.2 * mm, text)
         canvas.restoreState()
 
-    # --- Полоса «Согласовано» (левая зона, ячейки 5…20 мм, y 5…85). ---
+    # --- Полоса «Согласовано» (левое поле, x 5…20, y 5…90): строки
+    # снизу вверх 5/30/20/20/10 мм, линии — через всю ширину полосы. ---
     rect(5, 5, 20, RVI_STRIP_TOP_MM)                 # контур полосы
-    canvas.line(10 * mm, 5 * mm, 10 * mm, 85 * mm)   # «Согласовано» |
-    canvas.line(15 * mm, 5 * mm, 15 * mm, 85 * mm)   # «Н. контр.»   |
-    # Границы строк только в колонке номеров граф 13–16.
-    canvas.line(15 * mm, 35 * mm, 20 * mm, 35 * mm)  # (13) сверху
-    canvas.line(15 * mm, 55 * mm, 20 * mm, 55 * mm)  # (14) сверху
-    canvas.line(15 * mm, 75 * mm, 20 * mm, 75 * mm)  # (15) сверху
-    rotated_text(7.5, 45, 'Согласовано')
-    rotated_text(12.5, 45, 'Н. контр.')
+    canvas.line(10 * mm, 5 * mm, 10 * mm, RVI_STRIP_TOP_MM * mm)
+    canvas.line(15 * mm, 5 * mm, 15 * mm, RVI_STRIP_TOP_MM * mm)
+    for y_mm in (10, 40, 60, 80):                    # границы строк
+        canvas.line(5 * mm, y_mm * mm, 20 * mm, y_mm * mm)
+    rotated_text(7.5, 29, 'Согласовано')
+    rotated_text(12.5, 26, 'Н. контр.')
 
-    # --- Подписная таблица (20…85 мм, 4 строки по 5 мм: 15…35). ---
-    rect(20, 15, 85, RVI_BOTTOM_BLOCK_TOP_MM)
-    canvas.line(40 * mm, 15 * mm, 40 * mm, 35 * mm)
-    canvas.line(60 * mm, 15 * mm, 60 * mm, 35 * mm)
-    canvas.line(75 * mm, 15 * mm, 75 * mm, 35 * mm)
-    canvas.line(20 * mm, 20 * mm, 85 * mm, 20 * mm)
+    # --- Подписная таблица (20…85 мм, 4 строки по 5 мм: y 20…40):
+    # ярлык 20 | ФИО 20 | подпись (пусто) 15 | дата 10. ---
+    rect(20, RVI_BOTTOM_BLOCK_BOTTOM_MM, 85, RVI_BOTTOM_BLOCK_TOP_MM)
+    canvas.line(40 * mm, 20 * mm, 40 * mm, 40 * mm)
+    canvas.line(60 * mm, 20 * mm, 60 * mm, 40 * mm)
+    canvas.line(75 * mm, 20 * mm, 75 * mm, 40 * mm)
     canvas.line(20 * mm, 25 * mm, 85 * mm, 25 * mm)
     canvas.line(20 * mm, 30 * mm, 85 * mm, 30 * mm)
-    left_text(21, 31.6, 'Изм. внес')
-    left_text(21, 26.6, 'Составил')
-    left_text(21, 21.6, 'ГИП')
-    left_text(21, 16.6, 'Утв.')
+    canvas.line(20 * mm, 35 * mm, 85 * mm, 35 * mm)
+    left_text(21, 36.5, 'Изм. внес')
+    left_text(21, 31.5, 'Составил')
+    left_text(21, 26.5, 'ГИП')
+    left_text(21, 21.5, 'Утв.')
 
-    # --- Графа 12: наименование организации, 85…180 мм, y 15…35. ---
+    # --- Графа 12: наименование организации, 85…180 мм, y 20…40. ---
     rect(85, RVI_BOTTOM_BLOCK_BOTTOM_MM, 180, RVI_BOTTOM_BLOCK_TOP_MM)
 
-    # --- «Лист»/«Листов»: 180…205 мм, y 15…35 (заголовок + значения). ---
+    # --- «Лист»/«Листов»: 180…205 мм, y 20…40 (заголовок + значения). ---
     rect(180, RVI_BOTTOM_BLOCK_BOTTOM_MM, 205, RVI_BOTTOM_BLOCK_TOP_MM)
-    canvas.line(190 * mm, 15 * mm, 190 * mm, 35 * mm)
-    canvas.line(180 * mm, 25 * mm, 205 * mm, 25 * mm)
-    center_text(185, 29.5, 'Лист', 6)
-    center_text(197.5, 29.5, 'Листов', 6)
+    canvas.line(190 * mm, 20 * mm, 190 * mm, 40 * mm)
+    canvas.line(180 * mm, 30 * mm, 205 * mm, 30 * mm)
+    center_text(185, 34, 'Лист', 6)
+    center_text(197.5, 34, 'Листов', 6)
     canvas.restoreState()
 
 
@@ -319,7 +324,7 @@ def _draw_rvi_bottom_values(canvas, font, doc, data: dict,
         )
 
     def name_initials(x_center, y_baseline, user):
-        # Графа 10 узкая (15 мм) — «Фамилия И. О.» мелким кеглем.
+        # Графа 10 «ФИО» (20 мм, левее графы подписи) — «Фамилия И. О.».
         canvas.setFont(font, 5)
         canvas.drawCentredString(
             x_center * mm, y_baseline * mm, _short_name(user),
@@ -332,23 +337,23 @@ def _draw_rvi_bottom_values(canvas, font, doc, data: dict,
         )
 
     # «Изм. внес»: ФИО автора + дата создания (графы 9–11).
-    name_initials(67.5, 33.8, data.get('author'))
-    date_value(80, 33.8, data.get('created_at'))
+    name_initials(50, 36.8, data.get('author'))
+    date_value(80, 36.7, data.get('created_at'))
     # «Составил»: ФИО автора + дата создания (графы 10/11).
-    name_initials(67.5, 28.8, data.get('author'))
-    date_value(80, 28.8, data.get('created_at'))
+    name_initials(50, 31.8, data.get('author'))
+    date_value(80, 31.7, data.get('created_at'))
     # «ГИП»: ФИО ГИП + дата утверждения.
-    name_initials(67.5, 23.8, data.get('gip'))
-    date_value(80, 23.8, data.get('approved_at'))
+    name_initials(50, 26.8, data.get('gip'))
+    date_value(80, 26.7, data.get('approved_at'))
     # «Утв.»: ФИО утвердившего + дата.
-    name_initials(67.5, 18.8, data.get('approved_by'))
-    date_value(80, 18.8, data.get('approved_at'))
+    name_initials(50, 21.8, data.get('approved_by'))
+    date_value(80, 21.7, data.get('approved_at'))
     # «Лист» — номер листа разрешения (пусто на одностраничном),
     # «Листов» — всегда (графы 17/18).
     canvas.setFont(font, 6.5)
     if total_pages > 1:
-        canvas.drawCentredString(185 * mm, 18.8 * mm, '1')
-    canvas.drawCentredString(197.5 * mm, 18.8 * mm, str(total_pages))
+        canvas.drawCentredString(185 * mm, 23.8 * mm, '1')
+    canvas.drawCentredString(197.5 * mm, 23.8 * mm, str(total_pages))
 
 
 def _draw_rvi_frame(canvas) -> None:

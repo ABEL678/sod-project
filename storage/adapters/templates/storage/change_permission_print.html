@@ -20,24 +20,20 @@ W6-3-c (правки по сверке с оригиналом стандарт�
   содержание переходит на второй и следующие листы;
 - номера граф «(N)» убраны из ячеек — в оригинале это маркировка
   образца, рабочая форма печатается без них.
-Основная надпись по форме 3 (слева, 185 мм) — задача W7, место под
-неё оставлено. «Изм. внес» — дословно по контракту теста verbatim.
-
-W6-3-d (нижний штамп по оригиналу, стр. 48–49):
-- шапка отступает от верхней стороны рамки на 5 мм (размерная линия
-  5/10/20/15 в оригинале);
-- вертикали граф зоны данных спускаются до верха нижнего блока:
-  до ячеек блока (y 35 мм) на форме 9 и до полосы «Лист» (y 15 мм)
-  на форме 9а;
-- ячейки нижнего блока — y 15…35 мм: подписная таблица 4×5 мм,
-  графа 12 95×20 мм с наименованием проектной организации (заполняется
-  из РВИ), «Лист» 10 + «Листов» 15 мм — заголовок и значения по 10 мм;
-  полоса листа ниже блока (y 5…15 мм) пустая — лишние строки убраны;
-- графа 17 «Лист» на форме 9 заполняется только у многостраничного
-  разрешения (при одном листе не заполняется); строка «Изм. внес»
-  заполнена ФИО и датой автора;
-- полоса формы 9а: пустое поле 165 мм + «Лист» 10 мм + номер 10 мм
-  (была лишняя ячейка 10 мм перед «Лист»).
+W6-3-e (правки по замечаниям к нижнему штампу и боковой полосе):
+- убрана экранная подпись «Форма 9 — …» над рамкой (лишняя строка
+  над листом);
+- нижний блок поднят на уровень оригинала: ячейки y 20…40 мм
+  (верх совпадает с верхней границей строки (13) полосы), вертикали
+  граф зоны данных доходят до верха блока; под блоком y 5…20 мм —
+  чисто (место под основную надпись, W7), лишних строк нет;
+- подписная таблица: ярлык 20 | ФИО 20 | подпись (пусто) 15 |
+  дата 10 — фамилии перенесены на колонку левее, освободившаяся
+  графа оставлена под подпись от руки;
+- боковая полоса «Согласовано»/«Н. контр.» по оригиналу: x 5…20 мм,
+  y 5…90 мм, строки сверху вниз 10/20/20/30/5 мм, линии строк —
+  через всю ширину полосы; вертикальные надписи в первых двух
+  колонках (нижняя половина полосы, как в оригинале).
 {% endcomment %}
 {% block title %}{{ permission.code|default:"РВИ" }} — печатная форма{% endblock %}
 {% block topbar %}{% endblock %}
@@ -58,26 +54,16 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
   }
   .rvi-page {
     width: 210mm;
-    min-height: 297mm;
+    height: 297mm;
     margin: 0 auto 8mm;
     padding: 0;
     background: #fff;
     color: #000;
     font-family: "Golos Text", Arial, sans-serif;
     font-size: 8pt;
-    display: flex;
-    flex-direction: column;
     box-sizing: border-box;
     position: relative;
-  }
-  /* Подпись над листом — только на экране (аннотация «Форма 9 — …»
-     из оригинала стандарта); в печать и PDF не идёт. */
-  .rvi-caption {
-    position: absolute;
-    top: 0.6mm;
-    left: 5mm;
-    font-size: 7pt;
-    font-style: italic;
+    overflow: hidden;
   }
   /* Общая рамка листа: слева 20 мм, сверху/справа/снизу 5 мм.
      Шапка отступает от верхней стороны рамки на 5 мм (5/10/20/15). */
@@ -105,6 +91,10 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
     font-weight: 400;
     line-height: 1.2;
     word-wrap: break-word;
+    /* Высота ячейки — вместе с рамкой и отступами: строки шапки,
+       штампа и полосы держат точные размеры оригинала (10/20/15,
+       5 мм и т. д.). */
+    box-sizing: border-box;
   }
   .rvi-gost td {
     text-align: center;
@@ -135,6 +125,13 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
   .rvi-b10 td { height: 10mm; }
   .rvi-b20 td { height: 20mm; }
   .rvi-b30 td { height: 30mm; }
+  /* Строгие высоты строк подписной таблицы и полосы — ячейки без
+     вертикальных отступов, чтобы 4×5 мм не разъезжались. */
+  .rvi-sign-table td,
+  .rvi-agree-strip td {
+    padding: 0.3mm 1mm;
+    line-height: 1.1;
+  }
   /* Шапка формы (графы 1–3) и таблица данных — на всю ширину рамки. */
   .rvi-header-table,
   .rvi-main-table {
@@ -167,25 +164,26 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
     width: 0;
     border-left: 0.5pt solid #000;
   }
-  /* Нижний блок формы 9: ячейки блока y 15…35 мм (полоса листа
-     y 5…15 мм остаётся пустой), полоса «Согласовано» — левое поле. */
+  /* Нижний блок формы 9: ячейки блока y 20…40 мм (над блоком —
+     открытая зона данных, под блоком y 5…20 мм чисто — место под
+     основную надпись W7), полоса «Согласовано» — левое поле. */
   .rvi-bottom {
     position: relative;
     margin-top: auto;
     width: 185mm;
-    height: 30mm;
+    height: 35mm;
   }
   .rvi-sign-table {
     position: absolute;
     left: 0;
-    bottom: 10mm;
+    bottom: 15mm;
     width: 65mm;
   }
   /* Графа 12: наименование проектной организации (и подразделения). */
   .rvi-box12 {
     position: absolute;
     left: 65mm;
-    bottom: 10mm;
+    bottom: 15mm;
     width: 95mm;
     height: 20mm;
     border: 0.5pt solid #000;
@@ -202,36 +200,50 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
   .rvi-list-table {
     position: absolute;
     right: 0;
-    bottom: 10mm;
+    bottom: 15mm;
     width: 25mm;
   }
-  /* Полоса «Согласовано/Н. контр.» — в левом поле листа (x 5…20 мм). */
-  .rvi-agree-strip {
+  /* Полоса «Согласовано/Н. контр.» — в левом поле листа (x 5…20 мм),
+     y 5…90 мм: строки 10/20/20/30/5 мм (сверху вниз), линии через
+     всю ширину; надписи — вертикально в первых двух колонках. */
+  .rvi-agree-wrap {
     position: absolute;
     left: 5mm;
     bottom: 5mm;
     width: 15mm;
-    height: 80mm;
+    height: 85mm;
+  }
+  .rvi-agree-strip {
+    width: 100%;
+    height: 100%;
   }
   .rvi-agree-strip td {
     padding: 0;
+  }
+  .rvi-s10 td { height: 10mm; }
+  .rvi-s20 td { height: 20mm; }
+  .rvi-s30 td { height: 30mm; }
+  .rvi-s5 td { height: 5mm; }
+  .rvi-vert-label {
+    position: absolute;
+    transform: translate(-50%, -50%) rotate(180deg);
+    writing-mode: vertical-rl;
+    white-space: nowrap;
+    font-size: 7pt;
+    line-height: 1;
+  }
+  .rvi-vert-agree {
+    left: 2.5mm;
+    top: 61mm;   /* центр на y ≈ 29 мм от низа листа */
+  }
+  .rvi-vert-nk {
+    left: 7.5mm;
+    top: 64mm;   /* центр на y ≈ 26 мм от низа листа */
   }
   /* Полоса «Лист» формы 9а — у нижней стороны рамки. */
   .rvi-strip {
     margin-top: auto;
     width: 185mm;
-  }
-  .rvi-vert-cell {
-    position: relative;
-  }
-  .rvi-vert {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    writing-mode: vertical-rl;
-    transform: translate(-50%, -50%) rotate(180deg);
-    white-space: nowrap;
-    font-size: 7pt;
   }
   @page {
     size: A4 portrait;
@@ -252,7 +264,7 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
     }
     .rvi-page {
       width: 210mm;
-      min-height: 297mm;
+      height: 297mm;
       margin: 0;
       page-break-after: always;
     }
@@ -279,16 +291,10 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
   {% for page in pages %}
     <section class="rvi-page" data-role="rvi-print-page"
              data-form="{% if forloop.first %}9{% else %}9а{% endif %}">
-      <div class="rvi-caption no-print">
-        Форма {% if forloop.first %}9{% else %}9а{% endif %} — Разрешение
-        на внесение изменений{% if not forloop.first %}
-        (последующие листы){% endif %}
-      </div>
-
       <div class="rvi-frame">
-        {% comment %}Вертикали граф в открытой зоне: до ячеек нижнего
-           блока (форма 9, y 35 мм) или до полосы «Лист» (форма 9а,
-           y 15 мм).{% endcomment %}
+        {% comment %}Вертикали граф в открытой зоне: до верха нижнего
+           блока (форма 9, y 40 мм = 5 + 35) или до полосы «Лист»
+           (форма 9а, y 15 мм).{% endcomment %}
         <div class="rvi-zone-lines"
              style="bottom: {% if forloop.first %}35mm{% else %}15mm{% endif %}"
              aria-hidden="true">
@@ -352,7 +358,8 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
         </table>
 
         {% if forloop.first %}
-          {# Нижний блок формы 9: подписная таблица, поле, «Лист»/«Листов» #}
+          {# Нижний блок формы 9: подписная таблица (ярлык | ФИО |
+             подпись — пусто | дата), графа 12, «Лист»/«Листов» #}
           <div class="rvi-bottom">
             <table class="rvi-gost rvi-sign-table">
               <colgroup>
@@ -363,26 +370,26 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
               </colgroup>
               <tr class="rvi-b5">
                 <td class="rvi-label-left">Изм. внес</td>
-                <td></td>
                 <td class="rvi-sign-name">{{ print_data.author|short_name }}</td>
+                <td></td>
                 <td class="rvi-sign-date">{{ print_data.created_at|date:"d.m.y" }}</td>
               </tr>
               <tr class="rvi-b5">
                 <td class="rvi-label-left">Составил</td>
-                <td></td>
                 <td class="rvi-sign-name">{{ print_data.author|short_name }}</td>
+                <td></td>
                 <td class="rvi-sign-date">{{ print_data.created_at|date:"d.m.y" }}</td>
               </tr>
               <tr class="rvi-b5">
                 <td class="rvi-label-left">ГИП</td>
-                <td></td>
                 <td class="rvi-sign-name">{{ print_data.gip|short_name }}</td>
+                <td></td>
                 <td class="rvi-sign-date">{{ print_data.approved_at|date:"d.m.y"|default:"—" }}</td>
               </tr>
               <tr class="rvi-b5">
                 <td class="rvi-label-left">Утв.</td>
-                <td></td>
                 <td class="rvi-sign-name">{{ print_data.approved_by|short_name }}</td>
+                <td></td>
                 <td class="rvi-sign-date">{{ print_data.approved_at|date:"d.m.y"|default:"—" }}</td>
               </tr>
             </table>
@@ -420,26 +427,26 @@ W6-3-d (нижний штамп по оригиналу, стр. 48–49):
       </div>
 
       {% if forloop.first %}
-        {# Полоса «Согласовано/Н. контр.» — в левом поле листа (x 5…20 мм) #}
-        <table class="rvi-gost rvi-agree-strip">
-          <colgroup>
-            <col style="width:5mm">
-            <col style="width:5mm">
-            <col style="width:5mm">
-          </colgroup>
-          <tr class="rvi-b10">
-            <td class="rvi-vert-cell" rowspan="4">
-              <span class="rvi-vert">Согласовано</span>
-            </td>
-            <td class="rvi-vert-cell" rowspan="4">
-              <span class="rvi-vert">Н. контр.</span>
-            </td>
-            <td></td>
-          </tr>
-          <tr class="rvi-b20"><td></td></tr>
-          <tr class="rvi-b20"><td></td></tr>
-          <tr class="rvi-b30"><td></td></tr>
-        </table>
+        {# Полоса «Согласовано/Н. контр.» — в левом поле листа
+           (x 5…20 мм), y 5…90 мм: строки 10/20/20/30/5 мм (сверху
+           вниз), линии через всю ширину полосы, надписи вертикально
+           в первых двух колонках (как в оригинале). #}
+        <div class="rvi-agree-wrap">
+          <table class="rvi-gost rvi-agree-strip">
+            <colgroup>
+              <col style="width:5mm">
+              <col style="width:5mm">
+              <col style="width:5mm">
+            </colgroup>
+            <tr class="rvi-s10"><td></td><td></td><td></td></tr>
+            <tr class="rvi-s20"><td></td><td></td><td></td></tr>
+            <tr class="rvi-s20"><td></td><td></td><td></td></tr>
+            <tr class="rvi-s30"><td></td><td></td><td></td></tr>
+            <tr class="rvi-s5"><td></td><td></td><td></td></tr>
+          </table>
+          <span class="rvi-vert-label rvi-vert-agree">Согласовано</span>
+          <span class="rvi-vert-label rvi-vert-nk">Н. контр.</span>
+        </div>
       {% endif %}
     </section>
   {% endfor %}
