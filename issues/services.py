@@ -12,6 +12,18 @@ from django.utils import timezone
 from .models import Issue, IssueFlagLog
 from .notify import notify_issue_blocking_changed
 
+# Реэкспорт единой вердиктной системы W7 (Спека 3.1) для обратной совместимости.
+from storage.domain.outcomes import (  # noqa: F401
+    ACTIVE_ISSUE_STATUSES,
+    APPROVAL_OUTCOME_A,
+    APPROVAL_OUTCOME_B,
+    APPROVAL_OUTCOME_C,
+    approval_outcome,
+    outcome_override_active,
+    suitability_code,
+    suitability_display,
+)
+
 # Статусы, которые традиционно считались «открытыми» (без спора).
 # Каноническое множество «открытых» для реестра/бейджа/рассылок/отчётов —
 # ACTIVE_ISSUE_STATUSES ниже: DISCUSSION открыт, но не блокировал итог.

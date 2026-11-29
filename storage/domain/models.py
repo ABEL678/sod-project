@@ -258,13 +258,6 @@ class Document(models.Model):
     # Коды ручного вердикта проверки: хранятся в review_result, а не в
     # проекции состояния (исключение из правила «всё вычисляется»).
     MANUAL_REVIEW_CODES = ('S1', 'S2', 'S4')
-    review_result = models.CharField(
-        max_length=2,
-        choices=REVIEW_RESULT_CHOICES,
-        blank=True,
-        default='',
-        verbose_name="Результат последней проверки",
-    )
 
     # Переопределение итога согласования (SPEC 2.0, волна 0, п. 6):
     # «B вопреки блокирующим» — только ГИП проекта, с обоснованием.
@@ -469,9 +462,8 @@ class Document(models.Model):
         return dict(self.STATUS_CHOICES).get(self.status, self.status)
 
     def get_suitability_code_display(self) -> str:
-        return dict(self.SUITABILITY_CHOICES).get(
-            self.suitability_code, self.suitability_code
-        )
+        from storage.domain.outcomes import suitability_display
+        return suitability_display(self)
 
     def get_internal_status_display(self) -> str:
         return dict(self.INTERNAL_STATUS_CHOICES).get(

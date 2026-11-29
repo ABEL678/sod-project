@@ -114,10 +114,16 @@ ZONE_STATUS_MAP = {
     'ARCHIVE': 'archived',
 }
 
+ZONE_STATUS_MAP = {
+    'WIP': 'draft',
+    'SHARED': 'in_review',
+    'PUBLISHED': 'approved',
+    'ARCHIVE': 'archived',
+}
+
+# Спека 3.4: живое вычисление suitability_code(document) заменило карту зон.
+# Оставлено только ARCHIVE→'A' (потребители :3390–3395, :3490–3495 живы).
 ZONE_SUITABILITY_MAP = {
-    'WIP': 'S0',
-    'SHARED': 'S3',
-    'PUBLISHED': 'A',
     'ARCHIVE': 'A',
 }
 
@@ -2906,19 +2912,12 @@ TRANSITION_ROLES = {
 }
 
 SUITABILITY_TRANSITIONS = {
-    'S0': frozenset({'S0', 'S1', 'S2', 'S3', 'S4'}),
-    'S1': frozenset({'S0', 'S1', 'S2', 'S3', 'S4'}),
-    'S2': frozenset({'S0', 'S1', 'S2', 'S3', 'S4'}),
-    'S3': frozenset({'S0', 'S1', 'S2', 'S3', 'S4', 'A', 'B'}),
-    'S4': frozenset({'S3', 'S4', 'A', 'B'}),
-    'A': frozenset({'A', 'B'}),
-    'B': frozenset({'A', 'B'}),
+    'A': frozenset({'A', 'B', 'C'}),
+    'B': frozenset({'A', 'B', 'C'}),
+    'C': frozenset({'A', 'B', 'C'}),
 }
 
-_STATUS_SUITABILITY = {
-    status: ZONE_SUITABILITY_MAP[zone]
-    for zone, status in ZONE_STATUS_MAP.items()
-}
+_STATUS_SUITABILITY = {}
 
 
 def _user_role(user: User) -> str | None:
@@ -2962,10 +2961,13 @@ def can_transition(
     # T70 (SPEC 2.0 w0 п. 6): утверждение блокирует только итог C —
     # есть открытое замечание с блокирующим флагом. Открытые
     # неблокирующие замечания (итог B) переход не блокируют.
-    if (
+    # «И» (прилагаемый) — проверка пропускается (Спека 3.6).
+    if getattr(document, 'is_attached', False):
+        pass
+    elif (
         new_status == 'approved'
         or (
-            target_suitability in ('S4', 'A')
+            target_suitability in ('A', 'B', 'C')
             and new_status != 'archived'
         )
     ) and approval_outcome(document) == 'C':
@@ -3382,7 +3384,10 @@ def document_workflow_actions(user: User, document: Document) -> list[dict]:
             if change_link is None:
                 continue
         target_status = ZONE_STATUS_MAP.get(spec['to'])
-        target_suitability = ZONE_SUITABILITY_MAP.get(spec['to'])
+        target_suitability = _suitability_for_zone(document.folder)
+        if target_suitability is None:
+            from storage.domain.outcomes import suitability_code
+            target_suitability = suitability_code(document)
         if not can_transition(
             document,
             target_status,
@@ -3482,7 +3487,10 @@ def transition_document_zone(
         apply_outcome_override(user, document, override_justification)
 
     target_status = ZONE_STATUS_MAP.get(action['to'])
-    target_suitability = ZONE_SUITABILITY_MAP.get(action['to'])
+    target_suitability = _suitability_for_zone(document.folder)
+    if target_suitability is None:
+        from storage.domain.outcomes import suitability_code
+        target_suitability = suitability_code(document)
     validate_transition(
         document,
         target_status,
@@ -7890,8 +7898,11 @@ def change_permission_required(document: Document) -> bool:
     """Требуется ли РВИ для новой версии существующего документа.
 
     Охват (задача 1.1 W4-2): «На согласовании» (итог A/B), «Опубликован»,
-    «Архив». Документы WIP правятся свободно.
+    «Архив». Документы WIP правятся свободно. «И» (прилагаемый) — повторная
+    загрузка версии БЕЗ РВИ в любой зоне (Спека 3.7).
     """
+    if getattr(document, 'is_attached', False):
+        return False
     if document.state not in CHANGE_PERMISSION_REQUIRED_STATES:
         return False
     if document.state == Document.STATE_SHARED:

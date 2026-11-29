@@ -40,10 +40,10 @@ class SectionAdmin(admin.ModelAdmin):
 
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ('code', 'name', 'project', 'section', 'doc_type', 'state')
-    list_filter = ('project', 'section', 'doc_type', 'state')
+    list_display = ('code', 'name', 'project', 'section', 'doc_type', 'state', 'is_attached')
+    list_filter = ('project', 'section', 'doc_type', 'state', 'is_attached')
     search_fields = ('code', 'name')
-    readonly_fields = ('state', 'review_result')
+    readonly_fields = ('state',)
 
 
 @admin.register(DocumentVersion)
