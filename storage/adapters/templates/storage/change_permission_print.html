@@ -56,6 +56,23 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
   (центры на 15/13 мм от низа листа), как в оригинале;
 - многострочный комментарий {# … #} заменён на {% comment %} —
   однострочный вариант попадал в рендер видимым текстом.
+
+W6-3-g (правки по замечаниям к рендеру: задвоение, надписи, штамп
+9а):
+- устранено задвоение вертикальных границ: линии зоны данных
+  (.rvi-vline) рисуются с левым краем на номинале, а collapsed-границы
+  ячеек — по центру линии сетки; сдвиг 0.25pt давал две параллельные
+  линии на Print/при увеличении. .rvi-vline сдвинут на -0.25pt —
+  линия зоны совпадает с границей ячейки до пикселя;
+- надписи «Согласовано»/«Н. контр.» перенесены в свои ячейки:
+  вертикальный текст — содержимое ячеек колонок 1 и 2 строки 30 мм
+  (прижат к низу ячейки с отступом 3.5 мм, как в оригинале),
+  абсолютные метки над полосой убраны — они попадали на линии строк;
+- возвращён штамп второго листа (форма 9а): нижняя полоса
+  «Лист»/номер — поле 165 мм + «Лист» 10 мм + номер 10 мм, высота
+  10 мм, прилегает к нижней стороне рамки (угловой блок 20×10 мм
+  удалён); вертикали граф заканчиваются на верхней линии полосы
+  (bottom: 10 мм), без зазора и без задвоения.
 {% endcomment %}
 {% block title %}{{ permission.code|default:"РВИ" }} — печатная форма{% endblock %}
 {% block topbar %}{% endblock %}
@@ -144,11 +161,20 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
   .rvi-list-table tr:last-child td {
     border-bottom: 0;
   }
-  /* Угловой блок формы 9а: низ и правая грань — стороны рамки. */
-  .rvi-corner td {
+  /* Полоса «Лист» формы 9а: прилегает к нижней стороне рамки —
+     нижняя грань и боковые — стороны рамки листа, верхняя линия —
+     стык с зоной данных (одна линия, вертикали граф на ней
+     заканчиваются). */
+  .rvi-strip9a {
+    margin-top: auto;
+  }
+  .rvi-strip9a td {
     border-bottom: 0;
   }
-  .rvi-corner td:last-child {
+  .rvi-strip9a td:first-child {
+    border-left: 0;
+  }
+  .rvi-strip9a td:last-child {
     border-right: 0;
   }
   /* Полоса «Согласовано»: правая грань — сторона рамки листа. */
@@ -248,6 +274,10 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
     bottom: 0;
     width: 0;
     border-left: 0.5pt solid #000;
+    /* Центр линии — на номинальной вертикали: collapsed-границы
+       ячеек рисуются по центру линии сетки; без сдвига линия зоны
+       уходит на 0.25pt вправо и печатается задвоением. */
+    margin-left: -0.25pt;
   }
   /* Нижний блок формы 9 (штамп): прилегает к нижней стороне рамки,
      высота 20 мм — 4 строки подписей по 5 мм (по оригиналу стр. 48
@@ -320,29 +350,22 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
   .rvi-s20 td { height: 20mm; }
   .rvi-s30 td { height: 30mm; }
   .rvi-s5 td { height: 5mm; }
-  .rvi-vert-label {
+  /* Вертикальная надпись внутри своей ячейки полосы (строка 30 мм,
+     колонки 1 и 2): читается снизу вверх, прижата к низу ячейки
+     с отступом 3.5 мм — надпись целиком внутри ячейки, линии строк
+     не пересекает (как в оригинале прил. K). */
+  .rvi-vert-cell {
+    position: relative;
+  }
+  .rvi-vert-text {
     position: absolute;
-    transform: translate(-50%, -50%) rotate(180deg);
+    left: 50%;
+    bottom: 3.5mm;
+    transform: translateX(-50%) rotate(180deg);
     writing-mode: vertical-rl;
     white-space: nowrap;
     font-size: 7pt;
     line-height: 1;
-  }
-  .rvi-vert-agree {
-    left: 2.5mm;
-    top: 75mm;   /* центр на y ≈ 15 мм от низа — зона строк подписей */
-  }
-  .rvi-vert-nk {
-    left: 7.5mm;
-    top: 77mm;   /* центр на y ≈ 13 мм от низа */
-  }
-  /* Угловой блок «Лист» формы 9а — в правом нижнем углу рамки,
-     20×10 мм (пустой ячейки во всю ширину больше нет). */
-  .rvi-corner {
-    margin-top: auto;
-    margin-left: auto;
-    margin-right: -0.5pt;
-    width: 20mm;
   }
   @page {
     size: A4 portrait;
@@ -406,10 +429,10 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
              data-form="{% if forloop.first %}9{% else %}9а{% endif %}">
       <div class="rvi-frame">
         {% comment %}Вертикали граф в открытой зоне: до верха нижнего
-           блока (форма 9, 20 мм от низа рамки) или до нижней стороны
-           рамки (форма 9а).{% endcomment %}
+           блока (форма 9, 20 мм от низа рамки) или до верхней линии
+           полосы «Лист» (форма 9а, 10 мм от низа рамки).{% endcomment %}
         <div class="rvi-zone-lines"
-             style="bottom: {% if forloop.first %}20mm{% else %}0mm{% endif %}"
+             style="bottom: {% if forloop.first %}20mm{% else %}10mm{% endif %}"
              aria-hidden="true">
           <i class="rvi-vline" style="left: 15mm"></i>
           <i class="rvi-vline" style="left: 30mm"></i>
@@ -525,15 +548,19 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
             </table>
           </div>
         {% else %}
-          {% comment %}Форма 9а: угловой блок «Лист»/номер 10+10 мм
-             в правом нижнем углу рамки, без пустой ячейки во всю
-             ширину.{% endcomment %}
-          <table class="rvi-gost rvi-corner">
+          {% comment %}Форма 9а: нижняя полоса «Лист»/номер — поле
+             165 мм + «Лист» 10 мм + номер 10 мм, высота 10 мм;
+             прилегает к нижней стороне рамки (левая/правая/нижняя
+             грани — стороны рамки), вертикали граф доходят до её
+             верхней линии.{% endcomment %}
+          <table class="rvi-gost rvi-strip9a rvi-bleed">
             <colgroup>
+              <col style="width:165mm">
               <col style="width:10mm">
               <col style="width:10mm">
             </colgroup>
             <tr class="rvi-b10">
+              <td></td>
               <td class="rvi-label">Лист</td>
               <td>{{ forloop.counter }}</td>
             </tr>
@@ -557,11 +584,13 @@ W6-3-f (правки по замечаниям к рендеру: пустые �
             <tr class="rvi-s10"><td></td><td></td><td></td></tr>
             <tr class="rvi-s20"><td></td><td></td><td></td></tr>
             <tr class="rvi-s20"><td></td><td></td><td></td></tr>
-            <tr class="rvi-s30"><td></td><td></td><td></td></tr>
+            <tr class="rvi-s30">
+              <td class="rvi-vert-cell"><span class="rvi-vert-text">Согласовано</span></td>
+              <td class="rvi-vert-cell"><span class="rvi-vert-text">Н. контр.</span></td>
+              <td></td>
+            </tr>
             <tr class="rvi-s5"><td></td><td></td><td></td></tr>
           </table>
-          <span class="rvi-vert-label rvi-vert-agree">Согласовано</span>
-          <span class="rvi-vert-label rvi-vert-nk">Н. контр.</span>
         </div>
       {% endif %}
     </section>
