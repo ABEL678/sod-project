@@ -1,8 +1,9 @@
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, TransactionTestCase
 
 from storage.domain.models import (
+    ChangeSetEntry,
     Company,
     Document,
     Folder,
@@ -186,7 +187,8 @@ class PlacementStageIndependenceTest(TestCase):
         transition_document_zone(self.admin, doc, 'submit_review')
         doc.refresh_from_db()
         self.assertEqual(doc.status, 'in_review')
-        self.assertEqual(doc.suitability_code, 'S3')
+        # W7: рассмотрения не было (ни замечаний, ни записи журнала).
+        self.assertEqual(doc.suitability_code, '')
 
     def test_workflow_to_published_changes_stage(self):
         """Переход в PUBLISHED выполняется workflow-действием."""
@@ -225,7 +227,8 @@ class PlacementStageIndependenceTest(TestCase):
         transition_document_zone(self.admin, doc, 'return_wip')
         doc.refresh_from_db()
         self.assertEqual(doc.status, 'draft')
-        self.assertEqual(doc.suitability_code, 'S0')
+        # W7: рассмотрения не было — бейджа нет.
+        self.assertEqual(doc.suitability_code, '')
 
     def test_move_without_folder_preserves_status(self):
         """Перемещение в None не меняет статус."""
@@ -919,6 +922,12 @@ class MoveToRegularFolderStatusTest(TestCase):
         doc.folder = published
         doc._from_service = True
         doc.save(update_fields=['state', 'folder'])
+        # W7: «рассматривался» — запись одобрения (Спека 3.2(а)).
+        ChangeSetEntry.objects.create(
+            version=doc.current_version,
+            entry_type='approval',
+            created_by=self.admin,
+        )
         self.assertEqual(doc.status, 'approved')
         self.assertEqual(doc.suitability_code, 'A')
 
@@ -1208,7 +1217,8 @@ class VirtualZoneTest(TestCase):
 
         self.assertEqual(document.folder_id, original_folder_id)
         self.assertEqual(document.status, 'in_review')
-        self.assertEqual(document.suitability_code, 'S3')
+        # W7: ни замечаний, ни записи рассмотрения — код пуст.
+        self.assertEqual(document.suitability_code, '')
         self.assertEqual(_effective_zone(document), 'SHARED')
 
     def test_submit_review_requires_ready_to_share(self):
@@ -1243,22 +1253,23 @@ class VirtualZoneTest(TestCase):
             status='NEW',
             is_blocking=True,
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValidationError):
             transition_document_zone(self.admin, document, 'submit_review')
 
-    def test_publish_and_return_wip_sync_codes(self):
+    def test_publish_and_return_wip_suitability(self):
         document = self._upload(self.admin, 'VZ-CODES')
         document.state = Document.STATE_WIP_READY
         document.save(update_fields=['state'])
 
         transition_document_zone(self.admin, document, 'submit_review')
         document.refresh_from_db()
-        self.assertEqual(document.suitability_code, 'S3')
+        # W7: рассмотрения не было — код пуст.
+        self.assertEqual(document.suitability_code, '')
 
         transition_document_zone(self.admin, document, 'return_wip')
         document.refresh_from_db()
         self.assertEqual(document.status, 'draft')
-        self.assertEqual(document.suitability_code, 'S0')
+        self.assertEqual(document.suitability_code, '')
         self.assertEqual(document.internal_status, 'rework')
 
         published = self._upload(self.admin, 'VZ-PUBLISH')

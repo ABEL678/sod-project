@@ -65,6 +65,13 @@
 
 ## Журнал (Changelog)
 
+### 29.11.2026 — Волна 7: закрытие ожиданий S-кодов в тестах
+
+- `storage/tests/test_zones.py`: ожидания `S3`/`S0` заменены на фактическую семантику W7 — `''` (документ не рассматривался: нет замечаний и нет записи журнала) в сценариях submit_review/return_wip; `'A'` для approved/archived уже соответствовал. В тесте DnD из PUBLISHED фикстура дополнена записью одобрения (`ChangeSetEntry`), иначе прямой `state=approved` без журнала даёт `''`.
+- Там же тип ожидаемого исключения при блокирующем замечании: `ValueError` → `ValidationError` (фактически `validate_transition`).
+- Остальные вхождения S-кодов вне зоны: `test_sprint5.py:278` — шифр документа `S0-1` (не вердикт); `test_s3_sync.py:1` — «S3 Data Lake» (не suitability); `test_w7_suitability.py:156,158` — негативные проверки сеттера (`S1`/`CR` отклоняются) — без изменений.
+- Прогоны: `storage.tests.test_zones` — 55/55 OK; `storage.tests.test_w7_suitability` — 14/14 OK. Пуш не выполнялся.
+
 ### 29.11.2026 — Волна 7, горячий фикс: пропущенные читатели `review_result`
 
 - Причина: после миграции 0052 страница `/projects/1/` падала `AttributeError: 'Document' object has no attribute 'review_result'` в `services.review_result_code` (через `ProjectDetailView`).
