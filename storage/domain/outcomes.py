@@ -56,13 +56,6 @@ def approval_outcome(document) -> str:
     return APPROVAL_OUTCOME_B
 
 
-def _stage(document: Document) -> str:
-    """Этап для подписей: 'wip_shared' или 'published' (Спека 5.0.2)."""
-    if document.state in (Document.STATE_SHARED,):
-        return 'wip_shared'
-    return 'published'
-
-
 def suitability_code(document: Document) -> str:
     """Сырой код пригодности — единственная точка вычисления (Спека 3.2, 5.0.1).
 
@@ -81,21 +74,24 @@ def suitability_code(document: Document) -> str:
 
 
 def suitability_display(document: Document) -> str:
-    """Подпись и цвет — только отсюда (Спека 5.0.1–5.0.3).
+    """Подпись вердикта — только отсюда (Спека 5.0.1–5.0.3).
 
-    Вход: сырой код (suitability_code) + этап документа. Для '' —
-    прочерк, бейдж не рендерится (потребители проверяют код на '').
+    Словарь вердиктов единый для всех этапов (правка по решению
+    Координатора, приёмка 29.11.2026): A «Согласовано», B «Согласовано
+    с замечаниями», C «Есть критические замечания», И «Прилагаемый».
+    Слово «утверждено» в подписи вердикта не используется: оно остаётся
+    только за результатом действия утверждения («Утвердить»).
+    Для '' — прочерк, бейдж не рендерится (потребители проверяют код на '').
     """
     code = suitability_code(document)
-    stage = _stage(document)
     if code == '':
         return '—'
     if code == 'И':
-        return 'И — прилагаемый'
+        return 'Прилагаемый'
     if code == 'A':
-        return 'Утверждено' if stage == 'published' else 'Согласовано'
+        return 'Согласовано'
     if code == 'B':
-        return 'Утверждено с замечаниями' if stage == 'published' else 'Согласовано с замечаниями'
+        return 'Согласовано с замечаниями'
     if code == 'C':
         return 'Есть критические замечания'
     return code

@@ -128,11 +128,11 @@ class W7SuitabilityTests(TestCase):
         self._add_issue(doc, is_blocking=True)
         self.assertEqual(suitability_code(doc), 'B')
 
-    # 6. Опубликованный с открытыми некритическими → «Утверждено с замечаниями».
+    # 6. Опубликованный с открытыми некритическими → «Согласовано с замечаниями».
     def test_case_06_published_b_label(self):
         doc = self.make_doc(state=Document.STATE_APPROVED)
         self._add_issue(doc, is_blocking=False)
-        self.assertEqual(suitability_display(doc), 'Утверждено с замечаниями')
+        self.assertEqual(suitability_display(doc), 'Согласовано с замечаниями')
 
     # 7. Фильтр реестра по B — непустой список (живая аннотация).
     def test_case_07_filter_b_nonempty(self):
