@@ -2,27 +2,26 @@
 {% load rvi_extras %}
 {% comment %}
 W5-2-b (решение владельца, вариант а): печатная форма РВИ — форма 9
-(первый лист) и 9а (последующие), приложение К ГОСТ Р 21.101-2026.
-W6-3: имена граф 1–3 — видимый текст разметки (тест verbatim находит
-их в ответе), основная надпись (вертикально по левому краю) — W7.
+(первый лист) и 9а (последующие листы), приложение К ГОСТ Р 21.101-2026.
 
-W6-3-b (сверка со сканом стр. 48 прил. K, компоновка «как в ГОСТ»):
-лист занимает весь формат A4 210×297 — слева зона 20 мм (сверху пустая,
-внизу полоса «Согласовано»), форма 185 мм (x 20…205), справа поле 5 мм.
-Шапка (графы 1–3) — 2 строки над таблицей: «Разрешение» 30 мм /
-«Обозначение» 35 мм / поле (2) 120 мм; ниже «(1)»+обозначение разрешения /
-«Наименование объекта строительства» / поле (3). Таблица данных —
-графы 4–8: Изм. 15, Лист 15, Содержание изменения 100, Код 15,
-Примечание 40 мм; номерная строка (4)–(8) без нижней линии (по оригиналу
-открытая зона данных). Нижний блок: полоса «Согласовано/Н. контр.»
-(4 колонки по 5 мм, строки 10/20/20/30 мм, номера (13)–(16)),
-подписная таблица 4×5 мм («Изм. внес», «Составил», «ГИП», «Утв.»;
-в строке «Утв.» — номера граф (9)–(11)), поле (12) 95 мм,
-«Лист»/«Листов» (17/18) — 10/15 мм. Значения: (10) — расшифровка
-подписи (ФИО), (11) — дата; «Лист» — со второго листа, «Листов» — всего.
-Подписи (графа 9) остаются пустыми — подписываются от руки.
-«Изм. внес» — дословно по контракту теста verbatim (в скане стр. 48
-надпись читается неоднозначно, уточнение сверки — W7).
+W6-3-b (компоновка «как в ГОСТ» по скану стр. 48 прил. K): лист A4
+210×297, форма 185 мм (x 20…205); шапка (графы 1–3) — 2 строки:
+«Разрешение» 30 мм / «Обозначение» 35 мм / поле 120 мм, строки 10 и
+20 мм; строка наименований граф 15 мм. Таблица данных: Изм. 15,
+Лист 15, Содержание изменения 100, Код 15, Примечание 40 мм; зона
+данных открыта, вертикали граф продолжаются до нижнего блока.
+
+W6-3-c (правки по сверке с оригиналом стандарта):
+- добавлена общая рамка листа — поля слева 20 мм, сверху/справа/снизу
+  5 мм (раньше рисовались только блоки формы без рамки);
+- последующие листы — отдельная форма 9а: та же шапка и зона данных,
+  внизу только полоса «Лист» 10 мм с номером листа (без полосы
+  «Согласовано», подписной таблицы и «Листов»); создаётся, когда
+  содержание переходит на второй и следующие листы;
+- номера граф «(N)» убраны из ячеек — в оригинале это маркировка
+  образца, рабочая форма печатается без них.
+Основная надпись по форме 3 (слева, 185 мм) — задача W7, место под
+неё оставлено. «Изм. внес» — дословно по контракту теста verbatim.
 {% endcomment %}
 {% block title %}{{ permission.code|default:"РВИ" }} — печатная форма{% endblock %}
 {% block topbar %}{% endblock %}
@@ -53,12 +52,27 @@ W6-3-b (сверка со сканом стр. 48 прил. K, компонов�
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
+    position: relative;
   }
-  /* Строка-подпись над формой — как в оригинале ГОСТ («Форма 9 — …»). */
+  /* Подпись над листом — только на экране (аннотация «Форма 9 — …»
+     из оригинала стандарта); в печать и PDF не идёт. */
   .rvi-caption {
-    margin: 2mm 0 1mm 5mm;
-    font-size: 8pt;
+    position: absolute;
+    top: 0.6mm;
+    left: 5mm;
+    font-size: 7pt;
     font-style: italic;
+  }
+  /* Общая рамка листа: слева 20 мм, сверху/справа/снизу 5 мм. */
+  .rvi-frame {
+    box-sizing: border-box;
+    margin: 5mm 5mm 5mm 20mm;
+    height: 287mm;
+    border: 0.5pt solid #000;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: #fff;
   }
   table.rvi-gost {
     border-collapse: collapse;
@@ -87,7 +101,7 @@ W6-3-b (сверка со сканом стр. 48 прил. K, компонов�
   .rvi-gost .rvi-value-left {
     text-align: left;
   }
-  /* Расшифровка подписи (графа 10) — «Фамилия И. О.» в узкой ячейке. */
+  /* Расшифровка подписи и дата — «Фамилия И. О.» в узкой ячейке. */
   .rvi-sign-name,
   .rvi-sign-date {
     font-size: 5.5pt;
@@ -97,40 +111,19 @@ W6-3-b (сверка со сканом стр. 48 прил. K, компонов�
   }
   /* Высоты строк шапки и нижнего блока (мм, по оригиналу). */
   .rvi-h10 td { height: 10mm; }
+  .rvi-h15 td { height: 15mm; }
   .rvi-h20 td { height: 20mm; }
   .rvi-b5 td { height: 5mm; }
   .rvi-b10 td { height: 10mm; }
   .rvi-b20 td { height: 20mm; }
-  /* Мелкие номера граф «(N)» — как в оригинале. */
-  .rvi-num {
-    font-size: 5.5pt;
-    display: block;
-    line-height: 1.1;
-  }
-  .rvi-num-inline {
-    font-size: 5.5pt;
-    line-height: 1.1;
-  }
-  /* Шапка формы (графы 1–3) и таблица данных — от x = 20 мм. */
-  .rvi-header-table {
-    margin-left: 20mm;
-    width: 185mm;
-  }
+  .rvi-b30 td { height: 30mm; }
+  /* Шапка формы (графы 1–3) и таблица данных — на всю ширину рамки. */
+  .rvi-header-table,
   .rvi-main-table {
-    margin-left: 20mm;
     width: 185mm;
   }
   .rvi-main-table td {
     vertical-align: top;
-  }
-  .rvi-graph-numbers td {
-    border-bottom: none;
-    height: 5mm;
-    font-size: 6pt;
-    padding: 0.4mm;
-  }
-  .rvi-main-table tbody tr:first-child td {
-    border-top: none;
   }
   .rvi-content {
     font-size: 7pt;
@@ -139,16 +132,64 @@ W6-3-b (сверка со сканом стр. 48 прил. K, компонов�
   .rvi-doc-code {
     font-weight: 700;
   }
-  /* Нижний блок: полоса «Согласовано» + подписная таблица + (12) + Лист. */
-  .rvi-bottom-table {
+  /* Вертикали граф в открытой зоне данных (по оригиналу прил. K):
+     линии колонок Изм./Лист и Код/Примечание идут до нижнего блока. */
+  .rvi-zone-lines {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 45mm;   /* низ шапки: 10 + 20 + 15 мм */
+    pointer-events: none;
+  }
+  .rvi-vline {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    border-left: 0.5pt solid #000;
+  }
+  /* Нижний блок формы 9: подписная таблица + поле + «Лист»/«Листов». */
+  .rvi-bottom {
+    position: relative;
     margin-top: auto;
-    width: 205mm;
+    width: 185mm;
+    height: 30mm;
   }
-  .rvi-bottom-table td {
-    vertical-align: middle;
+  .rvi-sign-table {
+    position: absolute;
+    left: 0;
+    bottom: 10mm;
+    width: 65mm;
   }
-  .rvi-blank {
-    border: none !important;
+  .rvi-box12 {
+    position: absolute;
+    left: 65mm;
+    bottom: 0;
+    width: 95mm;
+    height: 30mm;
+    border: 0.5pt solid #000;
+  }
+  .rvi-list-table {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 25mm;
+  }
+  /* Полоса «Согласовано/Н. контр.» — в левом поле листа (x 5…20 мм). */
+  .rvi-agree-strip {
+    position: absolute;
+    left: 5mm;
+    bottom: 5mm;
+    width: 15mm;
+    height: 80mm;
+  }
+  .rvi-agree-strip td {
+    padding: 0;
+  }
+  /* Полоса «Лист» формы 9а — у нижней стороны рамки. */
+  .rvi-strip {
+    margin-top: auto;
+    width: 185mm;
   }
   .rvi-vert-cell {
     position: relative;
@@ -208,170 +249,172 @@ W6-3-b (сверка со сканом стр. 48 прил. K, компонов�
   {% for page in pages %}
     <section class="rvi-page" data-role="rvi-print-page"
              data-form="{% if forloop.first %}9{% else %}9а{% endif %}">
-      <div class="rvi-caption">
+      <div class="rvi-caption no-print">
         Форма {% if forloop.first %}9{% else %}9а{% endif %} — Разрешение
         на внесение изменений{% if not forloop.first %}
         (последующие листы){% endif %}
       </div>
 
-      {# Шапка (графы 1–3): 2 строки, «Разрешение» 30 мм / «Обозначение» 35 мм / поля 120 мм #}
-      <table class="rvi-gost rvi-header-table">
-        <colgroup>
-          <col style="width:30mm">
-          <col style="width:35mm">
-          <col style="width:120mm">
-        </colgroup>
-        <tr class="rvi-h10">
-          <td class="rvi-label">Разрешение</td>
-          <td class="rvi-label">Обозначение</td>
-          <td class="rvi-value-left">
-            {{ print_data.designations }}
-            <span class="rvi-num-inline">(2)</span>
-          </td>
-        </tr>
-        <tr class="rvi-h20">
-          <td>
-            {{ print_data.code }}
-            <span class="rvi-num">(1)</span>
-          </td>
-          <td class="rvi-label">Наименование объекта строительства</td>
-          <td class="rvi-value-left">
-            {{ print_data.project_name }}
-            <span class="rvi-num-inline">(3)</span>
-          </td>
-        </tr>
-      </table>
+      <div class="rvi-frame">
+        {# Вертикали граф в открытой зоне: до полосы «Согласовано» (форма 9) или полосы «Лист» (форма 9а) #}
+        <div class="rvi-zone-lines"
+             style="bottom: {% if forloop.first %}80mm{% else %}10mm{% endif %}"
+             aria-hidden="true">
+          <i class="rvi-vline" style="left: 15mm"></i>
+          <i class="rvi-vline" style="left: 30mm"></i>
+          <i class="rvi-vline" style="left: 130mm"></i>
+          <i class="rvi-vline" style="left: 145mm"></i>
+        </div>
 
-      {# Таблица данных (графы 4–8): 15/15/100/15/40 мм, номерная строка без нижней линии #}
-      <table class="rvi-gost rvi-main-table">
-        <colgroup>
-          <col style="width:15mm">
-          <col style="width:15mm">
-          <col style="width:100mm">
-          <col style="width:15mm">
-          <col style="width:40mm">
-        </colgroup>
-        <thead>
+        {# Шапка (графы 1–3): 2 строки, «Разрешение» 30 мм / «Обозначение» 35 мм / поля 120 мм #}
+        <table class="rvi-gost rvi-header-table">
+          <colgroup>
+            <col style="width:30mm">
+            <col style="width:35mm">
+            <col style="width:120mm">
+          </colgroup>
           <tr class="rvi-h10">
-            <td class="rvi-label">Изм.</td>
-            <td class="rvi-label">Лист</td>
-            <td class="rvi-label">Содержание изменения</td>
-            <td class="rvi-label">Код</td>
-            <td class="rvi-label">Примечание</td>
+            <td class="rvi-label">Разрешение</td>
+            <td class="rvi-label">Обозначение</td>
+            <td class="rvi-value-left">{{ print_data.designations }}</td>
           </tr>
-          <tr class="rvi-graph-numbers">
-            <td>(4)</td>
-            <td>(5)</td>
-            <td>(6)</td>
-            <td>(7)</td>
-            <td>(8)</td>
+          <tr class="rvi-h20">
+            <td>{{ print_data.code }}</td>
+            <td class="rvi-label">Наименование объекта строительства</td>
+            <td class="rvi-value-left">{{ print_data.project_name }}</td>
           </tr>
-        </thead>
-        <tbody>
-          {% for row in page %}
-            <tr data-role="rvi-print-row">
-              <td>{{ row.change_number }}</td>
-              <td>{{ row.sheets }}</td>
-              <td class="rvi-content">
-                <span class="rvi-doc-code"><u>{{ row.document_code }}</u></span>
-                {{ row.content|linebreaksbr }}
-              </td>
-              <td>{{ row.reason_code }}</td>
-              <td>{{ row.note }}</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+        </table>
 
-      {# Нижний блок: полоса «Согласовано» (4×5 мм), подписная таблица 4×5 мм, поле (12), «Лист»/«Листов» #}
-      <table class="rvi-gost rvi-bottom-table">
-        <colgroup>
-          <col style="width:5mm">
-          <col style="width:5mm">
-          <col style="width:5mm">
-          <col style="width:5mm">
-          <col style="width:20mm">
-          <col style="width:20mm">
-          <col style="width:15mm">
-          <col style="width:10mm">
-          <col style="width:95mm">
-          <col style="width:10mm">
-          <col style="width:15mm">
-        </colgroup>
-        <tr class="rvi-b10">
-          <td class="rvi-blank"></td>
-          <td class="rvi-vert-cell" rowspan="8">
-            <span class="rvi-vert">Согласовано</span>
-          </td>
-          <td class="rvi-vert-cell" rowspan="8">
-            <span class="rvi-vert">Н. контр.</span>
-          </td>
-          <td><span class="rvi-num-inline">(16)</span></td>
-          <td class="rvi-blank" colspan="4"></td>
-          <td class="rvi-blank"></td>
-          <td class="rvi-blank" colspan="2"></td>
-        </tr>
-        <tr class="rvi-b20">
-          <td class="rvi-blank"></td>
-          <td><span class="rvi-num-inline">(15)</span></td>
-          <td class="rvi-blank" colspan="4"></td>
-          <td class="rvi-blank"></td>
-          <td class="rvi-blank" colspan="2"></td>
-        </tr>
-        <tr class="rvi-b20">
-          <td class="rvi-blank"></td>
-          <td><span class="rvi-num-inline">(14)</span></td>
-          <td class="rvi-blank" colspan="4"></td>
-          <td class="rvi-blank"></td>
-          <td class="rvi-blank" colspan="2"></td>
-        </tr>
-        <tr class="rvi-b5">
-          <td class="rvi-blank"></td>
-          <td rowspan="5"><span class="rvi-num-inline">(13)</span></td>
-          <td class="rvi-label-left">Изм. внес</td>
-          <td></td>
-          <td></td>
-          <td></td>
-          <td rowspan="5"><span class="rvi-num-inline">(12)</span></td>
-          <td rowspan="2" class="rvi-label">Лист</td>
-          <td rowspan="2" class="rvi-label">Листов</td>
-        </tr>
-        <tr class="rvi-b5">
-          <td class="rvi-blank"></td>
-          <td class="rvi-label-left">Составил</td>
-          <td></td>
-          <td class="rvi-sign-name">{{ print_data.author|short_name }}</td>
-          <td class="rvi-sign-date">{{ print_data.created_at|date:"d.m.y" }}</td>
-        </tr>
-        <tr class="rvi-b5">
-          <td class="rvi-blank"></td>
-          <td class="rvi-label-left">ГИП</td>
-          <td></td>
-          <td class="rvi-sign-name">{{ print_data.gip|short_name }}</td>
-          <td class="rvi-sign-date">{{ print_data.approved_at|date:"d.m.y"|default:"—" }}</td>
-          <td rowspan="2"><span class="rvi-num-inline">(17)</span></td>
-          <td rowspan="2"><span class="rvi-num-inline">(18)</span></td>
-        </tr>
-        <tr class="rvi-b5">
-          <td class="rvi-blank"></td>
-          <td class="rvi-label-left">Утв.</td>
-          <td><span class="rvi-num-inline">(9)</span></td>
-          <td class="rvi-sign-name">
-            {{ print_data.approved_by|short_name }}
-            <span class="rvi-num">(10)</span>
-          </td>
-          <td class="rvi-sign-date">
-            {{ print_data.approved_at|date:"d.m.y"|default:"—" }}
-            <span class="rvi-num">(11)</span>
-          </td>
-        </tr>
-        <tr class="rvi-b10">
-          <td class="rvi-blank"></td>
-          <td class="rvi-blank" colspan="4"></td>
-          <td>{% if forloop.first %}—{% else %}{{ forloop.counter }}{% endif %}</td>
-          <td>{{ pages|length }}</td>
-        </tr>
-      </table>
+        {# Таблица данных (графы 4–8): 15/15/100/15/40 мм, наименования граф 15 мм #}
+        <table class="rvi-gost rvi-main-table">
+          <colgroup>
+            <col style="width:15mm">
+            <col style="width:15mm">
+            <col style="width:100mm">
+            <col style="width:15mm">
+            <col style="width:40mm">
+          </colgroup>
+          <thead>
+            <tr class="rvi-h15">
+              <td class="rvi-label">Изм.</td>
+              <td class="rvi-label">Лист</td>
+              <td class="rvi-label">Содержание изменения</td>
+              <td class="rvi-label">Код</td>
+              <td class="rvi-label">Примечание</td>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in page %}
+              <tr data-role="rvi-print-row">
+                <td>{{ row.change_number }}</td>
+                <td>{{ row.sheets }}</td>
+                <td class="rvi-content">
+                  <span class="rvi-doc-code"><u>{{ row.document_code }}</u></span>
+                  {{ row.content|linebreaksbr }}
+                </td>
+                <td>{{ row.reason_code }}</td>
+                <td>{{ row.note }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+
+        {% if forloop.first %}
+          {# Нижний блок формы 9: подписная таблица, поле, «Лист»/«Листов» #}
+          <div class="rvi-bottom">
+            <table class="rvi-gost rvi-sign-table">
+              <colgroup>
+                <col style="width:20mm">
+                <col style="width:20mm">
+                <col style="width:15mm">
+                <col style="width:10mm">
+              </colgroup>
+              <tr class="rvi-b5">
+                <td class="rvi-label-left">Изм. внес</td>
+                <td></td>
+                <td></td>
+                <td></td>
+              </tr>
+              <tr class="rvi-b5">
+                <td class="rvi-label-left">Составил</td>
+                <td></td>
+                <td class="rvi-sign-name">{{ print_data.author|short_name }}</td>
+                <td class="rvi-sign-date">{{ print_data.created_at|date:"d.m.y" }}</td>
+              </tr>
+              <tr class="rvi-b5">
+                <td class="rvi-label-left">ГИП</td>
+                <td></td>
+                <td class="rvi-sign-name">{{ print_data.gip|short_name }}</td>
+                <td class="rvi-sign-date">{{ print_data.approved_at|date:"d.m.y"|default:"—" }}</td>
+              </tr>
+              <tr class="rvi-b5">
+                <td class="rvi-label-left">Утв.</td>
+                <td></td>
+                <td class="rvi-sign-name">{{ print_data.approved_by|short_name }}</td>
+                <td class="rvi-sign-date">{{ print_data.approved_at|date:"d.m.y"|default:"—" }}</td>
+              </tr>
+            </table>
+            <div class="rvi-box12"></div>
+            <table class="rvi-gost rvi-list-table">
+              <colgroup>
+                <col style="width:10mm">
+                <col style="width:15mm">
+              </colgroup>
+              <tr class="rvi-b10">
+                <td class="rvi-label">Лист</td>
+                <td class="rvi-label">Листов</td>
+              </tr>
+              <tr class="rvi-b10">
+                <td></td>
+                <td></td>
+              </tr>
+              <tr class="rvi-b10">
+                <td>—</td>
+                <td>{{ pages|length }}</td>
+              </tr>
+            </table>
+          </div>
+        {% else %}
+          {# Полоса «Лист» формы 9а: только номер листа #}
+          <table class="rvi-gost rvi-strip">
+            <colgroup>
+              <col style="width:155mm">
+              <col style="width:10mm">
+              <col style="width:10mm">
+              <col style="width:10mm">
+            </colgroup>
+            <tr class="rvi-b10">
+              <td></td>
+              <td></td>
+              <td class="rvi-label">Лист</td>
+              <td>{{ forloop.counter }}</td>
+            </tr>
+          </table>
+        {% endif %}
+      </div>
+
+      {% if forloop.first %}
+        {# Полоса «Согласовано/Н. контр.» — в левом поле листа (x 5…20 мм) #}
+        <table class="rvi-gost rvi-agree-strip">
+          <colgroup>
+            <col style="width:5mm">
+            <col style="width:5mm">
+            <col style="width:5mm">
+          </colgroup>
+          <tr class="rvi-b10">
+            <td class="rvi-vert-cell" rowspan="4">
+              <span class="rvi-vert">Согласовано</span>
+            </td>
+            <td class="rvi-vert-cell" rowspan="4">
+              <span class="rvi-vert">Н. контр.</span>
+            </td>
+            <td></td>
+          </tr>
+          <tr class="rvi-b20"><td></td></tr>
+          <tr class="rvi-b20"><td></td></tr>
+          <tr class="rvi-b30"><td></td></tr>
+        </table>
+      {% endif %}
     </section>
   {% endfor %}
 </div>
