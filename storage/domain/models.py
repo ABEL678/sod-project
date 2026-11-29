@@ -401,15 +401,9 @@ class Document(models.Model):
         raise ValidationError(f"Неизвестный код пригодности: {value!r}")
 
     def _was_considered(self) -> bool:
-        """Сигнал «рассматривался ли» по факту журнала (Спека 3.2).
-
-        При неоднозначности возвращает False и оставляет вопрос Координатору.
-        """
-        from storage.domain.services import ChangeSetEntry
-        return ChangeSetEntry.objects.filter(
-            document=self,
-            kind__in=('approval', 'result_override'),
-        ).exists()
+        """Сигнал «рассматривался ли» (Спека 3.2); единая реализация — outcomes."""
+        from storage.domain.outcomes import _was_considered
+        return _was_considered(self)
 
     # Флаг «прилагаемый документ» (Спека 2.5): ставит/снимает ГИП
     # (права как на переход этапа); каждая установка/снятие — запись в журнал.

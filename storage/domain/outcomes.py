@@ -102,15 +102,25 @@ def suitability_display(document: Document) -> str:
 
 
 def _was_considered(document: Document) -> bool:
-    """Сигнал «рассматривался ли» по факту журнала (Спека 3.2).
+    """Сигнал «рассматривался ли» (Спека 3.2).
 
-    При неоднозначности возвращает False (СТОП и вопрос Координатору).
+    ИСТИНА, если хотя бы одно:
+    (а) запись журнала рассмотрения/одобрения по документу — только
+        ``ChangeSetEntry.entry_type`` из ('approval', 'result_override');
+        запись загрузки версии ('version_release') не считается;
+    (б) существует Issue по документу со статусом != 'CANCELLED'.
     """
     from storage.domain.services import ChangeSetEntry
-    return ChangeSetEntry.objects.filter(
+    if ChangeSetEntry.objects.filter(
+        version__document=document,
+        entry_type__in=('approval', 'result_override'),
+    ).exists():
+        return True
+
+    from issues.models import Issue
+    return Issue.objects.filter(
         document=document,
-        kind__in=('approval', 'result_override'),
-    ).exists()
+    ).exclude(status='CANCELLED').exists()
 
 
 def annotate_suitability(queryset):

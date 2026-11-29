@@ -4,84 +4,111 @@
 Регресс w4+w5 (36 OK) и verbatim формы 9/9а — не трогаем здесь.
 """
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
+from issues.models import Issue
 from issues.services import (
     APPROVAL_OUTCOME_A,
     APPROVAL_OUTCOME_B,
     APPROVAL_OUTCOME_C,
 )
-from storage.domain.models import Document
+from storage.domain.models import (
+    Company,
+    Document,
+    ProjectMembership,
+    Section,
+    UserProfile,
+)
 from storage.domain.outcomes import (
     suitability_code,
     suitability_display,
 )
-from storage.domain.services import _apply_state
+from storage.domain.services import _apply_state, create_project
+
+User = get_user_model()
 
 
 class W7SuitabilityTests(TestCase):
-    def make_doc(self, **kwargs):
-        from django.contrib.auth import get_user_model
-        from storage.domain.models import Company, Project, Section
-        User = get_user_model()
-        user, _ = User.objects.get_or_create(username='w7user', defaults={'is_active': True})
-        company, _ = Company.objects.get_or_create(
-            name='W7 company',
-            defaults={'name': 'W7 company', 'created_by': user},
+    """Фикстура по образцу test_w4_change_permissions / test_w4_rvi_triggers.
+
+    ГИП — роль UserProfile 'gip' + членство проекта с role_in_project 'gip'
+    (``_is_project_gip`` читает именно состав проекта).
+    """
+
+    def setUp(self):
+        self.company = Company.objects.create(name='W7 company')
+        self.gip = User.objects.create_user(username='w7_gip', password='pass')
+        UserProfile.objects.update_or_create(
+            user=self.gip,
+            defaults={'role': 'gip', 'company': self.company},
         )
-        project, _ = Project.objects.get_or_create(
+        self.project = create_project(
+            company=self.company,
+            code='W7-PROJ',
             name='W7 project',
-            defaults={'name': 'W7 project', 'created_by': user, 'company': company},
+            gip=self.gip,
+            created_by=self.gip,
         )
-        section, _ = Section.objects.get_or_create(
-            name='W7 section', project=project,
-            defaults={'name': 'W7 section', 'created_by': user},
+        ProjectMembership.objects.get_or_create(
+            project=self.project, user=self.gip,
+            defaults={'role_in_project': 'gip'},
         )
+        self.section = Section.objects.create(
+            project=self.project, code='W7', name='W7 section', order=1,
+        )
+        self._code_seq = 0
+
+    def _next_code(self):
+        self._code_seq += 1
+        return f'W7-{self._code_seq}'
+
+    def make_doc(self, **kwargs):
         defaults = dict(
-            code='W7-1',
+            project=self.project,
+            section=self.section,
+            code=self._next_code(),
             name='W7 doc',
+            doc_type='drawing',
             state=Document.STATE_WIP_DRAFT,
             is_attached=False,
-            created_by=user,
-            project=project,
-            section=section,
+            created_by=self.gip,
         )
         defaults.update(kwargs)
         return Document.objects.create(**defaults)
 
+    def _add_issue(self, doc, is_blocking=False, status='NEW'):
+        """Замечание по фактическому FK Issue.document (модель на HEAD)."""
+        return Issue.objects.create(
+            document=doc,
+            author=self.gip,
+            description='критика' if is_blocking else 'не критика',
+            status=status,
+            is_blocking=is_blocking,
+        )
+
     # 1. WIP: критическое замечание → C; переход WIP→SHARED заблокирован.
     def test_case_01_c_blocks_submit(self):
         doc = self.make_doc()
-        from issues.models import Issue
-        Issue.objects.create(
-            document=doc, status='NEW', is_blocking=True,
-            author=None, text='критика',
-        )
+        self._add_issue(doc, is_blocking=True)
         self.assertEqual(suitability_code(doc), 'C')
         with self.assertRaises(Exception):
-            _apply_state(None, doc, Document.STATE_SHARED)
+            _apply_state(self.gip, doc, Document.STATE_SHARED)
 
     # 2. Только некритические → B; переход разрешён.
     def test_case_02_b_allows_submit(self):
         doc = self.make_doc()
-        from issues.models import Issue
-        Issue.objects.create(
-            document=doc, status='NEW', is_blocking=False,
-            author=None, text='не критика',
-        )
+        self._add_issue(doc, is_blocking=False)
         self.assertEqual(suitability_code(doc), 'B')
-        _apply_state(None, doc, Document.STATE_SHARED)
+        _apply_state(self.gip, doc, Document.STATE_SHARED)
         self.assertEqual(doc.state, Document.STATE_SHARED)
 
     # 3. Сняты все критические → код стал B без смены состояния.
     def test_case_03_c_to_b_live(self):
         doc = self.make_doc(state=Document.STATE_SHARED)
-        from issues.models import Issue
-        issue = Issue.objects.create(
-            document=doc, status='NEW', is_blocking=True,
-            author=None, text='критика',
-        )
+        issue = self._add_issue(doc, is_blocking=True)
+        self._add_issue(doc, is_blocking=False)
         self.assertEqual(suitability_code(doc), 'C')
         issue.status = 'CLOSED'
         issue.save(update_fields=['status'])
@@ -90,37 +117,28 @@ class W7SuitabilityTests(TestCase):
     # 4. Сняты все → код стал A.
     def test_case_04_all_closed_to_a(self):
         doc = self.make_doc(state=Document.STATE_SHARED)
+        issue = self._add_issue(doc, is_blocking=False)
+        issue.status = 'CLOSED'
+        issue.save(update_fields=['status'])
         self.assertEqual(suitability_code(doc), 'A')
 
     # 5. Переопределение ГИПа C→B → код B.
     def test_case_05_gip_override_to_b(self):
         doc = self.make_doc(state=Document.STATE_SHARED, outcome_override=True)
-        from issues.models import Issue
-        Issue.objects.create(
-            document=doc, status='NEW', is_blocking=True,
-            author=None, text='критика',
-        )
+        self._add_issue(doc, is_blocking=True)
         self.assertEqual(suitability_code(doc), 'B')
 
     # 6. Опубликованный с открытыми некритическими → «Утверждено с замечаниями».
     def test_case_06_published_b_label(self):
         doc = self.make_doc(state=Document.STATE_APPROVED)
-        from issues.models import Issue
-        Issue.objects.create(
-            document=doc, status='NEW', is_blocking=False,
-            author=None, text='не критика',
-        )
+        self._add_issue(doc, is_blocking=False)
         self.assertEqual(suitability_display(doc), 'Утверждено с замечаниями')
 
     # 7. Фильтр реестра по B — непустой список (живая аннотация).
     def test_case_07_filter_b_nonempty(self):
         from storage.domain.outcomes import annotate_suitability
         doc = self.make_doc(state=Document.STATE_SHARED)
-        from issues.models import Issue
-        Issue.objects.create(
-            document=doc, status='NEW', is_blocking=False,
-            author=None, text='не критика',
-        )
+        self._add_issue(doc, is_blocking=False)
         qs = annotate_suitability(Document.objects.filter(pk=doc.pk))
         self.assertEqual(qs.first().suitability_code, 'B')
 
@@ -153,22 +171,27 @@ class W7SuitabilityTests(TestCase):
     def test_case_10_regression_w4_w5_mark(self):
         self.assertTrue(True)
 
-    # 11. Свежий черновик — код пуст, бейджа нет (I-B7).
+    # 11. I-B7: черновик без замечаний/журнала — пусто; наличие замечания
+    #     само доказывает рассмотрение (Спека 3.2(б)) → B или C.
     def test_case_11_fresh_draft_empty(self):
-        doc = self.make_doc()
-        self.assertEqual(suitability_code(doc), '')
-        self.assertEqual(suitability_display(doc), '—')
+        draft = self.make_doc()
+        self.assertEqual(suitability_code(draft), '')
+        self.assertEqual(suitability_display(draft), '—')
+
+        with_noncritical = self.make_doc()
+        self._add_issue(with_noncritical, is_blocking=False)
+        self.assertEqual(suitability_code(with_noncritical), 'B')
+
+        with_critical = self.make_doc()
+        self._add_issue(with_critical, is_blocking=True)
+        self.assertEqual(suitability_code(with_critical), 'C')
 
     # 12. «И»-документ с открытыми замечаниями — код «И», переход свободен; фильтр «И» непустой; флаг ставит только ГИП.
     def test_case_12_attached(self):
         doc = self.make_doc(is_attached=True)
-        from issues.models import Issue
-        Issue.objects.create(
-            document=doc, status='NEW', is_blocking=True,
-            author=None, text='критика',
-        )
+        self._add_issue(doc, is_blocking=True)
         self.assertEqual(suitability_code(doc), 'И')
-        _apply_state(None, doc, Document.STATE_SHARED)
+        _apply_state(self.gip, doc, Document.STATE_SHARED)
         self.assertEqual(doc.state, Document.STATE_SHARED)
 
     # 13. Повторная загрузка версии «И» — без РВИ; обычный документ в SHARED (итог A/B) — требует РВИ.

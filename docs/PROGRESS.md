@@ -65,6 +65,17 @@
 
 ## Журнал (Changelog)
 
+### 29.11.2026 — Волна 7, ЧАСТЬ 2б: чистка наследства, фикстура, `_was_considered` (3.2), кейс 11, ворота WIP→SHARED
+
+- Снесено наследство отстранённого агента: удалены untracked-миграции `issues/0011–0015` (вне Спеки; модель `Issue` не менялась), файлы `issues/services.py`, `issues/models.py`, `issues/admin.py`, `storage/domain/services.py`, `storage/adapters/tables.py`, `storage/domain/outcomes.py`, `storage/tests/test_w7_suitability.py` возвращены к HEAD. Резервная копия миграций — `%TEMP%\kilo\archive\w7_rogue_issue_migrations\`.
+- Факт HEAD: `Issue.document` — FK(Document, CASCADE, related_name='issues'), `Issue.version` — nullable FK; чтения замечаний идут через `document.issues`.
+- `_was_considered` (Спека 3.2): (а) `ChangeSetEntry` с `entry_type` ∈ {'approval', 'result_override'} по `version__document` (запись загрузки `version_release` не считается) ИЛИ (б) `Issue` по документу со статусом ≠ `CANCELLED`. Метод модели делегирует единой реализации в `outcomes.py`.
+- Кейс 11 переписан по Спеки 3.2(б): пустой черновик → '', с открытым некритическим замечанием → B, с критическим → C. В кейсах 3/4 фикстура дополнена открытым некритическим / закрытым замечанием (ожидания не менялись).
+- Ворота WIP→SHARED: причина падения кейса 02 — `_apply_state(None, …)` (пользователь не передан → `can_transition` = False), а не итог B; в фикстуре — ГИП с членством проекта. Обнаружено, что для пары draft→in_review проверка итога C не срабатывала (в проекции `STATE_SHARED` целевой suitability пуст, а ветка `role == 'gip'` выходит до защитной проверки кодов). В `can_transition` добавлен явный гейт: WIP→SHARED блокируется только при `approval_outcome(document) == 'C'`; для «И» пропускается.
+- Локальный прогон: `manage.py check` — 0 issues; `storage.tests.test_w7_suitability --parallel 4` — 14/14 OK. Полный suite — CI после пуша.
+- Ветка `main` (продолжение цепочки `131e72d` → `c99cd99` → `7066516`); пуш не выполнялся; хеш коммита — в отчёте Координатора.
+- **Требует решения Координатора:** миграции `issues/0011–0015` были применены в локальной БД `sod` (127.0.0.1:5433, 11 строк `issues_issue`). Откат `migrate issues 0010` невозможен без потери связи `document` (миграция 0011 удалила FK без переноса), поэтому не выполнялся; записи в `django_migrations` остались. Тестовая БД создаётся с нуля и не затронута.
+
 ### 28.11.2026 — Волна 4, шаг W4-4: аудит волны 4 (два независимых аудита)
 
 - Два независимых аудита волны 4: расхождение по компоновке формы 9/9а устранено в W4-3c (миграция `0048`); остальные находки — MINOR/INFO, закрыты без изменения поведения печати.

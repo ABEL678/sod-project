@@ -2973,6 +2973,17 @@ def can_transition(
     ) and approval_outcome(document) == 'C':
         return False
 
+    # WIP→SHARED: блокирует только итог C (Спека 3.6). В проекции
+    # STATE_SHARED целевой suitability пуст, поэтому T70 выше для этой
+    # пары не срабатывает — проверяем итог согласования явно.
+    if (
+        document.status == 'draft'
+        and new_status == 'in_review'
+        and not getattr(document, 'is_attached', False)
+        and approval_outcome(document) == 'C'
+    ):
+        return False
+
     if new_status == document.status:
         if new_suitability is None or new_suitability == document.suitability_code:
             return True
