@@ -228,9 +228,6 @@ class Document(models.Model):
     STATE_WIP_READY = 'wip_ready'
     STATE_SHARED = 'shared'
     STATE_APPROVED = 'approved'
-    # Путь перехода в исполнительную документацию отложен во 2-ю волну;
-    # тестом не закрыт (SPEC 2.0, волна 0: состояние объявлено заранее).
-    STATE_AS_BUILT = 'as_built'
     STATE_ARCHIVED = 'archived'
     STATE_CHOICES = [
         (STATE_WIP_DRAFT, 'В работе'),
@@ -239,7 +236,6 @@ class Document(models.Model):
         (STATE_WIP_READY, 'Готов к передаче'),
         (STATE_SHARED, 'На согласовании'),
         (STATE_APPROVED, 'Утверждён'),
-        (STATE_AS_BUILT, 'Исполнительная документация'),
         (STATE_ARCHIVED, 'Архив'),
     ]
     state = models.CharField(
@@ -251,7 +247,7 @@ class Document(models.Model):
     # Ручной результат последней проверки (S1/S2/S4/B-подобные отметки).
     # Не вычисляется из состояния: вводится вручную. Ручной вердикт действует
     # до утверждения: сопровождает документ через SHARED, фиксируется в
-    # записи одобрения, очищается при входе в approved/as_built
+    # записи одобрения, очищается при входе в approved
     # (решение владельца 25.11.2026; порядок — в services._apply_state).
     REVIEW_RESULT_CHOICES = [
         ('', 'Не задан'),
@@ -307,22 +303,17 @@ class Document(models.Model):
         ('archived', 'Архив'),
     ]
     SUITABILITY_CHOICES = [
-        ('S0', 'Черновик'),
-        ('S1', 'Для совместной работы'),
-        ('S2', 'Для ознакомления'),
-        ('S3', 'На проверке'),
-        ('S4', 'На утверждении'),
+        ('', 'Не рассматривался'),
         ('A', 'Утверждён'),
         ('B', 'Утверждено с замечаниями'),
+        ('C', 'Есть критические замечания'),
+        ('И', 'И — прилагаемый'),
     ]
     SUITABILITY_DESCRIPTIONS = {
-        'S0': 'Документ в разработке, не передаётся другим подразделениям.',
-        'S1': 'Документ передан смежным отделам для учёта в их работе.',
-        'S2': 'Документ передан для сведения, изменения по нему не вносятся.',
-        'S3': 'Документ проверяют ГИП, проверяющий или нормоконтролёр.',
-        'S4': 'Документ передан Заказчику для утверждения.',
         'A': 'Документ утверждён Заказчиком, допущен к использованию.',
         'B': 'Документ утверждён Заказчиком с замечаниями.',
+        'C': 'Есть открытые критические замечания.',
+        'И': 'Документ прилагаемый — не разрабатывается в составе комплекта.',
     }
     INTERNAL_STATUS_CHOICES = [
         ('draft', 'В работе'),
@@ -334,20 +325,19 @@ class Document(models.Model):
     # Соответствие состояния прежним признакам: (status, suitability,
     # internal_status, зона). Зона — каноническая зона папки.
     STATE_PROJECTION = {
-        STATE_WIP_DRAFT: ('draft', 'S0', 'draft', 'WIP'),
-        STATE_WIP_INTERNAL_REVIEW: ('draft', 'S0', 'internal_review', 'WIP'),
-        STATE_WIP_REWORK: ('draft', 'S0', 'rework', 'WIP'),
-        STATE_WIP_READY: ('draft', 'S0', 'ready_to_share', 'WIP'),
-        STATE_SHARED: ('in_review', 'S3', 'draft', 'SHARED'),
+        STATE_WIP_DRAFT: ('draft', '', 'draft', 'WIP'),
+        STATE_WIP_INTERNAL_REVIEW: ('draft', '', 'internal_review', 'WIP'),
+        STATE_WIP_REWORK: ('draft', '', 'rework', 'WIP'),
+        STATE_WIP_READY: ('draft', '', 'ready_to_share', 'WIP'),
+        STATE_SHARED: ('in_review', '', 'draft', 'SHARED'),
         STATE_APPROVED: ('approved', 'A', 'draft', 'PUBLISHED'),
-        STATE_AS_BUILT: ('approved', 'A', 'draft', 'PUBLISHED'),
         STATE_ARCHIVED: ('archived', 'A', 'draft', 'ARCHIVE'),
     }
 
     @classmethod
     def state_from_projection(cls, status, suitability, internal_status):
         """Состояние по прежним признакам; None, если пара не сопоставима."""
-        if status == 'draft' and suitability == 'S0' and internal_status in (
+        if status == 'draft' and suitability == '' and internal_status in (
             'draft', 'internal_review', 'rework', 'ready_to_share',
         ):
             return {
@@ -356,9 +346,9 @@ class Document(models.Model):
                 'rework': cls.STATE_WIP_REWORK,
                 'ready_to_share': cls.STATE_WIP_READY,
             }[internal_status]
-        if status == 'in_review' and suitability == 'S3':
+        if status == 'in_review' and suitability == '':
             return cls.STATE_SHARED
-        if status == 'approved' and suitability == 'A':
+        if status == 'approved' and suitability in ('A', 'B', 'C'):
             return cls.STATE_APPROVED
         if status == 'archived' and suitability == 'A':
             return cls.STATE_ARCHIVED
@@ -377,41 +367,63 @@ class Document(models.Model):
 
     @property
     def suitability_code(self) -> str:
-        """Код пригодности: ручной вердикт в зоне WIP, иначе проекция.
+        """Код пригодности: живой итог согласования (Спека 3.2).
 
-        Исключение из правила «всё вычисляется» (решение владельца):
-        ручной вердикт ``review_result`` читается, пока документ находится
-        в зоне проверки WIP. Вердикт не переживает выход из проверки —
-        вне WIP возвращается проекция состояния.
+        1) is_attached → 'И'; 2) archived → 'A'; 3) не рассматривался → ''
+        (сигнал — записи журнала одобрения/вердикта; при неоднозначности
+        СТОП и вопрос Координатору); 4) иначе живой approval_outcome.
         """
-        if self.state.startswith('wip_') and self.review_result:
-            return self.review_result
-        return self._projection()[1]
+        if self.is_attached:
+            return 'И'
+        if self.state == self.STATE_ARCHIVED:
+            return 'A'
+        if not self._was_considered():
+            return ''
+        from storage.domain.outcomes import approval_outcome
+        return approval_outcome(self)
 
     @suitability_code.setter
     def suitability_code(self, value):
-        """Единственный санкционированный канал записи review_result.
+        """Единственный санкционированный канал записи кода пригодности.
 
-        Ручной вердикт проверки (S1/S2/S4) пишется только здесь и состояние
-        не меняет: смена ``review_result`` — не переход состояния, страж
-        ``Document.save()`` для неё не применяется. Остальные коды задают
-        группу состояния.
+        'A'/'B' → STATE_APPROVED; 'C' → ValidationError (итог вычисляется);
+        S0–S4, CR → ValidationError (коды ликвидированы); 'И' вручную не
+        пишется (только флаг is_attached). Неизвестный код — ValidationError.
         """
-        if value in self.MANUAL_REVIEW_CODES:
-            self.review_result = value
-            return
-        if value in ('S0', 'S3', 'A', 'B'):
-            self.review_result = ''
-        if value == 'S0':
-            self.state = (
-                self.state if self.state.startswith('wip_')
-                else self.STATE_WIP_DRAFT
-            )
-        elif value == 'S3':
-            self.state = self.STATE_SHARED
-        elif value in ('A', 'B'):
+        if value in ('A', 'B'):
             self.state = self.STATE_APPROVED
-        # Неизвестный код не меняет состояние (совместимость с прежним CharField).
+            return
+        if value == 'C':
+            raise ValidationError(
+                "Итог C вычисляется из открытых замечаний и не записывается вручную"
+            )
+        if value in ('S0', 'S1', 'S2', 'S3', 'S4', 'CR'):
+            raise ValidationError(
+                "Код ликвидирован — используйте переходы состояния"
+            )
+        if value == 'И':
+            raise ValidationError(
+                "'И' не пишется вручную — установите флаг is_attached"
+            )
+        raise ValidationError(f"Неизвестный код пригодности: {value!r}")
+
+    def _was_considered(self) -> bool:
+        """Сигнал «рассматривался ли» по факту журнала (Спека 3.2).
+
+        При неоднозначности возвращает False и оставляет вопрос Координатору.
+        """
+        from storage.domain.services import ChangeSetEntry
+        return ChangeSetEntry.objects.filter(
+            document=self,
+            kind__in=('approval', 'result_override'),
+        ).exists()
+
+    # Флаг «прилагаемый документ» (Спека 2.5): ставит/снимает ГИП
+    # (права как на переход этапа); каждая установка/снятие — запись в журнал.
+    is_attached = models.BooleanField(
+        default=False,
+        verbose_name="Прилагаемый документ",
+    )
 
     @property
     def internal_status(self) -> str:

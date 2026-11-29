@@ -3075,13 +3075,8 @@ def _apply_state(
     # (сопровождает документ через SHARED и попадает в запись одобрения) и
     # очищается при входе в approved/as_built. Порядок строгий: запись читает
     # вердикт ДО очистки. Очистка техническая — записи журнала не создаёт.
-    if state_changed and new_state in (
-        Document.STATE_APPROVED, Document.STATE_AS_BUILT,
-    ):
+    if state_changed and new_state == Document.STATE_APPROVED:
         _create_changeset_approval(document, user)
-        if document.review_result:
-            document.review_result = ''
-            document.save(update_fields=['review_result'])
     return document
 
 
@@ -3983,9 +3978,7 @@ def upload_document(
         # утверждённом состоянии легально (запись в PUBLISHED — только админ).
         # Одобрение фиксируется после появления текущей версии: у нового
         # документа замечаний нет — итог A.
-        if created and doc.state in (
-            Document.STATE_APPROVED, Document.STATE_AS_BUILT,
-        ):
+        if created and doc.state == Document.STATE_APPROVED:
             _create_changeset_approval(doc, user)
 
     # Этап 20 (треб. 4): после фиксации версии — автоиндексация PDF для
@@ -7882,7 +7875,6 @@ def can_download_change_permission_original(user: User, original: ChangePermissi
 CHANGE_PERMISSION_REQUIRED_STATES = frozenset({
     Document.STATE_SHARED,
     Document.STATE_APPROVED,
-    Document.STATE_AS_BUILT,
     Document.STATE_ARCHIVED,
 })
 
