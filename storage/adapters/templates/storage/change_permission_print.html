@@ -22,6 +22,22 @@ W6-3-c (правки по сверке с оригиналом стандарт�
   образца, рабочая форма печатается без них.
 Основная надпись по форме 3 (слева, 185 мм) — задача W7, место под
 неё оставлено. «Изм. внес» — дословно по контракту теста verbatim.
+
+W6-3-d (нижний штамп по оригиналу, стр. 48–49):
+- шапка отступает от верхней стороны рамки на 5 мм (размерная линия
+  5/10/20/15 в оригинале);
+- вертикали граф зоны данных спускаются до верха нижнего блока:
+  до ячеек блока (y 35 мм) на форме 9 и до полосы «Лист» (y 15 мм)
+  на форме 9а;
+- ячейки нижнего блока — y 15…35 мм: подписная таблица 4×5 мм,
+  графа 12 95×20 мм с наименованием проектной организации (заполняется
+  из РВИ), «Лист» 10 + «Листов» 15 мм — заголовок и значения по 10 мм;
+  полоса листа ниже блока (y 5…15 мм) пустая — лишние строки убраны;
+- графа 17 «Лист» на форме 9 заполняется только у многостраничного
+  разрешения (при одном листе не заполняется); строка «Изм. внес»
+  заполнена ФИО и датой автора;
+- полоса формы 9а: пустое поле 165 мм + «Лист» 10 мм + номер 10 мм
+  (была лишняя ячейка 10 мм перед «Лист»).
 {% endcomment %}
 {% block title %}{{ permission.code|default:"РВИ" }} — печатная форма{% endblock %}
 {% block topbar %}{% endblock %}
@@ -63,11 +79,13 @@ W6-3-c (правки по сверке с оригиналом стандарт�
     font-size: 7pt;
     font-style: italic;
   }
-  /* Общая рамка листа: слева 20 мм, сверху/справа/снизу 5 мм. */
+  /* Общая рамка листа: слева 20 мм, сверху/справа/снизу 5 мм.
+     Шапка отступает от верхней стороны рамки на 5 мм (5/10/20/15). */
   .rvi-frame {
     box-sizing: border-box;
     margin: 5mm 5mm 5mm 20mm;
     height: 287mm;
+    padding-top: 5mm;
     border: 0.5pt solid #000;
     display: flex;
     flex-direction: column;
@@ -104,7 +122,7 @@ W6-3-c (правки по сверке с оригиналом стандарт�
   /* Расшифровка подписи и дата — «Фамилия И. О.» в узкой ячейке. */
   .rvi-sign-name,
   .rvi-sign-date {
-    font-size: 5.5pt;
+    font-size: 5pt;
     line-height: 1.1;
     white-space: nowrap;
     padding: 0.3mm !important;
@@ -133,12 +151,13 @@ W6-3-c (правки по сверке с оригиналом стандарт�
     font-weight: 700;
   }
   /* Вертикали граф в открытой зоне данных (по оригиналу прил. K):
-     линии колонок Изм./Лист и Код/Примечание идут до нижнего блока. */
+     линии колонок Изм./Лист и Код/Примечание идут до нижнего блока
+     (форма 9) или полосы «Лист» (форма 9а). */
   .rvi-zone-lines {
     position: absolute;
     left: 0;
     right: 0;
-    top: 45mm;   /* низ шапки: 10 + 20 + 15 мм */
+    top: 50mm;   /* низ шапки: 5 + 10 + 20 + 15 мм */
     pointer-events: none;
   }
   .rvi-vline {
@@ -148,7 +167,8 @@ W6-3-c (правки по сверке с оригиналом стандарт�
     width: 0;
     border-left: 0.5pt solid #000;
   }
-  /* Нижний блок формы 9: подписная таблица + поле + «Лист»/«Листов». */
+  /* Нижний блок формы 9: ячейки блока y 15…35 мм (полоса листа
+     y 5…15 мм остаётся пустой), полоса «Согласовано» — левое поле. */
   .rvi-bottom {
     position: relative;
     margin-top: auto;
@@ -161,18 +181,28 @@ W6-3-c (правки по сверке с оригиналом стандарт�
     bottom: 10mm;
     width: 65mm;
   }
+  /* Графа 12: наименование проектной организации (и подразделения). */
   .rvi-box12 {
     position: absolute;
     left: 65mm;
-    bottom: 0;
+    bottom: 10mm;
     width: 95mm;
-    height: 30mm;
+    height: 20mm;
     border: 0.5pt solid #000;
+    display: flex;
+    align-items: center;
+    padding: 1mm 2mm;
+    box-sizing: border-box;
+  }
+  .rvi-box12 span {
+    display: block;
+    width: 100%;
+    text-align: left;
   }
   .rvi-list-table {
     position: absolute;
     right: 0;
-    bottom: 0;
+    bottom: 10mm;
     width: 25mm;
   }
   /* Полоса «Согласовано/Н. контр.» — в левом поле листа (x 5…20 мм). */
@@ -256,9 +286,11 @@ W6-3-c (правки по сверке с оригиналом стандарт�
       </div>
 
       <div class="rvi-frame">
-        {# Вертикали граф в открытой зоне: до полосы «Согласовано» (форма 9) или полосы «Лист» (форма 9а) #}
+        {% comment %}Вертикали граф в открытой зоне: до ячеек нижнего
+           блока (форма 9, y 35 мм) или до полосы «Лист» (форма 9а,
+           y 15 мм).{% endcomment %}
         <div class="rvi-zone-lines"
-             style="bottom: {% if forloop.first %}80mm{% else %}10mm{% endif %}"
+             style="bottom: {% if forloop.first %}35mm{% else %}15mm{% endif %}"
              aria-hidden="true">
           <i class="rvi-vline" style="left: 15mm"></i>
           <i class="rvi-vline" style="left: 30mm"></i>
@@ -332,8 +364,8 @@ W6-3-c (правки по сверке с оригиналом стандарт�
               <tr class="rvi-b5">
                 <td class="rvi-label-left">Изм. внес</td>
                 <td></td>
-                <td></td>
-                <td></td>
+                <td class="rvi-sign-name">{{ print_data.author|short_name }}</td>
+                <td class="rvi-sign-date">{{ print_data.created_at|date:"d.m.y" }}</td>
               </tr>
               <tr class="rvi-b5">
                 <td class="rvi-label-left">Составил</td>
@@ -354,7 +386,7 @@ W6-3-c (правки по сверке с оригиналом стандарт�
                 <td class="rvi-sign-date">{{ print_data.approved_at|date:"d.m.y"|default:"—" }}</td>
               </tr>
             </table>
-            <div class="rvi-box12"></div>
+            <div class="rvi-box12"><span>{{ print_data.organization }}</span></div>
             <table class="rvi-gost rvi-list-table">
               <colgroup>
                 <col style="width:10mm">
@@ -365,26 +397,20 @@ W6-3-c (правки по сверке с оригиналом стандарт�
                 <td class="rvi-label">Листов</td>
               </tr>
               <tr class="rvi-b10">
-                <td></td>
-                <td></td>
-              </tr>
-              <tr class="rvi-b10">
-                <td>—</td>
+                <td>{% if pages|length > 1 %}1{% endif %}</td>
                 <td>{{ pages|length }}</td>
               </tr>
             </table>
           </div>
         {% else %}
-          {# Полоса «Лист» формы 9а: только номер листа #}
+          {# Полоса «Лист» формы 9а: поле 165 мм, «Лист» 10 мм, номер 10 мм #}
           <table class="rvi-gost rvi-strip">
             <colgroup>
-              <col style="width:155mm">
-              <col style="width:10mm">
+              <col style="width:165mm">
               <col style="width:10mm">
               <col style="width:10mm">
             </colgroup>
             <tr class="rvi-b10">
-              <td></td>
               <td></td>
               <td class="rvi-label">Лист</td>
               <td>{{ forloop.counter }}</td>

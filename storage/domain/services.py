@@ -7621,6 +7621,9 @@ def get_change_permission_print_rows(permission: ChangePermission, annulment: bo
         'project_code': permission.project.code,
         'designations': designations,
         'rows': rows,
+        # Графа 12 нижнего блока: наименование проектной организации
+        # (подразделение/отдел отдельным полем не ведётся).
+        'organization': permission.organization.name,
         'author': permission.author,
         'gip': _project_gip_user(permission.project),
         'approved_by': permission.approved_by,
