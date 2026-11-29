@@ -77,8 +77,6 @@ class ApprovalRecordTests(TestCase):
 
     def test_approval_record_for_a(self):
         document = self._publishable('АР-A')
-        document.review_result = 'S4'
-        document.save(update_fields=['review_result'])
         transition_document_zone(self.gip, document, 'submit_review')
         transition_document_zone(self.gip, document, 'publish')
         document.refresh_from_db()
@@ -86,7 +84,6 @@ class ApprovalRecordTests(TestCase):
         entry = self._approval_entry(document)
         self.assertEqual(entry.created_by, self.gip)
         self.assertIn('Итог: A', entry.text)
-        self.assertIn('review_result: S4', entry.text)
         self.assertIn('Одобрил:', entry.text)
 
     def test_approval_record_for_b_lists_open_issues(self):
@@ -97,15 +94,12 @@ class ApprovalRecordTests(TestCase):
             description='Незначительное замечание к штампу',
             is_blocking=False,
         )
-        document.review_result = 'S2'
-        document.save(update_fields=['review_result'])
         transition_document_zone(self.gip, document, 'submit_review')
         transition_document_zone(self.gip, document, 'publish')
         document.refresh_from_db()
 
         entry = self._approval_entry(document)
         self.assertIn('Итог: B', entry.text)
-        self.assertIn('review_result: S2', entry.text)
         self.assertIn(f'#{issue.pk}', entry.text)
         self.assertIn('Незначительное замечание к штампу', entry.text)
 

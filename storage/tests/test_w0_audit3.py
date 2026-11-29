@@ -32,7 +32,6 @@ from storage.domain.models import (
     UserProfile,
 )
 from storage.domain.services import (
-    _apply_state,
     _open_issues_count,
     add_change_permission_document,
     approve_change_permission,
@@ -122,7 +121,6 @@ class BirthInPublishedTests(Audit3TestBase):
         entry = entries.get()
         self.assertEqual(entry.created_by, self.admin)
         self.assertIn('Итог: A', entry.text)
-        self.assertIn('review_result: —', entry.text)
 
     def test_repeat_upload_to_existing_published_keeps_behavior(self):
         self._upload('АР-PUB-REPEAT', folder=self.published_folder)
@@ -337,27 +335,4 @@ class SaveGuardTests(Audit3TestBase):
         self.assertEqual(document.state, Document.STATE_WIP_DRAFT)
 
 
-class ApprovalClearsVerdictTests(Audit3TestBase):
-    """Решение 6: вердикт фиксируется в одобрении, затем очищается."""
 
-    def test_verdict_is_recorded_then_cleared_without_journal_entry(self):
-        document = self._upload('АР-VERDICT').document
-        document.review_result = 'S4'
-        document.save(update_fields=['review_result'])
-
-        _apply_state(self.admin, document, Document.STATE_APPROVED)
-
-        document.refresh_from_db()
-        self.assertEqual(document.state, Document.STATE_APPROVED)
-        self.assertEqual(document.review_result, '')
-
-        entry = self._approval_entries(document).get()
-        self.assertIn('review_result: S4', entry.text)
-        self.assertEqual(
-            set(
-                ChangeSetEntry.objects.filter(
-                    version=document.current_version,
-                ).values_list('entry_type', flat=True)
-            ),
-            {'version_release', 'approval'},
-        )

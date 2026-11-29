@@ -65,6 +65,13 @@
 
 ## Журнал (Changelog)
 
+### 29.11.2026 — Волна 7, горячий фикс: пропущенные читатели `review_result`
+
+- Причина: после миграции 0052 страница `/projects/1/` падала `AttributeError: 'Document' object has no attribute 'review_result'` в `services.review_result_code` (через `ProjectDetailView`).
+- Полная повторная инвентаризация (код, шаблоны, админка, таблицы, фильтры, тесты; производные имена) выявила и закрыла: функции `review_result_code`/`review_result_display`, ключи `_document_row`, ветку фильтра по `MANUAL_REVIEW_CODES` (сервис и `DocumentFilter`), колонку `DocumentTable` и `render_review_result`, контекст `DocumentDetailView`, блок «Результат проверки» в `document_detail.html`, строку `review_result` в записи одобрения, константы `REVIEW_RESULT_CHOICES`/`MANUAL_REVIEW_CODES`, устаревшие тесты W0.
+- Сохранённые виды с колонкой `review_result` открываются: `LEGACY_VIEW_COLUMN_ALIASES` переводит ключ в живую колонку `suitability`.
+- Проверки: `manage.py check` — 0 issues; `storage.tests.test_w7_suitability --parallel 4` — 14/14 OK. Полный suite — CI после пуша; пуш не выполнялся.
+
 ### 29.11.2026 — Волна 7, ЧАСТЬ 2б: чистка наследства, фикстура, `_was_considered` (3.2), кейс 11, ворота WIP→SHARED
 
 - Снесено наследство отстранённого агента: удалены untracked-миграции `issues/0011–0015` (вне Спеки; модель `Issue` не менялась), файлы `issues/services.py`, `issues/models.py`, `issues/admin.py`, `storage/domain/services.py`, `storage/adapters/tables.py`, `storage/domain/outcomes.py`, `storage/tests/test_w7_suitability.py` возвращены к HEAD. Резервная копия миграций — `%TEMP%\kilo\archive\w7_rogue_issue_migrations\`.

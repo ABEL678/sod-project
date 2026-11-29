@@ -97,8 +97,12 @@ from storage.domain.tasks_matrix import (
 
 DOCUMENT_VIEW_COLUMNS = (
     'code', 'section', 'folder', 'name', 'doc_type', 'zone', 'suitability',
-    'review_result', 'internal_status', 'issues', 'version', 'date', 'author',
+    'internal_status', 'issues', 'version', 'date', 'author',
 )
+# Колонка «Результат проверки» удалена вместе с полем review_result (Спека 2.3).
+# Сохранённые виды с этим ключом продолжают открываться — ключ ведёт на
+# живую колонку «Статус документа».
+LEGACY_VIEW_COLUMN_ALIASES = {'review_result': 'suitability'}
 DOCUMENT_VIEW_FILTERS = (
     'section', 'doc_type', 'status', 'suitability_code', 'internal_status',
     'code', 'name',
@@ -148,11 +152,7 @@ def _states_matching(
     suitability: str | None = None,
     internal_status: str | None = None,
 ) -> list[str]:
-    """Состояния, у которых совпадают заданные прежние признаки.
-
-    ``review_result`` — не проекция состояния: ручные коды S1/S2/S4 здесь
-    не обрабатываются (для них фильтры используют ``review_result`` напрямую).
-    """
+    """Состояния, у которых совпадают заданные прежние признаки."""
     result = []
     for state, (st, suit, internal, _zone) in Document.STATE_PROJECTION.items():
         if status is not None and st != status:
@@ -192,21 +192,6 @@ def _is_canonical_zone_folder(folder: Folder | None) -> bool:
     )
 
 
-def review_result_code(document: Document) -> str:
-    """Код ручного вердикта проверки; вне зоны WIP нерелевантен."""
-    if document.state.startswith('wip_') and document.review_result:
-        return document.review_result
-    return ''
-
-
-def review_result_display(document: Document) -> str:
-    """Подпись ручного вердикта проверки для интерфейса и экспорта."""
-    code = review_result_code(document)
-    if not code:
-        return '—'
-    return dict(Document.REVIEW_RESULT_CHOICES).get(code, code)
-
-
 def _document_row(document: Document) -> dict:
     """Единый формат строки документа для ведомости и видов таблицы."""
     version = document.current_version
@@ -235,8 +220,6 @@ def _document_row(document: Document) -> dict:
         'date': version.uploaded_at if version else '',
         'author': author,
         'section_id': document.section_id,
-        'review_result': review_result_code(document),
-        'review_result_display': review_result_display(document),
     }
 
 
@@ -436,6 +419,7 @@ def normalize_document_view_config(config: dict) -> dict:
         columns = []
         for column in raw_columns:
             key = str(column).strip()
+            key = LEGACY_VIEW_COLUMN_ALIASES.get(key, key)
             if key not in DOCUMENT_VIEW_COLUMNS:
                 raise ValueError(f"Неизвестный столбец: {key}")
             if key not in columns:
@@ -503,6 +487,7 @@ def normalize_document_view_config(config: dict) -> dict:
 
     widths = {}
     for key, value in raw_widths.items():
+        key = LEGACY_VIEW_COLUMN_ALIASES.get(key, key)
         if key not in DOCUMENT_VIEW_COLUMNS:
             raise ValueError(f"Неизвестный столбец ширины: {key}")
         if isinstance(value, bool):
@@ -718,14 +703,11 @@ def get_project_documents_queryset(
     if 'status' in filters:
         queryset = queryset.filter(state__in=_states_matching(status=filters['status']))
     if 'suitability_code' in filters:
-        suitability_value = filters['suitability_code']
-        if suitability_value in Document.MANUAL_REVIEW_CODES:
-            # Ручной вердикт хранится в review_result (не проекция состояния).
-            queryset = queryset.filter(review_result=suitability_value)
-        else:
-            queryset = queryset.filter(
-                state__in=_states_matching(suitability=suitability_value)
+        queryset = queryset.filter(
+            state__in=_states_matching(
+                suitability=filters['suitability_code']
             )
+        )
     if 'internal_status' in filters:
         queryset = queryset.filter(
             state__in=_states_matching(internal_status=filters['internal_status'])
@@ -2201,8 +2183,8 @@ def _create_changeset_approval(document: Document, user: User):
     """Создаёт запись об одобрении (SPEC 2.0, волна 0, п. 7).
 
     «Замечаний нет, принято» — полноправная запись журнала: кто одобрил,
-    итог A/B, review_result на момент одобрения, при B — перечень открытых
-    неблокирующих замечаний. Вызывается в фактической точке перехода в
+    итог A/B, при B — перечень открытых неблокирующих замечаний.
+    Вызывается в фактической точке перехода в
     approved (``_apply_state``) и при «рождении» документа сразу в
     утверждённом состоянии (``upload_document``).
     """
@@ -2220,7 +2202,6 @@ def _create_changeset_approval(document: Document, user: User):
             (user.get_full_name() or user.username) if user else '—'
         ),
         f'Итог: {outcome}',
-        'review_result: {}'.format(document.review_result or '—'),
     ]
     if document.outcome_override:
         lines.append(
