@@ -95,7 +95,7 @@
 
 {# UI-аудит (треб. 1.3/2.3/3.3): панель свойств документа — шифр (редактируемый для admin/gip), статус документа с пояснением, состояние и тип. Коды S0–S4/A/B и WIP/SHARED/PUBLISHED/ARCHIVE в интерфейсе не выводятся. #}
 {% if not public_view %}
-<div class="doc-info-bar d-flex flex-wrap align-items-center gap-3 px-3 py-2 border-bottom bg-light" id="docInfoBar">
+<div class="doc-info-bar d-flex flex-nowrap align-items-center gap-2 px-3 py-1 border-bottom bg-light small text-nowrap overflow-auto" id="docInfoBar">
   <div class="d-flex align-items-center gap-1">
     <span class="text-muted small">Шифр:</span>
     <span class="fw-semibold small" id="docInfoCode">{{ document.code }}</span>
@@ -119,7 +119,6 @@
   <div class="d-flex align-items-center gap-1" title="{{ suitability_hint }}">
     <span class="text-muted small">Статус документа:</span>
     <span class="badge text-bg-secondary">{{ document.get_suitability_code_display }}</span>
-    <span class="small text-muted d-none d-xl-inline">{{ suitability_hint }}</span>
   </div>
   <div class="d-flex align-items-center gap-1" title="Итог согласования по открытым замечаниям">
     <span class="text-muted small">Итог согласования:</span>
@@ -221,8 +220,8 @@
         </a>
       {% endif %}
     {% endif %}
-    {% if selected_version.reason_text %}
-      <span>{{ selected_version.reason_text }}</span>
+    {% if selected_version.reason_text_display %}
+      <span>{{ selected_version.reason_text_display }}</span>
     {% endif %}
     {% if selected_version.comment %}
       <span class="text-muted">Состав изменений:</span>
@@ -256,8 +255,8 @@
             <span class="badge text-bg-light border">{{ entry.version.get_reason_type_display }}</span>
             {% if reason %}
               <span>{{ reason }}</span>
-            {% elif entry.version.reason_text %}
-              <span>{{ entry.version.reason_text }}</span>
+            {% elif entry.version.reason_text_display %}
+              <span>{{ entry.version.reason_text_display }}</span>
             {% endif %}
           {% endwith %}
           {% if entry.text %}<span>{{ entry.text }}</span>{% endif %}

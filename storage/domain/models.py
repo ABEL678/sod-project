@@ -678,6 +678,12 @@ VERSION_REASON_CHOICES = [
 ]
 
 
+# Текст причины, которым миграция 0041 заполнила версии, существовавшие до
+# волны 0. Это служебная пометка, а не причина изменения, поэтому в UI она
+# не показывается (W7). Значение не меняется и миграцией не переписывается.
+LEGACY_VERSION_REASON_TEXT = 'Причина не фиксировалась до волны 0'
+
+
 class DocumentVersion(models.Model):
     document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name='versions', verbose_name="Документ")
     version_number = models.IntegerField(verbose_name="Номер версии")
@@ -763,6 +769,14 @@ class DocumentVersion(models.Model):
             return self.reason
         except ObjectDoesNotExist:
             return None
+
+    @property
+    def reason_text_display(self) -> str:
+        """Причина для UI: legacy-пометка и пустое значение не показываются."""
+        text = (self.reason_text or '').strip()
+        if not text or text == LEGACY_VERSION_REASON_TEXT:
+            return ''
+        return text
 
 
 # Журнал изменений версии (SPEC 2.0, волна 0, п. 8).
