@@ -116,10 +116,6 @@
             onclick="toggleCodeEdit()">Отмена</button>
   </form>
   {% endif %}
-  <div class="d-flex align-items-center gap-1" title="{{ suitability_hint }}">
-    <span class="text-muted small">Статус документа:</span>
-    <span class="badge text-bg-secondary">{{ document.get_suitability_code_display }}</span>
-  </div>
   <div class="d-flex align-items-center gap-1" title="Итог согласования по открытым замечаниям">
     <span class="text-muted small">Итог согласования:</span>
     {% if approval_outcome == 'A' %}
