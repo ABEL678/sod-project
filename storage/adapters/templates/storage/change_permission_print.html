@@ -428,6 +428,33 @@ W6-3-g (правки по замечаниям к рендеру: задвоен
     <section class="rvi-page" data-role="rvi-print-page"
              data-form="{% if forloop.first %}9{% else %}9а{% endif %}">
       <div class="rvi-frame">
+        {% comment %}Основная надпись по форме 3 (прил. K ГОСТ Р 21.101-2026):
+           снизу листа, y 5…20 мм, ширина 185 мм (x 20…205 мм).
+           Графы по оригиналу ГОСТ; заполнение доступными данными РВИ
+           (обозначение, наименование, организация, даты); подписи — пусто.{% endcomment %}
+        <div class="rvi-form3" style="position:absolute; left:0; bottom:5mm; width:185mm; height:15mm;">
+          <table class="rvi-gost rvi-form3-table rvi-bleed">
+            <colgroup>
+              <col style="width:10mm"><col style="width:55mm"><col style="width:10mm">
+              <col style="width:20mm"><col style="width:20mm"><col style="width:20mm">
+              <col style="width:20mm"><col style="width:30mm">
+            </colgroup>
+            <tr class="rvi-b5">
+              <td class="rvi-label">Обозначение</td>
+              <td class="rvi-value-left">{{ print_data.code }}</td>
+              <td class="rvi-label">Наименование</td>
+              <td class="rvi-value-left" colspan="5">{{ print_data.project_name }}</td>
+            </tr>
+            <tr class="rvi-b5">
+              <td class="rvi-label">Организация</td>
+              <td class="rvi-value-left" colspan="3">{{ print_data.organization }}</td>
+              <td class="rvi-label">Дата</td>
+              <td class="rvi-value-left">{{ print_data.created_at|date:"d.m.y" }}</td>
+              <td class="rvi-label">Лист</td>
+              <td class="rvi-value-left">{{ forloop.counter }}</td>
+            </tr>
+          </table>
+        </div>
         {% comment %}Вертикали граф в открытой зоне: до верха нижнего
            блока (форма 9, 20 мм от низа рамки) или до верхней линии
            полосы «Лист» (форма 9а, 10 мм от низа рамки).{% endcomment %}
