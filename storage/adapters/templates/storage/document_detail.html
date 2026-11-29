@@ -198,9 +198,12 @@
 {% endif %}
 {% if selected_version and not public_view %}
   {% with reason=selected_version.get_reason_object %}
+  {% comment %}Версия и тип причины уже показаны селектором версии в тулбаре
+     просмотра и чипом «Тип» — строка «Версия vN: <тип>» не дублируется
+     (решение Координатора, приёмка 29.11.2026). Полоса рендерится только
+     при содержательной причине или составе изменений.{% endcomment %}
+  {% if reason or selected_version.reason_text_display or selected_version.comment %}
   <div class="doc-info-bar d-flex flex-wrap align-items-center gap-3 px-3 py-2 border-bottom bg-white small" id="versionReasonBar">
-    <span class="text-muted">Версия v{{ selected_version.version_number }}:</span>
-    <span class="badge text-bg-light border">{{ selected_version.get_reason_type_display }}</span>
     {% if reason %}
       {% if selected_version.reason_type == 'issue' %}
         <a href="{% url 'storage:document_detail' reason.document_id %}#issue-{{ reason.pk }}">
@@ -224,6 +227,7 @@
       <span>{{ selected_version.comment }}</span>
     {% endif %}
   </div>
+  {% endif %}
   {% endwith %}
 {% endif %}
 
