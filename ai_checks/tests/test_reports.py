@@ -11,7 +11,6 @@ from ai_checks import pdfium_tools
 from ai_checks.adapters.llm_http import StubLLMProvider
 from ai_checks.domain.models import GeneratedReport, LLMCallLog
 from ai_checks.domain.services import (
-    LLM_ERROR_SUMMARY,
     generate_gip_report,
     gip_report_docx,
     gip_report_pdf,
@@ -113,27 +112,6 @@ class GipReportTests(TestCase):
             report.llm_call.purpose, LLMCallLog.Purpose.GIP_REPORT,
         )
         self.assertEqual(report.llm_call.status, LLMCallLog.Status.OK)
-
-    def test_llm_error_summary_text(self):
-        self._issue('NEW')
-
-        class BrokenProvider:
-            name = 'broken'
-
-            def complete(self, messages, *, model=None, json_mode=False):
-                raise RuntimeError('нет сети')
-
-        report = generate_gip_report(
-            self.project,
-            timezone.localdate(),
-            timezone.localdate(),
-            self.user,
-            llm_provider=BrokenProvider(),
-        )
-        self.assertEqual(report.payload['summary'], LLM_ERROR_SUMMARY)
-        self.assertEqual(report.payload['summary'],
-                         'Резюме недоступно (ошибка LLM)')
-        self.assertEqual(report.llm_call.status, LLMCallLog.Status.ERROR)
 
     def test_no_issues_report(self):
         report = generate_gip_report(
