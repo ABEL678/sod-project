@@ -13,16 +13,15 @@ HTML-версии форм живут в шаблонах ``change_permission_pr
 строительства» / поле; строки 10 и 20 мм, строка наименований граф
 15 мм. Таблица данных — графы 4–8: Изм. 15, Лист 15, Содержание
 изменения 100, Код 15, Примечание 40 мм; зона данных открыта —
-вертикали граф спускаются до верха нижнего блока (y 25 мм), а на
+вертикали граф спускаются до верха нижнего блока (y 40 мм), а на
 последующих листах — до верхней линии полосы «Лист» (y 15 мм).
 Первый лист —
-форма 9: нижний блок прилегает к нижней стороне рамки (y 5…25 мм,
-4 строки подписей по 5 мм — по стр. 48 прил. K штамп стоит на нижней
-полосе рамки; полоса «Согласовано/Н. контр.» x 5…20, y 5…90, строки
-5/30/20/20/10 мм; подписная таблица: ярлык 20 мм, ФИО 20 мм, пустая
-графа подписи 15 мм, дата 10 мм; графа 12 95×20 мм — наименование
-проектной организации, «Лист» 10 мм + «Листов» 15 мм — заголовок и
-значения по 10 мм).
+форма 9: нижний блок поднят на y 20…40 мм (4 строки подписей по 5 мм),
+под ним на y 5…20 мм — основная надпись по форме 3; полоса
+«Согласовано/Н. контр.» x 5…20, y 5…90, строки 5/30/20/20/10 мм;
+подписная таблица: ярлык 20 мм, ФИО 20 мм, пустая графа подписи 15 мм,
+дата 10 мм; графа 12 95×20 мм — наименование проектной организации,
+«Лист» 10 мм + «Листов» 15 мм — заголовок и значения по 10 мм.
 Последующие листы — форма 9а: нижняя полоса «Лист»/номер — поле
 165 мм + «Лист» 10 мм + номер листа 10 мм, высота 10 мм (y 5…15),
 прилегает к нижней стороне рамки; создаётся, когда содержание не
@@ -32,7 +31,8 @@ HTML-версии форм живут в шаблонах ``change_permission_pr
 (отступ 3.5 мм, как в оригинале). Номера граф «(N)» в оригинале —
 маркировка образца и
 на рабочей форме не печатаются. Основная надпись по форме 3 (слева,
-185 мм) — задача W7, место под неё оставлено.
+185 мм) — на первом листе под штампом (y 5…20 мм), геометрия и
+содержимое те же, что в HTML-версии печати.
 Форма 10 (приложение M) — тоже книжная: ширина таблицы пересчитана
 от альбомной суммы 257 мм с коэффициентом 0,686.
 """
@@ -76,21 +76,24 @@ RVI_HEADER_BLOCK_MM = (
 # Открытая зона данных: от низа строки наименований граф до верха
 # нижнего блока (форма 9) или до нижней стороны рамки (форма 9а).
 RVI_ZONE_TOP_MM = RVI_FRAME_TOP_MM - RVI_HEADER_BLOCK_MM       # 247
-RVI_BOTTOM_BLOCK_TOP_MM = 25     # верх ячеек нижнего блока (y 5…25)
-RVI_BOTTOM_BLOCK_BOTTOM_MM = 5   # низ ячеек нижнего блока (полоса рамки)
+RVI_BOTTOM_BLOCK_BOTTOM_MM = 20  # низ штампа (верх основной надписи)
+RVI_BOTTOM_BLOCK_TOP_MM = 40     # верх ячеек нижнего блока (y 20…40)
 RVI_STRIP_TOP_MM = 90            # верх полосы «Согласовано» (5+30+20+20+10)
 RVI_ZONE_BOTTOM_9_MM = RVI_BOTTOM_BLOCK_TOP_MM
 RVI_ZONE_BOTTOM_9A_MM = 15      # верх полосы «Лист» формы 9а (y 5…15)
 
+# Основная надпись по форме 3 — только на первом листе, y 5…20 мм
+# (под штампом формы 9), ширина 185 мм: геометрия как в HTML-печати.
+RVI_FORM3_BOTTOM_MM = 5
+RVI_FORM3_TOP_MM = 20
+RVI_FORM3_HEIGHT_MM = RVI_FORM3_TOP_MM - RVI_FORM3_BOTTOM_MM  # 15
+RVI_FORM3_ROW_MM = RVI_FORM3_HEIGHT_MM / 2                    # 7.5
+RVI_FORM3_WIDTHS_MM = (10, 55, 10, 20, 20, 20, 20, 30)
+
 # Вместимость зоны данных страницы, мм (запас 6 мм на оценку строки).
-# W7: на первом листе HTML-версии нижний штамп поднят на y 20…40 мм —
-# под ним полоса y 5…20 мм занята основной надписью по форме 3. Поэтому
-# из вместимости вычитается ещё 15 мм; PDF-версия остаётся с прежней
-# геометрией штампа (y 5…25), для неё это лишь небольшой запас.
-RVI_FORM3_HEIGHT_MM = 15
-RVI_FIRST_PAGE_CAPACITY_MM = (
-    RVI_ZONE_TOP_MM - RVI_ZONE_BOTTOM_9_MM - 6 - RVI_FORM3_HEIGHT_MM
-)
+# Первый лист: данные заканчиваются на верху штампа (y 40), под ним
+# основная надпись формы 3, поэтому дополнительный вычет не нужен.
+RVI_FIRST_PAGE_CAPACITY_MM = RVI_ZONE_TOP_MM - RVI_ZONE_BOTTOM_9_MM - 6
 RVI_NEXT_PAGE_CAPACITY_MM = RVI_ZONE_TOP_MM - RVI_ZONE_BOTTOM_9A_MM - 6
 
 
@@ -231,10 +234,10 @@ def _short_name(user) -> str:
 
 def _draw_rvi_bottom_block(canvas, font, total_pages: int) -> None:
     """Нижний блок формы 9 на канве: полоса «Согласовано»/«Н. контр.»,
-    штамп y 5…25 мм (прилегает к нижней стороне рамки, по стр. 48
-    прил. K резерва под ним нет) — подписная таблица 4×5 мм (ярлык
-    20 мм, ФИО 20 мм, пустая графа подписи 15 мм, дата 10 мм), графа 12
-    (наименование проектной организации) 95×20 мм, «Лист»/«Листов».
+    штамп y 20…40 мм (под ним y 5…20 мм — основная надпись формы 3) —
+    подписная таблица 4×5 мм (ярлык 20 мм, ФИО 20 мм, пустая графа
+    подписи 15 мм, дата 10 мм), графа 12 (наименование проектной
+    организации) 95×20 мм, «Лист»/«Листов».
     Полоса «Согласовано»: x 5…20 мм, y 5…90 мм, строки (снизу вверх)
     5/30/20/20/10 мм, линии строк — через всю ширину полосы; надписи
     «Согласовано»/«Н. контр.» — вертикально, в зоне строк подписей.
@@ -290,32 +293,32 @@ def _draw_rvi_bottom_block(canvas, font, total_pages: int) -> None:
     rotated_text(7.5, 13.5, 'Согласовано')
     rotated_text(12.5, 13.5, 'Н. контр.')
 
-    # --- Подписная таблица (x 20…85 мм, 4 строки по 5 мм: y 5…25,
-    # прилегает к нижней стороне рамки): ярлык 20 | ФИО 20 |
-    # подпись (пусто) 15 | дата 10. ---
+    # --- Подписная таблица (x 20…85 мм, 4 строки по 5 мм: y 20…40):
+    # ярлык 20 | ФИО 20 | подпись (пусто) 15 | дата 10. ---
     rect(20, RVI_BOTTOM_BLOCK_BOTTOM_MM, 85, RVI_BOTTOM_BLOCK_TOP_MM)
-    canvas.line(40 * mm, 5 * mm, 40 * mm, 25 * mm)
-    canvas.line(60 * mm, 5 * mm, 60 * mm, 25 * mm)
-    canvas.line(75 * mm, 5 * mm, 75 * mm, 25 * mm)
-    canvas.line(20 * mm, 10 * mm, 85 * mm, 10 * mm)
-    canvas.line(20 * mm, 15 * mm, 85 * mm, 15 * mm)
-    canvas.line(20 * mm, 20 * mm, 85 * mm, 20 * mm)
-    left_text(21, 21.5, 'Изм. внес')
-    left_text(21, 16.5, 'Составил')
-    left_text(21, 11.5, 'ГИП')
-    left_text(21, 6.5, 'Утв.')
+    canvas.line(40 * mm, 20 * mm, 40 * mm, 40 * mm)
+    canvas.line(60 * mm, 20 * mm, 60 * mm, 40 * mm)
+    canvas.line(75 * mm, 20 * mm, 75 * mm, 40 * mm)
+    canvas.line(20 * mm, 25 * mm, 85 * mm, 25 * mm)
+    canvas.line(20 * mm, 30 * mm, 85 * mm, 30 * mm)
+    canvas.line(20 * mm, 35 * mm, 85 * mm, 35 * mm)
+    left_text(21, 36.5, 'Изм. внес')
+    left_text(21, 31.5, 'Составил')
+    left_text(21, 26.5, 'ГИП')
+    left_text(21, 21.5, 'Утв.')
 
-    # --- Графа 12: наименование организации, 85…180 мм, y 5…25.
-    # Нижняя грань — сторона рамки, рисуем только верх и боковые. ---
-    canvas.line(85 * mm, 25 * mm, 180 * mm, 25 * mm)
-    canvas.line(180 * mm, 5 * mm, 180 * mm, 25 * mm)
+    # --- Графа 12: наименование организации, 85…180 мм, y 20…40.
+    # Нижняя грань — верх основной надписи формы 3, рисуем только
+    # верх и правую боковую. ---
+    canvas.line(85 * mm, 40 * mm, 180 * mm, 40 * mm)
+    canvas.line(180 * mm, 20 * mm, 180 * mm, 40 * mm)
 
-    # --- «Лист»/«Листов»: 180…205 мм, y 5…25 (заголовок + значения).
-    # Нижняя грань — сторона рамки. ---
-    canvas.line(190 * mm, 5 * mm, 190 * mm, 25 * mm)
-    canvas.line(180 * mm, 15 * mm, 205 * mm, 15 * mm)
-    center_text(185, 19, 'Лист', 6)
-    center_text(197.5, 19, 'Листов', 6)
+    # --- «Лист»/«Листов»: 180…205 мм, y 20…40 (заголовок + значения). ---
+    canvas.line(180 * mm, 40 * mm, 205 * mm, 40 * mm)
+    canvas.line(190 * mm, 20 * mm, 190 * mm, 40 * mm)
+    canvas.line(180 * mm, 30 * mm, 205 * mm, 30 * mm)
+    center_text(185, 34, 'Лист', 6)
+    center_text(197.5, 34, 'Листов', 6)
     canvas.restoreState()
 
 
@@ -323,7 +326,7 @@ def _draw_rvi_bottom_values(canvas, font, doc, data: dict,
                            total_pages: int) -> None:
     """Значения нижнего блока формы 9: графа 12 (организация),
     расшифровки подписей и даты по строкам «Изм. внес»/«Составил»/
-    «ГИП»/«Утв.» (штамп y 5…25 мм, прилегает к нижней стороне рамки),
+    «ГИП»/«Утв.» (штамп y 20…40 мм, под ним основная надпись формы 3),
     номер листа и число листов. Графа подписи остаётся
     пустой — подпись от руки. Номер листа (графа 17) не заполняется,
     когда разрешение одностраничное."""
@@ -363,23 +366,130 @@ def _draw_rvi_bottom_values(canvas, font, doc, data: dict,
         )
 
     # «Изм. внес»: ФИО автора + дата создания (графы 9–11).
-    name_initials(50, 21.8, data.get('author'))
-    date_value(80, 21.7, data.get('created_at'))
+    name_initials(50, 36.8, data.get('author'))
+    date_value(80, 36.7, data.get('created_at'))
     # «Составил»: ФИО автора + дата создания (графы 10/11).
-    name_initials(50, 16.8, data.get('author'))
-    date_value(80, 16.7, data.get('created_at'))
+    name_initials(50, 31.8, data.get('author'))
+    date_value(80, 31.7, data.get('created_at'))
     # «ГИП»: ФИО ГИП + дата утверждения.
-    name_initials(50, 11.8, data.get('gip'))
-    date_value(80, 11.7, data.get('approved_at'))
+    name_initials(50, 26.8, data.get('gip'))
+    date_value(80, 26.7, data.get('approved_at'))
     # «Утв.»: ФИО утвердившего + дата.
-    name_initials(50, 6.8, data.get('approved_by'))
-    date_value(80, 6.7, data.get('approved_at'))
+    name_initials(50, 21.8, data.get('approved_by'))
+    date_value(80, 21.7, data.get('approved_at'))
     # «Лист» — номер листа разрешения (пусто на одностраничном),
     # «Листов» — всегда (графы 17/18).
     canvas.setFont(font, 6.5)
     if total_pages > 1:
-        canvas.drawCentredString(185 * mm, 8.8 * mm, '1')
-    canvas.drawCentredString(197.5 * mm, 8.8 * mm, str(total_pages))
+        canvas.drawCentredString(185 * mm, 23.8 * mm, '1')
+    canvas.drawCentredString(197.5 * mm, 23.8 * mm, str(total_pages))
+
+
+def _draw_rvi_form3(canvas, font, data: dict, sheet_number: int = 1) -> None:
+    """Основная надпись по форме 3 (первый лист, y 5…20 мм).
+
+    Геометрия и содержимое повторяют HTML-версию печати
+    (``change_permission_print.html``): таблица шириной 185 мм,
+    две строки по 7,5 мм; графы 10/55/10/20/20/20/20/30 мм.
+    Строка 1 — обозначение и наименование объекта, строка 2 —
+    организация, дата, номер листа. Подписи не печатаются.
+    """
+    from reportlab.lib.units import mm
+
+    x0 = RVI_FRAME_LEFT_MM
+    bottom = RVI_FORM3_BOTTOM_MM
+    middle = bottom + RVI_FORM3_ROW_MM
+    top = RVI_FORM3_TOP_MM
+    widths = RVI_FORM3_WIDTHS_MM
+    boundaries = [x0]
+    for width in widths:
+        boundaries.append(boundaries[-1] + width)
+
+    canvas.saveState()
+    canvas.setLineWidth(0.5)
+    canvas.setStrokeColorRGB(0, 0, 0)
+
+    # Внешние грани — стороны рамки листа (левая/правая/нижняя) и линия
+    # штампа (верхняя), поэтому рисуем только внутренние линии.
+    canvas.line(x0 * mm, middle * mm, boundaries[-1] * mm, middle * mm)
+    canvas.line(x0 * mm, top * mm, boundaries[-1] * mm, top * mm)
+    # Строка 1: «Обозначение» | значение | «Наименование» | значение
+    # (colspan 5). Внутренние вертикали — на номиналах 30/85/95 мм.
+    for x_mm in (boundaries[1], boundaries[2], boundaries[3]):
+        canvas.line(x_mm * mm, middle * mm, x_mm * mm, top * mm)
+    # Строка 2: «Организация» (colspan 3) | «Дата» | значение |
+    # «Лист» | значение. Вертикали — 30/115/135/155/175 мм.
+    for x_mm in (
+        boundaries[1], boundaries[4], boundaries[5],
+        boundaries[6], boundaries[7],
+    ):
+        canvas.line(x_mm * mm, bottom * mm, x_mm * mm, middle * mm)
+
+    def draw_text(
+        left, right, y_low, y_high, text,
+        *, align='center', size=6.0,
+    ):
+        text = str(text or '')
+        if not text:
+            return
+        max_width = (right - left - 1.6) * mm
+        while size > 3.2 and canvas.stringWidth(text, font, size) > max_width:
+            size -= 0.25
+        baseline = ((y_low + y_high) / 2) * mm - size * 0.35
+        canvas.saveState()
+        clip = canvas.beginPath()
+        clip.rect(
+            left * mm, y_low * mm,
+            (right - left) * mm, (y_high - y_low) * mm,
+        )
+        canvas.clipPath(clip, stroke=0, fill=0)
+        canvas.setFont(font, size)
+        if align == 'center':
+            canvas.drawCentredString(
+                ((left + right) / 2) * mm, baseline, text,
+            )
+        else:
+            canvas.drawString((left + 0.8) * mm, baseline, text)
+        canvas.restoreState()
+
+    draw_text(
+        boundaries[0], boundaries[1], middle, top, 'Обозначение', size=5,
+    )
+    draw_text(
+        boundaries[1], boundaries[2], middle, top,
+        data.get('code') or '—', align='left',
+    )
+    draw_text(
+        boundaries[2], boundaries[3], middle, top, 'Наименование', size=4,
+    )
+    draw_text(
+        boundaries[3], boundaries[-1], middle, top,
+        data.get('project_name') or '', align='left',
+    )
+
+    draw_text(
+        boundaries[0], boundaries[1], bottom, middle,
+        'Организация', size=4.5,
+    )
+    draw_text(
+        boundaries[1], boundaries[4], bottom, middle,
+        data.get('organization') or '', align='left',
+    )
+    draw_text(
+        boundaries[4], boundaries[5], bottom, middle, 'Дата', size=5,
+    )
+    draw_text(
+        boundaries[5], boundaries[6], bottom, middle,
+        _date_short(data.get('created_at')), align='left', size=5.5,
+    )
+    draw_text(
+        boundaries[6], boundaries[7], bottom, middle, 'Лист', size=5,
+    )
+    draw_text(
+        boundaries[7], boundaries[-1], bottom, middle,
+        str(sheet_number), size=5.5,
+    )
+    canvas.restoreState()
 
 
 def _draw_rvi_frame(canvas) -> None:
@@ -442,9 +552,9 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
     шапка (графы 1–3) с отступом 5 мм от верхней стороны рамки, открытая
     зона данных с вертикалями граф до нижнего блока. Первый лист —
     форма 9 с нижним блоком (полоса «Согласовано», подписи, графа 12,
-    «Лист»/«Листов»), последующие — форма 9а с полосой «Лист»;
-    9а создаётся только если строки не поместились на первом листе.
-    Основная надпись по форме 3 — задача W7, слева оставлено место.
+    «Лист»/«Листов») и основной надписью по форме 3 (y 5…20 мм);
+    последующие — форма 9а с полосой «Лист»; 9а создаётся только если
+    строки не поместились на первом листе.
     """
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER, TA_LEFT
@@ -494,6 +604,7 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
         _draw_rvi_frame(canv)
         _draw_rvi_zone_lines(canv, RVI_ZONE_BOTTOM_9_MM)
         _draw_rvi_bottom_values(canv, font, current_doc, data, total_pages)
+        _draw_rvi_form3(canv, font, data, sheet_number=1)
 
     def draw_later(canv, current_doc):
         _draw_rvi_frame(canv)

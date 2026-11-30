@@ -212,6 +212,25 @@ class RviPrintContractTests(RviPrintTestBase):
             b''.join(response.streaming_content).startswith(b'%PDF'),
         )
 
+    def test_print_pdf_contains_form3(self):
+        """Первый лист PDF содержит основную надпись по форме 3."""
+        import io
+
+        from pypdf import PdfReader
+
+        permission = self._approved(self._document('2345-12-АР'))
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse(
+                'storage:change_permission_print_pdf', args=[permission.pk],
+            )
+        )
+        data = b''.join(response.streaming_content)
+        text = PdfReader(io.BytesIO(data)).pages[0].extract_text()
+        for label in ('Обозначение', 'Наименование', 'Организация', 'Дата'):
+            with self.subTest(label=label):
+                self.assertIn(label, text)
+
 
 class RviAnnulmentTests(RviPrintTestBase):
     def test_draft_author_gip_can_annul(self):
