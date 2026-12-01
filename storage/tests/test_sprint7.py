@@ -11,7 +11,7 @@
 - разметка: панель «Последние документы» восстановлена, DnD-пейлоад
   несёт исходный раздел.
 """
-from io import BytesIO
+from io import BytesIO, StringIO
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -39,7 +39,10 @@ class DemoCommandGuardTests(TestCase):
 
     @override_settings(DEBUG=False)
     def test_demo_command_force_flag_unblocks_production(self):
-        call_command('create_demo_project', force=True, verbosity=0)
+        call_command(
+            'create_demo_project', force=True, verbosity=0,
+            stdout=StringIO(),
+        )
         from storage.domain.models import Project
         self.assertTrue(Project.objects.filter(code='DEMO-2026').exists())
 
@@ -47,7 +50,9 @@ class DemoCommandGuardTests(TestCase):
     def test_demo_command_runs_in_dev_mode(self):
         # Тестовый раннер Django принудительно ставит DEBUG=False,
         # поэтому dev-режим эмулируем явно.
-        call_command('create_demo_project', verbosity=0)
+        call_command(
+            'create_demo_project', verbosity=0, stdout=StringIO(),
+        )
         from storage.domain.models import Project
         self.assertTrue(Project.objects.filter(code='DEMO-2026').exists())
 

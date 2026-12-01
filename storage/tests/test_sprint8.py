@@ -140,7 +140,8 @@ class FilterBarStaticTests(TestCase):
 
     def test_dark_header_tokens(self):
         import json
-        tokens = json.load(open('static/design-tokens/tokens.json'))
+        with open('static/design-tokens/tokens.json', encoding='utf-8') as fh:
+            tokens = json.load(fh)
         self.assertEqual(tokens['color']['surface']['header'], '#1E293B')
         self.assertEqual(tokens['color']['text']['on-dark'], '#F8FAFC')
         self.assertEqual(tokens['color']['accent']['on-header'], '#9FB6DF')
@@ -150,5 +151,5 @@ class FilterBarStaticTests(TestCase):
         base = self._read('storage/adapters/templates/storage/base.html')
         self.assertIn('content="#1E293B"', base)
         self.assertNotIn('3A4558', base)
-        manifest = json.load(open('static/manifest.webmanifest'))
+        manifest = json.load(open('static/manifest.webmanifest', encoding='utf-8'))
         self.assertEqual(manifest['theme_color'], '#1E293B')
