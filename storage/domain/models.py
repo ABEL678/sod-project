@@ -670,11 +670,24 @@ class Folder(models.Model):
 # Причина новой версии документа (SPEC 2.0, волна 0, п. 5).
 # issue/task/rfi требуют полиморфной ссылки на источник; other — текста.
 # Тип «исходные данные» появится в волне 1 вместе с реестром ИД.
+# W7 (решение владельца 01.12.2026): поле выбора причин фиксируется здесь —
+# choices поля модели в нём НЕ расширяются (изменение choices генерирует
+# миграцию, а регламент волны миграций запрещает). «Исходная версия» живёт
+# в словаре валидации/UI VERSION_REASON_CHOICES_UI; отображение —
+# DocumentVersion.get_reason_type_display().
 VERSION_REASON_CHOICES = [
     ('issue', 'Замечание'),
     ('task', 'Задание'),
     ('rfi', 'Запрос на информацию'),
     ('other', 'Другое'),
+]
+
+# Причина «Исходная версия» (W7): первая версия документа — это не изменение,
+# поэтому для неё не требуются ни источник, ни текст, ни РВИ, ни листы/состав.
+# Доступна только документу без единой версии (проверка в upload_document).
+VERSION_REASON_INITIAL = 'initial'
+VERSION_REASON_CHOICES_UI = VERSION_REASON_CHOICES + [
+    (VERSION_REASON_INITIAL, 'Исходная версия'),
 ]
 
 
@@ -769,6 +782,16 @@ class DocumentVersion(models.Model):
             return self.reason
         except ObjectDoesNotExist:
             return None
+
+    def get_reason_type_display(self):
+        """Подпись типа причины, включая «Исходную версию» (W7).
+
+        Django не подменяет явно определённый get_FOO_display, поэтому
+        словарь берётся из расширенного VERSION_REASON_CHOICES_UI:
+        choices поля модели не менялись (без миграции).
+        """
+        value = self.reason_type or ''
+        return dict(VERSION_REASON_CHOICES_UI).get(value, value)
 
     @property
     def reason_text_display(self) -> str:

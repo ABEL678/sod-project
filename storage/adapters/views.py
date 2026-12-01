@@ -73,7 +73,7 @@ from storage.domain.models import (
     TaskTemplate,
     User,
     UserProfile,
-    VERSION_REASON_CHOICES,
+    VERSION_REASON_CHOICES_UI,
 )
 from storage.domain.design_colors import (
     EXCEL_LINK,
@@ -1191,7 +1191,10 @@ class ProjectDetailView(LoginRequiredMixin, CottonTableView):
                 .select_related('permission', 'document')
                 .order_by('permission__code', 'document__code')
             ),
-            'version_reason_choices': VERSION_REASON_CHOICES,
+            # W7: «Исходная версия» в словаре загрузки (VERSION_REASON_CHOICES_UI
+            # — не choices поля модели: без миграции); пригодность первой
+            # версии проверяет upload_document.
+            'version_reason_choices': VERSION_REASON_CHOICES_UI,
             'status_choices': Document.STATUS_CHOICES,
             'active_zone': active_zone,
             'zone_segments': [

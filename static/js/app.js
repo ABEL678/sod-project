@@ -664,7 +664,8 @@
                 modalFileField.addEventListener('change', syncModalFileSelection);
             }
             // Показываем в списке источников только объекты выбранного типа
-            // и требуем текст причины для «Другое».
+            // и требуем текст причины для «Другое». «Исходная версия» (W7) —
+            // без источника и без текста.
             var reasonTypeField = document.getElementById('uploadModalReasonType');
             var reasonObjectField = document.getElementById('uploadModalReasonObject');
             var reasonSourceBlock = document.getElementById('uploadModalReasonSourceBlock');
@@ -675,8 +676,9 @@
                 }
                 var type = reasonTypeField.value;
                 var isOther = type === 'other';
+                var sourceless = isOther || type === 'initial';
                 if (reasonSourceBlock) {
-                    reasonSourceBlock.classList.toggle('d-none', isOther);
+                    reasonSourceBlock.classList.toggle('d-none', sourceless);
                 }
                 if (reasonObjectField) {
                     Array.prototype.forEach.call(reasonObjectField.options, function (option) {
@@ -690,8 +692,8 @@
                             reasonObjectField.value = '';
                         }
                     });
-                    reasonObjectField.required = !isOther;
-                    if (isOther) {
+                    reasonObjectField.required = !sourceless;
+                    if (sourceless) {
                         reasonObjectField.value = '';
                     }
                 }

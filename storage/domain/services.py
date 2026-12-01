@@ -64,7 +64,8 @@ from storage.domain.models import (
     TaskTemplate,
     User,
     UserProfile,
-    VERSION_REASON_CHOICES,
+    VERSION_REASON_CHOICES_UI,
+    VERSION_REASON_INITIAL,
     VorItem,
 )
 from issues.models import Issue, IssueComment, Notification
@@ -3688,12 +3689,22 @@ def _validate_version_reason(
     """Проверяет причину версии (SPEC 2.0, волна 0, п. 5).
 
     issue/task/rfi требуют объект-источник того же проекта; other —
-    непустой текст. Возвращает нормализованный текст причины.
+    непустой текст. «Исходная версия» (W7, решение владельца 01.12.2026):
+    источник и текст не требуются; пригодность только для первой версии
+    проверяет upload_document (там видно наличие версий документа).
+    Возвращает нормализованный текст причины.
     """
-    if reason_type not in dict(VERSION_REASON_CHOICES):
+    if reason_type not in dict(VERSION_REASON_CHOICES_UI):
         raise ValueError("Неверный тип причины версии")
 
     reason_text = (reason_text or '').strip()
+    if reason_type == VERSION_REASON_INITIAL:
+        if reason_object is not None:
+            raise ValueError(
+                "Для причины «Исходная версия» ссылка на источник "
+                "не заполняется"
+            )
+        return reason_text
     if reason_type == 'other':
         if reason_object is not None:
             raise ValueError(
@@ -3714,7 +3725,7 @@ def _validate_version_reason(
     if reason_object is None:
         raise ValueError(
             "Для причины версии укажите источник "
-            f"«{dict(VERSION_REASON_CHOICES)[reason_type]}»"
+            f"«{dict(VERSION_REASON_CHOICES_UI)[reason_type]}»"
         )
     if not isinstance(reason_object, expected):
         raise ValueError("Источник причины не соответствует выбранному типу")
@@ -3766,7 +3777,9 @@ def upload_document(
       ГОСТ Р 21.101; пустой doc_type → определение по расширению файла.
     - SPEC 2.0, волна 0, п. 5: причина версии обязательна. Для
       issue/task/rfi — объект-источник того же проекта, для other —
-      непустой reason_text; иначе ValueError.
+      непустой reason_text; иначе ValueError. «Исходная версия» (W7) —
+      источник и текст не требуются, допускает только документ без
+      единой версии.
     - SPEC 2.0, волна 0, п. 8: при выпуске версии создаётся запись
       журнала ChangeSetEntry ('version_release'); affected_sheets —
       необязательный свободный текст «затронутые листы».
@@ -3899,6 +3912,22 @@ def upload_document(
                 and approval_outcome(doc) == 'C'
             ):
                 raise ValueError(APPROVAL_BLOCKED_MESSAGE)
+
+        # W7 (решение владельца 01.12.2026): «Исходная версия» — причина
+        # первой версии. Документ уже имеет версии (код совпал с
+        # существующей карточкой) — причина отклоняется: выпуск версии
+        # есть изменение, и его причина — другая.
+        if reason_type == VERSION_REASON_INITIAL:
+            has_previous_version = (
+                doc.current_version_id is not None
+                or DocumentVersion.objects.filter(document=doc).exists()
+            )
+            if has_previous_version:
+                raise ValueError(
+                    "Причина «Исходная версия» подходит только первой "
+                    "версии документа — у документа уже есть версии, "
+                    "выберите причину изменения"
+                )
 
         # W4-2: основание изменения для документа в охвате РВИ. Связь
         # блокируется select_for_update внутри той же транзакции, что и

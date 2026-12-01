@@ -193,7 +193,7 @@ sod_project/
 | file_size | BigIntegerField | Размер в байтах |
 | file_hash | CharField(64), blank | SHA-256 |
 | comment | TextField, blank | Что изменилось |
-| reason_type / reason_text / affected_sheets | CharField/TextField | Причина версии (SPEC 2.0 w0) |
+| reason_type / reason_text / affected_sheets | CharField/TextField | Причина версии (SPEC 2.0 w0). W7: «Исходная версия» (`initial`) — причина первой версии документа без единой версии (валидация и UI-словарь `VERSION_REASON_CHOICES_UI`, choices поля не менялись — без миграции); не требует источника, текста, листов/состава и РВИ |
 | change_permission | FK → ChangePermission, null=True, SET_NULL | РВИ — основание изменения версии (W4-2) |
 | change_number | PositiveIntegerField, null=True | Номер изменения (графа 4), автоназначение по документу |
 | uploaded_at | DateTimeField | |

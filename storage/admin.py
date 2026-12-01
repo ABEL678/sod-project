@@ -50,6 +50,10 @@ class DocumentAdmin(admin.ModelAdmin):
 class DocumentVersionAdmin(admin.ModelAdmin):
     list_display = ('document', 'version_number', 'uploaded_at', 'uploaded_by')
     list_filter = ('document__project',)
+    # W7: «Исходная версия» валидна в данных, но не в choices поля модели
+    # (без миграции) — форма админки отвергла бы её как недопустимый
+    # вариант. Причина версии правится только загрузкой через сервис.
+    readonly_fields = ('reason_type',)
 
 
 @admin.register(ChangeSetEntry)
