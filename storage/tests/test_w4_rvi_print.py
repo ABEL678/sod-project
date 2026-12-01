@@ -350,8 +350,27 @@ class RviAnnulmentTests(RviPrintTestBase):
 
 
 class DocumentChangeTableTests(RviPrintTestBase):
+    def _seed_version(self, document):
+        """Исходная версия без РВИ (W7, решение владельца 01.12.2026).
+
+        Первая версия не является изменением, поэтому расходование
+        изменения начинается со второй загрузки: фикстуре нужна хотя бы
+        одна версия до подачи утверждённого РВИ.
+        """
+        return upload_document(
+            user=self.gip,
+            project=self.project,
+            section=self.section,
+            code=document.code,
+            name=document.name,
+            doc_type='drawing',
+            file=SimpleUploadedFile('v1.pdf', b'pdf-v1'),
+            reason_type='initial',
+        )
+
     def test_version_consumption_marks_applied_action(self):
         document = self._document('2345-12-АР', Document.STATE_SHARED)
+        self._seed_version(document)
         permission = self._approved(document)
 
         version = upload_document(
@@ -376,6 +395,7 @@ class DocumentChangeTableTests(RviPrintTestBase):
 
     def test_form_10_row_per_version_released_by_rvi(self):
         document = self._document('2345-12-АР', Document.STATE_SHARED)
+        self._seed_version(document)
         first_permission = self._approved(document, sheets='3')
         upload_document(
             user=self.gip,

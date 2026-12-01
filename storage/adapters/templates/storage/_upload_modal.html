@@ -59,7 +59,7 @@ UI-аудит (треб. 2.2/3.2): модалка загрузки докуме�
             <label class="form-label small" for="uploadModalChangePermission">Основание изменения (РВИ)</label>
             <select class="form-select form-select-sm" id="uploadModalChangePermission"
                     name="change_permission_id">
-              <option value="">— не требуется для документа в работе —</option>
+              <option value="">— не требуется: документ не согласован или версия исходная —</option>
               {% for link in change_permission_choices %}
                 <option value="{{ link.permission_id }}">
                   {{ link.permission.code|default:"РВИ-черновик" }} · {{ link.document.code }} · изм. {{ link.change_number }}
@@ -67,9 +67,12 @@ UI-аудит (треб. 2.2/3.2): модалка загрузки докуме�
               {% endfor %}
             </select>
             <div class="form-text">
-              Для документа на согласовании (итог А/В), опубликованного
-              или архивного обязательна — утверждённое РВИ с нерасходованным
-              изменением.
+              Утверждённое РВИ с нерасходованным изменением обязательно
+              только согласованному документу (итог А/В) на этапе
+              «На согласовании» и дальше. На этапе «В разработке» не
+              требуется никогда, включая статусы А/В — это допуск к подаче,
+              а не основание изменения; исходная версия документа —
+              всегда без РВИ (решение владельца 01.12.2026).
             </div>
           </div>
           <div class="mb-3" id="uploadModalReasonSourceBlock">

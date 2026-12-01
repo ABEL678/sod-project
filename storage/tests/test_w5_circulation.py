@@ -287,6 +287,13 @@ class IssueDocumentCopyRightsTests(DocumentCopyIssueTestBase):
 
 
 class AutoCloseCopyIssuesTests(DocumentCopyIssueTestBase):
+    def _seed_first_version(self):
+        """W7 (решение владельца 01.12.2026): первая версия — не изменение,
+        РВИ к ней не подаётся. Фикстура создавала архивную карточку без
+        версий сразу; для сценария «возврат в Архив по РВИ» нужен реальный
+        прототип: версия №1 (без РВИ), затем версия №2 по РВИ."""
+        self._upload_archive_version(self.admin, self.document)
+
     def test_archive_return_closes_open_issues(self):
         issue_document_copy(
             self.manager, self.approved, self.document, self.developer, basis='первая',
@@ -294,6 +301,7 @@ class AutoCloseCopyIssuesTests(DocumentCopyIssueTestBase):
         issue_document_copy(
             self.manager, self.approved, self.document, self.gip, basis='вторая',
         )
+        self._seed_first_version()
 
         version = self._upload_archive_version(
             self.admin, self.document, change_permission=self.approved,
@@ -315,6 +323,7 @@ class AutoCloseCopyIssuesTests(DocumentCopyIssueTestBase):
         DocumentCopyIssue.objects.filter(pk=issue.pk).update(
             returned_at=timezone.now() - timezone.timedelta(days=1),
         )
+        self._seed_first_version()
 
         self._upload_archive_version(
             self.admin, self.document, change_permission=self.approved,
