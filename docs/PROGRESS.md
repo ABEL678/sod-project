@@ -74,6 +74,7 @@
 - Нумерация изменений учитывает черновики (max по draft/approved/annulled + 1); «дыра» после удаления черновика зафиксирована как ожидаемая. Коммит `a4164b2`.
 - Вернут герметичный `test_llm_error_summary_text` (BrokenProvider внедряется тестом, env-конфиг не участвует). Коммит `6f5f59f`.
 - Целевые серийные наборы (13 модулей: все падавшие + `test_w2_orm_queries`, `test_w4_rvi_print`, `test_w5_originals`): 206/206 OK; `makemigrations --check --dry-run` — no changes; `py_compile` — OK. Полный прогон локально не повторялся (финальная верификация — CI после пуша). Ветка `main`, push не выполнен (владелец).
+- Хвост CI №41: `test_zones.VirtualZoneTest.test_submit_review_blocked_by_open_issues` ожидал `ValidationError`, тогда как единый путь блокирующего C (`test_w0_p6`, `update_internal_status`, загрузка в PUBLISHED) даёт `ValueError(APPROVAL_BLOCKED_MESSAGE)`; view `DocumentWorkflowActionView` перехватывает и `ValidationError`, и `ValueError` в 400, 500 нет. Ожидание теста приведено к `ValueError(APPROVAL_BLOCKED_MESSAGE)`; production-код не менялся. Коммит: один фикс-коммит после `c41bcc3` (см. `git log`). Целевой прогон `test_zones` + `test_w0_p6` + `test_w1_open_set` + `test_t8_core` — 110/110 OK.
 
 ### 30.11.2026 — Волна 7, вторая приёмка владельцем: печать РВИ и шапка карточки
 

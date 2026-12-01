@@ -27,6 +27,7 @@ from storage.domain.services import (
     _ensure_project_zones,
 )
 from issues.models import Issue
+from issues.services import APPROVAL_BLOCKED_MESSAGE
 
 User = get_user_model()
 
@@ -1253,7 +1254,7 @@ class VirtualZoneTest(TestCase):
             status='NEW',
             is_blocking=True,
         )
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesMessage(ValueError, APPROVAL_BLOCKED_MESSAGE):
             transition_document_zone(self.admin, document, 'submit_review')
 
     def test_publish_and_return_wip_suitability(self):
