@@ -257,7 +257,7 @@ sod_project/
 |---|---|---|
 | permission | FK → ChangePermission, related_name=document_links | РВИ |
 | document | FK → Document, related_name=change_permission_links | Документ |
-| change_number | PositiveIntegerField | Номер изменения для документа (графа 4), автоназначение: max по утверждённым/аннулированным связям этого документа + 1 |
+| change_number | PositiveIntegerField | Номер изменения для документа (графа 4), автоназначение: max по связям этого документа (черновики + утверждённые + аннулированные) + 1; номер занимается при добавлении в черновик, удаление черновика может оставить «дыру» — ожидаемое поведение |
 | sheets | CharField(255), blank | Список листов или «Все» (графа 5) |
 | applied_at | DateTimeField, null=True | Изменение израсходовано (W4-2) |
 | applied_action | CharField(10), choices, blank | Чем израсходовано: version / unarchive / annulment |

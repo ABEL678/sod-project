@@ -297,6 +297,38 @@ class ChangePermissionDocumentsTests(ChangePermissionTestBase):
 
         self.assertEqual(permission.document_links.count(), 1)
 
+    def test_parallel_drafts_get_sequential_change_numbers(self):
+        """Черновики участвуют в нумерации: два черновика — номера 1 и 2."""
+        first = self._draft()
+        second = self._draft()
+
+        first_link = first.document_links.get(document=self.wip_document)
+        second_link = second.document_links.get(document=self.wip_document)
+
+        self.assertEqual(first_link.change_number, 1)
+        self.assertEqual(second_link.change_number, 2)
+
+    def test_hole_after_removing_draft_link_is_expected(self):
+        """Удаление более раннего черновика оставляет «дыру» в нумерации."""
+        first = self._draft()
+        second = self._draft()
+        remove_change_permission_document(
+            self.gip, first, self.wip_document,
+        )
+
+        third = self._draft()
+        third_link = third.document_links.get(document=self.wip_document)
+
+        self.assertEqual(
+            second.document_links.get(
+                document=self.wip_document,
+            ).change_number,
+            2,
+        )
+        # Номер 1 удалён вместе с черновиком; сохранённый номер 2 не
+        # позволяет выдать его повторно — следующий номер 3.
+        self.assertEqual(third_link.change_number, 3)
+
 
 class ChangePermissionLookupTests(ChangePermissionTestBase):
     def test_draft_is_not_returned(self):
