@@ -123,8 +123,11 @@ class ApproveCreatesOriginalTests(ChangePermissionOriginalsTestBase):
             original.inventory_number.split('-')[-1],
             str(timezone.localdate().year % 100).zfill(2),
         )
+        # recorded_at хранится в UTC (USE_TZ=True), а «дата записи» в
+        # архиве ведётся по локальному времени (TIME_ZONE проекта):
+        # сравниваем локальную дату момента, а не UTC-дату.
         self.assertEqual(
-            original.recorded_at.date(),
+            timezone.localtime(original.recorded_at).date(),
             timezone.localdate(),
         )
 

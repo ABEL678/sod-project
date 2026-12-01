@@ -117,6 +117,13 @@
   `makemigrations --check --dry-run` — no changes; `py_compile` — OK.
   Пуш — за владельцем.
 
+### 02.12.2026 — Волна 7, хвост CI №43: timezone-флейк в `test_w5_originals`
+
+- Сбой CI №43: `ApproveCreatesOriginalTests.test_approve_creates_original_with_sha256_and_inventory` — `AssertionError: date(2026,12,1) != date(2026,12,2)`. Тест сравнивал `original.recorded_at.date()` (метка хранится в UTC, `USE_TZ=True`) с `timezone.localdate()` (МСК): прогон, стартовавший после 21:00 UTC, попадает на следующую локальную дату. Дефект теста, не production-кода; тот же сбой уже отмечался 30.11.2026 (см. ниже запись о вёрстке печати РВИ).
+- Фикс — форма «дата записи по локальному времени»: `timezone.localtime(original.recorded_at).date() == timezone.localdate()` (+ комментарий). Обоснование: в проекте бизнес-дата (`TIME_ZONE=Europe/Moscow`) уже задаёт год инвентарного номера в этой же проверке (`_next_change_permission_original_number` → `timezone.localdate().year`), а форма «обе стороны в UTC» дала бы ложное расхождение с номером в ту же пограничную ночь. Правка одна; других сравнений `recorded_at.date()` с `localdate()` в файле и репозитории нет (grep), остальные тесты файла не менялись.
+- Проверки: `test_w5_originals` серийно (`--parallel 1`) — 11/11 OK; прогон шёл в 00:2x МСК = 21:2x UTC 1 дек, т.е. ровно в граничном окне, где старый assert падал. `py_compile` — OK. Полный прогон не запускался.
+- Ветка `main`, один коммит «test: устойчивое к часовому поясу сравнение даты записи оригинала» (см. `git log`); пуш — за владельцем.
+
 ### 01.12.2026 — Волна 7, патч «зелёный CI»: регрессии прогона №40
 
 - Первый серийный прогон (`--parallel 1`): 4 сбоя, 26 ошибок. 23 ошибки — один регресс волны 7: `c99cd99` (ликвидация as_built) заменил `suitability == 'S0'` на `''` в `Document.state_from_projection`, но вызовы в `update_internal_status` и `Document._set_projection` продолжали передавать `'S0'`; переходы WIP падали с `ValueError: Неизвестное состояние`. Исправлено `'S0' → ''`; дополнительно `_apply_state` передаёт пустую пригодность как `None`, а блокирующий итог C при submit_review проверяется до `validate_transition` (точное сообщение). Коммит `188cd87`.
