@@ -3080,7 +3080,10 @@ def _apply_state(
     status, suitability, _, _ = Document.STATE_PROJECTION[new_state]
     state_changed = new_state != document.state
     if state_changed:
-        validate_transition(document, status, user, suitability)
+        # Пустая пригодность в проекции — не смена кода, а его отсутствие
+        # на этапе WIP/SHARED; иначе живой suitability_code ('B'/'C')
+        # сравнивался бы с '' и блокировал внутренние переходы.
+        validate_transition(document, status, user, suitability or None)
     update_fields = ['state', 'updated_at']
     document.state = new_state
     if folder is not None:
@@ -3324,7 +3327,7 @@ def update_internal_status(
     # Единый переход состояния (без прямой записи признаков): внутренний
     # статус работы — часть главного состояния.
     target_state = Document.state_from_projection(
-        'draft', 'S0', new_status,
+        'draft', '', new_status,
     )
     _apply_state(user, document, target_state)
     return document
@@ -3507,15 +3510,19 @@ def transition_document_zone(
     if target_suitability is None:
         from storage.domain.outcomes import suitability_code
         target_suitability = suitability_code(document)
+
+    # Итог C блокирует подачу на согласование; проверяем до общего
+    # validate_transition, чтобы вернуть точное сообщение, а не общий
+    # «переход запрещён».
+    if action_code == 'submit_review' and approval_outcome(document) == 'C':
+        raise ValueError(APPROVAL_BLOCKED_MESSAGE)
+
     validate_transition(
         document,
         target_status,
         user,
         target_suitability,
     )
-
-    if action_code == 'submit_review' and approval_outcome(document) == 'C':
-        raise ValueError(APPROVAL_BLOCKED_MESSAGE)
 
     target_folder = document.folder
     if action_code == 'unarchive':

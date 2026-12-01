@@ -421,7 +421,7 @@ class Document(models.Model):
         new_status = status if status is not None else cur_status
         if new_status == 'draft':
             internal = internal_status if internal_status is not None else cur_internal
-            new = self.state_from_projection('draft', 'S0', internal)
+            new = self.state_from_projection('draft', '', internal)
             if new is None:
                 new = self.STATE_WIP_DRAFT
         elif new_status == 'in_review':
