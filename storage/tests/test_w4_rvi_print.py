@@ -21,6 +21,10 @@ from storage.domain.models import (
     Section,
     UserProfile,
 )
+from storage.adapters.rvi_print import (
+    build_change_permission_pages,
+    first_sheet_label,
+)
 from storage.domain.services import (
     abbreviate_document_codes,
     add_change_permission_document,
@@ -446,4 +450,71 @@ class DocumentChangeTableTests(RviPrintTestBase):
         self.assertEqual(response['Content-Type'], 'application/pdf')
         self.assertTrue(
             b''.join(response.streaming_content).startswith(b'%PDF'),
+        )
+
+
+class RviSheetNumberTests(RviPrintTestBase):
+    """Графа 17 «Лист» (ГОСТ Р 21.101-2026, прил. К).
+
+    Одностраничное РВИ — «1»; первый лист многостраничного — прочерк;
+    последующие листы — фактический номер (2, 3, …).
+    """
+
+    def test_first_sheet_label_rule(self):
+        self.assertEqual(first_sheet_label(1), '1')
+        self.assertEqual(first_sheet_label(2), '—')
+        self.assertEqual(first_sheet_label(5), '—')
+
+    def test_single_page_first_sheet_shows_one(self):
+        permission = self._approved(self._document('2345-12-SHEET'))
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse(
+                'storage:change_permission_print', args=[permission.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.context['pages']), 1)
+        self.assertEqual(response.context['first_sheet_label'], '1')
+        self.assertContains(
+            response, '<td data-role="rvi-first-sheet">1</td>',
+        )
+
+    def _multi_page_permission(self):
+        long_content = '\n'.join(['X' * 80 for _ in range(15)])
+        permission = create_change_permission_draft(
+            self.gip,
+            self.project,
+            content=long_content,
+            reason_code='4',
+        )
+        for index in range(3):
+            document = self._document(f'2345-12-PAGE-{index}')
+            add_change_permission_document(
+                self.gip, permission, document,
+            )
+        approve_change_permission(self.gip, permission)
+        permission.refresh_from_db()
+        return permission
+
+    def test_multipage_first_sheet_shows_dash_and_later_pages_numbered(self):
+        permission = self._multi_page_permission()
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse(
+                'storage:change_permission_print', args=[permission.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.context['pages']), 2)
+        self.assertEqual(response.context['first_sheet_label'], '—')
+        self.assertContains(
+            response, '<td data-role="rvi-first-sheet">—</td>',
+        )
+        self.assertContains(
+            response, 'data-role="rvi-sheet-number">2</td>',
         )

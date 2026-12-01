@@ -46,6 +46,7 @@ from storage.adapters.rvi_print import (
     build_change_permission_pages,
     build_change_permission_pdf,
     build_document_change_table_pdf,
+    first_sheet_label,
 )
 from storage.adapters.tables import DocumentTable
 from storage.domain.models import (
@@ -5408,10 +5409,12 @@ class ChangePermissionPrintView(LoginRequiredMixin, TemplateView):
             self.request.user, self.kwargs['permission_id'],
         )
         data = get_change_permission_print_rows(permission)
+        pages = build_change_permission_pages(data)
         context.update({
             'permission': permission,
             'print_data': data,
-            'pages': build_change_permission_pages(data),
+            'pages': pages,
+            'first_sheet_label': first_sheet_label(len(pages)),
         })
         return context
 

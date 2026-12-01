@@ -634,7 +634,7 @@ W7, вторая приёмка владельца 29.11.2026 (задание 1)
                 <td class="rvi-label">Листов</td>
               </tr>
               <tr class="rvi-b10">
-                <td>{% if pages|length > 1 %}1{% endif %}</td>
+                <td data-role="rvi-first-sheet">{{ first_sheet_label }}</td>
                 <td>{{ pages|length }}</td>
               </tr>
             </table>
@@ -654,7 +654,7 @@ W7, вторая приёмка владельца 29.11.2026 (задание 1)
             <tr class="rvi-b10">
               <td></td>
               <td class="rvi-label">Лист</td>
-              <td>{{ forloop.counter }}</td>
+              <td data-role="rvi-sheet-number">{{ forloop.counter }}</td>
             </tr>
           </table>
         {% endif %}

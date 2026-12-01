@@ -110,6 +110,16 @@ def _row_height_mm(row: dict) -> float:
     return 8.0 + _content_lines(row.get('content')) * 4.6 + 4.0
 
 
+def first_sheet_label(total_pages: int) -> str:
+    """Значение графы 17 «Лист» на первом листе (форма 9).
+
+    ГОСТ Р 21.101-2026, прил. К: на одностраничном разрешении графа 17
+    содержит «1»; на первом листе многостраничного — прочерк, потому что
+    номер листа ставится только на последующих листах (форма 9а).
+    """
+    return '1' if total_pages <= 1 else '—'
+
+
 def build_change_permission_pages(data: dict) -> list[list[dict]]:
     """Разбивает строки формы 9/9а на страницы.
 
@@ -377,11 +387,12 @@ def _draw_rvi_bottom_values(canvas, font, doc, data: dict,
     # «Утв.»: ФИО утвердившего + дата.
     name_initials(50, 21.8, data.get('approved_by'))
     date_value(80, 21.7, data.get('approved_at'))
-    # «Лист» — номер листа разрешения (пусто на одностраничном),
-    # «Листов» — всегда (графы 17/18).
+    # «Лист» — графа 17: «1» на одностраничном, прочерк на первом листе
+    # многостраничного; «Листов» — всегда (графа 18).
     canvas.setFont(font, 6.5)
-    if total_pages > 1:
-        canvas.drawCentredString(185 * mm, 23.8 * mm, '1')
+    canvas.drawCentredString(
+        185 * mm, 23.8 * mm, first_sheet_label(total_pages),
+    )
     canvas.drawCentredString(197.5 * mm, 23.8 * mm, str(total_pages))
 
 
