@@ -105,7 +105,16 @@ def _was_considered(document: Document) -> bool:
         ``ChangeSetEntry.entry_type`` из ('approval', 'result_override');
         запись загрузки версии ('version_release') не считается;
     (б) существует Issue по документу со статусом != 'CANCELLED'.
+
+    В реестре документов оба признака уже посчитаны аннотациями
+    ``has_approval_entry`` / ``has_active_issue`` (см.
+    ``get_project_documents_queryset``) — тогда ORM-запросов нет.
     """
+    has_approval_entry = getattr(document, 'has_approval_entry', None)
+    has_active_issue = getattr(document, 'has_active_issue', None)
+    if has_approval_entry is not None and has_active_issue is not None:
+        return bool(has_approval_entry or has_active_issue)
+
     from storage.domain.services import ChangeSetEntry
     if ChangeSetEntry.objects.filter(
         version__document=document,

@@ -17,7 +17,16 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage, default_storage
 from django.core.validators import validate_email
-from django.db.models import Count, Max, Min, Prefetch, Q, QuerySet
+from django.db.models import (
+    Count,
+    Exists,
+    Max,
+    Min,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+)
 from django.db import transaction
 from django.utils import timezone
 
@@ -752,6 +761,21 @@ def get_project_documents_queryset(
             'issues',
             filter=Q(issues__status__in=('CLOSED', 'CANCELLED')),
             distinct=True,
+        ),
+        # W7 (вердиктная система): сигнал «рассматривался ли» для расчёта
+        # suitability_code(). Без аннотаций каждая строка реестра даёт
+        # два EXISTS (журнал одобрения + замечания) — N+1 на число
+        # документов; см. outcomes._was_considered.
+        has_approval_entry=Exists(
+            ChangeSetEntry.objects.filter(
+                version__document=OuterRef('pk'),
+                entry_type__in=('approval', 'result_override'),
+            )
+        ),
+        has_active_issue=Exists(
+            Issue.objects.filter(
+                document=OuterRef('pk'),
+            ).exclude(status='CANCELLED')
         ),
     )
 
