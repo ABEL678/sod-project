@@ -588,3 +588,88 @@ class DndClientContractTests(T8UltimateTestBase):
         self.assertIn('data-section-id', tree)
         self.assertIn('data-drop-section', page)
         self.assertIn('data-drop-name', page)
+
+
+class DndUploadModalFilePassingTests(T8UltimateTestBase):
+    """W7 (дефект ручной приёмки): перетаскивание файла предзаполняет
+    поле «Файл» модалки загрузки.
+
+    Регрессия закреплена в стиле контрактных проверок W2-4 (без браузера):
+    drop-обработчик файлов обязан класть `event.dataTransfer.files` в само
+    поле `#uploadModalFile` (иначе его `required` блокирует submit, и
+    пользователю приходится выбирать файл заново), а `pendingUploadFiles`
+    остаётся запасным путём. Файл в целевой раздел → модал открыт с
+    предзаполненным файлом — цепочка «шаблон ↔ app.js».
+    """
+
+    def _read(self, path):
+        return (PROJECT_ROOT / path).read_text(encoding='utf-8')
+
+    def _js_block(self, js, start_marker, end_marker):
+        start = js.find(start_marker)
+        self.assertNotEqual(start, -1, f'не найден маркер: {start_marker}')
+        end = js.find(end_marker, start)
+        self.assertNotEqual(end, -1, f'не найден маркер: {end_marker}')
+        return js[start:end]
+
+    def test_modal_file_input_keeps_required_contract(self):
+        """JS обязан насыпать файлы в поле — шаблон требует его непустым."""
+        modal = self._read(
+            'storage/adapters/templates/storage/_upload_modal.html'
+        )
+        self.assertIn('id="uploadModalFile"', modal)
+        self.assertIn('multiple required', modal)
+
+    def test_file_drop_prefills_modal_file_field(self):
+        js = self._read('static/js/app.js')
+        block = self._js_block(
+            js,
+            '// SPEC 2.0, волна 0, п. 5: версия без причины не создаётся,',
+            '/* ---------- Drag documents/folders into folders/sections ---------- */',
+        )
+        # DnD-файлы идут в модалку: и в pendingUploadFiles (fallback),
+        # и в само поле #uploadModalFile через конструируемый DataTransfer.
+        self.assertIn(
+            'pendingUploadFiles = Array.prototype.slice.call('
+            'event.dataTransfer.files);',
+            block,
+        )
+        self.assertIn(
+            "document.getElementById('uploadModalFile')", block,
+        )
+        self.assertIn('new DataTransfer()', block)
+        self.assertIn('staging.items.add(file)', block)
+        self.assertIn('droppedField.files = staging.files', block)
+        # Модал открывается после предзаполнения поля.
+        self.assertIn(
+            'bootstrap.Modal.getOrCreateInstance(modalRoot).show();', block,
+        )
+
+    def test_file_drop_fallback_keeps_submit_working(self):
+        """Если DataTransfer недоступен — required снят, submit живой."""
+        js = self._read('static/js/app.js')
+        block = self._js_block(
+            js,
+            '// SPEC 2.0, волна 0, п. 5: версия без причины не создаётся,',
+            '/* ---------- Drag documents/folders into folders/sections ---------- */',
+        )
+        self.assertIn('droppedField.required = false;', block)
+        # Submit использует поле, а pendingUploadFiles — запасной путь.
+        submit = self._js_block(
+            js,
+            "modalForm.addEventListener('submit', function (event) {",
+            "var modalFileField = document.getElementById('uploadModalFile');",
+        )
+        self.assertIn(': pendingUploadFiles;', submit)
+
+    def test_modal_close_clears_dnd_files(self):
+        js = self._read('static/js/app.js')
+        hidden = self._js_block(
+            js,
+            "modalElement.addEventListener('hidden.bs.modal', function () {",
+            "document.addEventListener('dragenter', function (event) {",
+        )
+        self.assertIn('pendingUploadFiles = null;', hidden)
+        self.assertIn("fileField.value = '';", hidden)
+        self.assertIn('fileField.required = true;', hidden)
+

@@ -578,6 +578,27 @@
 
         // UI-аудит (треб. 2.2/3.2): отправка формы модалки загрузки —
         // те же ручки, что у DnD, плюс явные «Код документа» и «Тип документа».
+        // W7: состояние выбора файлов (подсказка «несколько», отключение
+        // «Кода»/«Типа») общее для ручного выбора и drag-and-drop.
+        function syncModalFileSelection() {
+            var fileField = document.getElementById('uploadModalFile');
+            if (!fileField) {
+                return;
+            }
+            var many = fileField.files.length > 1;
+            var hint = document.getElementById('uploadModalMultiHint');
+            var codeField = document.getElementById('uploadModalCode');
+            var typeField = document.getElementById('uploadModalDocType');
+            if (hint) {
+                hint.textContent = many
+                    ? 'Выбрано несколько файлов: шифр и тип будут присвоены автоматически.'
+                    : '';
+                hint.classList.toggle('d-none', !many);
+            }
+            if (codeField) { codeField.disabled = many; }
+            if (typeField) { typeField.disabled = many; }
+        }
+
         var modalForm = document.getElementById('uploadModalForm');
         if (modalForm) {
             modalForm.addEventListener('submit', function (event) {
@@ -640,20 +661,7 @@
             });
             var modalFileField = document.getElementById('uploadModalFile');
             if (modalFileField) {
-                modalFileField.addEventListener('change', function () {
-                    var many = modalFileField.files.length > 1;
-                    var hint = document.getElementById('uploadModalMultiHint');
-                    var codeField = document.getElementById('uploadModalCode');
-                    var typeField = document.getElementById('uploadModalDocType');
-                    if (hint) {
-                        hint.textContent = many
-                            ? 'Выбрано несколько файлов: шифр и тип будут присвоены автоматически.'
-                            : '';
-                        hint.classList.toggle('d-none', !many);
-                    }
-                    if (codeField) { codeField.disabled = many; }
-                    if (typeField) { typeField.disabled = many; }
-                });
+                modalFileField.addEventListener('change', syncModalFileSelection);
             }
             // Показываем в списке источников только объекты выбранного типа
             // и требуем текст причины для «Другое».
@@ -700,6 +708,15 @@
                 modalElement.addEventListener('hidden.bs.modal', function () {
                     if (!uploadInProgress) {
                         pendingUploadFiles = null;
+                        // W7: после закрытия не оставляем в поле файлы
+                        // прежнего перетаскивания — следующее открытие
+                        // (кнопка «Загрузить») стартует с чистого поля.
+                        var fileField = document.getElementById('uploadModalFile');
+                        if (fileField) {
+                            fileField.value = '';
+                            fileField.required = true;
+                        }
+                        syncModalFileSelection();
                     }
                 });
             }
@@ -743,6 +760,26 @@
                 var modalRoot = document.getElementById('uploadModal');
                 if (modalRoot && window.bootstrap && bootstrap.Modal) {
                     pendingUploadFiles = Array.prototype.slice.call(event.dataTransfer.files);
+                    // W7 (дефект ручной приёмки): раньше файл оставался только
+                    // в pendingUploadFiles, поле «Файл» в модалке было пустым,
+                    // а его required блокировало submit — загрузка требовала
+                    // повторного ручного выбора. Теперь файлы перетаскивания
+                    // кладутся в само поле (модал открыт с предзаполненным
+                    // файлом); pendingUploadFiles остаётся запасным путём для
+                    // движков без конструируемого DataTransfer.
+                    var droppedField = document.getElementById('uploadModalFile');
+                    if (droppedField) {
+                        try {
+                            var staging = new DataTransfer();
+                            pendingUploadFiles.forEach(function (file) {
+                                staging.items.add(file);
+                            });
+                            droppedField.files = staging.files;
+                        } catch (error) {
+                            droppedField.required = false;
+                        }
+                        syncModalFileSelection();
+                    }
                     var targetLabel = document.getElementById('uploadModalTarget');
                     var target = currentUploadTarget();
                     if (targetLabel && target) {
