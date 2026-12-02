@@ -1,0 +1,237 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-1: карточка письма — вложения, панель действий, индикатор
+LLM-подсказки. Действия «Создать задание» / «Зарегистрировать
+документ» / «Перенаправить» — заглушки 501 (этап P-3); привязка
+проекта/исполнителя и «Спам» — реальные действия P-1. Данные
+LLM-подсказки (категория + уверенность) придут в этапе P-5 — разметка
+индикатора уже есть.
+{% endcomment %}
+{% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-card">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-0 mt-1" data-role="mail-subject">
+        {{ email.subject|default:"(без темы)" }}
+      </h1>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      {% if can_mark_spam and email.status != 'spam' %}
+        <form method="post" action="{% url 'mail:email_spam' email.pk %}">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-sm btn-outline-danger" data-role="mail-spam">
+            <i class="bi bi-slash-circle me-1" aria-hidden="true"></i>Спам
+          </button>
+        </form>
+      {% endif %}
+      {% if can_mark_spam and email.status == 'spam' %}
+        <form method="post" action="{% url 'mail:email_spam_restore' email.pk %}">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-sm btn-outline-success" data-role="mail-spam-restore">
+            <i class="bi bi-arrow-counterclockwise me-1" aria-hidden="true"></i>Не спам
+          </button>
+        </form>
+      {% endif %}
+      <a class="btn btn-sm btn-outline-primary" data-role="mail-create-task"
+         href="{% url 'mail:email_create_task' email.pk %}">
+        <i class="bi bi-plus-square me-1" aria-hidden="true"></i>Создать задание
+      </a>
+      <a class="btn btn-sm btn-outline-primary" data-role="mail-register-document"
+         href="{% url 'mail:email_register_document' email.pk %}">
+        <i class="bi bi-file-earmark-plus me-1" aria-hidden="true"></i>Зарегистрировать документ
+      </a>
+      <a class="btn btn-sm btn-outline-primary" data-role="mail-forward"
+         href="{% url 'mail:email_forward' email.pk %}">
+        <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>Перенаправить
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-warning py-2" role="alert">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="row g-3">
+    <div class="col-lg-8">
+      <div class="card shadow-sm mb-3">
+        <div class="card-body">
+          <div class="d-flex flex-wrap gap-2 mb-2 small">
+            <span class="badge
+              {% if email.status == 'new' %}text-bg-primary
+              {% elif email.status == 'classified' %}text-bg-info
+              {% elif email.status == 'in_task' %}text-bg-warning
+              {% elif email.status == 'registered' %}text-bg-success
+              {% elif email.status == 'spam' %}text-bg-danger
+              {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
+            <span class="text-secondary">Рег. №:</span>
+            <strong>{{ email.registered_no|default:"—" }}</strong>
+            <span class="text-secondary">· Получено:</span>
+            {{ email.received_at|date:"d.m.Y H:i" }}
+            <span class="text-secondary">· Ящик:</span>
+            {{ email.email_account.name }}
+          </div>
+          <dl class="row mb-0 small">
+            <dt class="col-sm-3 text-secondary">Отправитель</dt>
+            <dd class="col-sm-9">
+              {{ email.sender_name|default:"—" }}
+              {% if email.sender_email %}<span class="text-secondary">&lt;{{ email.sender_email }}&gt;</span>{% endif %}
+            </dd>
+            <dt class="col-sm-3 text-secondary">Проект</dt>
+            <dd class="col-sm-9">{{ email.project.code|default:"—" }}{% if email.project %} — {{ email.project.name }}{% endif %}</dd>
+            <dt class="col-sm-3 text-secondary">Исполнитель</dt>
+            <dd class="col-sm-9">{{ email.assigned_to.username|default:"—" }}</dd>
+            <dt class="col-sm-3 text-secondary">Срочность / срок</dt>
+            <dd class="col-sm-9">{{ email.get_urgency_display }}{% if email.due_date %} · {{ email.due_date|date:"d.m.Y" }}{% endif %}</dd>
+          </dl>
+        </div>
+      </div>
+
+      <div class="card shadow-sm mb-3">
+        <div class="card-header small text-secondary">Текст письма</div>
+        <div class="card-body">
+          <div style="white-space: pre-wrap;" data-role="mail-body">{{ email.body_text|default:"(пусто)" }}</div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm">
+        <div class="card-header small text-secondary">
+          Вложения (<span data-role="mail-attachments-count">{{ attachments|length }}</span>)
+        </div>
+        <div class="card-body p-0">
+          <table class="table table-sm mb-0">
+            <tbody>
+              {% for attachment in attachments %}
+                <tr data-role="mail-attachment">
+                  <td>
+                    <a href="{% url 'mail:attachment_download' attachment.pk %}">
+                      <i class="bi bi-file-earmark me-1" aria-hidden="true"></i>{{ attachment.filename }}
+                    </a>
+                  </td>
+                  <td class="text-secondary small">{{ attachment.size }} байт</td>
+                  <td class="text-secondary small">SHA-256: {{ attachment.sha256|slice:":12" }}…</td>
+                  <td class="small">{{ attachment.get_ocr_status_display }}</td>
+                </tr>
+              {% empty %}
+                <tr><td class="text-secondary small p-2">Вложений нет.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-4">
+      <div class="card shadow-sm mb-3" data-role="mail-llm-hint">
+        <div class="card-header small text-secondary">
+          Подсказка LLM-сортировки <span class="badge text-bg-light border">P-5</span>
+        </div>
+        <div class="card-body small">
+          {% if email.category and email.category_confidence %}
+            <div class="mb-1">
+              Категория: <strong>{{ email.category }}</strong>
+              · уверенность: {{ email.category_confidence|floatformat:2 }}
+            </div>
+            <div class="progress mb-2" style="height: 6px;">
+              <div class="progress-bar" style="width: {% widthratio email.category_confidence 1 100 %}%;"></div>
+            </div>
+            <div class="d-flex gap-2">
+              <button type="button" class="btn btn-sm btn-success" disabled
+                      title="Подтверждение категории — этап P-5">Принять</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" disabled
+                      title="Изменение категории — этап P-5">Изменить</button>
+            </div>
+          {% else %}
+            <span class="text-secondary">
+              Данные подсказки появятся после включения LLM-сортировки (этап P-5,
+              журнал вызовов Ф0–Ф2).
+            </span>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if can_change_category %}
+        <div class="card shadow-sm mb-3">
+          <div class="card-header small text-secondary">Категория (вручную)</div>
+          <div class="card-body">
+            <form method="post" action="{% url 'mail:email_category' email.pk %}" data-role="mail-category-form">
+              {% csrf_token %}
+              <div class="row g-2">
+                <div class="col-7">
+                  <select name="category" class="form-select form-select-sm" required>
+                    <option value="">— выберите —</option>
+                    {% for code in category_choices %}
+                      <option value="{{ code }}" {% if email.category == code %}selected{% endif %}>{{ code }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <div class="col-5">
+                  <input name="category_confidence" type="number" min="0" max="1" step="0.01"
+                         class="form-control form-control-sm" placeholder="0..1"
+                         value="{{ email.category_confidence|floatformat:2 }}">
+                </div>
+                <div class="col-12">
+                  <button type="submit" class="btn btn-sm btn-primary w-100">Сохранить категорию</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      {% endif %}
+
+      {% if can_assign_email %}
+        <div class="card shadow-sm mb-3">
+          <div class="card-header small text-secondary">Привязка (проект / исполнитель)</div>
+          <div class="card-body">
+            <form method="post" action="{% url 'mail:email_assign' email.pk %}" data-role="mail-assign-form">
+              {% csrf_token %}
+              <label class="form-label small mb-1" for="mailAssignProject">Проект</label>
+              <select id="mailAssignProject" name="project_id" class="form-select form-select-sm mb-2">
+                <option value="">— не выбран —</option>
+                {% for project in project_choices %}
+                  <option value="{{ project.pk }}" {% if email.project_id == project.pk %}selected{% endif %}>
+                    {{ project.code }} — {{ project.name }}
+                  </option>
+                {% endfor %}
+              </select>
+              <label class="form-label small mb-1" for="mailAssignAssignee">Исполнитель</label>
+              <select id="mailAssignAssignee" name="assignee_id" class="form-select form-select-sm mb-2">
+                <option value="">— не выбран —</option>
+                {% for profile in staff_choices %}
+                  <option value="{{ profile.user_id }}" {% if email.assigned_to_id == profile.user_id %}selected{% endif %}>
+                    {{ profile.user.username }} ({{ profile.get_role_display }})
+                  </option>
+                {% endfor %}
+              </select>
+              <button type="submit" class="btn btn-sm btn-primary w-100">Привязать</button>
+            </form>
+          </div>
+        </div>
+      {% endif %}
+
+      <div class="card shadow-sm">
+        <div class="card-header small text-secondary">Связи (прослеживаемость)</div>
+        <div class="card-body small">
+          <div class="mb-2">
+            <div class="text-secondary">Задания (EmailTaskLink):</div>
+            {% for link in task_links %}
+              <div>· {{ link.task.title }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
+            {% empty %}<div class="text-secondary">— нет (создание задания — P-3)</div>
+            {% endfor %}
+          </div>
+          <div>
+            <div class="text-secondary">Документы (EmailDocumentLink):</div>
+            {% for link in document_links %}
+              <div>· {{ link.document.name }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
+            {% empty %}<div class="text-secondary">— нет (регистрация документа — P-3)</div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,72 @@
+{% comment %}
+P-1: HTMX-фрагмент реестра писем — перегружается формой фильтров.
+Спам скрыт из общих списков (виден только держателям права «спам»
+при явном фильтре статуса).
+{% endcomment %}
+<div id="mail-list" data-role="mail-list">
+  <div class="table-responsive">
+    <table class="table table-hover table-sm align-middle">
+      <thead>
+        <tr>
+          <th scope="col">Рег. №</th>
+          <th scope="col">Тема</th>
+          <th scope="col">Отправитель</th>
+          <th scope="col">Получено</th>
+          <th scope="col">Статус</th>
+          <th scope="col">Категория</th>
+          <th scope="col">Проект</th>
+          <th scope="col">Исполнитель</th>
+          <th scope="col">Срок</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for email in emails %}
+          <tr data-role="mail-row" data-status="{{ email.status }}">
+            <td class="text-nowrap">
+              <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no }}</a>
+            </td>
+            <td>
+              <a class="link-body-emphasis text-decoration-none"
+                 href="{% url 'mail:email_card' email.pk %}">{{ email.subject|default:"(без темы)"|truncatechars:80 }}</a>
+              {% if email.attachments.all %}
+                <span class="badge text-bg-light border ms-1"
+                      title="Вложений: {{ email.attachments.count }}">
+                  <i class="bi bi-paperclip" aria-hidden="true"></i> {{ email.attachments.count }}
+                </span>
+              {% endif %}
+            </td>
+            <td class="small">
+              {{ email.sender_name }}
+              {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
+            </td>
+            <td class="text-nowrap small">{{ email.received_at|date:"d.m.Y H:i" }}</td>
+            <td>
+              <span class="badge
+                {% if email.status == 'new' %}text-bg-primary
+                {% elif email.status == 'classified' %}text-bg-info
+                {% elif email.status == 'in_task' %}text-bg-warning
+                {% elif email.status == 'registered' %}text-bg-success
+                {% elif email.status == 'spam' %}text-bg-danger
+                {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
+            </td>
+            <td class="small">{{ email.category|default:"—" }}</td>
+            <td class="small">{{ email.project.code|default:"—" }}</td>
+            <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
+            <td class="text-nowrap small">
+              {% if email.due_date %}{{ email.due_date|date:"d.m.Y" }}{% else %}—{% endif %}
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="9" class="text-center text-secondary py-4">
+              Писем нет — измените фильтры или дождитесь сбора.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="text-secondary small">
+    Всего писем: {{ emails|length }}
+  </div>
+</div>

@@ -103,6 +103,12 @@ INSTALLED_APPS = [
     'storage',
     'issues',
     'external_api',
+    # Волна P, P-1 (Спека 3.0): почтовый контур К10 — реестр писем.
+    # Транспорт IMAP/SMTP — этап P-2 (порт mail.ports.MailTransport).
+    # django.contrib.postgres — SearchVectorField/GinIndex письма
+    # (GIN по tsvector body_text, Спека P1; заполнение — P6).
+    'django.contrib.postgres',
+    'mail',
     # Этап 19 (v1.6): ИИ-контур. Включается флагом AI_CHECKS_ENABLED;
     # миграции применяются независимо от флага (ARCHITECTURE.md 8.1).
     'ai_checks',

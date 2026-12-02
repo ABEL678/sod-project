@@ -1,0 +1,57 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
+писем с фильтрами. HTMX: форма фильтров перегружает только список
+(#mail-list), рендер — mail/_inbox_table.html.
+{% endcomment %}
+{% block title %}Почта — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-inbox">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <h1 class="h4 mb-1">Почта</h1>
+      <div class="text-secondary small">
+        Реестр внешней корреспонденции (К10). Конвертация в задания и
+        документы — этап P-3, LLM-сортировка — этап P-5.
+      </div>
+    </div>
+    <a class="btn btn-sm btn-outline-secondary ms-auto"
+       data-role="mail-refresh"
+       href="{% url 'mail:inbox' %}">
+      <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+    </a>
+  </div>
+
+  <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
+        hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
+        hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
+        data-role="mail-filters">
+    <div class="col-6 col-md-2">
+      <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
+      {{ filter.form.status }}
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
+      {{ filter.form.category }}
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
+      {{ filter.form.project }}
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
+      {{ filter.form.assigned_to }}
+    </div>
+    <div class="col-6 col-md-2">
+      <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
+      {{ filter.form.due }}
+    </div>
+    <div class="col-6 col-md-2">
+      <button type="reset" class="btn btn-sm btn-outline-secondary w-100"
+              onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
+    </div>
+  </form>
+
+  {% include 'mail/_inbox_table.html' %}
+</div>
+{% endblock %}

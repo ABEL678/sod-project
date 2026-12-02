@@ -28,6 +28,9 @@ urlpatterns = [
     path('', include('storage.adapters.urls')),
     path('', include('external_api.ui_urls')),
     path('api/v1/', include('external_api.urls')),
+    # Волна P, P-1 (Спека 3.0): реестр «Почта», карточка письма,
+    # панель действий (действия P-3 — заглушки 501).
+    path('mail/', include('mail.adapters.urls')),
     # Этап 19 (Ф1): UI ИИ-контура. Вьюхи сами отдают 404 при
     # AI_CHECKS_ENABLED=False (ARCHITECTURE.md 8.1).
     path('ai/', include('ai_checks.urls')),

@@ -1,0 +1,2983 @@
+diff --git a/ai_checks/templates/ai_checks/_rag_history_detail.html b/ai_checks/templates/ai_checks/_rag_history_detail.html
+index 5629f4c..1059bc4 100644
+--- a/ai_checks/templates/ai_checks/_rag_history_detail.html
++++ b/ai_checks/templates/ai_checks/_rag_history_detail.html
+@@ -10,8 +10,8 @@
+   </div>
+   <div class="fw-semibold small mb-1">«{{ query.question }}»</div>
+ 
+-  {# UI-аудит (треб. 6.2): ответ раскрывается блоками справки; для старых
+-     записей без структуры весь текст попадёт в блок «Ответ» #}
++  {# UI-аудит (треб. 6.2): ответ раскрывается блоками справки. #}
++  {# Для старых записей без структуры весь текст попадёт в блок «Ответ». #}
+   {% if sections.answer %}
+     <div class="small mb-2">
+       <span class="text-muted">Ответ:</span>
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 568f9ba..ae0175f 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -1,8 +1,8 @@
+ # ARCHITECTURE.md — СОД для проектной компании
+ 
+-**Версия:** 1.10
+-**Дата:** 2026-11-27
+-**Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ.
++**Версия:** 1.11
++**Дата:** 2026-12-02
++**Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ. 1.11 — волна P, этап P-1 (Спека 3.0): почтовый контур К10 — приложение `mail/`, модели EmailAccount / IncomingEmail / EmailAttachment / OutgoingEmail / EmailTaskLink / EmailDocumentLink / EmailNumberRegistry, порт MailTransport + NullTransport, реестр «Почта» с фильтрами и карточка письма (раздел 10).
+ 
+ ## 1. Контекст
+ 
+@@ -879,3 +879,94 @@ VLM-проверка запускается только после накопл
+ - Каталог статей задаётся settings.HELP_CONTENT_DIR (BASE_DIR / 'docs' / 'help') и попадает на прод вместе с git-чекаутом.
+ - Ссылка «Помощь» в топбаре статична (start); контекстность по вкладке — этап H3 (help/context_map.py).
+ - static/js/sw-bypass-list.js перегенерирован скриптом; /help/ исключён из кэша сервис-воркера.
++
++## 10. Почтовый контур (mail/) — волна P, этап P-1 (1.11)
++
++Контур К10 (ТЗ 2.4, Спека 3.0 волна P): обработка внешней электронной почты — сбор, реестр, конвертация «письмо → задание/документ» (P-3), MCP (P-4), LLM-сортировка (P-5), RAG-индексация (P-6). Этап P-1: модели, реестр, порт транспорта. Не мессенджер и не корпоративный чат (осознанный отказ ТЗ 1.4).
++
++### 10.1. Структура приложения
++
++```
++mail/
++├── domain/
++│   ├── models.py      # EmailAccount, IncomingEmail, EmailAttachment,
++│   │                  # OutgoingEmail, EmailTaskLink, EmailDocumentLink,
++│   │                  # EmailNumberRegistry
++│   └── services.py    # сбор из RawEmail, статусы/категории/привязки
++│                      # с правами, «спам», номера «П-YY-N»/«ИСХ-YY-N»
++├── ports/
++│   └── mail_transport.py  # MailTransport (Protocol) + RawEmail/RawAttachment
++├── adapters/
++│   ├── null_transport.py  # NullTransport — тестовый адаптер (правило 7 Спеки)
++│   ├── views.py / urls.py / filters.py   # страница «Почта» (/mail/)
++│   └── templates/mail/    # inbox.html, _inbox_table.html, email_card.html
++└── tests/
++```
++
++Конвенции ядра сохранены: «гексагон лайт» (бизнес-логика только в services.py), файлы через порт FileStorage (FileField поверх default_storage — тот же механизм, что у DocumentVersion), мультитенантность по UserProfile.company.
++
++### 10.2. Модели (Спека P1; миграции — Координатор, правило 4)
++
++| Модель | Суть | Ключевые правила |
++|---|---|---|
++| EmailAccount | Ящик: name, protocol(imap), host, port, login, secret, folder_filters(JSON), active, poll_interval | company FK (мультитенантность 0.3 Спеки); secret шифруется в P-2 (ключ в окружении); уникальность (company, host, login) |
++| IncomingEmail | Письмо реестра: message_id, subject, sender_name/sender_email, received_at, registered_no «П-YY-N», status, category, category_confidence, llm_run FK, assigned_to FK, project FK, raw_file, body_text, body_html, search_vector, urgency(low/normal/high), due_date | уникальность (email_account, message_id) — идемпотентность сборщика; индекс (company, status, received_at); GIN по tsvector (search_vector, заполнение — P6); llm_run → ai_checks.LLMCallLog (журнал Ф0–Ф2, правило 9 Спеки), заполняется с P-5; PROTECT по ящику |
++| EmailAttachment | Вложение: filename, size, sha256, file (FileStorage), ocr_status | sha256 — контроль целостности; OCR — P-6 |
++| OutgoingEmail | Исходящее: subject, to_addresses/cc_addresses(JSON), registered_no «ИСХ-YY-N», body_text, sent_at, status draft\|queued\|sent\|failed, related_object (полиморфная ссылка contenttypes), created_by | номер присваивается при отправке (P-3); task/transmittal/invoice — related_object в волну T |
++| EmailTaskLink | Письмо ↔ DesignTask, created_by, created_at | many-to-many (письмо → несколько заданий, P-3); уникальность (incoming_email, task) |
++| EmailDocumentLink | Письмо ↔ Document ядра, note | уникальность (incoming_email, document); PROTECT по документу |
++| EmailNumberRegistry | Счётчик номеров НА КОМПАНИЮ: last_incoming, last_outgoing | паттерн ChangePermissionRegistry ядра: select_for_update, сквозные номера без дыр |
++
++### 10.3. Схема статусов письма (правило 2 Спеки)
++
++```
++new ──→ classified ──→ in_task ──→ registered ──→ archived
++  │          │              │             │
++  └──────────┴──────────────┴─────────────┴──→ archived
++
++любой статус (кроме archived) ──→ spam (восстановимо; право ПДО)
++spam ──→ classified (если категория известна) / new
++```
++
++- `new → classified`: LLM-сортировка (P-5) или ручная смена категории (P-1: сервис `set_email_category`).
++- `classified → in_task`: конвертация «Создать задание» (P-3); `→ registered`: «Зарегистрировать документ» (P-3).
++- `→ archived`: ручное архивирование (право ГИП/РО, сервис `change_status`); матрица переходов — в `mail/domain/services.py::STATUS_TRANSITIONS`.
++- `spam`: скрывает письмо из общих списков (видно только держателям права «спам» при явном фильтре); восстановление возвращает classified/new.
++
++### 10.4. Порт MailTransport (Спека P2, P-1 = порт + NullTransport)
++
++```python
++@runtime_checkable
++class MailTransport(Protocol):
++    def fetch_new(self, account) -> list[RawEmail]: ...
++    def send(self, msg) -> bool: ...
++```
++
++- `RawEmail` — контракт сборщика: message_id, received_at, uid, subject, sender_name/sender_email, body_text, body_html, raw_bytes (RFC822-архив), attachments (RawAttachment: filename, content, content_type).
++- `NullTransport` (mail/adapters/null_transport.py) — обязательный тестовый адаптер: отдаёт очередь RawEmail, переданную в конструктор, send — no-op.
++- `ImapSmtpAdapter` (imaplib/smtplib + TLS), Celery `fetch_mail_all` по Beat, redis-лок параллельных запусков, шифрование секрета, лимиты цикла (100 писем / 25 МБ вложение) — **P-2**; в P-1 не пишутся (решение задания, Спека P2).
++- Сбор в P-1: `fetch_new_emails(account_id, transport=None)` — синхронный цикл «транспорт → create_incoming_email» для тестов и ручного сбора; идемпотентность по (email_account, message_id).
++
++### 10.5. Права (Спека P1) и ТОЧКА ИНТЕГРАЦИИ по роли ПДО
++
++| Действие | Роли (Спека P1) | Реализация P-1 |
++|---|---|---|
++| Просмотр реестра | все штатные | admin, manager, gip, developer, checker, normocontrol, viewer (STAFF_ROLES); customer/contractor — внешние, не допускаются |
++| Привязка проекта/исполнителя | ГИП, РО | gip, manager |
++| Смена категории | ГИП, РО, инженер ПДО | ВРЕМЕННО gip, manager, admin — **ТОЧКА ИНТЕГРАЦИИ: роли ПДО в UserProfile.ROLE_CHOICES нет (факт кода); роль не создаётся, введение — решение владельца** |
++| «Спам» / восстановление | ПДО | ВРЕМЕННО gip, manager, admin — та же ТОЧКА ИНТЕГРАЦИИ |
++
++Суперюзер проходит проверки по конвенции ядра (is_superuser). Мультитенантность: письма фильтруются по компании профиля; письма компании A не видны B (включая действия).
++
++### 10.6. UI (правило 3 Спеки)
++
++- Страница «Почта» (`/mail/`): реестр с фильтрами (статус, категория, проект, исполнитель, срок), HTMX-перегрузка списка (`hx-get` формы → `#mail-list`, фрагмент `_inbox_table.html`).
++- Карточка письма (`/mail/<id>/`): вложения с SHA-256 и скачиванием (`mail:attachment_download`), панель действий, индикатор LLM-подсказки (категория + уверенность + «Принять/Изменить» — разметка есть, данные с P-5).
++- Действия P-1: привязка (проект/исполнитель), категория, «Спам»/«Не спам». Действия P-3 — заглушки 501 с пометкой этапа: «Создать задание», «Зарегистрировать документ», «Перенаправить» (маршруты и панель присутствуют).
++
++### 10.7. Границы этапа P-1 (сознательно отложено)
++
++- P-2: ImapSmtpAdapter, Celery/Beat, redis-лок, шифрование секрета, алерты останова сбора, лимиты.
++- P-3: конвертации «письмо → задание/документ», «Перенаправить», отправка ответов.
++- P-5: LLM-сортировка и запись в журнал Ф0–Ф2 (поле llm_run заполнится там; Purpose-код вызова — отдельное решение, расширение choices LLMCallLog — изменение существующей модели и в P-1 запрещено).
++- P-6: заполнение search_vector (GIN готов), OCR вложений.
+diff --git a/mail/__init__.py b/mail/__init__.py
+new file mode 100644
+index 0000000..62a1b3b
+--- /dev/null
++++ b/mail/__init__.py
+@@ -0,0 +1,3 @@
++# Приложение mail/ — почтовый контур К10 (MASTER_SPEC_3_0.md, волна P).
++# P-1: модели данных, реестр писем, порт MailTransport (NullTransport).
++# Реальный транспорт IMAP/SMTP — этап P-2 (Спека, P2).
+diff --git a/mail/adapters/__init__.py b/mail/adapters/__init__.py
+new file mode 100644
+index 0000000..a49af7d
+--- /dev/null
++++ b/mail/adapters/__init__.py
+@@ -0,0 +1,2 @@
++# Адаптеры почтового контура: транспорт (NullTransport, P-2 — ImapSmtp),
++# вьюхи, маршруты, фильтры реестра.
+diff --git a/mail/adapters/filters.py b/mail/adapters/filters.py
+new file mode 100644
+index 0000000..265c9df
+--- /dev/null
++++ b/mail/adapters/filters.py
+@@ -0,0 +1,147 @@
++"""Фильтры реестра писем (Спека P1: статус, категория, проект,
++исполнитель, срок). Стиль — по образцу storage/adapters/filters.py."""
++
++from __future__ import annotations
++
++from datetime import timedelta
++
++from django import forms
++from django.contrib.auth.models import User  # type: ignore[attr-defined]
++from django.utils import timezone
++
++import django_filters
++
++from mail.domain.models import IncomingEmail
++from mail.domain.services import EMAIL_CATEGORY_CODES
++
++FILTER_FORM_ID = 'mailFiltersForm'
++
++
++def assignee_label(user) -> str:
++    """Подпись исполнителя в опциях фильтра: ФИО пользователя
++    (get_full_name), фолбэк — username. Профиль UserProfile ФИО не
++    хранит, а ``str(UserProfile)`` — это «username - роль».
++    """
++    full_name = user.get_full_name()
++    return full_name or user.get_username()
++
++
++class AssigneeChoiceField(django_filters.fields.ModelChoiceField):
++    """Опции «Исполнитель»: подпись — ФИО (не ``str(UserProfile)``)."""
++
++    def label_from_instance(self, obj):
++        return assignee_label(obj)
++
++
++class AssigneeChoiceFilter(django_filters.ModelChoiceFilter):
++    """ModelChoiceFilter с подписями опций из AssigneeChoiceField.
++
++    В django-filter 26.2 ``label_from_instance`` — метод поля, а не
++    kwarg фильтра, поэтому подпись задаётся через свой класс поля.
++    """
++
++    field_class = AssigneeChoiceField
++
++
++class IncomingEmailFilter(django_filters.FilterSet):
++    """Панель фильтров страницы «Почта» (HTMX-перегрузка списка)."""
++
++    status = django_filters.ChoiceFilter(
++        field_name='status',
++        choices=IncomingEmail.Status.choices,
++        label='Статус',
++        empty_label='Все статусы',
++        widget=forms.Select(attrs={
++            'form': FILTER_FORM_ID,
++            'class': 'form-select form-select-sm',
++            'hx-get': '',
++            'hx-target': '#mail-list',
++            'hx-trigger': 'change',
++            'hx-include': 'closest form',
++            'aria-label': 'Фильтр по статусу письма',
++        }),
++    )
++    category = django_filters.ChoiceFilter(
++        # Коды — стартовый набор P5 (конфигурируемый); choices не в модели.
++        choices=[(code, code) for code in EMAIL_CATEGORY_CODES],
++        label='Категория',
++        empty_label='Все категории',
++        widget=forms.Select(attrs={
++            'form': FILTER_FORM_ID,
++            'class': 'form-select form-select-sm',
++            'hx-get': '',
++            'hx-target': '#mail-list',
++            'hx-trigger': 'change',
++            'hx-include': 'closest form',
++            'aria-label': 'Фильтр по категории LLM-сортировки',
++        }),
++    )
++    project = django_filters.ModelChoiceFilter(
++        field_name='project',
++        label='Проект',
++        empty_label='Все проекты',
++        queryset=IncomingEmail.objects.none(),  # подставляется во вьюхе
++        widget=forms.Select(attrs={
++            'form': FILTER_FORM_ID,
++            'class': 'form-select form-select-sm',
++            'hx-get': '',
++            'hx-target': '#mail-list',
++            'hx-trigger': 'change',
++            'hx-include': 'closest form',
++            'aria-label': 'Фильтр по проекту',
++        }),
++    )
++    assigned_to = AssigneeChoiceFilter(
++        field_name='assigned_to',
++        label='Исполнитель',
++        empty_label='Все исполнители',
++        # Модель assigned_to — FK на User: queryset обязан быть User
++        # (свой компании — подставляется во вьюхе).
++        queryset=User.objects.none(),
++        widget=forms.Select(attrs={
++            'form': FILTER_FORM_ID,
++            'class': 'form-select form-select-sm',
++            'hx-get': '',
++            'hx-target': '#mail-list',
++            'hx-trigger': 'change',
++            'hx-include': 'closest form',
++            'aria-label': 'Фильтр по исполнителю',
++        }),
++    )
++    due = django_filters.ChoiceFilter(
++        method='filter_due',
++        label='Срок',
++        empty_label='Любой срок',
++        choices=[
++            ('overdue', 'Просроченные'),
++            ('week', 'Срок в течение 7 дней'),
++            ('no_due', 'Без срока'),
++        ],
++        widget=forms.Select(attrs={
++            'form': FILTER_FORM_ID,
++            'class': 'form-select form-select-sm',
++            'hx-get': '',
++            'hx-target': '#mail-list',
++            'hx-trigger': 'change',
++            'hx-include': 'closest form',
++            'aria-label': 'Фильтр по сроку отработки',
++        }),
++    )
++
++    class Meta:
++        model = IncomingEmail
++        fields = ['status', 'category', 'project', 'assigned_to', 'due']
++
++    def filter_due(self, queryset, name, value):
++        """Фильтр «срок»: просроченные / в течение недели / без срока."""
++        today = timezone.localdate()
++        if value == 'overdue':
++            return queryset.filter(due_date__lt=today)
++        if value == 'week':
++            return queryset.filter(
++                due_date__isnull=False,
++                due_date__lte=today + timedelta(days=7),
++            )
++        if value == 'no_due':
++            return queryset.filter(due_date__isnull=True)
++        return queryset
+diff --git a/mail/adapters/null_transport.py b/mail/adapters/null_transport.py
+new file mode 100644
+index 0000000..e8018f7
+--- /dev/null
++++ b/mail/adapters/null_transport.py
+@@ -0,0 +1,32 @@
++"""NullTransport — тестовый адаптер порта MailTransport (правило 7 Спеки).
++
++Обязателен по Спеке (P2: «адаптеры: ImapSmtpAdapter, NullTransport»);
++реальный IMAP/SMTP — этап P-2, в P-1 не пишется. Адаптер отдаёт
++очередь писем, переданную в конструктор (тесты подставляют RawEmail
++с вложениями), отправка — no-op с признаком успеха.
++"""
++
++from __future__ import annotations
++
++from mail.ports.mail_transport import RawEmail
++
++
++class NullTransport:
++    """Заглушка транспорта для тестов и локальной приёмки."""
++
++    def __init__(self, inbox: list[RawEmail] | None = None, send_ok: bool = True):
++        # Копия очереди: адаптер не должен мутировать вход теста.
++        self._inbox = list(inbox or [])
++        self._send_ok = send_ok
++        self.sent: list = []
++
++    def fetch_new(self, account) -> list[RawEmail]:
++        """Возвращает очередь целиком и очищает её (повтор — пусто)."""
++        raws = self._inbox
++        self._inbox = []
++        return raws
++
++    def send(self, msg) -> bool:
++        """Фиксирует отправку; результат конфигурируется тестом."""
++        self.sent.append(msg)
++        return self._send_ok
+diff --git a/mail/adapters/urls.py b/mail/adapters/urls.py
+new file mode 100644
+index 0000000..81c3ead
+--- /dev/null
++++ b/mail/adapters/urls.py
+@@ -0,0 +1,56 @@
++"""Маршруты почтового контура (префикс /mail/, монтируется в
++sod_core/urls.py). Стиль — по образцу storage/adapters/urls.py."""
++
++from django.urls import path
++
++from mail.adapters import views
++
++app_name = 'mail'
++
++urlpatterns = [
++    # P-1: реестр «Почта» — список с фильтрами и HTMX-перегрузкой.
++    path('', views.MailInboxView.as_view(), name='inbox'),
++    path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
++    # Действия P-1 (реальные, с проверкой прав в сервисах).
++    path(
++        '<int:email_id>/assign/',
++        views.MailAssignActionView.as_view(),
++        name='email_assign',
++    ),
++    path(
++        '<int:email_id>/category/',
++        views.MailCategoryActionView.as_view(),
++        name='email_category',
++    ),
++    path(
++        '<int:email_id>/spam/',
++        views.MailSpamActionView.as_view(),
++        name='email_spam',
++    ),
++    path(
++        '<int:email_id>/spam/restore/',
++        views.MailSpamRestoreActionView.as_view(),
++        name='email_spam_restore',
++    ),
++    # Действия P-3 — вьюхи-заглушки (501), панель и маршруты есть.
++    path(
++        '<int:email_id>/create-task/',
++        views.MailCreateTaskStubView.as_view(),
++        name='email_create_task',
++    ),
++    path(
++        '<int:email_id>/register-document/',
++        views.MailRegisterDocumentStubView.as_view(),
++        name='email_register_document',
++    ),
++    path(
++        '<int:email_id>/forward/',
++        views.MailForwardStubView.as_view(),
++        name='email_forward',
++    ),
++    path(
++        'attachments/<int:attachment_id>/download/',
++        views.MailAttachmentDownloadView.as_view(),
++        name='attachment_download',
++    ),
++]
+diff --git a/mail/adapters/views.py b/mail/adapters/views.py
+new file mode 100644
+index 0000000..1cf4972
+--- /dev/null
++++ b/mail/adapters/views.py
+@@ -0,0 +1,292 @@
++"""Вьюхи страницы «Почта» (P-1, Спека P1) — тонкие, HTMX-фрагменты.
++
++Правила: бизнес-логика — только в mail.domain.services; здесь состав
++контекста, права и редиректы. Действия P-3 («Создать задание»,
++«Зарегистрировать документ», «Перенаправить») — вьюхи-заглушки 501
++с явной пометкой этапа; панель и маршруты присутствуют (правило 3
++Спеки «НЕТ UI — НЕТ ФИЧИ» соблюдено на уровне реестра и карточки).
++"""
++
++from __future__ import annotations
++
++from django.contrib import messages
++from django.contrib.auth.mixins import LoginRequiredMixin
++from django.contrib.auth.models import User  # type: ignore[attr-defined]
++from django.core.exceptions import PermissionDenied
++from django.http import FileResponse, HttpResponse, Http404
++from django.shortcuts import redirect
++from django.urls import reverse
++from django.views import View
++from django.views.generic import TemplateView
++
++from mail.adapters.filters import IncomingEmailFilter
++from mail.domain.models import EmailAttachment, IncomingEmail
++from mail.domain.services import (
++    EMAIL_CATEGORY_CODES,
++    assign_email,
++    can_assign_email,
++    can_change_category,
++    can_mark_spam,
++    can_view_mail_registry,
++    get_mail_company,
++    mark_email_as_spam,
++    restore_email_from_spam,
++    set_email_category,
++    visible_emails,
++)
++from storage.domain.models import Project, UserProfile
++
++
++class MailAccessMixin(LoginRequiredMixin):
++    """Доступ к почтовому контуру: вход, затем штатные роли компании."""
++
++    def dispatch(self, request, *args, **kwargs):
++        # Аноним — редирект на вход (LoginRequiredMixin); вошедшему без
++        # штатной роли — 403 по конвенции ядра (PermissionDenied).
++        if request.user.is_authenticated and not can_view_mail_registry(request.user):
++            raise PermissionDenied('Нет доступа к разделу «Почта»')
++        return super().dispatch(request, *args, **kwargs)
++
++
++def _mail_context_flags(user) -> dict:
++    return {
++        'can_assign_email': can_assign_email(user),
++        'can_change_category': can_change_category(user),
++        'can_mark_spam': can_mark_spam(user),
++    }
++
++
++def _get_visible_email(user, email_id: int) -> IncomingEmail:
++    """Письмо из видимого реестра или 404 (чужие письма не видны)."""
++    email = (
++        visible_emails(user)
++        .filter(pk=email_id)
++        .first()
++    )
++    if email is None:
++        # Для пользователя с правом «спам» письмо-спам тоже видно.
++        if can_mark_spam(user):
++            company = get_mail_company(user)
++            email = IncomingEmail.objects.filter(pk=email_id, company=company).first()
++        if email is None:
++            raise Http404('Письмо не найдено')
++    return email
++
++
++class MailInboxView(MailAccessMixin, TemplateView):
++    """Страница «Почта»: реестр с фильтрами (HTMX-перегрузка списка)."""
++
++    template_name = 'mail/inbox.html'
++    partial_template_name = 'mail/_inbox_table.html'
++
++    def get_context_data(self, **kwargs):
++        context = super().get_context_data(**kwargs)
++        company = get_mail_company(self.request.user)
++        filter_set = IncomingEmailFilter(
++            self.request.GET or None,
++            queryset=visible_emails(self.request.user),
++        )
++        # Скоупы справочников фильтров — только своя компания.
++        filter_set.filters['project'].queryset = Project.objects.filter(
++            company=company,
++            is_deleted=False,
++        ).order_by('code')
++        # assigned_to модели — FK на User: queryset фильтра обязан быть
++        # User, иначе ModelChoiceField падает с ValueError «Cannot query
++        # "UserProfile"» (регрессия P-1.1). Скоуп — штатные пользователи
++        # своей компании (внешние роли заказчик/смежник — исключены).
++        filter_set.filters['assigned_to'].queryset = (
++            User.objects
++            .filter(userprofile__company=company)
++            .exclude(userprofile__role__in=('customer', 'contractor'))
++        )
++        emails = filter_set.qs
++        context.update({
++            'filter': filter_set,
++            'emails': emails,
++            'status_choices': IncomingEmail.Status.choices,
++            'category_choices': EMAIL_CATEGORY_CODES,
++            **_mail_context_flags(self.request.user),
++        })
++        return context
++
++    def render_to_response(self, context, **response_kwargs):
++        # HTMX: отдаём только фрагмент списка (_inbox_table.html).
++        template_names = (
++            [self.partial_template_name] if self.request.htmx else [self.template_name]
++        )
++        response_kwargs.setdefault('content_type', self.content_type)
++        return self.response_class(
++            request=self.request,
++            template=template_names,
++            context=context,
++            using=self.template_engine,
++            **response_kwargs,
++        )
++
++
++class MailEmailCardView(MailAccessMixin, TemplateView):
++    """Карточка письма: вложения, панель действий, индикатор LLM-подсказки."""
++
++    template_name = 'mail/email_card.html'
++
++    def get_context_data(self, **kwargs):
++        context = super().get_context_data(**kwargs)
++        email = _get_visible_email(self.request.user, kwargs['email_id'])
++        company = get_mail_company(self.request.user)
++        context.update({
++            'email': email,
++            'attachments': email.attachments.all(),
++            'task_links': email.task_links.select_related('task'),
++            'document_links': email.document_links.select_related('document'),
++            'category_choices': EMAIL_CATEGORY_CODES,
++            'project_choices': Project.objects.filter(
++                company=email.company, is_deleted=False,
++            ).order_by('code'),
++            'staff_choices': (
++                UserProfile.objects
++                .filter(company=email.company)
++                .exclude(role__in=('customer', 'contractor'))
++                .select_related('user')
++            ),
++            **_mail_context_flags(self.request.user),
++        })
++        return context
++
++
++class MailEmailActionMixin(MailAccessMixin):
++    """Общая механика POST-действий над письмом."""
++
++    def post(self, request, email_id: int):
++        email = _get_visible_email(request.user, email_id)
++        try:
++            result = self.run_action(request, email)
++        except PermissionDenied:
++            raise
++        except ValueError as error:
++            messages.error(request, str(error))
++        else:
++            if result is not None:
++                messages.success(request, self.success_message.format(**result))
++        return redirect(reverse('mail:email_card', args=[email.pk]))
++
++    def run_action(self, request, email):
++        raise NotImplementedError
++
++
++class MailAssignActionView(MailEmailActionMixin, View):
++    """Привязка письма к проекту и исполнителю — ГИП и РО."""
++
++    success_message = 'Письмо привязано к проекту и исполнителю.'
++
++    def run_action(self, request, email):
++        project_id = (request.POST.get('project_id') or '').strip() or None
++        assignee_id = (request.POST.get('assignee_id') or '').strip() or None
++        if project_id is not None and not project_id.isdigit():
++            project_id = None
++        if assignee_id is not None and not assignee_id.isdigit():
++            assignee_id = None
++        if project_id is None and assignee_id is None:
++            raise ValueError('Выберите проект или исполнителя')
++        assign_email(
++            request.user,
++            email.pk,
++            project_id=int(project_id) if project_id else None,
++            assignee_id=int(assignee_id) if assignee_id else None,
++        )
++        return None
++
++
++class MailCategoryActionView(MailEmailActionMixin, View):
++    """Подтверждение/изменение категории (LLM-подсказка — P-5)."""
++
++    success_message = 'Категория письма обновлена.'
++
++    def run_action(self, request, email):
++        category = (request.POST.get('category') or '').strip()
++        confidence_raw = (request.POST.get('category_confidence') or '').strip()
++        confidence = None
++        if confidence_raw:
++            try:
++                confidence = float(confidence_raw)
++            except ValueError:
++                raise ValueError('Уверенность должна быть числом 0..1')
++            if not 0 <= confidence <= 1:
++                raise ValueError('Уверенность должна быть числом 0..1')
++        set_email_category(request.user, email.pk, category, confidence)
++        return None
++
++
++class MailSpamActionView(MailEmailActionMixin, View):
++    """Пометка «Спам» — скрытие из общих списков (восстановимо)."""
++
++    success_message = 'Письмо помечено как спам (восстановимо).'
++
++    def run_action(self, request, email):
++        mark_email_as_spam(request.user, email.pk)
++        return None
++
++
++class MailSpamRestoreActionView(MailEmailActionMixin, View):
++    """Восстановление письма из спама."""
++
++    success_message = 'Письмо восстановлено из спама.'
++
++    def run_action(self, request, email):
++        restore_email_from_spam(request.user, email.pk)
++        return None
++
++
++class _MailStubActionView(MailAccessMixin, View):
++    """Заглушка действий P-3: маршрут и панель есть, реализация — P-3."""
++
++    stub_label = ''
++    stub_stage = 'P-3'
++
++    def get(self, request, email_id: int):
++        _get_visible_email(request.user, email_id)
++        return self._stub()
++
++    def post(self, request, email_id: int):
++        _get_visible_email(request.user, email_id)
++        return self._stub()
++
++    def _stub(self) -> HttpResponse:
++        return HttpResponse(
++            f'<div class="alert alert-info" data-role="mail-stub" '
++            f'data-stage="{self.stub_stage}">'
++            f'Действие «{self.stub_label}» будет реализовано в этапе {self.stub_stage}.'
++            f'</div>',
++            status=501,
++        )
++
++
++class MailCreateTaskStubView(_MailStubActionView):
++    stub_label = 'Создать задание'
++
++
++class MailRegisterDocumentStubView(_MailStubActionView):
++    stub_label = 'Зарегистрировать документ'
++
++
++class MailForwardStubView(_MailStubActionView):
++    stub_label = 'Перенаправить'
++
++
++class MailAttachmentDownloadView(MailAccessMixin, View):
++    """Выдача вложения (файл через FileStorage) — только своей компании."""
++
++    def get(self, request, attachment_id: int):
++        company = get_mail_company(request.user)
++        queryset = EmailAttachment.objects.select_related('incoming_email__company')
++        if request.user.is_superuser:
++            attachment = queryset.filter(pk=attachment_id).first()
++        else:
++            attachment = queryset.filter(pk=attachment_id, incoming_email__company=company).first()
++        if attachment is None:
++            raise Http404('Вложение не найдено')
++        return FileResponse(
++            attachment.file.open('rb'),
++            as_attachment=True,
++            filename=attachment.filename,
++        )
+diff --git a/mail/apps.py b/mail/apps.py
+new file mode 100644
+index 0000000..af061fd
+--- /dev/null
++++ b/mail/apps.py
+@@ -0,0 +1,7 @@
++from django.apps import AppConfig
++
++
++class MailConfig(AppConfig):
++    default_auto_field = 'django.db.models.BigAutoField'
++    name = 'mail'
++    verbose_name = 'Почтовый контур (К10)'
+diff --git a/mail/domain/__init__.py b/mail/domain/__init__.py
+new file mode 100644
+index 0000000..c1972da
+--- /dev/null
++++ b/mail/domain/__init__.py
+@@ -0,0 +1 @@
++# Домен почтового контура.
+diff --git a/mail/domain/models.py b/mail/domain/models.py
+new file mode 100644
+index 0000000..07a1982
+--- /dev/null
++++ b/mail/domain/models.py
+@@ -0,0 +1,476 @@
++"""Модели почтового контура К10 — P-1 (MASTER_SPEC_3_0.md, P1).
++
++Порядок таблиц задан Спекой (раздел P1):
++
++- EmailAccount      — подключение внешнего ящика (секрет шифруется в P-2);
++- IncomingEmail     — входящее письмо реестра, статусы
++                      new|classified|in_task|registered|archived|spam;
++- EmailAttachment   — вложение письма, файл через порт FileStorage
++                      (FileField поверх default_storage — тот же
++                      механизм, что у адаптера LocalFileStorage ядра);
++- OutgoingEmail     — исходящее письмо «ИСХ-YY-N», related_object —
++                      полиморфная ссылка (contenttypes, паттерн ядра);
++- EmailTaskLink     — письмо ↔ задание DesignTask (many-to-many);
++- EmailDocumentLink — письмо ↔ документ ядра;
++- EmailNumberRegistry — счётчик регистрационных номеров НА КОМПАНИЮ
++                      (паттерн ChangePermissionRegistry ядра:
++                      select_for_update, сквозной номер).
++
++Миграции не входят в патч P-1 — генерирует Координатор локально
++(правило 4 Спеки: патч = код + тесты + docs).
++"""
++
++from django.conf import settings
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.contrib.postgres.indexes import GinIndex
++from django.contrib.postgres.search import SearchVectorField
++from django.db import models
++
++from storage.domain.models import Company
++
++
++class EmailAccount(models.Model):
++    """Подключение внешнего ящика (Спека P1).
++
++    Поле ``secret`` — пароль/токен ящика; шифрование на сервере с
++    ключом из окружения — этап P-2 (Спека P2: «Пароли — шифрование на
++    сервере, ключ в окружении, не в коде»; правки зависимостей — P-2).
++    В P-1 поле хранится как есть и не выводится в UI.
++    """
++
++    class Protocol(models.TextChoices):
++        IMAP = 'imap', 'IMAP'
++
++    company = models.ForeignKey(
++        Company,
++        on_delete=models.CASCADE,
++        related_name='email_accounts',
++        verbose_name='Компания',
++    )
++    name = models.CharField(max_length=255, verbose_name='Название ящика')
++    protocol = models.CharField(
++        max_length=10,
++        choices=Protocol.choices,
++        default=Protocol.IMAP,
++        verbose_name='Протокол',
++    )
++    host = models.CharField(max_length=255, verbose_name='Сервер')
++    port = models.PositiveIntegerField(default=993, verbose_name='Порт')
++    login = models.CharField(max_length=255, verbose_name='Логин')
++    secret = models.CharField(
++        max_length=512,
++        blank=True,
++        default='',
++        # Шифрование секрета — P-2 (правки зависимостей там же).
++        verbose_name='Секрет (шифрование — P-2)',
++    )
++    folder_filters = models.JSONField(
++        default=list,
++        blank=True,
++        verbose_name='Правила папок',
++    )
++    active = models.BooleanField(default=True, verbose_name='Активен')
++    poll_interval = models.PositiveIntegerField(
++        default=300,
++        # Расписание сборщика — P-2 (Celery Beat по этому интервалу).
++        verbose_name='Интервал опроса, с',
++    )
++    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
++    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
++
++    class Meta:
++        verbose_name = 'Почтовый ящик'
++        verbose_name_plural = 'Почтовые ящики'
++        constraints = [
++            # Один логин на хост в рамках компании — без дублей подключения.
++            models.UniqueConstraint(
++                fields=['company', 'host', 'login'],
++                name='mail_account_uniq_company_host_login',
++            ),
++        ]
++
++    def __str__(self):
++        return f'{self.name} ({self.login}@{self.host})'
++
++
++class IncomingEmail(models.Model):
++    """Входящее письмо реестра (Спека P1).
++
++    Жизненный цикл статуса (правило 2 Спеки — схема в ARCHITECTURE.md):
++
++        new ─→ classified ─→ in_task ─→ registered ─→ archived
++                 │              │            │
++                 └──────────────┴────────────┴──→ archived
++        любой (кроме archived) ─→ spam (восстановимо, право ПДО)
++
++    ``category`` — коды сортировки P5 (стартовый набор конфигурируемый,
++    поэтому choices не фиксируются в модели; валидация — в сервисе:
++    TASK_REQUEST, IRD_REQUEST, REVIEW_REMARK, DOC_DELIVERY, CONTRACT,
++    INFO, SPAM).
++
++    ``llm_run`` — запись существующего журнала вызовов LLM Ф0–Ф2
++    (ai_checks.LLMCallLog, правило 9 Спеки). Запись появляется на этапе
++    P-5; в P-1 поле есть и всегда NULL.
++
++    ``search_vector`` — tsvector-колонка по body_text (GIN-индекс ниже);
++    заполнение — конвейер RAG-индексации P6, в P-1 колонка пустая.
++    """
++
++    class Status(models.TextChoices):
++        NEW = 'new', 'Новое'
++        CLASSIFIED = 'classified', 'Отсортировано'
++        IN_TASK = 'in_task', 'В задании'
++        REGISTERED = 'registered', 'Зарегистрировано как документ'
++        ARCHIVED = 'archived', 'В архиве'
++        SPAM = 'spam', 'Спам'
++
++    class Urgency(models.TextChoices):
++        LOW = 'low', 'Низкая'
++        NORMAL = 'normal', 'Обычная'
++        HIGH = 'high', 'Высокая'
++
++    company = models.ForeignKey(
++        Company,
++        on_delete=models.CASCADE,
++        related_name='incoming_emails',
++        verbose_name='Компания',
++    )
++    # PROTECT: удаление ящика не должно молча уносить реестр писем.
++    email_account = models.ForeignKey(
++        EmailAccount,
++        on_delete=models.PROTECT,
++        related_name='incoming_emails',
++        verbose_name='Ящик',
++    )
++    message_id = models.CharField(
++        max_length=255,
++        db_index=True,
++        verbose_name='Message-ID',
++    )
++    subject = models.CharField(max_length=500, blank=True, default='', verbose_name='Тема')
++    sender_name = models.CharField(max_length=255, blank=True, default='', verbose_name='Отправитель (имя)')
++    sender_email = models.CharField(max_length=254, blank=True, default='', verbose_name='Отправитель (адрес)')
++    received_at = models.DateTimeField(verbose_name='Получено')
++    registered_no = models.CharField(
++        max_length=20,
++        blank=True,
++        default='',
++        db_index=True,
++        verbose_name='Рег. № «П-YY-N»',
++    )
++    status = models.CharField(
++        max_length=20,
++        choices=Status.choices,
++        default=Status.NEW,
++        db_index=True,
++        verbose_name='Статус',
++    )
++    category = models.CharField(
++        max_length=32,
++        null=True,
++        blank=True,
++        db_index=True,
++        # Коды P5: TASK_REQUEST/IRD_REQUEST/REVIEW_REMARK/DOC_DELIVERY/
++        # CONTRACT/INFO/SPAM. Choices не фиксируются: набор P5
++        # конфигурируемый.
++        verbose_name='Категория (P5)',
++    )
++    category_confidence = models.FloatField(null=True, blank=True, verbose_name='Уверенность категории')
++    llm_run = models.ForeignKey(
++        'ai_checks.LLMCallLog',
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++        related_name='incoming_emails',
++        verbose_name='Запись журнала LLM (Ф0–Ф2)',
++    )
++    assigned_to = models.ForeignKey(
++        settings.AUTH_USER_MODEL,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++        related_name='assigned_emails',
++        verbose_name='Исполнитель',
++    )
++    project = models.ForeignKey(
++        'storage.Project',
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++        related_name='incoming_emails',
++        verbose_name='Проект',
++    )
++    raw_file = models.FileField(
++        upload_to='mail/raw/%Y/%m/',
++        null=True,
++        blank=True,
++        verbose_name='Исходное письмо (RFC822)',
++    )
++    body_text = models.TextField(blank=True, default='', verbose_name='Текст письма')
++    body_html = models.TextField(blank=True, default='', verbose_name='HTML письма')
++    search_vector = SearchVectorField(null=True, editable=False, verbose_name='Поисковый вектор')
++    urgency = models.CharField(
++        max_length=10,
++        choices=Urgency.choices,
++        default=Urgency.NORMAL,
++        verbose_name='Срочность',
++    )
++    due_date = models.DateField(null=True, blank=True, verbose_name='Срок отработки')
++    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
++    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
++
++    class Meta:
++        verbose_name = 'Входящее письмо'
++        verbose_name_plural = 'Реестр входящих писем'
++        ordering = ['-received_at', '-pk']
++        constraints = [
++            # Идемпотентность сборщика (Спека P1): повторная попытка
++            # сбора того же письма ящика не создаёт дубликат.
++            models.UniqueConstraint(
++                fields=['email_account', 'message_id'],
++                name='mail_incoming_uniq_account_message_id',
++            ),
++        ]
++        indexes = [
++            # Спека P1: фильтры реестра (компания, статус, срок получения).
++            models.Index(
++                fields=['company', 'status', 'received_at'],
++                name='mail_incoming_comp_status_idx',
++            ),
++            # Спека P1: GIN по tsvector body_text (заполнение — P6).
++            GinIndex(
++                fields=['search_vector'],
++                name='mail_incoming_body_gin_idx',
++            ),
++        ]
++
++    def __str__(self):
++        no = self.registered_no or self.message_id
++        return f'{no} — {self.subject or "(без темы)"}'
++
++
++class EmailAttachment(models.Model):
++    """Вложение входящего письма (Спека P1).
++
++    Файл кладётся через хранилище файлов (порт FileStorage ядра:
++    FileField поверх default_storage — тот же адаптер, что и у
++    DocumentVersion); ``sha256`` — контроль целостности как в ядре.
++    """
++
++    class OcrStatus(models.TextChoices):
++        PENDING = 'pending', 'Ожидает OCR'
++        DONE = 'done', 'OCR выполнен'
++        FAILED = 'failed', 'Ошибка OCR'
++        SKIPPED = 'skipped', 'OCR не требуется'
++
++    incoming_email = models.ForeignKey(
++        IncomingEmail,
++        on_delete=models.CASCADE,
++        related_name='attachments',
++        verbose_name='Письмо',
++    )
++    filename = models.CharField(max_length=500, verbose_name='Имя файла')
++    size = models.PositiveBigIntegerField(default=0, verbose_name='Размер, байт')
++    sha256 = models.CharField(max_length=64, db_index=True, verbose_name='SHA-256')
++    file = models.FileField(upload_to='mail/attachments/%Y/%m/', verbose_name='Файл')
++    ocr_status = models.CharField(
++        max_length=10,
++        choices=OcrStatus.choices,
++        default=OcrStatus.PENDING,
++        # OCR-конвейер вложений — этап P6 (индексация содержимого).
++        verbose_name='Статус OCR',
++    )
++    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
++
++    class Meta:
++        verbose_name = 'Вложение письма'
++        verbose_name_plural = 'Вложения писем'
++        ordering = ['pk']
++
++    def __str__(self):
++        return f'{self.filename} ({self.size} байт)'
++
++
++class OutgoingEmail(models.Model):
++    """Исходящее письмо «ИСХ-YY-N» (Спека P1).
++
++    ``related_object`` — полиморфная ссылка (task/transmittal/invoice):
++    contenttypes GenericForeignKey; transmittal/invoice появятся в
++    волне T, поэтому FK nullable без ограничений по типу.
++
++    Рег. номер присваивается при отправке (Спека P3: «отправка через
++    MailTransport.send, регистрация „ИСХ-YY-N“»), поэтому черновик
++    живёт без номера.
++    """
++
++    class Status(models.TextChoices):
++        DRAFT = 'draft', 'Черновик'
++        QUEUED = 'queued', 'В очереди'
++        SENT = 'sent', 'Отправлено'
++        FAILED = 'failed', 'Ошибка отправки'
++
++    company = models.ForeignKey(
++        Company,
++        on_delete=models.CASCADE,
++        related_name='outgoing_emails',
++        verbose_name='Компания',
++    )
++    subject = models.CharField(max_length=500, verbose_name='Тема')
++    to_addresses = models.JSONField(default=list, verbose_name='Кому')
++    cc_addresses = models.JSONField(default=list, blank=True, verbose_name='Копия')
++    registered_no = models.CharField(
++        max_length=20,
++        blank=True,
++        default='',
++        db_index=True,
++        verbose_name='Рег. № «ИСХ-YY-N»',
++    )
++    body_text = models.TextField(blank=True, default='', verbose_name='Текст письма')
++    sent_at = models.DateTimeField(null=True, blank=True, verbose_name='Отправлено')
++    status = models.CharField(
++        max_length=10,
++        choices=Status.choices,
++        default=Status.DRAFT,
++        db_index=True,
++        verbose_name='Статус',
++    )
++    content_type = models.ForeignKey(
++        ContentType,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++        verbose_name='Тип связанного объекта',
++    )
++    object_id = models.PositiveIntegerField(null=True, blank=True, verbose_name='ID связанного объекта')
++    related_object = GenericForeignKey('content_type', 'object_id')
++    created_by = models.ForeignKey(
++        settings.AUTH_USER_MODEL,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++        related_name='outgoing_emails',
++        verbose_name='Автор',
++    )
++    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
++
++    class Meta:
++        verbose_name = 'Исходящее письмо'
++        verbose_name_plural = 'Исходящие письма'
++        ordering = ['-created_at']
++        indexes = [
++            models.Index(
++                fields=['content_type', 'object_id'],
++                name='mail_outgoing_related_idx',
++            ),
++        ]
++
++    def __str__(self):
++        return f'{self.registered_no or "(черновик)"} — {self.subject}'
++
++
++class EmailTaskLink(models.Model):
++    """Связь «письмо ↔ задание» (Спека P1).
++
++    Many-to-many: одно письмо → несколько заданий (Спека P3). Запись —
++    «полиморфная причина версии» по паттерну ChangeSet ядра: созданное
++    из письма задание прослеживается к источнику через эту ссылку.
++    """
++
++    incoming_email = models.ForeignKey(
++        IncomingEmail,
++        on_delete=models.CASCADE,
++        related_name='task_links',
++        verbose_name='Письмо',
++    )
++    task = models.ForeignKey(
++        'storage.DesignTask',
++        on_delete=models.CASCADE,
++        related_name='email_links',
++        verbose_name='Задание',
++    )
++    created_by = models.ForeignKey(
++        settings.AUTH_USER_MODEL,
++        on_delete=models.SET_NULL,
++        null=True,
++        blank=True,
++        related_name='email_task_links',
++        verbose_name='Кто связал',
++    )
++    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
++
++    class Meta:
++        verbose_name = 'Связь письма с заданием'
++        verbose_name_plural = 'Связи писем с заданиями'
++        constraints = [
++            models.UniqueConstraint(
++                fields=['incoming_email', 'task'],
++                name='mail_task_link_uniq_email_task',
++            ),
++        ]
++
++    def __str__(self):
++        return f'{self.incoming_email.registered_no} ↔ {self.task.title}'
++
++
++class EmailDocumentLink(models.Model):
++    """Связь «письмо ↔ документ ядра» (Спека P1).
++
++    PROTECT: документ с прослеживаемостью до письма нельзя удалить
++    «молча» — аналогично PROTECT у разделов DesignTask ядра.
++    """
++
++    incoming_email = models.ForeignKey(
++        IncomingEmail,
++        on_delete=models.CASCADE,
++        related_name='document_links',
++        verbose_name='Письмо',
++    )
++    document = models.ForeignKey(
++        'storage.Document',
++        on_delete=models.PROTECT,
++        related_name='email_links',
++        verbose_name='Документ',
++    )
++    note = models.TextField(blank=True, default='', verbose_name='Примечание')
++    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
++
++    class Meta:
++        verbose_name = 'Связь письма с документом'
++        verbose_name_plural = 'Связи писем с документами'
++        constraints = [
++            models.UniqueConstraint(
++                fields=['incoming_email', 'document'],
++                name='mail_document_link_uniq_email_doc',
++            ),
++        ]
++
++    def __str__(self):
++        return f'{self.incoming_email.registered_no} ↔ {self.document.name}'
++
++
++class EmailNumberRegistry(models.Model):
++    """Счётчик регистрационных номеров НА КОМПАНИЮ (Спека 0.3).
++
++    Паттерн ядра — ChangePermissionRegistry / ChangePermissionOriginalRegistry:
++    строка реестра блокируется ``select_for_update`` при нумерации,
++    номера выдаются атомарно и без дыр. Отдельные счётчики входящих
++    «П-YY-N» и исходящих «ИСХ-YY-N».
++    """
++
++    company = models.OneToOneField(
++        Company,
++        on_delete=models.CASCADE,
++        related_name='email_number_registry',
++        verbose_name='Компания',
++    )
++    last_incoming = models.PositiveIntegerField(default=0, verbose_name='Последний № входящего')
++    last_outgoing = models.PositiveIntegerField(default=0, verbose_name='Последний № исходящего')
++    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
++
++    class Meta:
++        verbose_name = 'Счётчик номеров писем'
++        verbose_name_plural = 'Счётчики номеров писем'
++
++    def __str__(self):
++        return f'{self.company}: П-{self.last_incoming} / ИСХ-{self.last_outgoing}'
+diff --git a/mail/domain/services.py b/mail/domain/services.py
+new file mode 100644
+index 0000000..8c8914a
+--- /dev/null
++++ b/mail/domain/services.py
+@@ -0,0 +1,505 @@
++"""Сервисы почтового контура — P-1 (правило 1 Спеки: бизнес-логика
++только в services.py; вьюхи тонкие).
++
++Границы этапа P-1 (Спека P1 + решение по п. «Фаза 3» задания):
++
++- сбор письма из RawEmail транспорта с идемпотентностью по
++  (email_account, message_id), вложения → FileStorage + SHA-256;
++- номера «П-YY-N» (при создании письма в реестре) и «ИСХ-YY-N»
++  (при отправке) — счётчики на компанию, select_for_update;
++- смена статуса/категории/привязки проекта и исполнителя с проверкой
++  прав; «спам» — скрытие из общих списков, восстановимо;
++- конвертации «Создать задание» / «Зарегистрировать документ» /
++  «Перенаправить» и LLM-сортировка — этапы P-3 и P-5, здесь только
++  статусы и связи.
++
++Отложено в P-2 (Спека P2): ImapSmtpAdapter, Celery-задача fetch_mail_all,
++redis-лок от параллельных запусков, шифрование секрета, лимиты цикла.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import re
++from datetime import timedelta
++from typing import Iterable
++
++from django.contrib.auth.models import User  # type: ignore[attr-defined]
++from django.core.exceptions import PermissionDenied
++from django.core.files.base import ContentFile
++from django.db import transaction
++from django.utils import timezone
++
++from mail.adapters.null_transport import NullTransport
++from mail.domain.models import (
++    EmailAccount,
++    EmailAttachment,
++    EmailNumberRegistry,
++    IncomingEmail,
++    OutgoingEmail,
++)
++from mail.ports.mail_transport import RawEmail
++from storage.domain.models import Company, Project, UserProfile
++
++# ---------------------------------------------------------------------------
++# Роли и права (Спека P1: «просмотр реестра — все штатные; привязка
++# проекта/исполнителя — ГИП, РО; смена категории — ГИП, РО, инженер ПДО;
++# „спам“ — ПДО»).
++#
++# ТОЧКА ИНТЕГРАЦИИ (решение задания, не догадка): роли «ПДО» в
++# UserProfile.ROLE_CHOICES НЕТ (факт кода: admin, manager, gip, developer,
++# checker, normocontrol, customer, contractor, viewer). Роль не создаётся;
++# права ПДО временно действуют для связки «ГИП, РО, админ» —
++# «введение роли ПДО — решение владельца» (см. отчёт P-1).
++# ---------------------------------------------------------------------------
++
++# Штатные роли (ТЗ 2.4, таблица 2: администратор, ГИП, руководитель
++# отдела, инженер, нормоконтролёр, сметчик, инженер ПДО, наблюдатель).
++# В коде ядра сметчик/ПДО отсутствуют; customer/contractor — внешние
++# (не штатные) и в реестр почты не допускаются.
++STAFF_ROLES = (
++    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'viewer',
++)
++# Привязка проекта/исполнителя: ГИП и руководитель отдела.
++MAIL_ASSIGN_ROLES = ('gip', 'manager')
++# ВРЕМЕННО (до введения роли ПДО): ГИП, РО, админ.
++MAIL_PDO_TEMP_ROLES = ('gip', 'manager', 'admin')
++
++# Стартовый набор категорий P5 (Спека). Конфигурируемость — за этапом
++# P5, поэтому в модели choices не зафиксированы, валидация — здесь.
++EMAIL_CATEGORY_CODES = (
++    'TASK_REQUEST',
++    'IRD_REQUEST',
++    'REVIEW_REMARK',
++    'DOC_DELIVERY',
++    'CONTRACT',
++    'INFO',
++    'SPAM',
++)
++
++# Разрешённые переходы статуса (правило 2 Спеки; смена в in_task/
++# registered выполняется конвертациями P-3, здесь — хвостовые ветки).
++STATUS_TRANSITIONS: dict[str, frozenset[str]] = {
++    'new': frozenset({'classified'}),
++    'classified': frozenset({'in_task', 'registered', 'archived'}),
++    'in_task': frozenset({'registered', 'archived'}),
++    'registered': frozenset({'archived'}),
++    'archived': frozenset(),
++    'spam': frozenset(),
++}
++
++
++def get_mail_company(user: User) -> Company | None:
++    """Компания пользователя для почтового контура (мультитенантность)."""
++    profile = getattr(user, 'userprofile', None)
++    if profile is None:
++        return None
++    return profile.company
++
++
++def _profile_role(user: User) -> str:
++    profile = getattr(user, 'userprofile', None)
++    return getattr(profile, 'role', '') or ''
++
++
++def can_view_mail_registry(user: User) -> bool:
++    """Просмотр реестра — все штатные роли своей компании."""
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in STAFF_ROLES and get_mail_company(user) is not None
++
++
++def can_assign_email(user: User) -> bool:
++    """Привязка проекта/исполнителя — ГИП и РО (суперюзер — по конвенции ядра)."""
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in MAIL_ASSIGN_ROLES
++
++
++def can_change_category(user: User) -> bool:
++    """Смена категории — ГИП, РО, инженер ПДО.
++
++    ВРЕМЕННО: ПДО в коде нет → связка «ГИП, РО, админ»
++    (ТОЧКА ИНТЕГРАЦИИ, см. отчёт P-1).
++    """
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in MAIL_PDO_TEMP_ROLES
++
++
++def can_mark_spam(user: User) -> bool:
++    """«Спам» — ПДО. ВРЕМЕННО: связка «ГИП, РО, админ».
++
++    ТОЧКА ИНТЕГРАЦИИ: после введения роли ПДО — только ПДО
++    (решение владельца).
++    """
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in MAIL_PDO_TEMP_ROLES
++
++
++def visible_emails(user: User):
++    """Реестр писем компании пользователя; спам скрыт из общих списков.
++
++    «Спам» виден только тем, кто вправе его помечать (восстановление),
++    и только при явном фильтре статуса.
++    """
++    company = get_mail_company(user)
++    if company is None:
++        return IncomingEmail.objects.none()
++    queryset = (
++        IncomingEmail.objects
++        .filter(company=company)
++        .select_related('project', 'assigned_to', 'email_account')
++        .prefetch_related('attachments')
++    )
++    if not can_mark_spam(user):
++        queryset = queryset.exclude(status=IncomingEmail.Status.SPAM)
++    return queryset
++
++
++# ---------------------------------------------------------------------------
++# Сбор почты (путь «сбор → карточка» критерия P1; транспорт — за портом)
++# ---------------------------------------------------------------------------
++
++
++def _sanitize_message_id(message_id: str) -> str:
++    """Имя файла исходного письма из Message-ID (безопасные символы)."""
++    cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', message_id or 'no-id').strip('_')
++    return (cleaned or 'no-id')[:100]
++
++
++def _save_raw_file(email: IncomingEmail, raw: RawEmail) -> None:
++    """Исходное письмо (RFC822) — в хранилище файлов, SHA-256 не нужен
++    (архивная копия), тело и вложения уже разобраны адаптером."""
++    if raw.raw_bytes is None:
++        return
++    email.raw_file.save(
++        f'{_sanitize_message_id(raw.message_id)}.eml',
++        ContentFile(raw.raw_bytes),
++        save=False,
++    )
++
++
++def create_incoming_email(account: EmailAccount, raw: RawEmail):
++    """Создаёт письмо реестра из сырого письма транспорта.
++
++    - идемпотентность: повтор по (account, message_id) возвращает
++      существующее письмо, ничего не создавая (Спека P1);
++    - вложения: файл → хранилище (FileStorage), sha256 и размер;
++    - рег. номер «П-YY-N» — при постановке в реестр, счётчик компании.
++
++    Возвращает (email, created: bool).
++    """
++    existing = IncomingEmail.objects.filter(
++        email_account=account, message_id=raw.message_id,
++    ).first()
++    if existing is not None:
++        return existing, False
++
++    with transaction.atomic():
++        registered_no = _next_incoming_no(account.company)
++        email = IncomingEmail(
++            company=account.company,
++            email_account=account,
++            message_id=raw.message_id,
++            subject=raw.subject or '',
++            sender_name=raw.sender_name or '',
++            sender_email=raw.sender_email or '',
++            received_at=raw.received_at,
++            registered_no=registered_no,
++            status=IncomingEmail.Status.NEW,
++            body_text=raw.body_text or '',
++            body_html=raw.body_html or '',
++        )
++        _save_raw_file(email, raw)
++        email.save()
++        for attachment in raw.attachments:
++            content = attachment.content or b''
++            record = EmailAttachment(
++                incoming_email=email,
++                filename=attachment.filename or 'attachment.bin',
++                size=len(content),
++                sha256=hashlib.sha256(content).hexdigest(),
++                ocr_status=EmailAttachment.OcrStatus.PENDING,
++            )
++            record.file.save(attachment.filename or 'attachment.bin', ContentFile(content), save=False)
++            record.save()
++    return email, True
++
++
++def _next_incoming_no(company: Company) -> str:
++    """Сквозной номер входящего «П-YY-N» на компанию (атомарно).
++
++    Паттерн ядра — ``_next_change_permission_code``: строка реестра
++    блокируется ``select_for_update``; YY — две последние цифры года
++    выдачи. Вызывается только внутри ``transaction.atomic``.
++    """
++    registry, _ = EmailNumberRegistry.objects.get_or_create(company=company)
++    registry = EmailNumberRegistry.objects.select_for_update().get(pk=registry.pk)
++    registry.last_incoming += 1
++    registry.save(update_fields=['last_incoming'])
++    year_suffix = timezone.localdate().year % 100
++    return f'П-{year_suffix:02d}-{registry.last_incoming}'
++
++
++def _next_outgoing_no(company: Company) -> str:
++    """Сквозной номер исходящего «ИСХ-YY-N» на компанию (атомарно)."""
++    registry, _ = EmailNumberRegistry.objects.get_or_create(company=company)
++    registry = EmailNumberRegistry.objects.select_for_update().get(pk=registry.pk)
++    registry.last_outgoing += 1
++    registry.save(update_fields=['last_outgoing'])
++    year_suffix = timezone.localdate().year % 100
++    return f'ИСХ-{year_suffix:02d}-{registry.last_outgoing}'
++
++
++def fetch_new_emails(account_id: int, transport=None) -> dict:
++    """Один цикл сбора ящика (критерий P1: «сбор → карточка»).
++
++    Транспорт — за портом MailTransport; в P-1 доступен NullTransport,
++    ImapSmtpAdapter — P-2. Celery Beat / redis-лок / лимиты цикла —
++    P-2 (Спека P2); здесь синхронный вызов для тестов и ручного сбора.
++    """
++    account = (
++        EmailAccount.objects
++        .select_related('company')
++        .filter(pk=account_id, active=True)
++        .first()
++    )
++    if account is None:
++        raise ValueError('Активный почтовый ящик не найден')
++    transport = transport or NullTransport()
++    raws = transport.fetch_new(account)
++    created_count = 0
++    skipped_count = 0
++    for raw in raws:
++        _, created = create_incoming_email(account, raw)
++        if created:
++            created_count += 1
++        else:
++            skipped_count += 1
++    return {
++        'fetched': len(raws),
++        'created': created_count,
++        'skipped': skipped_count,
++    }
++
++
++# ---------------------------------------------------------------------------
++# Статусы, категория, привязки — с проверкой прав
++# ---------------------------------------------------------------------------
++
++
++def _get_company_email(user: User, email_id: int) -> IncomingEmail:
++    """Письмо компании пользователя или отказ (мультитенантность)."""
++    email = (
++        IncomingEmail.objects
++        .select_related('company', 'email_account')
++        .filter(pk=email_id)
++        .first()
++    )
++    if email is None:
++        raise ValueError('Письмо не найдено')
++    company = get_mail_company(user)
++    if not user.is_superuser and (company is None or email.company_id != company.pk):
++        # Чужие письма не видны вовсе (критерий приёмки P-1).
++        raise ValueError('Письмо не найдено')
++    return email
++
++
++def assign_email(
++    user: User,
++    email_id: int,
++    project_id: int | None = None,
++    assignee_id: int | None = None,
++) -> IncomingEmail:
++    """Привязка письма к проекту и исполнителю — ГИП и РО."""
++    if not can_assign_email(user):
++        raise PermissionDenied('Привязка письма — право ГИПа и руководителя отдела')
++    email = _get_company_email(user, email_id)
++    if project_id is not None:
++        project = (
++            Project.objects
++            .filter(pk=project_id, company=email.company, is_deleted=False)
++            .first()
++        )
++        if project is None:
++            raise ValueError('Проект не найден в компании письма')
++        email.project = project
++    if assignee_id is not None:
++        profile = (
++            UserProfile.objects
++            .filter(user_id=assignee_id, company=email.company)
++            .exclude(role__in=('customer', 'contractor'))
++            .first()
++        )
++        if profile is None:
++            raise ValueError('Исполнитель не найден в компании письма')
++        email.assigned_to = profile.user
++    email.save(update_fields=['project', 'assigned_to', 'updated_at'])
++    return email
++
++
++def set_email_category(
++    user: User,
++    email_id: int,
++    category: str,
++    confidence: float | None = None,
++) -> IncomingEmail:
++    """Смена категории — ГИП, РО, инженер ПДО (временно ГИП/РО/админ).
++
++    Ручное подтверждение категории по правилу P5 переводит письмо из
++    ``new`` в ``classified``; категория SPAM скрывает письмо (статус
++    spam, восстановимо).
++    """
++    if not can_change_category(user):
++        raise PermissionDenied('Смена категории — право ГИПа, РО и инженера ПДО')
++    email = _get_company_email(user, email_id)
++    if category not in EMAIL_CATEGORY_CODES:
++        raise ValueError(f'Неизвестная категория: {category}')
++    email.category = category
++    email.category_confidence = confidence
++    if email.status == IncomingEmail.Status.NEW:
++        email.status = IncomingEmail.Status.CLASSIFIED
++    if category == 'SPAM':
++        email.status = IncomingEmail.Status.SPAM
++    email.save(update_fields=['category', 'category_confidence', 'status', 'updated_at'])
++    return email
++
++
++def change_status(user: User, email_id: int, new_status: str) -> IncomingEmail:
++    """Смена статуса по матрице переходов (правило 2 Спеки).
++
++    Права: хвостовые ветки (archived) — право привязки (ГИП/РО);
++    конвертации in_task/registered выполняют действия P-3; «спам» —
++    только mark_email_as_spam.
++    """
++    if not can_assign_email(user):
++        raise PermissionDenied('Смена статуса письма — право ГИПа и руководителя отдела')
++    email = _get_company_email(user, email_id)
++    allowed = STATUS_TRANSITIONS.get(email.status, frozenset())
++    if new_status not in allowed:
++        raise ValueError(f'Переход {email.status} → {new_status} запрещён')
++    email.status = new_status
++    email.save(update_fields=['status', 'updated_at'])
++    return email
++
++
++def mark_email_as_spam(user: User, email_id: int) -> IncomingEmail:
++    """«Спам» — скрыть из общих списков (восстановимо, право ПДО)."""
++    if not can_mark_spam(user):
++        raise PermissionDenied('Пометка «Спам» — право инженера ПДО')
++    email = _get_company_email(user, email_id)
++    if email.status == IncomingEmail.Status.SPAM:
++        return email
++    email.status = IncomingEmail.Status.SPAM
++    email.save(update_fields=['status', 'updated_at'])
++    return email
++
++
++def restore_email_from_spam(user: User, email_id: int) -> IncomingEmail:
++    """Восстановление из спама — право ПДО (та же связка).
++
++    Письмо возвращается в classified, если категория известна, иначе в new.
++    """
++    if not can_mark_spam(user):
++        raise PermissionDenied('Восстановление из спама — право инженера ПДО')
++    email = _get_company_email(user, email_id)
++    if email.status != IncomingEmail.Status.SPAM:
++        raise ValueError('Письмо не в спаме')
++    email.status = (
++        IncomingEmail.Status.CLASSIFIED
++        if email.category
++        else IncomingEmail.Status.NEW
++    )
++    email.save(update_fields=['status', 'updated_at'])
++    return email
++
++
++# ---------------------------------------------------------------------------
++# Исходящие письма (минимум P-1: черновик и отправка через порт)
++# ---------------------------------------------------------------------------
++
++
++def _validate_addresses(addresses: Iterable[str], field_name: str) -> list[str]:
++    cleaned: list[str] = []
++    for address in addresses or []:
++        address = (address or '').strip()
++        if not address:
++            continue
++        if '@' not in address:
++            raise ValueError(f'{field_name}: некорректный адрес {address!r}')
++        cleaned.append(address)
++    return cleaned
++
++
++def create_outgoing_email(
++    user: User,
++    subject: str,
++    to_addresses: Iterable[str],
++    cc_addresses: Iterable[str] | None = None,
++    body_text: str = '',
++    related_object=None,
++) -> OutgoingEmail:
++    """Черновик исходящего письма («ИСХ-YY-N» присваивается при отправке)."""
++    to_cleaned = _validate_addresses(list(to_addresses or []), 'Кому')
++    if not to_cleaned:
++        raise ValueError('Указание хотя бы одного адресата обязательно')
++    cc_cleaned = _validate_addresses(list(cc_addresses or []), 'Копия')
++    email = OutgoingEmail(
++        company=get_mail_company(user),
++        subject=subject or '',
++        to_addresses=to_cleaned,
++        cc_addresses=cc_cleaned,
++        body_text=body_text or '',
++        status=OutgoingEmail.Status.DRAFT,
++        created_by=user,
++    )
++    if related_object is not None:
++        from django.contrib.contenttypes.models import ContentType
++
++        email.content_type = ContentType.objects.get_for_model(related_object)
++        email.object_id = related_object.pk
++    email.save()
++    return email
++
++
++def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEmail:
++    """Отправка через порт MailTransport с регистрацией «ИСХ-YY-N».
++
++    Права отправки — как у привязки (ГИП/РО); боевой конверт-адаптер —
++    P-2. Правило 9 Спеки соблюдается в P-3: отправка — явное действие
++    человека, LLM только черновики.
++    """
++    if not can_assign_email(user):
++        raise PermissionDenied('Отправка письма — право ГИПа и руководителя отдела')
++    email = OutgoingEmail.objects.filter(pk=email_id).first()
++    if email is None:
++        raise ValueError('Письмо не найдено')
++    company = get_mail_company(user)
++    if not user.is_superuser and (company is None or email.company_id != company.pk):
++        raise ValueError('Письмо не найдено')
++    if email.status not in (OutgoingEmail.Status.DRAFT, OutgoingEmail.Status.FAILED):
++        raise ValueError(f'Отправка возможна из черновика или после ошибки, текущий статус: {email.status}')
++    transport = transport or NullTransport()
++    accepted = transport.send(email)
++    with transaction.atomic():
++        if accepted:
++            email.status = OutgoingEmail.Status.SENT
++            email.sent_at = timezone.now()
++            email.registered_no = _next_outgoing_no(email.company)
++        else:
++            email.status = OutgoingEmail.Status.FAILED
++        email.save(update_fields=['status', 'sent_at', 'registered_no'])
++    return email
++
++
++def overdue_email_ids(user: User, within_days: int | None = None) -> list[int]:
++    """ID писем с просроченным сроком отработки (фильтр «срок» реестра)."""
++    queryset = visible_emails(user).filter(due_date__isnull=False)
++    today = timezone.localdate()
++    if within_days is not None:
++        queryset = queryset.filter(due_date__lte=today + timedelta(days=within_days))
++    else:
++        queryset = queryset.filter(due_date__lt=today)
++    return list(queryset.values_list('pk', flat=True))
+diff --git a/mail/models.py b/mail/models.py
+new file mode 100644
+index 0000000..9ca35f2
+--- /dev/null
++++ b/mail/models.py
+@@ -0,0 +1,23 @@
++"""Ре-экспорт доменных моделей почтового контура (паттерн storage и
++ai_checks): Django обнаруживает модели через models.py приложения,
++бизнес-домен живёт в mail/domain/models.py."""
++
++from mail.domain.models import (
++    EmailAccount,
++    EmailAttachment,
++    EmailDocumentLink,
++    EmailNumberRegistry,
++    EmailTaskLink,
++    IncomingEmail,
++    OutgoingEmail,
++)
++
++__all__ = [
++    'EmailAccount',
++    'IncomingEmail',
++    'EmailAttachment',
++    'OutgoingEmail',
++    'EmailTaskLink',
++    'EmailDocumentLink',
++    'EmailNumberRegistry',
++]
+diff --git a/mail/ports/__init__.py b/mail/ports/__init__.py
+new file mode 100644
+index 0000000..1bb1c6c
+--- /dev/null
++++ b/mail/ports/__init__.py
+@@ -0,0 +1,5 @@
++# Порты почтового контура. Стиль — по образцу storage/ports/file_storage.py:
++# runtime_checkable Protocol, домен не знает конкретных адаптеров.
++from mail.ports.mail_transport import MailTransport, RawAttachment, RawEmail
++
++__all__ = ['MailTransport', 'RawEmail', 'RawAttachment']
+diff --git a/mail/ports/mail_transport.py b/mail/ports/mail_transport.py
+new file mode 100644
+index 0000000..b2ade8a
+--- /dev/null
++++ b/mail/ports/mail_transport.py
+@@ -0,0 +1,68 @@
++"""Порт MailTransport (MASTER_SPEC_3_0.md, правило 7, P2).
++
++Внешний мир (IMAP/SMTP-сервер организации) скрыт за протоколом: домен
++никогда не импортирует imaplib/smtplib. Тестовые адаптеры обязательны
++для каждого порта (правило 7) — для MailTransport это
++``mail.adapters.null_transport.NullTransport`` (P-1); боевой
++``ImapSmtpAdapter`` — этап P-2 (Спека, P2), в P-1 не пишется.
++
++Контракт RawEmail: сборщик отдаёт распарсенное письмо (UID, Message-ID,
++тело, вложения) и исходные RFC822-байты для архива. Разбор MIME —
++задача адаптера транспорта (P-2), домен принимает уже готовый RawEmail.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass, field
++from datetime import datetime
++from typing import TYPE_CHECKING, Protocol, runtime_checkable
++
++if TYPE_CHECKING:  # только для типов; цикл mail.domain.models ↔ ports запрещён
++    from mail.domain.models import EmailAccount, OutgoingEmail
++
++
++@dataclass
++class RawAttachment:
++    """Вложение сырого письма: имя, байты, MIME-тип (опционально)."""
++
++    filename: str
++    content: bytes
++    content_type: str = ''
++
++
++@dataclass
++class RawEmail:
++    """Сырое письмо, приходящее из транспорта.
++
++    Идентификатором идемпотентности служит ``message_id`` (уникален в
++    рамках ящика — уникальный индекс (email_account, message_id)).
++    """
++
++    message_id: str
++    received_at: datetime
++    uid: str = ''
++    subject: str = ''
++    sender_name: str = ''
++    sender_email: str = ''
++    body_text: str = ''
++    body_html: str = ''
++    raw_bytes: bytes | None = None
++    attachments: list[RawAttachment] = field(default_factory=list)
++
++
++@runtime_checkable
++class MailTransport(Protocol):
++    """Порт транспорта внешней почты: сбор и отправка.
++
++    Методы заданы Спекой (P2): ``fetch_new(account) -> list[RawEmail]``
++    и ``send(msg)``. Реализация обязана не терять письма при сбое
++    сети между циклами (продолжение с последнего UID — P-2).
++    """
++
++    def fetch_new(self, account) -> list[RawEmail]:
++        """Забирает новые письма ящика; повтор вызова не дублирует письма."""
++        ...
++
++    def send(self, msg) -> bool:
++        """Отправляет исходящее письмо; True — принято транспортом."""
++        ...
+diff --git a/mail/templates/mail/_inbox_table.html b/mail/templates/mail/_inbox_table.html
+new file mode 100644
+index 0000000..0578d25
+--- /dev/null
++++ b/mail/templates/mail/_inbox_table.html
+@@ -0,0 +1,72 @@
++{% comment %}
++P-1: HTMX-фрагмент реестра писем — перегружается формой фильтров.
++Спам скрыт из общих списков (виден только держателям права «спам»
++при явном фильтре статуса).
++{% endcomment %}
++<div id="mail-list" data-role="mail-list">
++  <div class="table-responsive">
++    <table class="table table-hover table-sm align-middle">
++      <thead>
++        <tr>
++          <th scope="col">Рег. №</th>
++          <th scope="col">Тема</th>
++          <th scope="col">Отправитель</th>
++          <th scope="col">Получено</th>
++          <th scope="col">Статус</th>
++          <th scope="col">Категория</th>
++          <th scope="col">Проект</th>
++          <th scope="col">Исполнитель</th>
++          <th scope="col">Срок</th>
++        </tr>
++      </thead>
++      <tbody>
++        {% for email in emails %}
++          <tr data-role="mail-row" data-status="{{ email.status }}">
++            <td class="text-nowrap">
++              <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no }}</a>
++            </td>
++            <td>
++              <a class="link-body-emphasis text-decoration-none"
++                 href="{% url 'mail:email_card' email.pk %}">{{ email.subject|default:"(без темы)"|truncatechars:80 }}</a>
++              {% if email.attachments.all %}
++                <span class="badge text-bg-light border ms-1"
++                      title="Вложений: {{ email.attachments.count }}">
++                  <i class="bi bi-paperclip" aria-hidden="true"></i> {{ email.attachments.count }}
++                </span>
++              {% endif %}
++            </td>
++            <td class="small">
++              {{ email.sender_name }}
++              {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
++            </td>
++            <td class="text-nowrap small">{{ email.received_at|date:"d.m.Y H:i" }}</td>
++            <td>
++              <span class="badge
++                {% if email.status == 'new' %}text-bg-primary
++                {% elif email.status == 'classified' %}text-bg-info
++                {% elif email.status == 'in_task' %}text-bg-warning
++                {% elif email.status == 'registered' %}text-bg-success
++                {% elif email.status == 'spam' %}text-bg-danger
++                {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
++            </td>
++            <td class="small">{{ email.category|default:"—" }}</td>
++            <td class="small">{{ email.project.code|default:"—" }}</td>
++            <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
++            <td class="text-nowrap small">
++              {% if email.due_date %}{{ email.due_date|date:"d.m.Y" }}{% else %}—{% endif %}
++            </td>
++          </tr>
++        {% empty %}
++          <tr>
++            <td colspan="9" class="text-center text-secondary py-4">
++              Писем нет — измените фильтры или дождитесь сбора.
++            </td>
++          </tr>
++        {% endfor %}
++      </tbody>
++    </table>
++  </div>
++  <div class="text-secondary small">
++    Всего писем: {{ emails|length }}
++  </div>
++</div>
+diff --git a/mail/templates/mail/email_card.html b/mail/templates/mail/email_card.html
+new file mode 100644
+index 0000000..b68e480
+--- /dev/null
++++ b/mail/templates/mail/email_card.html
+@@ -0,0 +1,237 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-1: карточка письма — вложения, панель действий, индикатор
++LLM-подсказки. Действия «Создать задание» / «Зарегистрировать
++документ» / «Перенаправить» — заглушки 501 (этап P-3); привязка
++проекта/исполнителя и «Спам» — реальные действия P-1. Данные
++LLM-подсказки (категория + уверенность) придут в этапе P-5 — разметка
++индикатора уже есть.
++{% endcomment %}
++{% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container-fluid py-3" data-role="mail-card">
++  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
++    <div>
++      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
++      <h1 class="h4 mb-0 mt-1" data-role="mail-subject">
++        {{ email.subject|default:"(без темы)" }}
++      </h1>
++    </div>
++    <div class="ms-auto d-flex gap-2 flex-wrap">
++      {% if can_mark_spam and email.status != 'spam' %}
++        <form method="post" action="{% url 'mail:email_spam' email.pk %}">
++          {% csrf_token %}
++          <button type="submit" class="btn btn-sm btn-outline-danger" data-role="mail-spam">
++            <i class="bi bi-slash-circle me-1" aria-hidden="true"></i>Спам
++          </button>
++        </form>
++      {% endif %}
++      {% if can_mark_spam and email.status == 'spam' %}
++        <form method="post" action="{% url 'mail:email_spam_restore' email.pk %}">
++          {% csrf_token %}
++          <button type="submit" class="btn btn-sm btn-outline-success" data-role="mail-spam-restore">
++            <i class="bi bi-arrow-counterclockwise me-1" aria-hidden="true"></i>Не спам
++          </button>
++        </form>
++      {% endif %}
++      <a class="btn btn-sm btn-outline-primary" data-role="mail-create-task"
++         href="{% url 'mail:email_create_task' email.pk %}">
++        <i class="bi bi-plus-square me-1" aria-hidden="true"></i>Создать задание
++      </a>
++      <a class="btn btn-sm btn-outline-primary" data-role="mail-register-document"
++         href="{% url 'mail:email_register_document' email.pk %}">
++        <i class="bi bi-file-earmark-plus me-1" aria-hidden="true"></i>Зарегистрировать документ
++      </a>
++      <a class="btn btn-sm btn-outline-primary" data-role="mail-forward"
++         href="{% url 'mail:email_forward' email.pk %}">
++        <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>Перенаправить
++      </a>
++    </div>
++  </div>
++
++  {% if messages %}
++    {% for message in messages %}
++      <div class="alert alert-warning py-2" role="alert">{{ message }}</div>
++    {% endfor %}
++  {% endif %}
++
++  <div class="row g-3">
++    <div class="col-lg-8">
++      <div class="card shadow-sm mb-3">
++        <div class="card-body">
++          <div class="d-flex flex-wrap gap-2 mb-2 small">
++            <span class="badge
++              {% if email.status == 'new' %}text-bg-primary
++              {% elif email.status == 'classified' %}text-bg-info
++              {% elif email.status == 'in_task' %}text-bg-warning
++              {% elif email.status == 'registered' %}text-bg-success
++              {% elif email.status == 'spam' %}text-bg-danger
++              {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
++            <span class="text-secondary">Рег. №:</span>
++            <strong>{{ email.registered_no|default:"—" }}</strong>
++            <span class="text-secondary">· Получено:</span>
++            {{ email.received_at|date:"d.m.Y H:i" }}
++            <span class="text-secondary">· Ящик:</span>
++            {{ email.email_account.name }}
++          </div>
++          <dl class="row mb-0 small">
++            <dt class="col-sm-3 text-secondary">Отправитель</dt>
++            <dd class="col-sm-9">
++              {{ email.sender_name|default:"—" }}
++              {% if email.sender_email %}<span class="text-secondary">&lt;{{ email.sender_email }}&gt;</span>{% endif %}
++            </dd>
++            <dt class="col-sm-3 text-secondary">Проект</dt>
++            <dd class="col-sm-9">{{ email.project.code|default:"—" }}{% if email.project %} — {{ email.project.name }}{% endif %}</dd>
++            <dt class="col-sm-3 text-secondary">Исполнитель</dt>
++            <dd class="col-sm-9">{{ email.assigned_to.username|default:"—" }}</dd>
++            <dt class="col-sm-3 text-secondary">Срочность / срок</dt>
++            <dd class="col-sm-9">{{ email.get_urgency_display }}{% if email.due_date %} · {{ email.due_date|date:"d.m.Y" }}{% endif %}</dd>
++          </dl>
++        </div>
++      </div>
++
++      <div class="card shadow-sm mb-3">
++        <div class="card-header small text-secondary">Текст письма</div>
++        <div class="card-body">
++          <div style="white-space: pre-wrap;" data-role="mail-body">{{ email.body_text|default:"(пусто)" }}</div>
++        </div>
++      </div>
++
++      <div class="card shadow-sm">
++        <div class="card-header small text-secondary">
++          Вложения (<span data-role="mail-attachments-count">{{ attachments|length }}</span>)
++        </div>
++        <div class="card-body p-0">
++          <table class="table table-sm mb-0">
++            <tbody>
++              {% for attachment in attachments %}
++                <tr data-role="mail-attachment">
++                  <td>
++                    <a href="{% url 'mail:attachment_download' attachment.pk %}">
++                      <i class="bi bi-file-earmark me-1" aria-hidden="true"></i>{{ attachment.filename }}
++                    </a>
++                  </td>
++                  <td class="text-secondary small">{{ attachment.size }} байт</td>
++                  <td class="text-secondary small">SHA-256: {{ attachment.sha256|slice:":12" }}…</td>
++                  <td class="small">{{ attachment.get_ocr_status_display }}</td>
++                </tr>
++              {% empty %}
++                <tr><td class="text-secondary small p-2">Вложений нет.</td></tr>
++              {% endfor %}
++            </tbody>
++          </table>
++        </div>
++      </div>
++    </div>
++
++    <div class="col-lg-4">
++      <div class="card shadow-sm mb-3" data-role="mail-llm-hint">
++        <div class="card-header small text-secondary">
++          Подсказка LLM-сортировки <span class="badge text-bg-light border">P-5</span>
++        </div>
++        <div class="card-body small">
++          {% if email.category and email.category_confidence %}
++            <div class="mb-1">
++              Категория: <strong>{{ email.category }}</strong>
++              · уверенность: {{ email.category_confidence|floatformat:2 }}
++            </div>
++            <div class="progress mb-2" style="height: 6px;">
++              <div class="progress-bar" style="width: {% widthratio email.category_confidence 1 100 %}%;"></div>
++            </div>
++            <div class="d-flex gap-2">
++              <button type="button" class="btn btn-sm btn-success" disabled
++                      title="Подтверждение категории — этап P-5">Принять</button>
++              <button type="button" class="btn btn-sm btn-outline-secondary" disabled
++                      title="Изменение категории — этап P-5">Изменить</button>
++            </div>
++          {% else %}
++            <span class="text-secondary">
++              Данные подсказки появятся после включения LLM-сортировки (этап P-5,
++              журнал вызовов Ф0–Ф2).
++            </span>
++          {% endif %}
++        </div>
++      </div>
++
++      {% if can_change_category %}
++        <div class="card shadow-sm mb-3">
++          <div class="card-header small text-secondary">Категория (вручную)</div>
++          <div class="card-body">
++            <form method="post" action="{% url 'mail:email_category' email.pk %}" data-role="mail-category-form">
++              {% csrf_token %}
++              <div class="row g-2">
++                <div class="col-7">
++                  <select name="category" class="form-select form-select-sm" required>
++                    <option value="">— выберите —</option>
++                    {% for code in category_choices %}
++                      <option value="{{ code }}" {% if email.category == code %}selected{% endif %}>{{ code }}</option>
++                    {% endfor %}
++                  </select>
++                </div>
++                <div class="col-5">
++                  <input name="category_confidence" type="number" min="0" max="1" step="0.01"
++                         class="form-control form-control-sm" placeholder="0..1"
++                         value="{{ email.category_confidence|floatformat:2 }}">
++                </div>
++                <div class="col-12">
++                  <button type="submit" class="btn btn-sm btn-primary w-100">Сохранить категорию</button>
++                </div>
++              </div>
++            </form>
++          </div>
++        </div>
++      {% endif %}
++
++      {% if can_assign_email %}
++        <div class="card shadow-sm mb-3">
++          <div class="card-header small text-secondary">Привязка (проект / исполнитель)</div>
++          <div class="card-body">
++            <form method="post" action="{% url 'mail:email_assign' email.pk %}" data-role="mail-assign-form">
++              {% csrf_token %}
++              <label class="form-label small mb-1" for="mailAssignProject">Проект</label>
++              <select id="mailAssignProject" name="project_id" class="form-select form-select-sm mb-2">
++                <option value="">— не выбран —</option>
++                {% for project in project_choices %}
++                  <option value="{{ project.pk }}" {% if email.project_id == project.pk %}selected{% endif %}>
++                    {{ project.code }} — {{ project.name }}
++                  </option>
++                {% endfor %}
++              </select>
++              <label class="form-label small mb-1" for="mailAssignAssignee">Исполнитель</label>
++              <select id="mailAssignAssignee" name="assignee_id" class="form-select form-select-sm mb-2">
++                <option value="">— не выбран —</option>
++                {% for profile in staff_choices %}
++                  <option value="{{ profile.user_id }}" {% if email.assigned_to_id == profile.user_id %}selected{% endif %}>
++                    {{ profile.user.username }} ({{ profile.get_role_display }})
++                  </option>
++                {% endfor %}
++              </select>
++              <button type="submit" class="btn btn-sm btn-primary w-100">Привязать</button>
++            </form>
++          </div>
++        </div>
++      {% endif %}
++
++      <div class="card shadow-sm">
++        <div class="card-header small text-secondary">Связи (прослеживаемость)</div>
++        <div class="card-body small">
++          <div class="mb-2">
++            <div class="text-secondary">Задания (EmailTaskLink):</div>
++            {% for link in task_links %}
++              <div>· {{ link.task.title }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
++            {% empty %}<div class="text-secondary">— нет (создание задания — P-3)</div>
++            {% endfor %}
++          </div>
++          <div>
++            <div class="text-secondary">Документы (EmailDocumentLink):</div>
++            {% for link in document_links %}
++              <div>· {{ link.document.name }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
++            {% empty %}<div class="text-secondary">— нет (регистрация документа — P-3)</div>
++            {% endfor %}
++          </div>
++        </div>
++      </div>
++    </div>
++  </div>
++</div>
++{% endblock %}
+diff --git a/mail/templates/mail/inbox.html b/mail/templates/mail/inbox.html
+new file mode 100644
+index 0000000..908d7ed
+--- /dev/null
++++ b/mail/templates/mail/inbox.html
+@@ -0,0 +1,57 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
++писем с фильтрами. HTMX: форма фильтров перегружает только список
++(#mail-list), рендер — mail/_inbox_table.html.
++{% endcomment %}
++{% block title %}Почта — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container-fluid py-3" data-role="mail-inbox">
++  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
++    <div>
++      <h1 class="h4 mb-1">Почта</h1>
++      <div class="text-secondary small">
++        Реестр внешней корреспонденции (К10). Конвертация в задания и
++        документы — этап P-3, LLM-сортировка — этап P-5.
++      </div>
++    </div>
++    <a class="btn btn-sm btn-outline-secondary ms-auto"
++       data-role="mail-refresh"
++       href="{% url 'mail:inbox' %}">
++      <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
++    </a>
++  </div>
++
++  <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
++        hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
++        hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
++        data-role="mail-filters">
++    <div class="col-6 col-md-2">
++      <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
++      {{ filter.form.status }}
++    </div>
++    <div class="col-6 col-md-2">
++      <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
++      {{ filter.form.category }}
++    </div>
++    <div class="col-6 col-md-2">
++      <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
++      {{ filter.form.project }}
++    </div>
++    <div class="col-6 col-md-2">
++      <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
++      {{ filter.form.assigned_to }}
++    </div>
++    <div class="col-6 col-md-2">
++      <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
++      {{ filter.form.due }}
++    </div>
++    <div class="col-6 col-md-2">
++      <button type="reset" class="btn btn-sm btn-outline-secondary w-100"
++              onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
++    </div>
++  </form>
++
++  {% include 'mail/_inbox_table.html' %}
++</div>
++{% endblock %}
+diff --git a/mail/tests/__init__.py b/mail/tests/__init__.py
+new file mode 100644
+index 0000000..bbe5be8
+--- /dev/null
++++ b/mail/tests/__init__.py
+@@ -0,0 +1,3 @@
++# Тесты почтового контура (P-1). Конвенции — по образцу
++# storage/tests/test_w7_correction_upload.py (докстринги по-русски,
++# фикстуры через UserProfile.update_or_create, сервисные функции).
+diff --git a/mail/tests/base.py b/mail/tests/base.py
+new file mode 100644
+index 0000000..be85b75
+--- /dev/null
++++ b/mail/tests/base.py
+@@ -0,0 +1,123 @@
++"""Общая фикстура тестов почтового контура P-1.
++
++Конвенции — по образцу storage/tests/test_w5_originals.py:
++MEDIA_ROOT в temp-каталог (файлы вложений не пишутся в репо),
++пользователи через UserProfile.update_or_create.
++"""
++
++import re
++import tempfile
++from datetime import timedelta
++
++from django.contrib.auth import get_user_model
++from django.test import override_settings, TestCase
++from django.utils import timezone
++
++from mail.domain.models import EmailAccount
++from mail.ports.mail_transport import RawAttachment, RawEmail
++from storage.domain.models import Company, DesignTask, Project, Section, UserProfile
++
++MEDIA_ROOT = tempfile.mkdtemp()
++
++
++@override_settings(MEDIA_ROOT=MEDIA_ROOT)
++class MailTestBase(TestCase):
++    """Компания A (основная) + компания B (чужая) и штатные пользователи."""
++
++    def setUp(self):
++        self.company = Company.objects.create(name='Почта A')
++        self.other_company = Company.objects.create(name='Почта B')
++        self.gip = self._user('mail-gip', 'gip', self.company)
++        self.manager = self._user('mail-rov', 'manager', self.company)
++        self.developer = self._user('mail-dev', 'developer', self.company)
++        self.admin_user = self._user('mail-admin', 'admin', self.company)
++        self.customer = self._user('mail-cust', 'customer', self.company)
++        self.viewer = self._user('mail-view', 'viewer', self.company)
++        self.other_gip = self._user('mail-b-gip', 'gip', self.other_company)
++
++        self.account = EmailAccount.objects.create(
++            company=self.company,
++            name='Ящик заказчика',
++            host='imap.a.example.ru',
++            login='inbox@a.example.ru',
++            secret='s3cret',
++            port=993,
++        )
++        self.other_account = EmailAccount.objects.create(
++            company=self.other_company,
++            name='Ящик B',
++            host='imap.b.example.ru',
++            login='inbox@b.example.ru',
++        )
++        self.project = Project.objects.create(
++            company=self.company,
++            code='MAIL-01',
++            name='Проект почты',
++            status='active',
++            created_by=self.gip,
++        )
++        self.other_project = Project.objects.create(
++            company=self.other_company,
++            code='MAIL-B1',
++            name='Проект B',
++            status='active',
++            created_by=self.other_gip,
++        )
++        self.section = Section.objects.create(
++            project=self.project, code='АР', name='АР', order=1,
++        )
++
++    def _user(self, username: str, role: str, company):
++        user = get_user_model().objects.create_user(username, password='pass')
++        UserProfile.objects.update_or_create(
++            user=user, defaults={'role': role, 'company': company},
++        )
++        return user
++
++    def _raw(self, message_id: str = 'mid-1@example.ru', **overrides) -> RawEmail:
++        """Сырое письмо транспорта с одним PDF-вложением по умолчанию."""
++        defaults = dict(
++            message_id=message_id,
++            received_at=timezone.now(),
++            uid='1',
++            subject='Запрос исходных данных',
++            sender_name='Заказчик ООО',
++            sender_email='zakaz@example.ru',
++            body_text='Прошу предоставить ГПЗУ по адресу…',
++            body_html='<p>Прошу предоставить ГПЗУ</p>',
++            raw_bytes=b'From: zakaz@example.ru\r\n\r\nbody',
++            attachments=[RawAttachment('gpzu_scan.pdf', b'%PDF-1.4 mail-attachment')],
++        )
++        defaults.update(overrides)
++        return RawEmail(**defaults)
++
++    def _create_email(self, message_id: str = 'mid-1@example.ru', **raw_overrides):
++        """Письмо компании A через сервис создания из RawEmail."""
++        from mail.domain.services import create_incoming_email
++
++        raw = self._raw(message_id, **raw_overrides)
++        email, created = create_incoming_email(self.account, raw)
++        return email, created
++
++    def _make_task(self, title: str = 'Задание из письма') -> DesignTask:
++        return DesignTask.objects.create(
++            project=self.project,
++            source_section=self.section,
++            target_section=self.section,
++            author=self.gip,
++            title=title,
++            description='Описание задания',
++        )
++
++    def assert_reg_no(self, registered_no: str) -> re.Match:
++        """«П-YY-N»: префикс П, две цифры года, порядковый номер."""
++        return re.fullmatch(r'П-\d{2}-\d+', registered_no)
++
++    def assert_ish_no(self, registered_no: str) -> re.Match:
++        return re.fullmatch(r'ИСХ-\d{2}-\d+', registered_no)
++
++    def tomorrow(self):
++        return timezone.localdate() + timedelta(days=1)
++
++    def yesterday(self):
++        return timezone.localdate() - timedelta(days=1)
+diff --git a/mail/tests/test_services_incoming.py b/mail/tests/test_services_incoming.py
+new file mode 100644
+index 0000000..226266e
+--- /dev/null
++++ b/mail/tests/test_services_incoming.py
+@@ -0,0 +1,229 @@
++"""P-1: сервисы входящего письма — сбор из RawEmail, идемпотентность,
++номера «П-YY-N» на компанию, права (спека P1, критерий приёмки P-1)."""
++
++from django.core.exceptions import PermissionDenied
++
++from mail.domain.models import IncomingEmail
++from mail.adapters.null_transport import NullTransport
++from mail.domain.services import (
++    assign_email,
++    can_change_category,
++    can_mark_spam,
++    can_view_mail_registry,
++    change_status,
++    fetch_new_emails,
++    mark_email_as_spam,
++    overdue_email_ids,
++    restore_email_from_spam,
++    set_email_category,
++    visible_emails,
++)
++
++from mail.tests.base import MailTestBase
++
++
++class IncomingCreationTests(MailTestBase):
++    """Сбор → карточка: создание письма из RawEmail транспорта."""
++
++    def test_create_with_attachments_sha256_and_raw_file(self):
++        """Письмо с вложениями: файлы в FileStorage, sha256 и размер."""
++        email, created = self._create_email('mid-c1@example.ru')
++        self.assertTrue(created)
++        self.assertEqual(email.status, IncomingEmail.Status.NEW)
++        self.assertEqual(email.company, self.company)
++        self.assertEqual(email.email_account, self.account)
++        attachment = email.attachments.first()
++        self.assertIsNotNone(attachment)
++        self.assertEqual(attachment.filename, 'gpzu_scan.pdf')
++        self.assertEqual(attachment.size, len(b'%PDF-1.4 mail-attachment'))
++        # SHA-256 фактического содержимого файла.
++        import hashlib
++
++        with attachment.file.open('rb') as handle:
++            self.assertEqual(
++                hashlib.sha256(handle.read()).hexdigest(), attachment.sha256,
++            )
++        self.assertTrue(attachment.file.storage.exists(attachment.file.name))
++        self.assertIsNotNone(email.raw_file)
++        self.assertTrue(email.raw_file.storage.exists(email.raw_file.name))
++
++    def test_registry_number_format_and_increment(self):
++        """Номер «П-YY-N» выдаётся сквозным счётчиком без дыр."""
++        first, _ = self._create_email('mid-n1@example.ru')
++        second, _ = self._create_email('mid-n2@example.ru')
++        self.assert_reg_no(first.registered_no)
++        self.assert_reg_no(second.registered_no)
++        first_suffix = int(first.registered_no.rsplit('-', 1)[-1])
++        self.assertEqual(first_suffix + 1, int(second.registered_no.rsplit('-', 1)[-1]))
++
++    def test_numbers_are_counted_per_company(self):
++        """Счётчик — на компанию: два ящика разных компаний дают один номер."""
++        first, created_first = self._create_email('mid-a@example.ru')
++        from mail.domain.services import create_incoming_email
++
++        raw_b = self._raw('mid-a@example.ru')
++        second, created_second = create_incoming_email(self.other_account, raw_b)
++        self.assertTrue(created_first)
++        self.assertTrue(created_second)
++        self.assertEqual(first.registered_no, second.registered_no)
++        self.assertNotEqual(first.company, second.company)
++
++    def test_duplicate_message_id_is_idempotent(self):
++        """Повторный сбор того же message_id не создаёт дубликат."""
++        email, created = self._create_email('mid-dup@example.ru')
++        self.assertTrue(created)
++        again, created_again = self._create_email('mid-dup@example.ru')
++        self.assertFalse(created_again)
++        self.assertEqual(again.pk, email.pk)
++        self.assertEqual(
++            IncomingEmail.objects.filter(message_id='mid-dup@example.ru').count(), 1,
++        )
++        self.assertEqual(again.attachments.count(), 1)
++
++
++class FetchCycleTests(MailTestBase):
++    """Цикл сбора через порт (NullTransport) — критерий P1 «сбор»."""
++
++    def test_fetch_cycle_creates_letters_and_repeat_skips(self):
++        """Первый цикл создаёт письма; повторный сбор — без дублей."""
++        raws = [
++            self._raw('mid-f1@example.ru'),
++            self._raw('mid-f2@example.ru'),
++        ]
++        report = fetch_new_emails(self.account.pk, transport=NullTransport(inbox=raws))
++        self.assertEqual(report, {'fetched': 2, 'created': 2, 'skipped': 0})
++        # Повторная попытка сбора того же письма (критерий приёмки P-1).
++        repeat = fetch_new_emails(
++            self.account.pk, transport=NullTransport(inbox=[raws[0]]),
++        )
++        self.assertEqual(repeat, {'fetched': 1, 'created': 0, 'skipped': 1})
++        self.assertEqual(self.account.incoming_emails.count(), 2)
++
++    def test_fetch_unknown_or_inactive_account_raises(self):
++        """Неактивный/несуществующий ящик — явная ошибка."""
++        with self.assertRaises(ValueError):
++            fetch_new_emails(999999, transport=NullTransport())
++        self.account.active = False
++        self.account.save(update_fields=['active'])
++        with self.assertRaises(ValueError):
++            fetch_new_emails(self.account.pk, transport=NullTransport())
++
++
++class VisibilityAndRightsTests(MailTestBase):
++    """Мультитенантность реестра и права действий (Спека P1)."""
++
++    def test_other_company_emails_are_not_visible(self):
++        """Письма компании A не видны компании B и наоборот."""
++        email_a, _ = self._create_email('mid-v1@example.ru')
++        from mail.domain.services import create_incoming_email
++
++        email_b, _ = create_incoming_email(
++            self.other_account, self._raw('mid-v1@example.ru'),
++        )
++        self.assertIn(email_a, visible_emails(self.gip))
++        self.assertNotIn(email_b, visible_emails(self.gip))
++        self.assertIn(email_b, visible_emails(self.other_gip))
++        self.assertNotIn(email_a, visible_emails(self.other_gip))
++
++    def test_spam_hidden_from_common_list_but_visible_to_spam_keeper(self):
++        """«Спам» скрыт из общих списков; держатель права «спам» видит."""
++        email, _ = self._create_email('mid-s@example.ru')
++        # До пометки письмо видно всем штатным.
++        self.assertIn(email, visible_emails(self.developer))
++        mark_email_as_spam(self.gip, email.pk)
++        # После пометки — скрыто от обычных ролей, видно держателю права.
++        self.assertNotIn(email, visible_emails(self.developer))
++        self.assertIn(email, visible_emails(self.gip))
++
++    def test_staff_roles_and_external_roles_registry_access(self):
++        """Штатные роли видят реестр; заказчик/смежник — нет."""
++        self.assertTrue(can_view_mail_registry(self.viewer))
++        self.assertTrue(can_view_mail_registry(self.developer))
++        self.assertFalse(can_view_mail_registry(self.customer))
++
++    def test_assign_rights_and_validation(self):
++        """Привязка — ГИП/РО; чужой проект и внешний исполнитель отклоняются."""
++        assign_email(
++            self.gip, self._create_email('mid-r1@example.ru')[0].pk,
++            project_id=self.project.pk, assignee_id=self.developer.pk,
++        )
++        email = visible_emails(self.gip).get(message_id='mid-r1@example.ru')
++        self.assertEqual(email.project, self.project)
++        self.assertEqual(email.assigned_to, self.developer)
++        # РО вправе то же самое.
++        assign_email(self.manager, email.pk, assignee_id=self.viewer.pk)
++        email.refresh_from_db()
++        self.assertEqual(email.assigned_to, self.viewer)
++        # Негативные по правам и данным.
++        with self.assertRaises(PermissionDenied):
++            assign_email(self.developer, email.pk, project_id=self.project.pk)
++        with self.assertRaises(ValueError):
++            assign_email(self.gip, email.pk, project_id=self.other_project.pk)
++        with self.assertRaises(ValueError):
++            assign_email(self.gip, email.pk, assignee_id=self.customer.pk)
++
++    def test_category_rights_and_new_to_classified_flow(self):
++        """Категория — ГИП/РО/админ (временно, без роли ПДО); new → classified."""
++        email, _ = self._create_email('mid-k1@example.ru')
++        self.assertTrue(can_change_category(self.admin_user))
++        self.assertFalse(can_change_category(self.developer))
++        set_email_category(self.gip, email.pk, 'IRD_REQUEST', confidence=0.9)
++        email.refresh_from_db()
++        self.assertEqual(email.category, 'IRD_REQUEST')
++        self.assertEqual(email.status, IncomingEmail.Status.CLASSIFIED)
++        self.assertEqual(email.category_confidence, 0.9)
++        with self.assertRaises(PermissionDenied):
++            set_email_category(self.developer, email.pk, 'INFO')
++        with self.assertRaises(ValueError):
++            set_email_category(self.gip, email.pk, 'UNKNOWN_CODE')
++
++    def test_spam_rights_restore_keeps_category(self):
++        """«Спам» — ПДО (временно ГИП/РО/админ); восстановление обратимо."""
++        email, _ = self._create_email('mid-s2@example.ru')
++        self.assertTrue(can_mark_spam(self.gip))
++        self.assertFalse(can_mark_spam(self.developer))
++        set_email_category(self.gip, email.pk, 'INFO')
++        mark_email_as_spam(self.gip, email.pk)
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.SPAM)
++        restored = restore_email_from_spam(self.gip, email.pk)
++        self.assertEqual(restored.status, IncomingEmail.Status.CLASSIFIED)
++        # Без категории — возврат в new.
++        email2, _ = self._create_email('mid-s3@example.ru')
++        mark_email_as_spam(self.manager, email2.pk)
++        restored2 = restore_email_from_spam(self.admin_user, email2.pk)
++        self.assertEqual(restored2.status, IncomingEmail.Status.NEW)
++
++    def test_status_transition_matrix_and_rights(self):
++        """Матрица переходов (правило 2 Спеки) и право ГИП/РО."""
++        email, _ = self._create_email('mid-st@example.ru')
++        with self.assertRaises(ValueError):
++            change_status(self.gip, email.pk, 'registered')  # new → registered
++        change_status(self.gip, email.pk, 'classified')
++        change_status(self.gip, email.pk, 'registered')
++        change_status(self.gip, email.pk, 'archived')
++        with self.assertRaises(ValueError):
++            change_status(self.gip, email.pk, 'classified')  # archived — финал
++        self.assertEqual(
++            IncomingEmail.objects.get(pk=email.pk).status,
++            IncomingEmail.Status.ARCHIVED,
++        )
++        fresh, _ = self._create_email('mid-st2@example.ru')
++        with self.assertRaises(PermissionDenied):
++            change_status(self.developer, fresh.pk, 'classified')
++
++    def test_overdue_filter_by_due_date(self):
++        """Фильтр «срок»: просроченные и срок в пределах недели."""
++        overdue, _ = self._create_email('mid-o1@example.ru')
++        overdue.due_date = self.yesterday()
++        overdue.save(update_fields=['due_date'])
++        fresh, _ = self._create_email('mid-o2@example.ru')
++        fresh.due_date = self.tomorrow()
++        fresh.save(update_fields=['due_date'])
++        without_due, _ = self._create_email('mid-o3@example.ru')
++        overdue_ids = overdue_email_ids(self.gip)
++        self.assertIn(overdue.pk, overdue_ids)
++        self.assertNotIn(fresh.pk, overdue_ids)
++        week_ids = overdue_email_ids(self.gip, within_days=7)
++        self.assertIn(fresh.pk, week_ids)
++        self.assertNotIn(without_due.pk, week_ids)
+diff --git a/mail/tests/test_services_outgoing.py b/mail/tests/test_services_outgoing.py
+new file mode 100644
+index 0000000..04c2402
+--- /dev/null
++++ b/mail/tests/test_services_outgoing.py
+@@ -0,0 +1,95 @@
++"""P-1: исходящие письма — черновик, полиморфная ссылка, отправка
++через порт с регистрацией «ИСХ-YY-N» (Спека P1)."""
++
++from django.core.exceptions import PermissionDenied
++
++from mail.adapters.null_transport import NullTransport
++from mail.domain.models import OutgoingEmail
++from mail.domain.services import create_outgoing_email, send_outgoing_email
++
++from mail.tests.base import MailTestBase
++
++
++class OutgoingDraftTests(MailTestBase):
++    """Черновик исходящего письма и валидация адресов."""
++
++    def test_draft_without_number_until_sent(self):
++        email = create_outgoing_email(
++            self.gip, 'Ответ на запрос',
++            to_addresses=['zakaz@example.ru'],
++            cc_addresses=['copy@example.ru'],
++            body_text='Направляем ответ…',
++        )
++        self.assertEqual(email.status, OutgoingEmail.Status.DRAFT)
++        self.assertEqual(email.registered_no, '')
++        self.assertEqual(email.company, self.company)
++        self.assertEqual(email.to_addresses, ['zakaz@example.ru'])
++
++    def test_address_validation(self):
++        """Адресаты обязательны и должны содержать адрес."""
++        with self.assertRaises(ValueError):
++            create_outgoing_email(self.gip, 'Пусто', to_addresses=[])
++        with self.assertRaises(ValueError):
++            create_outgoing_email(self.gip, 'Кривой', to_addresses=['not-an-address'])
++
++    def test_related_object_is_polymorphic_link(self):
++        """related_object — полиморфная ссылка (contenttypes) на задание."""
++        task = self._make_task('Связь с письмом')
++        email = create_outgoing_email(
++            self.gip, 'Re: запрос',
++            to_addresses=['zakaz@example.ru'],
++            related_object=task,
++        )
++        self.assertEqual(email.related_object.pk, task.pk)
++        self.assertEqual(email.content_type.model, 'designtask')
++
++
++class OutgoingSendTests(MailTestBase):
++    """Отправка через порт MailTransport и номер «ИСХ-YY-N»."""
++
++    def test_send_registers_ish_number(self):
++        """Отправка: статус sent, sent_at, сквозной «ИСХ-YY-N»."""
++        email = create_outgoing_email(
++            self.gip, 'Ответ', to_addresses=['zakaz@example.ru'],
++        )
++        transport = NullTransport()
++        sent = send_outgoing_email(self.gip, email.pk, transport=transport)
++        self.assert_ish_no(sent.registered_no)
++        self.assertEqual(sent.status, OutgoingEmail.Status.SENT)
++        self.assertIsNotNone(sent.sent_at)
++        self.assertEqual(len(transport.sent), 1)
++        # Повторная отправка отправленного запрещена.
++        with self.assertRaises(ValueError):
++            send_outgoing_email(self.gip, email.pk, transport=transport)
++
++    def test_send_failure_marks_failed_without_number(self):
++        """Отказ транспорта — статус failed, номер не расходуется."""
++        email = create_outgoing_email(
++            self.gip, 'Ответ', to_addresses=['zakaz@example.ru'],
++        )
++        sent = send_outgoing_email(
++            self.gip, email.pk, transport=NullTransport(send_ok=False),
++        )
++        self.assertEqual(sent.status, OutgoingEmail.Status.FAILED)
++        self.assertEqual(sent.registered_no, '')
++        # После ошибки повторная отправка разрешена и успешна.
++        ok = send_outgoing_email(self.gip, email.pk, transport=NullTransport())
++        self.assertEqual(ok.status, OutgoingEmail.Status.SENT)
++
++    def test_send_rights_and_per_company_numbering(self):
++        """Отправка — ГИП/РО; чужое письмо недоступно; счётчики независимы."""
++        email_a = create_outgoing_email(
++            self.gip, 'Ответ A', to_addresses=['a@example.ru'],
++        )
++        with self.assertRaises(PermissionDenied):
++            send_outgoing_email(self.developer, email_a.pk, transport=NullTransport())
++        with self.assertRaises(ValueError):
++            send_outgoing_email(self.other_gip, email_a.pk, transport=NullTransport())
++        sent_a = send_outgoing_email(self.gip, email_a.pk, transport=NullTransport())
++        email_b = create_outgoing_email(
++            self.other_gip, 'Ответ B', to_addresses=['b@example.ru'],
++        )
++        sent_b = send_outgoing_email(self.other_gip, email_b.pk, transport=NullTransport())
++        self.assertEqual(sent_a.registered_no, sent_b.registered_no)
++        self.assertEqual(sent_a.company, self.company)
++        self.assertEqual(sent_b.company, self.other_company)
+diff --git a/mail/tests/test_transport.py b/mail/tests/test_transport.py
+new file mode 100644
+index 0000000..68f0cbd
+--- /dev/null
++++ b/mail/tests/test_transport.py
+@@ -0,0 +1,41 @@
++"""P-1: порт MailTransport и обязательный тестовый адаптер
++NullTransport (правило 7 Спеки: «тестовые адаптеры обязательны для
++каждого порта»)."""
++
++from mail.adapters.null_transport import NullTransport
++from mail.ports.mail_transport import MailTransport
++
++from mail.tests.base import MailTestBase
++
++
++class NullTransportContractTests(MailTestBase):
++    """Контракт порта: fetch_new/send и поведение очереди."""
++
++    def test_null_transport_satisfies_port_protocol(self):
++        """NullTransport реализует порт MailTransport (runtime_checkable)."""
++        self.assertIsInstance(NullTransport(), MailTransport)
++
++    def test_fetch_new_returns_queue_and_clears_it(self):
++        """Очередь отдаётся целиком; повторный вызов — пусто."""
++        raw = self._raw('mid-t1@example.ru')
++        transport = NullTransport(inbox=[raw])
++        self.assertEqual(transport.fetch_new(self.account), [raw])
++        self.assertEqual(transport.fetch_new(self.account), [])
++
++    def test_send_records_message_and_respects_configuration(self):
++        """send фиксирует письмо; результат конфигурируется тестом."""
++        transport = NullTransport()
++        self.assertTrue(transport.send('msg-1'))
++        self.assertEqual(transport.sent, ['msg-1'])
++        failing = NullTransport(send_ok=False)
++        self.assertFalse(failing.send('msg-2'))
++        self.assertEqual(failing.sent, ['msg-2'])
++
++    def test_raw_email_carries_message_id_and_attachments(self):
++        """Контракт RawEmail: message_id, тело, вложение с байтами."""
++        raw = self._raw(
++            'mid-t2@example.ru',
++            attachments=[],
++        )
++        self.assertEqual(raw.message_id, 'mid-t2@example.ru')
++        self.assertEqual(raw.attachments, [])
+diff --git a/mail/tests/test_views_registry.py b/mail/tests/test_views_registry.py
+new file mode 100644
+index 0000000..5494405
+--- /dev/null
++++ b/mail/tests/test_views_registry.py
+@@ -0,0 +1,220 @@
++"""P-1: страница «Почта» — реестр с фильтрами, карточка, действия
++(HTMX), заглушки P-3, доступ по правам и компаниям (Спека P1)."""
++
++from django.urls import reverse
++
++from mail.tests.base import MailTestBase
++
++
++class RegistryAccessTests(MailTestBase):
++    """Доступ к реестру: вход, роли, мультитенантность."""
++
++    def test_anonymous_redirects_to_login(self):
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 302)
++        self.assertIn('/login/', response.url)
++
++    def test_external_role_is_forbidden(self):
++        """Заказчик/смежник — внешние роли, реестр недоступен (403)."""
++        self.client.force_login(self.customer)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 403)
++
++    def test_registry_shows_only_own_company_emails(self):
++        """Штатная роль видит письма своей компании; чужие — нет."""
++        email_a, _ = self._create_email('mid-view-a@example.ru')
++        from mail.domain.services import create_incoming_email
++
++        email_b, _ = create_incoming_email(
++            self.other_account,
++            self._raw('mid-view-b@example.ru', subject='Письмо чужой компании'),
++        )
++        self.client.force_login(self.developer)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 200)
++        emails = list(response.context['emails'])
++        self.assertIn(email_a, emails)
++        self.assertNotIn(email_b, emails)
++        content = response.content.decode()
++        self.assertIn(email_a.registered_no, content)
++        # Чужое письмо в списке не отрисовывается (номера обеих компаний
++        # могут совпадать — счётчики раздельные, проверяем уникальную тему).
++        self.assertNotIn(email_b.subject, content)
++
++
++class RegistryFilterTests(MailTestBase):
++    """Фильтры реестра (статус, срок) и HTMX-фрагмент."""
++
++    def test_status_and_due_filters(self):
++        """Фильтр по статусу и по сроку (просроченные)."""
++        overdue, _ = self._create_email('mid-f-o@example.ru')
++        overdue.due_date = self.yesterday()
++        overdue.save(update_fields=['due_date'])
++        self._create_email('mid-f-n@example.ru')  # new без срока
++
++        self.client.force_login(self.gip)
++        response = self.client.get(reverse('mail:inbox'), {'status': 'new'})
++        emails = list(response.context['emails'])
++        self.assertEqual(len(emails), 2)
++        response = self.client.get(reverse('mail:inbox'), {'due': 'overdue'})
++        emails = list(response.context['emails'])
++        self.assertEqual([email.pk for email in emails], [overdue.pk])
++
++    def test_htmx_request_renders_partial_only(self):
++        """HTMX-запрос перегружает только список (_inbox_table.html)."""
++        self._create_email('mid-hx@example.ru')
++        self.client.force_login(self.gip)
++        response = self.client.get(reverse('mail:inbox'), HTTP_HX_REQUEST='true')
++        self.assertTemplateUsed(response, 'mail/_inbox_table.html')
++        self.assertTemplateNotUsed(response, 'mail/inbox.html')
++        self.assertIn('mail-list', response.content.decode())
++
++    def test_assigned_to_filter_http_200_and_scoping(self):
++        """Регрессия P-1.1 (приёмка 9.1): GET /mail/?assigned_to=<pk>.
++
++        Раньше падал 500: в фильтр подставлялся queryset UserProfile
++        при поле assigned_to — FK на User. Теперь ответ 200, в
++        фрагменте только письма назначенного исполнителя.
++        """
++        mine, _ = self._create_email('mid-flt-a@example.ru')
++        mine.assigned_to = self.developer
++        mine.save(update_fields=['assigned_to'])
++        other, _ = self._create_email('mid-flt-b@example.ru')
++        other.assigned_to = self.gip  # другой исполнитель компании A
++        other.save(update_fields=['assigned_to'])
++        self.client.force_login(self.gip)
++        response = self.client.get(
++            reverse('mail:inbox'),
++            {'assigned_to': self.developer.pk},
++            HTTP_HX_REQUEST='true',
++        )
++        self.assertEqual(response.status_code, 200)
++        self.assertTemplateUsed(response, 'mail/_inbox_table.html')
++        emails = list(response.context['emails'])
++        self.assertEqual([email.pk for email in emails], [mine.pk])
++        content = response.content.decode()
++        self.assertIn(mine.registered_no, content)
++        self.assertNotIn(other.registered_no, content)
++
++    def test_assigned_to_filter_options_fullname_and_scope(self):
++        """Подписи опций «Исполнитель» — ФИО (get_full_name), не
++        «username - роль»; опции — только штатные своей компании.
++        """
++        self.developer.first_name = 'Иван'
++        self.developer.last_name = 'Иванов'
++        self.developer.save(update_fields=['first_name', 'last_name'])
++        self.client.force_login(self.gip)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 200)
++        content = response.content.decode()
++        # Подпись опции — ФИО пользователя (UserProfile ФИО не хранит).
++        self.assertIn('Иван Иванов', content)
++        # Бывшая подпись «username - роль» (str(UserProfile)) исчезла.
++        self.assertNotIn(f'{self.developer.username} - developer', content)
++        # Пользователь чужой компании в опциях фильтра отсутствует.
++        self.assertNotIn(self.other_gip.username, content)
++
++    def test_assigned_to_filter_no_cross_company_leak(self):
++        """Мультитенантность фильтра: pk исполнителя компании B,
++        подставленный вручную, не открывает письма чужой компании.
++        """
++        self._create_email('mid-flt-c@example.ru')
++        from mail.domain.services import create_incoming_email
++
++        email_b, _ = create_incoming_email(
++            self.other_account,
++            self._raw('mid-flt-d@example.ru', subject='Чужое письмо'),
++        )
++        self.client.force_login(self.gip)
++        response = self.client.get(
++            reverse('mail:inbox'), {'assigned_to': self.other_gip.pk},
++        )
++        self.assertEqual(response.status_code, 200)
++        emails = list(response.context['emails'])
++        self.assertNotIn(email_b, emails)
++        self.assertNotIn(email_b.subject, response.content.decode())
++        for email in emails:
++            self.assertEqual(email.company, self.company)
++
++
++class EmailCardTests(MailTestBase):
++    """Карточка письма: вложения, действия, LLM-индикатор, доступ."""
++
++    def test_card_shows_attachments_actions_and_llm_placeholder(self):
++        """Карточка: вложение с SHA-256, панель действий, метка P-5."""
++        email, _ = self._create_email('mid-card@example.ru')
++        self.client.force_login(self.gip)
++        response = self.client.get(reverse('mail:email_card', args=[email.pk]))
++        self.assertEqual(response.status_code, 200)
++        content = response.content.decode()
++        self.assertIn('gpzu_scan.pdf', content)
++        self.assertIn(email.attachments.first().sha256[:12], content)
++        self.assertIn(reverse('mail:email_create_task', args=[email.pk]), content)
++        self.assertIn('mail-llm-hint', content)
++        self.assertIn('P-5', content)
++        self.assertIn(email.registered_no, content)
++
++    def test_card_hidden_for_other_company(self):
++        """Чужое письмо не открывается (404), даже у той же роли."""
++        email, _ = self._create_email('mid-card-b@example.ru')
++        self.client.force_login(self.other_gip)
++        response = self.client.get(reverse('mail:email_card', args=[email.pk]))
++        self.assertEqual(response.status_code, 404)
++
++    def test_assign_action_rights_and_effect(self):
++        """POST привязки: ГИП применяет, разработчику 403."""
++        email, _ = self._create_email('mid-as@example.ru')
++        url = reverse('mail:email_assign', args=[email.pk])
++        self.client.force_login(self.developer)
++        response = self.client.post(url, {'project_id': self.project.pk})
++        self.assertEqual(response.status_code, 403)
++        self.client.force_login(self.gip)
++        response = self.client.post(
++            url, {'project_id': self.project.pk, 'assignee_id': self.developer.pk},
++        )
++        self.assertEqual(response.status_code, 302)
++        email.refresh_from_db()
++        self.assertEqual(email.project, self.project)
++        self.assertEqual(email.assigned_to, self.developer)
++
++    def test_spam_action_hides_email_and_restores(self):
++        """«Спам» через UI: письмо скрывается из реестра разработчика."""
++        email, _ = self._create_email('mid-sp@example.ru')
++        self.client.force_login(self.gip)
++        self.assertEqual(
++            self.client.post(reverse('mail:email_spam', args=[email.pk])).status_code, 302,
++        )
++        self.client.force_login(self.developer)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertNotIn(email, list(response.context['emails']))
++        self.client.force_login(self.gip)
++        self.assertEqual(
++            self.client.post(reverse('mail:email_spam_restore', args=[email.pk])).status_code, 302,
++        )
++        email.refresh_from_db()
++        self.assertEqual(email.status, 'new')
++
++    def test_stub_actions_return_501_with_stage_marker(self):
++        """Действия P-3 — заглушки 501 с пометкой этапа."""
++        email, _ = self._create_email('mid-stub@example.ru')
++        self.client.force_login(self.developer)
++        for url_name in ('email_create_task', 'email_register_document', 'email_forward'):
++            response = self.client.get(reverse(f'mail:{url_name}', args=[email.pk]))
++            self.assertEqual(response.status_code, 501)
++            content = response.content.decode()
++            self.assertIn('P-3', content)
++            self.assertIn('data-role="mail-stub"', content)
++
++    def test_attachment_download_rights(self):
++        """Скачивание вложения — своя компания; чужая — 404."""
++        email, _ = self._create_email('mid-att@example.ru')
++        attachment = email.attachments.first()
++        url = reverse('mail:attachment_download', args=[attachment.pk])
++        self.client.force_login(self.developer)
++        response = self.client.get(url)
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(
++            b''.join(response.streaming_content), b'%PDF-1.4 mail-attachment',
++        )
++        self.client.force_login(self.other_gip)
++        self.assertEqual(self.client.get(url).status_code, 404)
+diff --git a/sod_core/settings.py b/sod_core/settings.py
+index db1076f..500f89c 100644
+--- a/sod_core/settings.py
++++ b/sod_core/settings.py
+@@ -103,6 +103,12 @@ INSTALLED_APPS = [
+     'storage',
+     'issues',
+     'external_api',
++    # Волна P, P-1 (Спека 3.0): почтовый контур К10 — реестр писем.
++    # Транспорт IMAP/SMTP — этап P-2 (порт mail.ports.MailTransport).
++    # django.contrib.postgres — SearchVectorField/GinIndex письма
++    # (GIN по tsvector body_text, Спека P1; заполнение — P6).
++    'django.contrib.postgres',
++    'mail',
+     # Этап 19 (v1.6): ИИ-контур. Включается флагом AI_CHECKS_ENABLED;
+     # миграции применяются независимо от флага (ARCHITECTURE.md 8.1).
+     'ai_checks',
+diff --git a/sod_core/urls.py b/sod_core/urls.py
+index 0ea296f..86aa1d4 100644
+--- a/sod_core/urls.py
++++ b/sod_core/urls.py
+@@ -28,6 +28,9 @@ urlpatterns = [
+     path('', include('storage.adapters.urls')),
+     path('', include('external_api.ui_urls')),
+     path('api/v1/', include('external_api.urls')),
++    # Волна P, P-1 (Спека 3.0): реестр «Почта», карточка письма,
++    # панель действий (действия P-3 — заглушки 501).
++    path('mail/', include('mail.adapters.urls')),
+     # Этап 19 (Ф1): UI ИИ-контура. Вьюхи сами отдают 404 при
+     # AI_CHECKS_ENABLED=False (ARCHITECTURE.md 8.1).
+     path('ai/', include('ai_checks.urls')),

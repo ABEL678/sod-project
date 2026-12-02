@@ -1,8 +1,8 @@
 # ARCHITECTURE.md — СОД для проектной компании
 
-**Версия:** 1.10
-**Дата:** 2026-11-27
-**Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ.
+**Версия:** 1.11
+**Дата:** 2026-12-02
+**Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ. 1.11 — волна P, этап P-1 (Спека 3.0): почтовый контур К10 — приложение `mail/`, модели EmailAccount / IncomingEmail / EmailAttachment / OutgoingEmail / EmailTaskLink / EmailDocumentLink / EmailNumberRegistry, порт MailTransport + NullTransport, реестр «Почта» с фильтрами и карточка письма (раздел 10).
 
 ## 1. Контекст
 
@@ -879,3 +879,94 @@ VLM-проверка запускается только после накопл
 - Каталог статей задаётся settings.HELP_CONTENT_DIR (BASE_DIR / 'docs' / 'help') и попадает на прод вместе с git-чекаутом.
 - Ссылка «Помощь» в топбаре статична (start); контекстность по вкладке — этап H3 (help/context_map.py).
 - static/js/sw-bypass-list.js перегенерирован скриптом; /help/ исключён из кэша сервис-воркера.
+
+## 10. Почтовый контур (mail/) — волна P, этап P-1 (1.11)
+
+Контур К10 (ТЗ 2.4, Спека 3.0 волна P): обработка внешней электронной почты — сбор, реестр, конвертация «письмо → задание/документ» (P-3), MCP (P-4), LLM-сортировка (P-5), RAG-индексация (P-6). Этап P-1: модели, реестр, порт транспорта. Не мессенджер и не корпоративный чат (осознанный отказ ТЗ 1.4).
+
+### 10.1. Структура приложения
+
+```
+mail/
+├── domain/
+│   ├── models.py      # EmailAccount, IncomingEmail, EmailAttachment,
+│   │                  # OutgoingEmail, EmailTaskLink, EmailDocumentLink,
+│   │                  # EmailNumberRegistry
+│   └── services.py    # сбор из RawEmail, статусы/категории/привязки
+│                      # с правами, «спам», номера «П-YY-N»/«ИСХ-YY-N»
+├── ports/
+│   └── mail_transport.py  # MailTransport (Protocol) + RawEmail/RawAttachment
+├── adapters/
+│   ├── null_transport.py  # NullTransport — тестовый адаптер (правило 7 Спеки)
+│   ├── views.py / urls.py / filters.py   # страница «Почта» (/mail/)
+│   └── templates/mail/    # inbox.html, _inbox_table.html, email_card.html
+└── tests/
+```
+
+Конвенции ядра сохранены: «гексагон лайт» (бизнес-логика только в services.py), файлы через порт FileStorage (FileField поверх default_storage — тот же механизм, что у DocumentVersion), мультитенантность по UserProfile.company.
+
+### 10.2. Модели (Спека P1; миграции — Координатор, правило 4)
+
+| Модель | Суть | Ключевые правила |
+|---|---|---|
+| EmailAccount | Ящик: name, protocol(imap), host, port, login, secret, folder_filters(JSON), active, poll_interval | company FK (мультитенантность 0.3 Спеки); secret шифруется в P-2 (ключ в окружении); уникальность (company, host, login) |
+| IncomingEmail | Письмо реестра: message_id, subject, sender_name/sender_email, received_at, registered_no «П-YY-N», status, category, category_confidence, llm_run FK, assigned_to FK, project FK, raw_file, body_text, body_html, search_vector, urgency(low/normal/high), due_date | уникальность (email_account, message_id) — идемпотентность сборщика; индекс (company, status, received_at); GIN по tsvector (search_vector, заполнение — P6); llm_run → ai_checks.LLMCallLog (журнал Ф0–Ф2, правило 9 Спеки), заполняется с P-5; PROTECT по ящику |
+| EmailAttachment | Вложение: filename, size, sha256, file (FileStorage), ocr_status | sha256 — контроль целостности; OCR — P-6 |
+| OutgoingEmail | Исходящее: subject, to_addresses/cc_addresses(JSON), registered_no «ИСХ-YY-N», body_text, sent_at, status draft\|queued\|sent\|failed, related_object (полиморфная ссылка contenttypes), created_by | номер присваивается при отправке (P-3); task/transmittal/invoice — related_object в волну T |
+| EmailTaskLink | Письмо ↔ DesignTask, created_by, created_at | many-to-many (письмо → несколько заданий, P-3); уникальность (incoming_email, task) |
+| EmailDocumentLink | Письмо ↔ Document ядра, note | уникальность (incoming_email, document); PROTECT по документу |
+| EmailNumberRegistry | Счётчик номеров НА КОМПАНИЮ: last_incoming, last_outgoing | паттерн ChangePermissionRegistry ядра: select_for_update, сквозные номера без дыр |
+
+### 10.3. Схема статусов письма (правило 2 Спеки)
+
+```
+new ──→ classified ──→ in_task ──→ registered ──→ archived
+  │          │              │             │
+  └──────────┴──────────────┴─────────────┴──→ archived
+
+любой статус (кроме archived) ──→ spam (восстановимо; право ПДО)
+spam ──→ classified (если категория известна) / new
+```
+
+- `new → classified`: LLM-сортировка (P-5) или ручная смена категории (P-1: сервис `set_email_category`).
+- `classified → in_task`: конвертация «Создать задание» (P-3); `→ registered`: «Зарегистрировать документ» (P-3).
+- `→ archived`: ручное архивирование (право ГИП/РО, сервис `change_status`); матрица переходов — в `mail/domain/services.py::STATUS_TRANSITIONS`.
+- `spam`: скрывает письмо из общих списков (видно только держателям права «спам» при явном фильтре); восстановление возвращает classified/new.
+
+### 10.4. Порт MailTransport (Спека P2, P-1 = порт + NullTransport)
+
+```python
+@runtime_checkable
+class MailTransport(Protocol):
+    def fetch_new(self, account) -> list[RawEmail]: ...
+    def send(self, msg) -> bool: ...
+```
+
+- `RawEmail` — контракт сборщика: message_id, received_at, uid, subject, sender_name/sender_email, body_text, body_html, raw_bytes (RFC822-архив), attachments (RawAttachment: filename, content, content_type).
+- `NullTransport` (mail/adapters/null_transport.py) — обязательный тестовый адаптер: отдаёт очередь RawEmail, переданную в конструктор, send — no-op.
+- `ImapSmtpAdapter` (imaplib/smtplib + TLS), Celery `fetch_mail_all` по Beat, redis-лок параллельных запусков, шифрование секрета, лимиты цикла (100 писем / 25 МБ вложение) — **P-2**; в P-1 не пишутся (решение задания, Спека P2).
+- Сбор в P-1: `fetch_new_emails(account_id, transport=None)` — синхронный цикл «транспорт → create_incoming_email» для тестов и ручного сбора; идемпотентность по (email_account, message_id).
+
+### 10.5. Права (Спека P1) и ТОЧКА ИНТЕГРАЦИИ по роли ПДО
+
+| Действие | Роли (Спека P1) | Реализация P-1 |
+|---|---|---|
+| Просмотр реестра | все штатные | admin, manager, gip, developer, checker, normocontrol, viewer (STAFF_ROLES); customer/contractor — внешние, не допускаются |
+| Привязка проекта/исполнителя | ГИП, РО | gip, manager |
+| Смена категории | ГИП, РО, инженер ПДО | ВРЕМЕННО gip, manager, admin — **ТОЧКА ИНТЕГРАЦИИ: роли ПДО в UserProfile.ROLE_CHOICES нет (факт кода); роль не создаётся, введение — решение владельца** |
+| «Спам» / восстановление | ПДО | ВРЕМЕННО gip, manager, admin — та же ТОЧКА ИНТЕГРАЦИИ |
+
+Суперюзер проходит проверки по конвенции ядра (is_superuser). Мультитенантность: письма фильтруются по компании профиля; письма компании A не видны B (включая действия).
+
+### 10.6. UI (правило 3 Спеки)
+
+- Страница «Почта» (`/mail/`): реестр с фильтрами (статус, категория, проект, исполнитель, срок), HTMX-перегрузка списка (`hx-get` формы → `#mail-list`, фрагмент `_inbox_table.html`).
+- Карточка письма (`/mail/<id>/`): вложения с SHA-256 и скачиванием (`mail:attachment_download`), панель действий, индикатор LLM-подсказки (категория + уверенность + «Принять/Изменить» — разметка есть, данные с P-5).
+- Действия P-1: привязка (проект/исполнитель), категория, «Спам»/«Не спам». Действия P-3 — заглушки 501 с пометкой этапа: «Создать задание», «Зарегистрировать документ», «Перенаправить» (маршруты и панель присутствуют).
+
+### 10.7. Границы этапа P-1 (сознательно отложено)
+
+- P-2: ImapSmtpAdapter, Celery/Beat, redis-лок, шифрование секрета, алерты останова сбора, лимиты.
+- P-3: конвертации «письмо → задание/документ», «Перенаправить», отправка ответов.
+- P-5: LLM-сортировка и запись в журнал Ф0–Ф2 (поле llm_run заполнится там; Purpose-код вызова — отдельное решение, расширение choices LLMCallLog — изменение существующей модели и в P-1 запрещено).
+- P-6: заполнение search_vector (GIN готов), OCR вложений.
