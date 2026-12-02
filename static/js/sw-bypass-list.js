@@ -8,6 +8,7 @@
         '/ai/',
         '/api-tokens/',
         '/api/',
+        '/attachments/',
         '/customers/',
         '/dashboard/',
         '/documents/',
@@ -18,6 +19,7 @@
         '/issues/',
         '/login/',
         '/logout/',
+        '/mail/',
         '/media/',
         '/my-issues/',
         '/notifications/',
@@ -27,6 +29,7 @@
         '/projects/',
         '/rag/',
         '/report/',
+        '/rvi/',
         '/sections/',
     ];
 })();
