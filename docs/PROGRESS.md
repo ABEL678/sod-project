@@ -15,6 +15,8 @@
 
 **Следующий шаг по ИИ-контуру: Ф0.1** — инфраструктура и абстракции: docker-compose.dev.yml, приложение ai_checks, порты LLMProvider / EmbeddingService / VectorBackend (PgVectorBackend — единственная реализация), фича-флаг AI_CHECKS_ENABLED, модель LLMCallLog. Зависимости в requirements.txt и детальное ТЗ Кодеру — отдельным документом на Ф0.1. Параллельная задача владельца — замер на PostgreSQL и деплой (P0 Аудита 5.0 #2).
 
+**Волна P (Спека 3.0) начата:** этап P-1 «Модели данных и реестр писем» (контур К10 «Внешняя почта») принят Координатором и влит в main (`bd0960d`, доработка P-1.1 — фильтр `assigned_to`); CI по тестам зелёный (1336), дизайн-токены перегенерированы (`d904ab8`). Следующий этап — P-2 (ImapSmtpAdapter, Celery/Beat, шифрование секрета). Боевые почтовые ящики в P-1 не подключались.
+
 ## Аудит 4.0 (Спринты 5–6 и Бэклог)
 
 ### Спринт 5 — Безопасность и логика
@@ -64,6 +66,19 @@
 - [x] **Документация:** ARCHITECTURE.md, MASTER_SPEC.md, CONTEXT.md, PROGRESS.md обновлены.
 
 ## Журнал (Changelog)
+
+### 02.12.2026 — Волна P, этап P-1: почтовый контур К10 принят и влит
+
+Первый этап волны P (Спека 3.0, контур К10 «Внешняя почта»): приложение `mail/` — 7 моделей (`EmailAccount`, `IncomingEmail`, `EmailAttachment`, `OutgoingEmail`, `EmailTaskLink`, `EmailDocumentLink`, `EmailNumberRegistry`), доменные сервисы (сбор из `RawEmail` с идемпотентностью по `(email_account, message_id)`, вложения → FileStorage + SHA-256, номера «П-YY-N»/«ИСХ-YY-N» на компанию, матрица статусов, права, восстановимый «спам»), порт `MailTransport` (`Protocol`) + `NullTransport` (ImapSmtpAdapter — P-2), HTMX-реестр «Почта» с фильтрами, карточка письма, заглушки 501 для конвертаций P-3. Регистрация в `settings`/`urls`, `django.contrib.postgres` (GIN), ARCHITECTURE.md 1.11, райдер-фикс шаблона `ai_checks`.
+
+1. **Приёмка Координатора:** путь «сбор → карточка → фильтры», мультитенантность и идемпотентность проверены end-to-end; найден дефект MAJOR — фильтр «Исполнитель» отдавал 500 (`ValueError: Must be "User" instance`, `UserProfile`-queryset в фильтре по FK на `User`). Отчёт — `docs/patches/P-1_приёмка.md`, скрины — `docs/patches/p1-acceptance/`.
+2. **P-1.1 (доработка):** фильтр `assigned_to` переведён на `User`-queryset в скоупе компании, подписи опций — ФИО, +3 HTTP-теста (`docs/patches/P-1.1_сводка.md`); патч переиздан от `eafa188`.
+3. **Коммит `bd0960d`:** 35 файлов — `mail/` + миграция `0001_initial` (7 моделей, uniq `(email_account, message_id)`, индекс `(company, status, received_at)`, GIN по телу письма), `docs/patches/*`, `sod_core/settings.py`, `sod_core/urls.py`, `docs/ARCHITECTURE.md`, шаблон ai_checks. Пуш в main выполнен.
+4. **Проверки:** `manage.py check` — 0 замечаний; `mail` — 38/38 OK (14+6+4+14); целевой регресс — 116/116; CI `tests` (run `46955084376`) — 1336 тестов, OK (`skipped=1`).
+5. **Регенерация дизайн-токенов (`d904ab8`):** маршрут `/mail/` смещает bypass-список Service Worker; `python scripts/build_design_tokens.py` добавил `/mail/`, `/attachments/`, `/rvi/`; CI `design-tokens` зелёный.
+6. **Известные шумы CI:** аннотация Node 20 deprecation, «нет сети» в `ai_checks/tests/test_reports.py:129` (внедряется самим тестом), сообщения сервисного контейнера PostgreSQL.
+7. **Отложено по плану:** P-2 — ImapSmtpAdapter, Celery/Beat, шифрование секрета (в P-1 секрет хранится открытым текстом, боевые ящики не подключались); P-3 — конвертации «Создать задание / Зарегистрировать документ / Перенаправить»; P-4 — MCP-сервер; P-5 — LLM-сортировка; P-6 — заполнение `search_vector`, OCR вложений.
+8. **Вопросы владельцу (из отчёта P-1):** роль ПДО в `UserProfile` (в коде отсутствует, права ПДО временно у связки ГИП/РО/админ); `LLMCallLog.Purpose` для классификации почты; момент присвоения «П-YY-N»; набор `ocr_status`; судьба `storage.MailRule`.
 
 ### 02.12.2026 — Волна 7 закрыта
 
