@@ -1,0 +1,422 @@
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index ae0175f..652a2bd 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -1,8 +1,8 @@
+ # ARCHITECTURE.md — СОД для проектной компании
+ 
+-**Версия:** 1.11
++**Версия:** 1.12
+ **Дата:** 2026-12-02
+-**Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ. 1.11 — волна P, этап P-1 (Спека 3.0): почтовый контур К10 — приложение `mail/`, модели EmailAccount / IncomingEmail / EmailAttachment / OutgoingEmail / EmailTaskLink / EmailDocumentLink / EmailNumberRegistry, порт MailTransport + NullTransport, реестр «Почта» с фильтрами и карточка письма (раздел 10).
++**Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ. 1.11 — волна P, этап P-1 (Спека 3.0): почтовый контур К10 — приложение `mail/`, модели EmailAccount / IncomingEmail / EmailAttachment / OutgoingEmail / EmailTaskLink / EmailDocumentLink / EmailNumberRegistry, порт MailTransport + NullTransport, реестр «Почта» с фильтрами и карточка письма (раздел 10). 1.12 — решение владельца от 02.12.2026 (P-1.2): в UserProfile.ROLE_CHOICES введена роль pdo («Инженер ПДО», миграция storage 0053); скоуп прав почты «смена категории» и «спам»/восстановление — (pdo, gip, manager, admin); временная связка ролей («ГИП, РО, админ») удалена (раздел 10.5).
+ 
+ ## 1. Контекст
+ 
+@@ -206,7 +206,7 @@ sod_project/
+ |---|---|---|
+ | user | OneToOne → User | |
+ | company | FK → Company, null=True, on_delete=SET_NULL | Компания пользователя |
+-| role | CharField(20), choices | admin, manager, gip, developer, checker, normocontrol, customer, contractor, viewer |
++| role | CharField(20), choices | admin, manager, gip, developer, checker, normocontrol, pdo, customer, contractor, viewer |
+ | allowed_sections | ManyToMany → Section, blank | Разделы, куда можно писать |
+ 
+ **Правила ролей (ГОСТ, T11-ROLES):**
+@@ -216,6 +216,7 @@ sod_project/
+ - developer (Разработчик) — пишет только в allowed_sections (WIP), читает всё в своих проектах.
+ - checker (Проверяющий) — только чтение, создаёт и закрывает замечания.
+ - normocontrol (Нормоконтроль) — только чтение, создаёт и закрывает замечания.
++- pdo (Инженер ПДО) — штатная роль почтового контура К10 (решение владельца от 02.12.2026, P-1.2): смена категории и «спам» писем; особых прав в ядре документов не имеет.
+ - customer (Заказчик) — только чтение файлов, создаёт и закрывает замечания.
+ - contractor (Смежник) — пишет и читает только разделы из allowed_sections, создаёт замечания.
+ - viewer (Наблюдатель) — только чтение, замечания не создаёт и не меняет.
+@@ -924,7 +925,7 @@ new ──→ classified ──→ in_task ──→ registered ──→ archiv
+   │          │              │             │
+   └──────────┴──────────────┴─────────────┴──→ archived
+ 
+-любой статус (кроме archived) ──→ spam (восстановимо; право ПДО)
++любой статус (кроме archived) ──→ spam (восстановимо; право ПДО/ГИП/РО/админ)
+ spam ──→ classified (если категория известна) / new
+ ```
+ 
+@@ -947,14 +948,14 @@ class MailTransport(Protocol):
+ - `ImapSmtpAdapter` (imaplib/smtplib + TLS), Celery `fetch_mail_all` по Beat, redis-лок параллельных запусков, шифрование секрета, лимиты цикла (100 писем / 25 МБ вложение) — **P-2**; в P-1 не пишутся (решение задания, Спека P2).
+ - Сбор в P-1: `fetch_new_emails(account_id, transport=None)` — синхронный цикл «транспорт → create_incoming_email» для тестов и ручного сбора; идемпотентность по (email_account, message_id).
+ 
+-### 10.5. Права (Спека P1) и ТОЧКА ИНТЕГРАЦИИ по роли ПДО
++### 10.5. Права (Спека P1) и роль ПДО
+ 
+-| Действие | Роли (Спека P1) | Реализация P-1 |
++| Действие | Роли (Спека P1) | Реализация (P-1.2, решение владельца от 02.12.2026) |
+ |---|---|---|
+-| Просмотр реестра | все штатные | admin, manager, gip, developer, checker, normocontrol, viewer (STAFF_ROLES); customer/contractor — внешние, не допускаются |
++| Просмотр реестра | все штатные | admin, manager, gip, developer, checker, normocontrol, pdo, viewer (STAFF_ROLES); customer/contractor — внешние, не допускаются |
+ | Привязка проекта/исполнителя | ГИП, РО | gip, manager |
+-| Смена категории | ГИП, РО, инженер ПДО | ВРЕМЕННО gip, manager, admin — **ТОЧКА ИНТЕГРАЦИИ: роли ПДО в UserProfile.ROLE_CHOICES нет (факт кода); роль не создаётся, введение — решение владельца** |
+-| «Спам» / восстановление | ПДО | ВРЕМЕННО gip, manager, admin — та же ТОЧКА ИНТЕГРАЦИИ |
++| Смена категории | ГИП, РО, инженер ПДО | pdo, gip, manager, admin — роль pdo добавлена к скоупу P-1, прежние роли прав не теряют |
++| «Спам» / восстановление | ПДО | pdo, gip, manager, admin — отклонение от Спеки («только ПДО») по решению владельца: прежние роли прав не теряют (зафиксировано в отчёте P-1.2) |
+ 
+ Суперюзер проходит проверки по конвенции ядра (is_superuser). Мультитенантность: письма фильтруются по компании профиля; письма компании A не видны B (включая действия).
+ 
+diff --git "a/docs/patches/P-1.2_\321\201\320\262\320\276\320\264\320\272\320\260.md" "b/docs/patches/P-1.2_\321\201\320\262\320\276\320\264\320\272\320\260.md"
+new file mode 100644
+index 0000000..b8ed694
+--- /dev/null
++++ "b/docs/patches/P-1.2_\321\201\320\262\320\276\320\264\320\272\320\260.md"
+@@ -0,0 +1,61 @@
++# P-1.2 — сводка: роль «Инженер ПДО» (решение владельца от 02.12.2026)
++
++**База:** bd0960d (текущий origin/main, P-1+P-1.1 запушены владельцем — проверено `git fetch`) · **Патч:** `P-1.2_roles.patch` (git diff --binary) · **Дата:** 03.12.2026
++
++## Изменения (6 файлов: 3 правки, 3 новых)
++
++| Файл | Изменение |
++|---|---|
++| `storage/domain/models.py` | `UserProfile.ROLE_CHOICES` += `('pdo', 'Инженер ПДО')` (после normocontrol, до внешних ролей). `ProjectMembership.ROLE_IN_PROJECT_CHOICES` не тронут — ПДО это роль уровня компании |
++| `storage/migrations/0053_alter_userprofile_role.py` | **Новая миграция в патче** (правило 2: изменение существующей модели): `AlterField` role с новым choices. `makemigrations --check` — «No changes detected» |
++| `mail/domain/services.py` | Константа `MAIL_PDO_TEMP_ROLES` **удалена**; введена `MAIL_PDO_ROLES = ('pdo', 'gip', 'manager', 'admin')` — обе проверки (смена категории, «спам»/восстановление) переведены на неё; `STAFF_ROLES` += `'pdo'` (см. «Выход за букву п.3»); докстринги и тексты `PermissionDenied` приведены к новому скоупу |
++| `docs/ARCHITECTURE.md` | Версия 1.11 → 1.12 (журнал в шапке); строка `role` в таблице UserProfile; строка pdo в «Правила ролей (ГОСТ, T11-ROLES)»; диаграмма статусов («право ПДО/ГИП/РО/админ»); раздел 10.5 переименован и переписан (ТОЧКА ИНТЕГРАЦИИ закрыта) |
++| `mail/tests/test_pdo_role.py` | **Новый файл, 4 теста** (см. ниже) |
++
++Не тронуто (по объёму): `MailRule` (storage), `ImapSmtpAdapter`/Celery (P-2), `MAIL_ASSIGN_ROLES` (= gip, manager — Спека P1), конвертации P-3, LLM-сортировка P-5.
++
++## Выход за букву п.3 (осознанный, объясняю)
++
++Задание сформулировано как «все проверки прав привести к виду role in (pdo, gip, manager, admin)». Буквальное прочтение (в т.ч. просмотр реестра и привязку) **сужало бы** права developer/checker/normocontrol/viewer — противоречит тому же п.3 («прежние роли своих прав не теряют»). Реализовано по смыслу:
++
++- проверки, использовавшие временную связку (категория, спам), → `('pdo', 'gip', 'manager', 'admin')`;
++- `can_view_mail_registry` (`STAFF_ROLES`) += `pdo` — иначе новая штатная роль вообще не открывает `/mail/` (Спека P1: «просмотр реестра — все штатные»; примечание владельца: ПДО — «основная рабочая роль почтового контура»);
++- `can_assign_email` (`MAIL_ASSIGN_ROLES` = gip, manager) — **не менялся**: pdo привязку не получает (Спека P1), тест закрепляет.
++
++## Гипотеза п.3 — ПОДТВЕРЖДЕНА
++
++Связка `(gip, manager, admin)` была временной заменой отсутствующей роли, а не механизмом сужения прав:
++
++1. **Факт кода:** константа жила только в `mail/domain/services.py` и читалась только двумя проверками почты; ядро (storage/issues/ai_checks) её не использовало (контрольный поиск — 0 вхождений вне mail и исторических артефактов приёмки).
++2. **Факт маркировки:** в P-1 она помечена «ВРЕМЕННО (до введения роли ПДО)» (код) и «ТОЧКА ИНТЕГРАЦИИ» (ARCHITECTURE.md 10.5, отчёт P-1) — введение роли было заранее объявленным условием снятия.
++3. **Права никого не сужала:** для «категории» ГИП/РО и так имели право по Спеке (связка лишь добавляла админа); «спам» связка расширяла, не сужала.
++
++**«Иное», зафиксированное (не молчу):** Спека P1 для «спама» ожидала после введения роли ПДО «только ПДО» — то есть планировала **сужение** (ГИП/РО/админ теряли бы право). Решение владельца от 02.12.2026 явно отклоняет это: pdo добавляется к прежнему скоупу. Отклонение Спека↔код зафиксировано здесь и в ARCHITECTURE.md 10.5; Спека не правилась. Наблюдение по ядру (вне объёма): pdo в контуре документов — default-deny (`check_write_permission`/`check_read_permission` → False, не входит в `ISSUE_CREATOR_ROLES`); роль ПДО — чисто почтовая до отдельного решения владельца.
++
++## Фильтр «Исполнитель» (примечание владельца)
++
++Правки кода не потребовались: опции строятся из пользователей компании с `exclude(userprofile__role__in=('customer','contractor'))` — pdo в exclude не входит и попадает в опции автоматически. Тест закрепляет (подпись ФИО pdo в опциях + назначение письма pdo + P-1.1-фильтр `?assigned_to=<pk>` на новой роли).
++
++## Тесты (+4, файл `mail/tests/test_pdo_role.py`)
++
++1. `test_pdo_category_and_spam_rights_positive` — pdo: флаги прав True, смена категории и «спам»/восстановление через сервисы, HTTP-POST категории от роли pdo → 302.
++2. `test_gip_manager_admin_keep_category_and_spam_rights` — регресс: gip/manager/admin сохраняют оба права и выполняют действия; скоуп привязки не изменился (gip/manager — True, pdo — False, попытка привязки от pdo → PermissionDenied).
++3. `test_developer_and_customer_are_denied` — отказ: флаги False у developer и customer, оба действия → PermissionDenied; customer вообще не видит реестр; спам-письмо скрыто от developer.
++4. `test_pdo_in_assignee_filter_options_and_assignable` — pdo в опциях фильтра «Исполнитель» (ФИО), назначается исполнителем, фильтр `?assigned_to=<pdo>` отдаёт только его письма.
++
++## Прогоны (PostgreSQL 16 + pgvector, `--parallel 1`)
++
++- **mail: 42/42 OK** — было 38 (14 test_views_registry + 4 test_transport + 6 test_services_outgoing + 14 test_services_incoming; фактический подсчёт `def test_`), стало 38+4 = 42.
++- **Целевой регресс: 116/116 OK** (`storage.tests.test_w2_orm_queries`, `storage.tests.test_w7_correction_upload`, `storage.tests.test_design_tasks_views`, `ai_checks.tests.test_reports`).
++- `manage.py check` — 0 issues; `makemigrations --check --dry-run` — «No changes detected»; `py_compile` изменённых файлов — OK.
++
++## Контрольные поиски
++
++- `MAIL_PDO_TEMP_ROLES`: **0 вхождений в коде** (mail, storage, sod_core, ai_checks, issues, external_api, help). Остались только в исторических артефактах приёмки P-1 (`docs/patches/P-1_отчёт.md:24`, архивный `docs/patches/P-1_mail.patch`) — записи прошлой поставки, не правились.
++- `pdo`: `storage/domain/models.py` (ROLE_CHOICES), `mail/domain/services.py` (STAFF_ROLES, MAIL_PDO_ROLES — обе проверки прав), `docs/ARCHITECTURE.md` (шапка, таблица UserProfile, T11-ROLES, диаграмма, раздел 10.5), тесты P-1.2.
++
++## Сдача
++
++- Патч `P-1.2_roles.patch` от bd0960d, формат `git diff --binary`, 6 файлов; **миграция 0053 включена в патч** (правило 2).
++- Коммиты не делались, пуш за владельцем (прав на пуш нет).
++- Проверка применения: `git apply --check` на чистом worktree bd0960d + прогон mail-тестов из применённого патча — 42/42 OK.
+diff --git a/mail/domain/services.py b/mail/domain/services.py
+index 8c8914a..68d1852 100644
+--- a/mail/domain/services.py
++++ b/mail/domain/services.py
+@@ -46,24 +46,27 @@ from storage.domain.models import Company, Project, UserProfile
+ # проекта/исполнителя — ГИП, РО; смена категории — ГИП, РО, инженер ПДО;
+ # „спам“ — ПДО»).
+ #
+-# ТОЧКА ИНТЕГРАЦИИ (решение задания, не догадка): роли «ПДО» в
+-# UserProfile.ROLE_CHOICES НЕТ (факт кода: admin, manager, gip, developer,
+-# checker, normocontrol, customer, contractor, viewer). Роль не создаётся;
+-# права ПДО временно действуют для связки «ГИП, РО, админ» —
+-# «введение роли ПДО — решение владельца» (см. отчёт P-1).
++# P-1.2 (решение владельца от 02.12.2026): роль pdo («Инженер ПДО»)
++# введена в UserProfile.ROLE_CHOICES (миграция storage 0053). Временная
++# связка ролей («ГИП, РО, админ») удалена; прежние роли
++# своих прав не теряют — скоуп «категория» и «спам» расширен до
++# (pdo, gip, manager, admin). Отклонение от Спеки P1 по «спам»
++# (ожидалось «только ПДО») зафиксировано в отчёте P-1.2; Спека не
++# правилась (расхождение Спека↔код — только в отчёт).
+ # ---------------------------------------------------------------------------
+ 
+ # Штатные роли (ТЗ 2.4, таблица 2: администратор, ГИП, руководитель
+ # отдела, инженер, нормоконтролёр, сметчик, инженер ПДО, наблюдатель).
+-# В коде ядра сметчик/ПДО отсутствуют; customer/contractor — внешние
+-# (не штатные) и в реестр почты не допускаются.
++# Сметчика в коде ядра нет; customer/contractor — внешние (не штатные)
++# и в реестр почты не допускаются.
+ STAFF_ROLES = (
+-    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'viewer',
++    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'pdo', 'viewer',
+ )
+ # Привязка проекта/исполнителя: ГИП и руководитель отдела.
+ MAIL_ASSIGN_ROLES = ('gip', 'manager')
+-# ВРЕМЕННО (до введения роли ПДО): ГИП, РО, админ.
+-MAIL_PDO_TEMP_ROLES = ('gip', 'manager', 'admin')
++# Смена категории и «спам»/восстановление: инженер ПДО + прежний скоуп
++# P-1 («ГИП, РО, админ» прав не теряют — решение владельца, P-1.2).
++MAIL_PDO_ROLES = ('pdo', 'gip', 'manager', 'admin')
+ 
+ # Стартовый набор категорий P5 (Спека). Конфигурируемость — за этапом
+ # P5, поэтому в модели choices не зафиксированы, валидация — здесь.
+@@ -117,25 +120,26 @@ def can_assign_email(user: User) -> bool:
+ 
+ 
+ def can_change_category(user: User) -> bool:
+-    """Смена категории — ГИП, РО, инженер ПДО.
++    """Смена категории — инженер ПДО, ГИП, РО, админ.
+ 
+-    ВРЕМЕННО: ПДО в коде нет → связка «ГИП, РО, админ»
+-    (ТОЧКА ИНТЕГРАЦИИ, см. отчёт P-1).
++    Скоуп P-1 («ГИП, РО, админ») сохранён целиком, роль pdo добавлена
++    к нему (решение владельца, P-1.2).
+     """
+     if user.is_superuser:
+         return True
+-    return _profile_role(user) in MAIL_PDO_TEMP_ROLES
++    return _profile_role(user) in MAIL_PDO_ROLES
+ 
+ 
+ def can_mark_spam(user: User) -> bool:
+-    """«Спам» — ПДО. ВРЕМЕННО: связка «ГИП, РО, админ».
++    """«Спам»/восстановление — инженер ПДО, ГИП, РО, админ.
+ 
+-    ТОЧКА ИНТЕГРАЦИИ: после введения роли ПДО — только ПДО
+-    (решение владельца).
++    Спека P1 ожидала после введения роли ПДО «только ПДО»; решение
++    владельца (P-1.2): прежние роли прав не теряют, pdo добавляется
++    к скоупу. Отклонение зафиксировано в отчёте P-1.2.
+     """
+     if user.is_superuser:
+         return True
+-    return _profile_role(user) in MAIL_PDO_TEMP_ROLES
++    return _profile_role(user) in MAIL_PDO_ROLES
+ 
+ 
+ def visible_emails(user: User):
+@@ -346,14 +350,14 @@ def set_email_category(
+     category: str,
+     confidence: float | None = None,
+ ) -> IncomingEmail:
+-    """Смена категории — ГИП, РО, инженер ПДО (временно ГИП/РО/админ).
++    """Смена категории — инженер ПДО, ГИП, РО, админ (скоуп P-1.2).
+ 
+     Ручное подтверждение категории по правилу P5 переводит письмо из
+     ``new`` в ``classified``; категория SPAM скрывает письмо (статус
+     spam, восстановимо).
+     """
+     if not can_change_category(user):
+-        raise PermissionDenied('Смена категории — право ГИПа, РО и инженера ПДО')
++        raise PermissionDenied('Смена категории — право инженера ПДО, ГИПа, РО и админа')
+     email = _get_company_email(user, email_id)
+     if category not in EMAIL_CATEGORY_CODES:
+         raise ValueError(f'Неизвестная категория: {category}')
+@@ -386,9 +390,10 @@ def change_status(user: User, email_id: int, new_status: str) -> IncomingEmail:
+ 
+ 
+ def mark_email_as_spam(user: User, email_id: int) -> IncomingEmail:
+-    """«Спам» — скрыть из общих списков (восстановимо, право ПДО)."""
++    """«Спам» — скрыть из общих списков (восстановимо; право ПДО,
++    ГИП/РО/админ — решение владельца, P-1.2)."""
+     if not can_mark_spam(user):
+-        raise PermissionDenied('Пометка «Спам» — право инженера ПДО')
++        raise PermissionDenied('Пометка «Спам» — право инженера ПДО, ГИПа, РО и админа')
+     email = _get_company_email(user, email_id)
+     if email.status == IncomingEmail.Status.SPAM:
+         return email
+@@ -398,12 +403,12 @@ def mark_email_as_spam(user: User, email_id: int) -> IncomingEmail:
+ 
+ 
+ def restore_email_from_spam(user: User, email_id: int) -> IncomingEmail:
+-    """Восстановление из спама — право ПДО (та же связка).
++    """Восстановление из спама — тот же скоуп, что и can_mark_spam.
+ 
+     Письмо возвращается в classified, если категория известна, иначе в new.
+     """
+     if not can_mark_spam(user):
+-        raise PermissionDenied('Восстановление из спама — право инженера ПДО')
++        raise PermissionDenied('Восстановление из спама — право инженера ПДО, ГИПа, РО и админа')
+     email = _get_company_email(user, email_id)
+     if email.status != IncomingEmail.Status.SPAM:
+         raise ValueError('Письмо не в спаме')
+diff --git a/mail/tests/test_pdo_role.py b/mail/tests/test_pdo_role.py
+new file mode 100644
+index 0000000..a5754bb
+--- /dev/null
++++ b/mail/tests/test_pdo_role.py
+@@ -0,0 +1,128 @@
++"""P-1.2: роль «Инженер ПДО» (решение владельца от 02.12.2026).
++
++Скоуп прав почты: смена категории и «спам»/восстановление —
++role in ('pdo', 'gip', 'manager', 'admin'): новая роль добавлена
++К прежнему скоупу P-1, прежние роли прав не теряют. Отказ — для
++внешних и «непочтовых» ролей (developer, customer). Инженер ПДО —
++основная рабочая роль почтового контура: входит в опции фильтра
++«Исполнитель» реестра (в exclude его не добавлять) и может быть
++назначен исполнителем.
++"""
++
++from django.core.exceptions import PermissionDenied
++from django.urls import reverse
++
++from mail.domain.models import IncomingEmail
++from mail.domain.services import (
++    assign_email,
++    can_assign_email,
++    can_change_category,
++    can_mark_spam,
++    can_view_mail_registry,
++    mark_email_as_spam,
++    restore_email_from_spam,
++    set_email_category,
++    visible_emails,
++)
++from mail.tests.base import MailTestBase
++
++
++class PdoRoleTests(MailTestBase):
++    """Права роли pdo и сохранение скоупа прежних ролей (P-1.2)."""
++
++    def setUp(self):
++        super().setUp()
++        self.pdo = self._user('mail-pdo', 'pdo', self.company)
++
++    def test_pdo_category_and_spam_rights_positive(self):
++        """Позитив: pdo меняет категорию и «спам» (сервисы и HTTP-действие)."""
++        email, _ = self._create_email('mid-pdo-1@example.ru')
++        self.assertTrue(can_view_mail_registry(self.pdo))
++        self.assertTrue(can_change_category(self.pdo))
++        self.assertTrue(can_mark_spam(self.pdo))
++        set_email_category(self.pdo, email.pk, 'IRD_REQUEST', confidence=0.8)
++        email.refresh_from_db()
++        self.assertEqual(email.category, 'IRD_REQUEST')
++        self.assertEqual(email.status, IncomingEmail.Status.CLASSIFIED)
++        mark_email_as_spam(self.pdo, email.pk)
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.SPAM)
++        restored = restore_email_from_spam(self.pdo, email.pk)
++        self.assertEqual(restored.status, IncomingEmail.Status.CLASSIFIED)
++        # HTTP-действие карточки под ролью pdo (категория после restore).
++        self.client.force_login(self.pdo)
++        response = self.client.post(
++            reverse('mail:email_category', args=[email.pk]),
++            {'category': 'TASK_REQUEST', 'category_confidence': '0.5'},
++        )
++        self.assertEqual(response.status_code, 302)
++        email.refresh_from_db()
++        self.assertEqual(email.category, 'TASK_REQUEST')
++
++    def test_gip_manager_admin_keep_category_and_spam_rights(self):
++        """Регресс: прежние роли P-1 прав не теряют; привязка — только ГИП/РО."""
++        for user in (self.gip, self.manager, self.admin_user):
++            self.assertTrue(can_change_category(user), user.username)
++            self.assertTrue(can_mark_spam(user), user.username)
++        # Представительные действия прежних ролей после P-1.2.
++        email, _ = self._create_email('mid-pdo-2@example.ru')
++        set_email_category(self.admin_user, email.pk, 'INFO')
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.CLASSIFIED)
++        mark_email_as_spam(self.manager, email.pk)
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.SPAM)
++        restored = restore_email_from_spam(self.gip, email.pk)
++        self.assertEqual(restored.status, IncomingEmail.Status.CLASSIFIED)
++        # Скоуп привязки не менялся: ГИП/РО — да, pdo — нет (Спека P1).
++        self.assertTrue(can_assign_email(self.gip))
++        self.assertTrue(can_assign_email(self.manager))
++        self.assertFalse(can_assign_email(self.pdo))
++        with self.assertRaises(PermissionDenied):
++            assign_email(self.pdo, email.pk, assignee_id=self.developer.pk)
++
++    def test_developer_and_customer_are_denied(self):
++        """Отказ: developer и customer прав ПДО не получают."""
++        email, _ = self._create_email('mid-pdo-3@example.ru')
++        for user in (self.developer, self.customer):
++            self.assertFalse(can_change_category(user), user.username)
++            self.assertFalse(can_mark_spam(user), user.username)
++        with self.assertRaises(PermissionDenied):
++            set_email_category(self.developer, email.pk, 'INFO')
++        with self.assertRaises(PermissionDenied):
++            mark_email_as_spam(self.developer, email.pk)
++        with self.assertRaises(PermissionDenied):
++            set_email_category(self.customer, email.pk, 'INFO')
++        with self.assertRaises(PermissionDenied):
++            mark_email_as_spam(self.customer, email.pk)
++        # customer — внешняя роль: реестр недоступен вовсе; developer —
++        # штатная, но после пометки pdo «спам» письмо ему скрыто.
++        self.assertFalse(can_view_mail_registry(self.customer))
++        self.assertTrue(can_view_mail_registry(self.developer))
++        mark_email_as_spam(self.pdo, email.pk)
++        self.assertNotIn(email, visible_emails(self.developer))
++
++    def test_pdo_in_assignee_filter_options_and_assignable(self):
++        """Примечание владельца: pdo в опциях фильтра «Исполнитель»
++        реестра (в exclude не добавляется) и назначается исполнителем.
++        """
++        self.pdo.first_name = 'Ольга'
++        self.pdo.last_name = 'Петрова'
++        self.pdo.save(update_fields=['first_name', 'last_name'])
++        self.client.force_login(self.gip)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 200)
++        self.assertIn('Ольга Петрова', response.content.decode())
++        email, _ = self._create_email('mid-pdo-4@example.ru')
++        assign_email(self.gip, email.pk, assignee_id=self.pdo.pk)
++        email.refresh_from_db()
++        self.assertEqual(email.assigned_to, self.pdo)
++        # Фильтр «Исполнитель» по pdo (регрессия P-1.1 на новой роли).
++        response = self.client.get(
++            reverse('mail:inbox'),
++            {'assigned_to': self.pdo.pk},
++            HTTP_HX_REQUEST='true',
++        )
++        self.assertEqual(response.status_code, 200)
++        emails = list(response.context['emails'])
++        self.assertEqual([item.pk for item in emails], [email.pk])
+diff --git a/storage/domain/models.py b/storage/domain/models.py
+index 5039219..e359af9 100644
+--- a/storage/domain/models.py
++++ b/storage/domain/models.py
+@@ -1469,6 +1469,9 @@ class UserProfile(models.Model):
+         ('developer', 'Разработчик'),
+         ('checker', 'Проверяющий'),
+         ('normocontrol', 'Нормоконтроль'),
++        # P-1.2 (решение владельца от 02.12.2026): штатная роль почтового
++        # контура К10 — смена категории и «спам» писем (mail/domain/services).
++        ('pdo', 'Инженер ПДО'),
+         ('customer', 'Заказчик'),
+         ('contractor', 'Смежник'),
+         ('viewer', 'Наблюдатель'),
+diff --git a/storage/migrations/0053_alter_userprofile_role.py b/storage/migrations/0053_alter_userprofile_role.py
+new file mode 100644
+index 0000000..54d0768
+--- /dev/null
++++ b/storage/migrations/0053_alter_userprofile_role.py
+@@ -0,0 +1,18 @@
++# Generated by Django 6.1.2 on 2026-12-02 19:56
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('storage', '0052_w7_remove_review_result_field'),
++    ]
++
++    operations = [
++        migrations.AlterField(
++            model_name='userprofile',
++            name='role',
++            field=models.CharField(choices=[('admin', 'Администратор'), ('manager', 'Руководитель'), ('gip', 'ГИП'), ('developer', 'Разработчик'), ('checker', 'Проверяющий'), ('normocontrol', 'Нормоконтроль'), ('pdo', 'Инженер ПДО'), ('customer', 'Заказчик'), ('contractor', 'Смежник'), ('viewer', 'Наблюдатель')], max_length=20, verbose_name='Роль'),
++        ),
++    ]
