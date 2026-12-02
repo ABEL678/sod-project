@@ -46,24 +46,27 @@ from storage.domain.models import Company, Project, UserProfile
 # проекта/исполнителя — ГИП, РО; смена категории — ГИП, РО, инженер ПДО;
 # „спам“ — ПДО»).
 #
-# ТОЧКА ИНТЕГРАЦИИ (решение задания, не догадка): роли «ПДО» в
-# UserProfile.ROLE_CHOICES НЕТ (факт кода: admin, manager, gip, developer,
-# checker, normocontrol, customer, contractor, viewer). Роль не создаётся;
-# права ПДО временно действуют для связки «ГИП, РО, админ» —
-# «введение роли ПДО — решение владельца» (см. отчёт P-1).
+# P-1.2 (решение владельца от 02.12.2026): роль pdo («Инженер ПДО»)
+# введена в UserProfile.ROLE_CHOICES (миграция storage 0053). Временная
+# связка ролей («ГИП, РО, админ») удалена; прежние роли
+# своих прав не теряют — скоуп «категория» и «спам» расширен до
+# (pdo, gip, manager, admin). Отклонение от Спеки P1 по «спам»
+# (ожидалось «только ПДО») зафиксировано в отчёте P-1.2; Спека не
+# правилась (расхождение Спека↔код — только в отчёт).
 # ---------------------------------------------------------------------------
 
 # Штатные роли (ТЗ 2.4, таблица 2: администратор, ГИП, руководитель
 # отдела, инженер, нормоконтролёр, сметчик, инженер ПДО, наблюдатель).
-# В коде ядра сметчик/ПДО отсутствуют; customer/contractor — внешние
-# (не штатные) и в реестр почты не допускаются.
+# Сметчика в коде ядра нет; customer/contractor — внешние (не штатные)
+# и в реестр почты не допускаются.
 STAFF_ROLES = (
-    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'viewer',
+    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'pdo', 'viewer',
 )
 # Привязка проекта/исполнителя: ГИП и руководитель отдела.
 MAIL_ASSIGN_ROLES = ('gip', 'manager')
-# ВРЕМЕННО (до введения роли ПДО): ГИП, РО, админ.
-MAIL_PDO_TEMP_ROLES = ('gip', 'manager', 'admin')
+# Смена категории и «спам»/восстановление: инженер ПДО + прежний скоуп
+# P-1 («ГИП, РО, админ» прав не теряют — решение владельца, P-1.2).
+MAIL_PDO_ROLES = ('pdo', 'gip', 'manager', 'admin')
 
 # Стартовый набор категорий P5 (Спека). Конфигурируемость — за этапом
 # P5, поэтому в модели choices не зафиксированы, валидация — здесь.
@@ -117,25 +120,26 @@ def can_assign_email(user: User) -> bool:
 
 
 def can_change_category(user: User) -> bool:
-    """Смена категории — ГИП, РО, инженер ПДО.
+    """Смена категории — инженер ПДО, ГИП, РО, админ.
 
-    ВРЕМЕННО: ПДО в коде нет → связка «ГИП, РО, админ»
-    (ТОЧКА ИНТЕГРАЦИИ, см. отчёт P-1).
+    Скоуп P-1 («ГИП, РО, админ») сохранён целиком, роль pdo добавлена
+    к нему (решение владельца, P-1.2).
     """
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_TEMP_ROLES
+    return _profile_role(user) in MAIL_PDO_ROLES
 
 
 def can_mark_spam(user: User) -> bool:
-    """«Спам» — ПДО. ВРЕМЕННО: связка «ГИП, РО, админ».
+    """«Спам»/восстановление — инженер ПДО, ГИП, РО, админ.
 
-    ТОЧКА ИНТЕГРАЦИИ: после введения роли ПДО — только ПДО
-    (решение владельца).
+    Спека P1 ожидала после введения роли ПДО «только ПДО»; решение
+    владельца (P-1.2): прежние роли прав не теряют, pdo добавляется
+    к скоупу. Отклонение зафиксировано в отчёте P-1.2.
     """
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_TEMP_ROLES
+    return _profile_role(user) in MAIL_PDO_ROLES
 
 
 def visible_emails(user: User):
@@ -346,14 +350,14 @@ def set_email_category(
     category: str,
     confidence: float | None = None,
 ) -> IncomingEmail:
-    """Смена категории — ГИП, РО, инженер ПДО (временно ГИП/РО/админ).
+    """Смена категории — инженер ПДО, ГИП, РО, админ (скоуп P-1.2).
 
     Ручное подтверждение категории по правилу P5 переводит письмо из
     ``new`` в ``classified``; категория SPAM скрывает письмо (статус
     spam, восстановимо).
     """
     if not can_change_category(user):
-        raise PermissionDenied('Смена категории — право ГИПа, РО и инженера ПДО')
+        raise PermissionDenied('Смена категории — право инженера ПДО, ГИПа, РО и админа')
     email = _get_company_email(user, email_id)
     if category not in EMAIL_CATEGORY_CODES:
         raise ValueError(f'Неизвестная категория: {category}')
@@ -386,9 +390,10 @@ def change_status(user: User, email_id: int, new_status: str) -> IncomingEmail:
 
 
 def mark_email_as_spam(user: User, email_id: int) -> IncomingEmail:
-    """«Спам» — скрыть из общих списков (восстановимо, право ПДО)."""
+    """«Спам» — скрыть из общих списков (восстановимо; право ПДО,
+    ГИП/РО/админ — решение владельца, P-1.2)."""
     if not can_mark_spam(user):
-        raise PermissionDenied('Пометка «Спам» — право инженера ПДО')
+        raise PermissionDenied('Пометка «Спам» — право инженера ПДО, ГИПа, РО и админа')
     email = _get_company_email(user, email_id)
     if email.status == IncomingEmail.Status.SPAM:
         return email
@@ -398,12 +403,12 @@ def mark_email_as_spam(user: User, email_id: int) -> IncomingEmail:
 
 
 def restore_email_from_spam(user: User, email_id: int) -> IncomingEmail:
-    """Восстановление из спама — право ПДО (та же связка).
+    """Восстановление из спама — тот же скоуп, что и can_mark_spam.
 
     Письмо возвращается в classified, если категория известна, иначе в new.
     """
     if not can_mark_spam(user):
-        raise PermissionDenied('Восстановление из спама — право инженера ПДО')
+        raise PermissionDenied('Восстановление из спама — право инженера ПДО, ГИПа, РО и админа')
     email = _get_company_email(user, email_id)
     if email.status != IncomingEmail.Status.SPAM:
         raise ValueError('Письмо не в спаме')
