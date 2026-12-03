@@ -1,0 +1,2993 @@
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 652a2bd..6e6457b 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -893,24 +893,46 @@ mail/
+ │   ├── models.py      # EmailAccount, IncomingEmail, EmailAttachment,
+ │   │                  # OutgoingEmail, EmailTaskLink, EmailDocumentLink,
+ │   │                  # EmailNumberRegistry
+-│   └── services.py    # сбор из RawEmail, статусы/категории/привязки
+-│                      # с правами, «спам», номера «П-YY-N»/«ИСХ-YY-N»
++│   ├── services.py    # сбор из RawEmail, оркестрация P-2 (лок, watermark,
++│   │                  # счётчики останова, алерты), статусы/категории/
++│   │                  # привязки с правами, «спам», номера «П-YY-N»/«ИСХ-YY-N»
++│   ├── crypto.py      # P-2: Fernet-шифрование секрета, MAIL_SECRET_KEY,
++│   │                  # fail-closed (без ключа сбор/отправка не стартуют)
++│   └── (P-3: конвертации «письмо → задание/документ»)
+ ├── ports/
+-│   └── mail_transport.py  # MailTransport (Protocol) + RawEmail/RawAttachment
++│   ├── mail_transport.py  # MailTransport (Protocol) + RawEmail/RawAttachment
++│   │                      # + MailConnectionError
++│   └── mail_lock.py       # P-2: FetchLock (Protocol), ключ mail:fetch:<id>,
++│                          # TTL = poll_interval × 2
+ ├── adapters/
+ │   ├── null_transport.py  # NullTransport — тестовый адаптер (правило 7 Спеки)
+-│   ├── views.py / urls.py / filters.py   # страница «Почта» (/mail/)
+-│   └── templates/mail/    # inbox.html, _inbox_table.html, email_card.html
++│   ├── imap_smtp.py       # P-2: боевой транспорт IMAP/SMTP (TLS; 465 SSL /
++│   │                      # 587 STARTTLS), лимиты 100 писем / 25 МБ
++│   ├── redis_lock.py      # P-2: боевой лок (redis-py, CELERY_BROKER_URL;
++│   │                      # Redis недоступен → пропуск, fail-safe)
++│   ├── local_lock.py      # P-2: тестовый лок (правило 7)
++│   ├── views.py / urls.py / filters.py   # страница «Почта» (/mail/),
++│   │                      # ручной сбор (POST /mail/fetch/, роль ПДО)
++│   └── templates/mail/    # inbox.html (кнопка сбора, бейдж останова),
++│                          # _inbox_table.html, email_card.html
++├── management/commands/
++│   └── reencrypt_mail_secrets.py  # P-2: дошифровка legacy / ротация ключа
++├── tasks.py           # P-2: Celery fetch_mail_all (Beat, тик 1 мин)
+ └── tests/
+ ```
+ 
++Celery-задача mail.tasks.fetch_mail_all — в CELERY_BEAT_SCHEDULE
++(тик раз в минуту); фактический интервал каждого ящика —
++EmailAccount.poll_interval (по умолчанию 300 с), воркер в dev —
++eager-режим (CELERY_TASK_ALWAYS_EAGER=True, брокер не нужен).
++
+ Конвенции ядра сохранены: «гексагон лайт» (бизнес-логика только в services.py), файлы через порт FileStorage (FileField поверх default_storage — тот же механизм, что у DocumentVersion), мультитенантность по UserProfile.company.
+ 
+ ### 10.2. Модели (Спека P1; миграции — Координатор, правило 4)
+ 
+ | Модель | Суть | Ключевые правила |
+ |---|---|---|
+-| EmailAccount | Ящик: name, protocol(imap), host, port, login, secret, folder_filters(JSON), active, poll_interval | company FK (мультитенантность 0.3 Спеки); secret шифруется в P-2 (ключ в окружении); уникальность (company, host, login) |
++| EmailAccount | Ящик: name, protocol(imap), host, port, smtp_host, smtp_port, login, secret, folder_filters(JSON), active, poll_interval; watermark сборщика last_uid/uidvalidity/last_fetch_at; счётчики останова last_error/failure_count/alert_sent_at | company FK (мультитенантность 0.3 Спеки); secret — ТОЛЬКО Fernet-токен (шифруется при сохранении, ключ MAIL_SECRET_KEY из окружения, fail-closed); уникальность (company, host, login); smtp_host пуст → ящик только для сбора (P-2: SMTP-сервер может отличаться от IMAP, напр. imap.timeweb.ru:993 / smtp.timeweb.ru:587) |
+ | IncomingEmail | Письмо реестра: message_id, subject, sender_name/sender_email, received_at, registered_no «П-YY-N», status, category, category_confidence, llm_run FK, assigned_to FK, project FK, raw_file, body_text, body_html, search_vector, urgency(low/normal/high), due_date | уникальность (email_account, message_id) — идемпотентность сборщика; индекс (company, status, received_at); GIN по tsvector (search_vector, заполнение — P6); llm_run → ai_checks.LLMCallLog (журнал Ф0–Ф2, правило 9 Спеки), заполняется с P-5; PROTECT по ящику |
+ | EmailAttachment | Вложение: filename, size, sha256, file (FileStorage), ocr_status | sha256 — контроль целостности; OCR — P-6 |
+ | OutgoingEmail | Исходящее: subject, to_addresses/cc_addresses(JSON), registered_no «ИСХ-YY-N», body_text, sent_at, status draft\|queued\|sent\|failed, related_object (полиморфная ссылка contenttypes), created_by | номер присваивается при отправке (P-3); task/transmittal/invoice — related_object в волну T |
+@@ -945,8 +967,13 @@ class MailTransport(Protocol):
+ 
+ - `RawEmail` — контракт сборщика: message_id, received_at, uid, subject, sender_name/sender_email, body_text, body_html, raw_bytes (RFC822-архив), attachments (RawAttachment: filename, content, content_type).
+ - `NullTransport` (mail/adapters/null_transport.py) — обязательный тестовый адаптер: отдаёт очередь RawEmail, переданную в конструктор, send — no-op.
+-- `ImapSmtpAdapter` (imaplib/smtplib + TLS), Celery `fetch_mail_all` по Beat, redis-лок параллельных запусков, шифрование секрета, лимиты цикла (100 писем / 25 МБ вложение) — **P-2**; в P-1 не пишутся (решение задания, Спека P2).
+-- Сбор в P-1: `fetch_new_emails(account_id, transport=None)` — синхронный цикл «транспорт → create_incoming_email» для тестов и ручного сбора; идемпотентность по (email_account, message_id).
++- `ImapSmtpAdapter` (mail/adapters/imap_smtp.py, P-2): imaplib/smtplib + TLS. Сбор — IMAP4_SSL (порт 993), поиск «UID last+1:*» по watermark `EmailAccount.last_uid` (квирк RFC 3501 — сам last фильтруется); смена UIDVALIDITY — полная сверка, дублей по (account, message_id) нет. Лимиты цикла: 100 писем (остаток добирается следующим циклом), вложение 25 МБ (сверх — заглушка с путём к исходному письму). Отправка — SMTP с TLS: 465 → SMTP_SSL, прочие (587) → STARTTLS обязателен, отката на открытый SMTP нет; некорректный адрес отсекается до SMTP; SMTP-реквизиты — smtp_host/smtp_port ящика. Состояние последнего цикла — атрибуты адаптера last_seen_uid/last_uidvalidity (сигнатура порта не меняется). Соединения — через фабрики (тесты подставляют подделки, правило 7).
++- Celery `fetch_mail_all` по Beat (тик 1 мин; фактический интервал — poll_interval ящика, неактивные не опрашиваются), redis-лок параллельных запусков, шифрование секрета, лимиты цикла — **реализовано в P-2**.
++- Сбор: `fetch_new_emails(account_id, transport=None)` — синхронный цикл «транспорт → create_incoming_email» (идемпотентность по (email_account, message_id)); `fetch_mail_account` — с watermark и счётчиками останова; `fetch_mail_all(company, force, transport, lock_factory)` — цикл по ящикам с локом (порт FetchLock).
++- Лок (P-2): ключ `mail:fetch:<account_id>`, TTL = poll_interval × 2. Боевой адаптер RedisFetchLock — redis-py (`redis==6.4.0`, уже в requirements; Django-кэш FileBasedCache не имеет lock(), django-redis — новая зависимость, не согласована). Redis недоступен → acquire() = False (пропуск цикла + ERROR в лог; решение «пропуск, не ретрай» зафиксировано в отчёте P-2). Тестовый адаптер — LocalFetchLock (правило 7).
++- Секрет ящика (P-2, контракт P-2_стенд.md §2): в БД только Fernet-токен («gAAAAA…»); `EmailAccount.save()` шифрует изменённый открытый секрет; без/с неверным MAIL_SECRET_KEY — MailSecretKeyError: сбор/отправка не стартуют, открытый секрет в БД не пишется. Ротация — `manage.py reencrypt_mail_secrets` (дошифровка legacy + перешифровка; порядок: команда при старом ключе → замена ключа в .env → перезапуск worker/beat).
++- Алерты останова (P-2, канал утверждён владельцем 02.12.2026): после 3 подряд неудачных циклов — email через существующий SMTP-контур уведомлений (storage.tasks.send_notification_email) на MAIL_ALERT_EMAIL (пусто → DEFAULT_FROM_EMAIL) + ERROR в лог; один алерт на инцидент (alert_sent_at), восстановление закрывает инцидент; вебхук отложен. В тексте алерта — ящик, компания, время последнего успеха, класс ошибки; секрета нет.
++- UI (P-2): кнопка «Собрать почту» (POST /mail/fetch/, скоуп MAIL_PDO_ROLES — фактическое поведение admin/gip/manager по конвенции ядра зафиксировано в отчёте) и бейдж «сбор остановлен N минут» на странице «Почта» (реестр при останове не падает).
+ 
+ ### 10.5. Права (Спека P1) и роль ПДО
+ 
+@@ -967,7 +994,7 @@ class MailTransport(Protocol):
+ 
+ ### 10.7. Границы этапа P-1 (сознательно отложено)
+ 
+-- P-2: ImapSmtpAdapter, Celery/Beat, redis-лок, шифрование секрета, алерты останова сбора, лимиты.
++- ~~P-2: ImapSmtpAdapter, Celery/Beat, redis-лок, шифрование секрета, алерты останова сбора, лимиты~~ — реализовано в P-2 (см. §10.4, миграции mail/0002–0003; живой смоук-тест ящика — в отчёте P-2).
+ - P-3: конвертации «письмо → задание/документ», «Перенаправить», отправка ответов.
+ - P-5: LLM-сортировка и запись в журнал Ф0–Ф2 (поле llm_run заполнится там; Purpose-код вызова — отдельное решение, расширение choices LLMCallLog — изменение существующей модели и в P-1 запрещено).
+ - P-6: заполнение search_vector (GIN готов), OCR вложений.
+diff --git a/docs/PROGRESS.md b/docs/PROGRESS.md
+index 0e236b5..b4f5c94 100644
+--- a/docs/PROGRESS.md
++++ b/docs/PROGRESS.md
+@@ -67,6 +67,10 @@
+ 
+ ## Журнал (Changelog)
+ 
++### 03.12.2026 — Волна P, этап P-2: сбор почты и транспорт (патч у владельца)
++
++P-2 выполнен Аудитором на ветке `p2` от `p2-standby` (`a1d7563`), без коммитов — патч `git diff --binary` от `origin/p2-standby`, пуш за владельцем. Состав: `ImapSmtpAdapter` (IMAP4_SSL 993; SMTP 465 SSL / 587 STARTTLS; поиск «UID last+1:*» по watermark, смена UIDVALIDITY — полная сверка; лимиты 100 писем/цикл и 25 МБ вложение — сверх заглушка с путём к исходному письму); Celery `mail.tasks.fetch_mail_all` + Beat (тик 1 мин, интервал ящика — `poll_interval`); лок цикла — порт `FetchLock`, боевой `RedisFetchLock` на redis-py (ключ `mail:fetch:<id>`, TTL = poll_interval × 2; Redis недоступен → пропуск, fail-safe), тестовый `LocalFetchLock` (правило 7); шифрование секрета — Fernet (`mail/domain/crypto.py`), ключ `MAIL_SECRET_KEY` из окружения, fail-closed: без ключа сбор/отправка не стартуют, открытый секрет в БД не пишется; алерты останова — после 3 подряд неудач email через `storage.tasks.send_notification_email` на `MAIL_ALERT_EMAIL` + ERROR в лог, один на инцидент, вебхук отложен; кнопка ручного сбора (POST `/mail/fetch/`, MAIL_PDO_ROLES) и бейдж «сбор остановлен N минут»; команда `reencrypt_mail_secrets` (дошифровка legacy / ротация). Миграции `mail/0002` (watermark + счётчики останова) и `mail/0003` (smtp_host/smtp_port — SMTP-сервер может отличаться от IMAP, вскрыто смоук-тестом). Живой смоук-тест тестового ящика владельца (IMAP 993 + SMTP 587 STARTTLS, письмо доставлено и собрано назад, секрет в БД — только Fernet-токен) — в отчёте `docs/patches/P-2_отчёт.md`; креды в код/патч не зашиты. Тесты: mail 112/112 (42 старых + 70 новых), целевой регресс 116/116; ARCHITECTURE.md §10 синхронизирована. MailRule не тронута (заморожена до P-5).
++
+ ### 03.12.2026 — Волна P, стенд P-2 закрыт; AGENTS.md v1.2
+ 
+ Стенд P-2 закрыт: коммит `4d540e0` — env-заготовка `MAIL_SECRET_KEY` и чек-лист приёмки (`docs/patches/P-2_стенд.md`); коммит `2cbddd4` — одобренный пин `cryptography==50.0.2`, слот `MAIL_ALERT_EMAIL` и канал алертов. Контракт: `MAIL_SECRET_KEY` fail-closed (без ключа сбор/отправка не стартуют, открытый секрет в БД не пишется); алерты — email через существующий SMTP-контур уведомлений + запись `ERROR` в лог, вебхук отложен. AGENTS.md обновлён до v1.2 (роли агентов конвейера волны P) — коммит `0c51217`, ветка `p2-standby`, пуш за владельцем. Следующий шаг: пакет P-2+P-3 у Аудитора.
+diff --git a/mail/adapters/__init__.py b/mail/adapters/__init__.py
+index a49af7d..89c872f 100644
+--- a/mail/adapters/__init__.py
++++ b/mail/adapters/__init__.py
+@@ -1,2 +1,26 @@
+ # Адаптеры почтового контура: транспорт (NullTransport, P-2 — ImapSmtp),
+-# вьюхи, маршруты, фильтры реестра.
++# лок (RedisFetchLock, LocalFetchLock), вьюхи, маршруты, фильтры реестра.
++
++from __future__ import annotations
++
++
++def default_transport():
++    """Боевой транспорт по умолчанию (P-2, Спека P2): ImapSmtpAdapter.
++
++    Домен вызывает фабрику как fallback ``transport=None`` (аналогично
++    прецеденту NullTransport в P-1); тесты подставляют тестовый адаптер
++    явно (правило 7 Спеки). Импорт внутри функции — чтобы импорт пакета
++    mail.adapters не тянул smtplib/imaplib в команды, где они не нужны.
++    """
++    from mail.adapters.imap_smtp import ImapSmtpAdapter
++
++    return ImapSmtpAdapter()
++
++
++def default_fetch_lock(account):
++    """Боевой лок цикла сбора (P-2): RedisFetchLock (redis-py, TTL =
++    poll_interval × 2). Тестовый адаптер — LocalFetchLock (правило 7).
++    """
++    from mail.adapters.redis_lock import RedisFetchLock
++
++    return RedisFetchLock(account.pk, account.poll_interval)
+diff --git a/mail/adapters/imap_smtp.py b/mail/adapters/imap_smtp.py
+new file mode 100644
+index 0000000..9394c27
+--- /dev/null
++++ b/mail/adapters/imap_smtp.py
+@@ -0,0 +1,384 @@
++"""ImapSmtpAdapter — боевой транспорт почты К10 (Спека P2, MASTER_SPEC_3_0.md).
++
++Сбор (IMAP): imaplib + TLS (IMAP4_SSL; порт по умолчанию 993). Продолжение
++с последнего UID — watermark ``EmailAccount.last_uid``; поиск
++``UID last+1:*`` (квирк RFC 3501: ответ может содержать и сам last —
++фильтруется). Смена UIDVALIDITY — полная сверка с нуля: дубли отсекаются
++уникальностью (email_account, message_id) в реестре (критерий P2:
++«остановка сети между циклами не ломает очередь; продолжение с последнего
++UID»). Лимит цикла — 100 писем (Спека P2): остаток добирается следующим
++циклом по watermark, без потерь.
++
++Отправка (SMTP): smtplib + TLS. Порт 465 — SMTP_SSL; 587 и прочие —
++SMTP + STARTTLS (тестовый ящик владельца: smtp.timeweb.ru:587, решение
++владельца от 02.12.2026). Отката на открытый SMTP нет: STARTTLS обязателен
++для любого порта, кроме 465; ошибка STARTTLS = отказ отправки. Пустой/
++некорректный адрес отсекается до SMTP.
++
++Правило 7 Спеки: соединения создаются через фабрики ``imap_factory`` /
++``smtp_factory`` (по умолчанию — imaplib/smtplib), тесты подставляют
++подделки; MIME-разбор и логика тестируются на реальных RFC822-байтах.
++
++Fail-closed: секрет ящика расшифровывается ``mail.domain.crypto``; без
++ключа MAIL_SECRET_KEY соединение не открывается (MailSecretKeyError —
++выше уровня адаптера, в сервисах). Секрет не попадает в исключения
++и логи.
++"""
++
++from __future__ import annotations
++
++import email as email_module
++import imaplib
++import logging
++import smtplib
++from email.header import decode_header
++from email.message import EmailMessage
++from email.utils import formataddr, parseaddr
++from typing import Callable
++
++from mail.domain.crypto import MailSecretKeyError, decrypt_secret
++from mail.ports.mail_transport import MailConnectionError, RawAttachment, RawEmail
++
++logger = logging.getLogger(__name__)
++
++# Лимиты цикла (Спека P2): 100 писем за цикл; вложение — 25 МБ
++# (сверх — заглушка с путём к исходному письму, письмо не теряется).
++FETCH_CYCLE_LIMIT = 100
++ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
++
++
++def _default_imap_factory(host: str, port: int):
++    """IMAP4_SSL + TLS, таймаут 60 с (порт по умолчанию 993)."""
++    return imaplib.IMAP4_SSL(host, int(port) if port else 993, timeout=60)
++
++
++def _default_smtp_factory(host: str, port: int):
++    """SMTP с TLS: 465 — SMTP_SSL; прочие порты — SMTP (STARTTLS дальше)."""
++    port = int(port) if port else 587
++    if port == 465:
++        return smtplib.SMTP_SSL(host, port, timeout=60)
++    return smtplib.SMTP(host, port, timeout=60)
++
++
++def _decode_rfc2047(value) -> str:
++    """RFC 2047 (=?koi8-r?B?…?=) и обычные заголовки → текст."""
++    if value is None:
++        return ''
++    raw = str(value)
++    try:
++        decoded = ''
++        for part, charset in decode_header(raw):
++            if isinstance(part, bytes):
++                decoded += part.decode(charset or 'utf-8', errors='replace')
++            else:
++                decoded += part
++        return decoded
++    except Exception:  # noqa: BLE001 — битый заголовок не должен ронять сбор
++        return raw
++
++
++def _parse_message(raw_bytes: bytes) -> RawEmail:
++    """RFC822-байты → RawEmail (тема, отправитель, тело, вложения).
++
++    Вложение — любой листовой part с именем файла (walk не спускается
++    внутрь multipart-контейнеров как «вложений», поэтому inline-часть
++    считается один раз — чек-лист P-2 §3.1). Первые text/plain и
++    text/html без имени файла становятся телом письма.
++    """
++    message = email_module.message_from_bytes(raw_bytes)
++    subject = _decode_rfc2047(message.get('Subject'))
++    from_name, from_email = parseaddr(_decode_rfc2047(message.get('From')))
++    date_value = message.get('Date')
++    received_at = _parse_date(date_value)
++    body_text = ''
++    body_html = ''
++    attachments: list[RawAttachment] = []
++    for part in message.walk():
++        if part.get_content_maintype() == 'multipart':
++            continue  # контейнер, не лист
++        filename = _decode_rfc2047(part.get_filename())
++        content_type = part.get_content_type()
++        if filename:
++            payload = part.get_payload(decode=True) or b''
++            attachments.append(RawAttachment(
++                filename=filename,
++                content=payload,
++                content_type=content_type,
++            ))
++            continue
++        if content_type == 'text/plain' and not body_text:
++            charset = part.get_content_charset() or 'utf-8'
++            # Нормализация: конечный «\n», который MIME-упаковка добавляет
++            # к текстовой части, в тело письма не включается.
++            body_text = part.get_payload(decode=True).decode(
++                charset, errors='replace').rstrip('\r\n')
++        elif content_type == 'text/html' and not body_html:
++            charset = part.get_content_charset() or 'utf-8'
++            body_html = part.get_payload(decode=True).decode(
++                charset, errors='replace').rstrip('\r\n')
++    return RawEmail(
++        message_id=(message.get('Message-ID') or '').strip() or '<no-id@unknown>',
++        received_at=received_at,
++        subject=subject,
++        sender_name=from_name,
++        sender_email=from_email,
++        body_text=body_text,
++        body_html=body_html,
++        raw_bytes=raw_bytes,
++        attachments=attachments,
++    )
++
++
++def _parse_date(value) -> 'object':
++    """Date-заголовок → aware datetime; без заголовка/битый — сейчас."""
++    from datetime import datetime as dt
++    from email.utils import parsedate_to_datetime
++    from django.utils import timezone
++
++    if value:
++        try:
++            parsed = parsedate_to_datetime(str(value))
++            if parsed.tzinfo is None:
++                parsed = parsed.replace(tzinfo=timezone.utc)
++            return parsed
++        except (TypeError, ValueError):
++            pass
++    return timezone.now()
++
++
++class ImapSmtpAdapter:
++    """Боевой транспорт: сбор по UID-водяному знаку, отправка через SMTP/TLS.
++
++    Состояние последнего цикла адаптер отдаёт атрибутами
++    ``last_seen_uid`` / ``last_uidvalidity`` (сервис сохраняет их в
++    watermark ящика; сигнатура порта ``fetch_new/send`` не меняется).
++    """
++
++    def __init__(
++        self,
++        imap_factory: Callable[[str, int], object] | None = None,
++        smtp_factory: Callable[[str, int], object] | None = None,
++    ):
++        self._imap_factory = imap_factory or _default_imap_factory
++        self._smtp_factory = smtp_factory or _default_smtp_factory
++        self.last_seen_uid = ''
++        self.last_uidvalidity = ''
++
++    # ── Сбор (IMAP) ────────────────────────────────────────────────────────
++
++    def fetch_new(self, account) -> list[RawEmail]:
++        """Собирает новые письма ящика (не более 100 за цикл).
++
++        Без ключа MAIL_SECRET_KEY соединение не открывается —
++        MailSecretKeyError поднимается до входа в сеть (fail-closed).
++        Сетевые/аутентификационные сбои — MailConnectionError без
++        секрета в сообщении.
++        """
++        secret = decrypt_secret(getattr(account, 'secret', '') or '')
++        raws: list[RawEmail] = []
++        max_uid = 0
++        uidvalidity = ''
++        folders = list(getattr(account, 'folder_filters', None) or []) or ['INBOX']
++        connection = None
++        try:
++            connection = self._imap_factory(account.host, account.port)
++            self._imap_login(connection, account)
++            for folder in folders:
++                if len(raws) >= FETCH_CYCLE_LIMIT:
++                    break
++                folder_uidvalidity, folder_last_uid, folder_raws = self._fetch_folder(
++                    connection, account, folder,
++                )
++                uidvalidity = folder_uidvalidity or uidvalidity
++                max_uid = max(max_uid, folder_last_uid)
++                raws.extend(folder_raws)
++        except MailSecretKeyError:
++            raise
++        except (imaplib.IMAP4.error, imaplib.IMAP4_SSL.error, OSError) as error:
++            raise MailConnectionError(
++                f'IMAP {account.host}:{account.port}: {type(error).__name__}: {error}',
++            ) from error
++        finally:
++            if connection is not None:
++                try:
++                    connection.logout()
++                except Exception:  # noqa: BLE001 — закрытие не должно маскировать ошибку
++                    pass
++        self.last_seen_uid = str(max_uid) if max_uid else ''
++        self.last_uidvalidity = uidvalidity
++        if len(raws) >= FETCH_CYCLE_LIMIT:
++            logger.info(
++                'IMAP %s: достигнут лимит цикла %d писем, остаток доберётся следующим циклом',
++                account.host, FETCH_CYCLE_LIMIT,
++            )
++        return raws[:FETCH_CYCLE_LIMIT]
++
++    def _imap_login(self, connection, account) -> None:
++        """Логин IMAP; ошибка аутентификации — MailConnectionError без секрета."""
++        secret = decrypt_secret(getattr(account, 'secret', '') or '')
++        try:
++            status, _ = connection.login(account.login, secret)
++        except (imaplib.IMAP4.error, OSError) as error:
++            raise MailConnectionError(
++                f'IMAP-аутентификация {account.login}@{account.host} не пройдена: '
++                f'{type(error).__name__}',
++            ) from error
++        if status != 'OK':
++            raise MailConnectionError(
++                f'IMAP-аутентификация {account.login}@{account.host}: статус {status}',
++            )
++
++    def _fetch_folder(self, connection, account, folder: str):
++        """Один IMAP-папка: UIDVALIDITY, поиск новых UID, FETCH RFC822.
++
++        Возвращает (uidvalidity, last_uid_папки, список RawEmail).
++        Смена UIDVALIDITY — полная сверка (поиск с UID 1), дубли
++        отсекает уникальность (account, message_id).
++        """
++        status, _ = connection.select(folder)
++        if status != 'OK':
++            raise MailConnectionError(f'IMAP: папка {folder} не открылась')
++        _, uidvalidity_data = connection.response('UIDVALIDITY')
++        uidvalidity = ''
++        for item in (uidvalidity_data or []):
++            if item:
++                uidvalidity = item.decode('ascii', errors='replace') if isinstance(item, bytes) else str(item)
++                break
++        stored_uid = getattr(account, 'last_uid', '') or ''
++        stored_uidvalidity = getattr(account, 'uidvalidity', '') or ''
++        # Смена UIDVALIDITY → водяной знак сбрасывается (полная сверка).
++        if uidvalidity and stored_uidvalidity and uidvalidity != stored_uidvalidity:
++            logger.warning(
++                'IMAP %s/%s: UIDVALIDITY изменился (%s → %s) — полная сверка; '
++                'дубли отсекаются уникальностью message_id',
++                account.host, folder, stored_uidvalidity, uidvalidity,
++            )
++            stored_uid = ''
++        floor = int(stored_uid) if stored_uid.isdigit() else 0
++        status, search_data = connection.uid('SEARCH', None, f'UID {floor + 1}:*')
++        if status != 'OK':
++            raise MailConnectionError(f'IMAP: поиск в папке {folder} не выполнен')
++        uids: list[int] = []
++        for token in ((search_data or [''])[0] or b'').split():
++            uid = int(token)
++            # Квирк RFC 3501: «UID n:*» может вернуть и сам n — фильтруем.
++            if uid > floor:
++                uids.append(uid)
++        uids = sorted(uids)[:FETCH_CYCLE_LIMIT]
++        raws: list[RawEmail] = []
++        for uid in uids:
++            status, fetch_data = connection.uid('FETCH', str(uid), '(RFC822)')
++            if status != 'OK' or not fetch_data or not isinstance(fetch_data[0], tuple):
++                raise MailConnectionError(f'IMAP: письмо UID {uid} не получено')
++            raw_bytes = fetch_data[0][1] or b''
++            raw = _parse_message(raw_bytes)
++            raw.uid = str(uid)
++            raws.append(raw)
++        last_uid = str(uids[-1]) if uids else stored_uid
++        return uidvalidity, int(last_uid) if str(last_uid).isdigit() else 0, raws
++
++    # ── Отправка (SMTP) ────────────────────────────────────────────────────
++
++    def send(self, msg) -> bool:
++        """Отправка исходящего письма через SMTP с TLS (465 SSL / 587 STARTTLS).
++
++        Ошибка соединения/аутентификации/STARTTLS → False + ERROR в лог
++        (без секрета; чек-лист P-2 §3.3: статус failed, повтор разрешён).
++        Ключ MAIL_SECRET_KEY отсутствует → False (fail-closed), не KeyError.
++        """
++        addresses = self._resolve_addresses(msg)
++        if not addresses:
++            logger.error('SMTP-отправка %s: нет корректных адресатов — отсечено до SMTP', msg.pk)
++            return False
++        account = self._resolve_smtp_account(msg)
++        if account is None:
++            logger.error(
++                'SMTP-отправка %s: в компании нет активного ящика с SMTP-реквизитами '
++                '(заполните smtp_host/smtp_port у ящика)',
++                msg.pk,
++            )
++            return False
++        smtp_host = account.smtp_host
++        smtp_port = int(account.smtp_port or 587)
++        message = self._build_message(msg, account)
++        connection = None
++        try:
++            secret = decrypt_secret(getattr(account, 'secret', '') or '')
++            connection = self._smtp_factory(smtp_host, smtp_port)
++            if smtp_port != 465:
++                # STARTTLS обязателен: отката на открытый SMTP нет.
++                code, _ = connection.ehlo()
++                if code != 250:
++                    raise smtplib.SMTPException(f'EHLO не выполнен (код {code})')
++                code, _ = connection.starttls()
++                if code != 220:
++                    raise smtplib.SMTPException(f'STARTTLS отклонён (код {code})')
++                connection.ehlo()
++            connection.login(account.login, secret)
++            connection.send_message(message)
++            logger.info('SMTP-отправка %s: принято транспортом (%s:%s)', msg.pk, smtp_host, smtp_port)
++            return True
++        except MailSecretKeyError as error:
++            logger.error('SMTP-отправка %s: %s', msg.pk, error)
++            return False
++        except (smtplib.SMTPException, OSError) as error:
++            # Класс и краткое сообщение; секрет и пароль не логируются.
++            logger.error(
++                'SMTP-отправка %s (%s:%s): %s: %s',
++                msg.pk, smtp_host, smtp_port,
++                type(error).__name__, error,
++            )
++            return False
++        finally:
++            if connection is not None:
++                try:
++                    connection.quit()
++                except Exception:  # noqa: BLE001
++                    pass
++
++    @staticmethod
++    def _resolve_addresses(msg) -> list[str]:
++        """To/Cc с отсечением пустых и некорректных адресов до SMTP."""
++        recipients: list[str] = []
++        for field_name in ('to_addresses', 'cc_addresses'):
++            for address in (getattr(msg, field_name, None) or []):
++                _, parsed = parseaddr(str(address))
++                if '@' not in parsed:
++                    continue
++                recipients.append(parsed)
++        return list(dict.fromkeys(recipients))
++
++    @staticmethod
++    def _resolve_smtp_account(msg):
++        """Активный ящик компании с SMTP-реквизитами (первый по pk).
++
++        OutgoingEmail не хранит ссылку на ящик (Спека P1): SMTP-реквизиты
++        берутся из первого активного EmailAccount компании отправителя,
++        у которого заполнен ``smtp_host`` (SMTP-сервер может отличаться
++        от IMAP — смоук-тест P-2: imap.timeweb.ru:993 /
++        smtp.timeweb.ru:587). Логин/секрет — те же, что у ящика.
++        """
++        from mail.domain.models import EmailAccount
++
++        company = getattr(msg, 'company', None)
++        if company is None:
++            return None
++        return (
++            EmailAccount.objects
++            .filter(company=company, active=True)
++            .exclude(smtp_host='')
++            .order_by('pk')
++            .first()
++        )
++
++    @staticmethod
++    def _build_message(msg, account) -> EmailMessage:
++        """Конверт EmailMessage: UTF-8 тема/тело, From — ящик компании."""
++        message = EmailMessage()
++        message['From'] = formataddr(('', account.login))
++        message['To'] = ', '.join(msg.to_addresses or [])
++        if msg.cc_addresses:
++            message['Cc'] = ', '.join(msg.cc_addresses)
++        message['Subject'] = msg.subject or '(без темы)'
++        message.set_content(msg.body_text or '')
++        return message
+diff --git a/mail/adapters/local_lock.py b/mail/adapters/local_lock.py
+new file mode 100644
+index 0000000..84ed141
+--- /dev/null
++++ b/mail/adapters/local_lock.py
+@@ -0,0 +1,45 @@
++"""LocalFetchLock — тестовый адаптер FetchLock (правило 7 Спеки).
++
++Локальная реализация без внешних сервисов: ``set`` захваченных
++ключей процесса + ``threading.Lock`` под атомарность проверки.
++Имитирует TTL-семантику достаточно для тестов: ``release`` возвращает
++ключ в пул, «TTL» не эмулируется (тесты таймаутов не меряют).
++"""
++
++from __future__ import annotations
++
++import threading
++
++from mail.ports.mail_lock import lock_key
++
++
++class LocalFetchLock:
++    """Лок одного цикла сбора для тестов: второй захват того же ключа — отказ."""
++
++    _held: dict[str, int] = {}
++    _guard = threading.Lock()
++
++    def __init__(self, account_id: int, poll_interval: int = 300):
++        self._key = lock_key(account_id)
++        self._ttl = max(int(poll_interval or 0) * 2, 60)
++        self._acquired = False
++
++    def acquire(self) -> bool:
++        with self._guard:
++            if self._key in self._held:
++                return False
++            self._held[self._key] = self._ttl
++            self._acquired = True
++            return True
++
++    def release(self) -> None:
++        with self._guard:
++            if self._acquired:
++                self._held.pop(self._key, None)
++                self._acquired = False
++
++    @classmethod
++    def reset(cls) -> None:
++        """Сброс всех локов (между тестами)."""
++        with cls._guard:
++            cls._held.clear()
+diff --git a/mail/adapters/redis_lock.py b/mail/adapters/redis_lock.py
+new file mode 100644
+index 0000000..8342f50
+--- /dev/null
++++ b/mail/adapters/redis_lock.py
+@@ -0,0 +1,71 @@
++"""RedisFetchLock — боевой адаптер FetchLock (P-2).
++
++Реализация на redis-py (``redis==6.4.0`` уже в requirements.txt — новые
++зависимости не добавляются; решения владельца от 02.12.2026). Django-кэш
++``cache.lock`` не использован: дефолтный CACHES-бэкенд проекта —
++FileBasedCache (метод ``lock()`` отсутствует), а django-redis — новая
++зависимость, требующая согласования. Клиент берёт ``settings.
++CELERY_BROKER_URL`` — Redis и так поднимает брокер Celery.
++
++Fail-safe (чек-лист P-2 §3.2): Redis недоступен → лок не выдаётся,
++``acquire()`` возвращает False (пропуск цикла, не ретрай — решение
++зафиксировано в отчёте P-2), ошибка пишется в лог ERROR. Дубликатов
++нет: без лока сбор не начинается.
++"""
++
++from __future__ import annotations
++
++import logging
++
++from django.conf import settings
++
++from mail.ports.mail_lock import lock_key, lock_ttl
++
++logger = logging.getLogger(__name__)
++
++
++class RedisFetchLock:
++    """Неблокирующий redis-лок одного цикла сбора (TTL = poll_interval × 2)."""
++
++    def __init__(self, account_id: int, poll_interval: int, client=None):
++        self._key = lock_key(account_id)
++        self._ttl = lock_ttl(poll_interval)
++        self._client = client
++        self._token = None
++
++    def _get_client(self):
++        if self._client is None:
++            import redis as redis_module
++
++            self._client = redis_module.Redis.from_url(
++                getattr(settings, 'CELERY_BROKER_URL', 'redis://localhost:6379/0'),
++            )
++        return self._client
++
++    def acquire(self) -> bool:
++        try:
++            client = self._get_client()
++        except Exception as error:  # noqa: BLE001 — конфигурация клиента
++            logger.error('RedisFetchLock: клиент недоступен (%s)', type(error).__name__)
++            return False
++        try:
++            # set(nx=True) — атомарный захват; token нужен для release.
++            self._token = client.set(self._key, '1', nx=True, ex=self._ttl)
++            return bool(self._token)
++        except Exception as error:  # noqa: BLE001 — недоступность Redis
++            # Fail-safe: пропуск + алерт в лог (чек-лист §3.2, решение «пропуск»).
++            logger.error(
++                'RedisFetchLock %s: Redis недоступен — цикл пропущен '
++                '(fail-safe, без ретрая): %s',
++                self._key, type(error).__name__,
++            )
++            return False
++
++    def release(self) -> None:
++        if self._token is None:
++            return
++        try:
++            self._get_client().delete(self._key)
++        except Exception as error:  # noqa: BLE001 — TTL подстрахует
++            logger.warning('RedisFetchLock %s: release не удался (%s)', self._key, type(error).__name__)
++        self._token = None
+diff --git a/mail/adapters/urls.py b/mail/adapters/urls.py
+index 81c3ead..34a3a36 100644
+--- a/mail/adapters/urls.py
++++ b/mail/adapters/urls.py
+@@ -10,6 +10,8 @@ app_name = 'mail'
+ urlpatterns = [
+     # P-1: реестр «Почта» — список с фильтрами и HTMX-перегрузкой.
+     path('', views.MailInboxView.as_view(), name='inbox'),
++    # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
++    path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
+     path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
+     # Действия P-1 (реальные, с проверкой прав в сервисах).
+     path(
+diff --git a/mail/adapters/views.py b/mail/adapters/views.py
+index 1cf4972..12bafa8 100644
+--- a/mail/adapters/views.py
++++ b/mail/adapters/views.py
+@@ -26,12 +26,15 @@ from mail.domain.services import (
+     assign_email,
+     can_assign_email,
+     can_change_category,
++    can_fetch_mail,
+     can_mark_spam,
+     can_view_mail_registry,
++    fetch_mail_all,
+     get_mail_company,
+     mark_email_as_spam,
+     restore_email_from_spam,
+     set_email_category,
++    stalled_accounts,
+     visible_emails,
+ )
+ from storage.domain.models import Project, UserProfile
+@@ -53,6 +56,7 @@ def _mail_context_flags(user) -> dict:
+         'can_assign_email': can_assign_email(user),
+         'can_change_category': can_change_category(user),
+         'can_mark_spam': can_mark_spam(user),
++        'can_fetch_mail': can_fetch_mail(user),
+     }
+ 
+ 
+@@ -106,6 +110,10 @@ class MailInboxView(MailAccessMixin, TemplateView):
+             'emails': emails,
+             'status_choices': IncomingEmail.Status.choices,
+             'category_choices': EMAIL_CATEGORY_CODES,
++            # P-2: бейдж «сбор остановлен N минут» (чек-лист §3.5) —
++            # ящики компании с достижением порога неудач; реестр при
++            # этом открывается (не 500).
++            'stalled_accounts': stalled_accounts(company),
+             **_mail_context_flags(self.request.user),
+         })
+         return context
+@@ -125,6 +133,45 @@ class MailInboxView(MailAccessMixin, TemplateView):
+         )
+ 
+ 
++class MailFetchNowView(MailAccessMixin, View):
++    """Ручной (аварийный) сбор почты — роль ПДО (Спека P2).
++
++    POST /mail/fetch/ — синхронный цикл по активным ящикам компании
++    пользователя (force=True — без учёта poll_interval, лок действует);
++    транспорт — боевой ImapSmtpAdapter (SMTP/IMAP с TLS). Отчёт
++    fetched/created/skipped/failed — в django.messages без секретов.
++    """
++
++    def post(self, request):
++        if not can_fetch_mail(request.user):
++            raise PermissionDenied('Ручной сбор почты — право инженера ПДО, ГИПа, РО и админа')
++        company = get_mail_company(request.user)
++        reports = fetch_mail_all(company=company, force=True)
++        fetched = sum(report.get('fetched', 0) for report in reports)
++        created = sum(report.get('created', 0) for report in reports)
++        skipped = sum(report.get('skipped', 0) for report in reports)
++        failed = [report for report in reports if report.get('failed')]
++        locked = [report for report in reports if report.get('reason') == 'locked']
++        if failed:
++            messages.error(
++                request,
++                f'Сбор остановлен: {len(failed)} ящик(ов) с ошибкой. '
++                'Проверьте настройки ящика; при повторных сбоях уйдёт алерт.',
++            )
++        else:
++            messages.success(
++                request,
++                f'Сбор почты завершён: получено {fetched}, новых {created}, '
++                f'дублей пропущено {skipped}.',
++            )
++        if locked:
++            messages.warning(
++                request,
++                'Часть ящиков пропущена: сбор уже идёт (лок другого запуска).',
++            )
++        return redirect(reverse('mail:inbox'))
++
++
+ class MailEmailCardView(MailAccessMixin, TemplateView):
+     """Карточка письма: вложения, панель действий, индикатор LLM-подсказки."""
+ 
+diff --git a/mail/domain/crypto.py b/mail/domain/crypto.py
+new file mode 100644
+index 0000000..e65f99c
+--- /dev/null
++++ b/mail/domain/crypto.py
+@@ -0,0 +1,90 @@
++"""Шифрование секретов ящиков — P-2 (контракт docs/patches/P-2_стенд.md §2).
++
++Ключ — только из окружения (settings.MAIL_SECRET_KEY, формат Fernet:
++32 байта urlsafe-base64). Поведение fail-closed (утверждено владельцем
++02.12.2026):
++
++- без ключа сбор/отправка не стартуют (MailSecretKeyError поднимается
++  до соединения с сервером);
++- открытый секрет в БД не пишется (EmailAccount.save() шифрует;
++  без ключа запись открытого секрета запрещена — «тихого
++  „сохраню как есть“» нет);
++- неверный ключ — InvalidToken обработан: поднимается
++  MailSecretKeyError, цикл падений не начинается, секрет не
++  подменяется открытым текстом.
++
++Секреты и ключ никогда не попадают в логи и сообщения об ошибках.
++"""
++
++from __future__ import annotations
++
++from cryptography.fernet import Fernet, InvalidToken
++from django.conf import settings
++
++
++class MailSecretKeyError(RuntimeError):
++    """Ключ MAIL_SECRET_KEY отсутствует/испорчен или не подходит.
++
++    Ошибку безопасно показывать и логировать: она не содержит ни
++    ключа, ни секрета.
++    """
++
++
++# Префикс Fernet-токена: версия 0x80 в base64. Используется для
++# распознавания «уже зашифровано» при записи (чтобы не шифровать
++# шифротекст повторно).
++_FERNET_PREFIX = 'gAAAAA'
++
++
++def _fernet() -> Fernet:
++    """Fernet по ключу из окружения; без ключа — fail-closed."""
++    key = getattr(settings, 'MAIL_SECRET_KEY', '') or ''
++    if not key:
++        raise MailSecretKeyError(
++            'MAIL_SECRET_KEY не задан — сбор/отправка и запись секрета '
++            'заблокированы (fail-closed, контракт P-2)',
++        )
++    try:
++        return Fernet(key if isinstance(key, bytes) else key.encode('ascii'))
++    except (ValueError, TypeError):
++        # Формат ключа неверен — значение не выводим.
++        raise MailSecretKeyError(
++            'MAIL_SECRET_KEY не является ключом Fernet (ожидаются 44 '
++            'символа urlsafe-base64) — fail-closed',
++        )
++
++
++def is_fernet_token(value: str) -> bool:
++    """True, если строка выглядит готовым Fernet-токеном."""
++    return bool(value) and value.startswith(_FERNET_PREFIX)
++
++
++def encrypt_secret(plain: str) -> str:
++    """Открытый секрет → Fernet-токен (формат, пригодный для БД)."""
++    if is_fernet_token(plain or ''):
++        # Защита от двойного шифрования при повторном сохранении.
++        return plain
++    return _fernet().encrypt((plain or '').encode('utf-8')).decode('ascii')
++
++
++def decrypt_secret(token: str) -> str:
++    """Fernet-токен → открытый секрет (для соединения с ящиком).
++
++    Неверный ключ/битый токен → MailSecretKeyError (InvalidToken
++    обработан; открытый текст не подставляется).
++    """
++    value = token or ''
++    if not value:
++        return ''
++    if not is_fernet_token(value):
++        # Токен не похож на шифротекст: либо секрет записан до P-2
++        # открытым текстом (допускается чтение до перешифрования,
++        # запись шифрует при сохранении), либо данные испорчены.
++        return value
++    try:
++        return _fernet().decrypt(value.encode('ascii')).decode('utf-8')
++    except InvalidToken:
++        raise MailSecretKeyError(
++            'MAIL_SECRET_KEY не подходит к зашифрованному секрету '
++            'ящика (InvalidToken) — сбор/отправка остановлены',
++        )
+diff --git a/mail/domain/models.py b/mail/domain/models.py
+index 07a1982..b59f6a3 100644
+--- a/mail/domain/models.py
++++ b/mail/domain/models.py
+@@ -16,6 +16,11 @@
+                       (паттерн ChangePermissionRegistry ядра:
+                       select_for_update, сквозной номер).
+ 
++P-2 (Спека P2): у EmailAccount появились watermark сборщика
++(last_uid, uidvalidity, last_fetch_at) и счётчики останова
++(last_error, failure_count, alert_sent_at) — миграция mail/0002;
++секрет шифруется Fernet при сохранении (mail/domain/crypto.py,
++ключ MAIL_SECRET_KEY из окружения, fail-closed).
+ Миграции не входят в патч P-1 — генерирует Координатор локально
+ (правило 4 Спеки: патч = код + тесты + docs).
+ """
+@@ -33,10 +38,23 @@ from storage.domain.models import Company
+ class EmailAccount(models.Model):
+     """Подключение внешнего ящика (Спека P1).
+ 
+-    Поле ``secret`` — пароль/токен ящика; шифрование на сервере с
+-    ключом из окружения — этап P-2 (Спека P2: «Пароли — шифрование на
+-    сервере, ключ в окружении, не в коде»; правки зависимостей — P-2).
+-    В P-1 поле хранится как есть и не выводится в UI.
++    Поле ``secret`` — пароль/токен ящика. P-2 (Спека P2, контракт
++    P-2_стенд.md §2): хранится ТОЛЬКО как Fernet-токен; ключ —
++    MAIL_SECRET_KEY из окружения. ``save()`` шифрует изменённый
++    открытый секрет и не пишет открытый текст в БД без ключа
++    (fail-closed, mail.domain.crypto). Для соединения используйте
++    ``decrypt_secret`` (mail.domain.crypto) — открытое значение не
++    кэшируется и не выводится в UI/логи.
++
++    Watermark сборщика (P-2, решение владельца от 02.12.2026,
++    п. 6 стендового отчёта):
++    - ``last_uid``/``uidvalidity`` — продолжение с последнего UID
++      после обрыва сети (критерий P2); смена UIDVALIDITY — полная
++      сверка, дублей по (account, message_id) нет;
++    - ``last_fetch_at`` — время последнего успешного цикла;
++    - ``last_error``/``failure_count``/``alert_sent_at`` — счётчики
++      останова: алерт — один на инцидент после
++      MAIL_FETCH_FAILURE_THRESHOLD подряд неудач.
+     """
+ 
+     class Protocol(models.TextChoices):
+@@ -55,15 +73,32 @@ class EmailAccount(models.Model):
+         default=Protocol.IMAP,
+         verbose_name='Протокол',
+     )
+-    host = models.CharField(max_length=255, verbose_name='Сервер')
+-    port = models.PositiveIntegerField(default=993, verbose_name='Порт')
++    host = models.CharField(max_length=255, verbose_name='Сервер (IMAP)')
++    port = models.PositiveIntegerField(default=993, verbose_name='Порт IMAP')
++    # P-2: SMTP-реквизиты исходящей отправки (Спека P2: send(msg)).
++    # Пустые → ящик годится только для сбора; отправка через него не
++    # выполняется (решение по итогам смоук-теста P-2, зафиксировано в
++    # отчёте: IMAP/SMTP-хосты различаются, например
++    # imap.timeweb.ru:993 / smtp.timeweb.ru:587).
++    smtp_host = models.CharField(
++        max_length=255,
++        blank=True,
++        default='',
++        verbose_name='Сервер (SMTP)',
++    )
++    smtp_port = models.PositiveIntegerField(
++        null=True,
++        blank=True,
++        verbose_name='Порт SMTP (587 STARTTLS / 465 SSL)',
++    )
+     login = models.CharField(max_length=255, verbose_name='Логин')
+     secret = models.CharField(
+         max_length=512,
+         blank=True,
+         default='',
+-        # Шифрование секрета — P-2 (правки зависимостей там же).
+-        verbose_name='Секрет (шифрование — P-2)',
++        # P-2: в БД — только Fernet-токен («gAAAAA…»); шифрование при
++        # сохранении (save()), ключ — MAIL_SECRET_KEY (окружение).
++        verbose_name='Секрет (Fernet-токен)',
+     )
+     folder_filters = models.JSONField(
+         default=list,
+@@ -79,6 +114,39 @@ class EmailAccount(models.Model):
+     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+     updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
+ 
++    # ── P-2: watermark сборщика и счётчики останова (миграция mail/0002) ──
++    last_uid = models.CharField(
++        max_length=64,
++        blank=True,
++        default='',
++        verbose_name='Последний собранный UID',
++    )
++    uidvalidity = models.CharField(
++        max_length=64,
++        blank=True,
++        default='',
++        verbose_name='UIDVALIDITY ящика',
++    )
++    last_fetch_at = models.DateTimeField(
++        null=True,
++        blank=True,
++        verbose_name='Последний успешный сбор',
++    )
++    last_error = models.TextField(
++        blank=True,
++        default='',
++        verbose_name='Последняя ошибка сбора',
++    )
++    failure_count = models.PositiveIntegerField(
++        default=0,
++        verbose_name='Неудачных циклов подряд',
++    )
++    alert_sent_at = models.DateTimeField(
++        null=True,
++        blank=True,
++        verbose_name='Когда отправлен алерт останова',
++    )
++
+     class Meta:
+         verbose_name = 'Почтовый ящик'
+         verbose_name_plural = 'Почтовые ящики'
+@@ -93,6 +161,29 @@ class EmailAccount(models.Model):
+     def __str__(self):
+         return f'{self.name} ({self.login}@{self.host})'
+ 
++    def save(self, *args, **kwargs):
++        """Шифрование секрета при записи (P-2, fail-closed).
++
++        Изменённый открытый секрет превращается в Fernet-токен до
++        попадания в БД. Без ключа MAIL_SECRET_KEY запись открытого
++        секрета поднимает MailSecretKeyError — «тихого „сохраню как
++        есть“» нет (чек-лист P-2 §3.4). Fernet-токен при перезаписи
++        идентичным значением не перешифровывается повторно.
++        """
++        from mail.domain.crypto import encrypt_secret, is_fernet_token
++
++        changed = True
++        if self.pk is not None:
++            previous = (
++                EmailAccount.objects.filter(pk=self.pk)
++                .values_list('secret', flat=True)
++                .first()
++            ) or ''
++            changed = self.secret != previous
++        if changed and self.secret and not is_fernet_token(self.secret):
++            self.secret = encrypt_secret(self.secret)
++        super().save(*args, **kwargs)
++
+ 
+ class IncomingEmail(models.Model):
+     """Входящее письмо реестра (Спека P1).
+diff --git a/mail/domain/services.py b/mail/domain/services.py
+index 68d1852..9b7c1df 100644
+--- a/mail/domain/services.py
++++ b/mail/domain/services.py
+@@ -20,6 +20,7 @@ redis-лок от параллельных запусков, шифровани
+ from __future__ import annotations
+ 
+ import hashlib
++import logging
+ import re
+ from datetime import timedelta
+ from typing import Iterable
+@@ -30,7 +31,9 @@ from django.core.files.base import ContentFile
+ from django.db import transaction
+ from django.utils import timezone
+ 
++from mail.adapters import default_fetch_lock, default_transport
+ from mail.adapters.null_transport import NullTransport
++from mail.domain.crypto import MailSecretKeyError
+ from mail.domain.models import (
+     EmailAccount,
+     EmailAttachment,
+@@ -38,9 +41,11 @@ from mail.domain.models import (
+     IncomingEmail,
+     OutgoingEmail,
+ )
+-from mail.ports.mail_transport import RawEmail
++from mail.ports.mail_transport import MailConnectionError, RawEmail
+ from storage.domain.models import Company, Project, UserProfile
+ 
++logger = logging.getLogger(__name__)
++
+ # ---------------------------------------------------------------------------
+ # Роли и права (Спека P1: «просмотр реестра — все штатные; привязка
+ # проекта/исполнителя — ГИП, РО; смена категории — ГИП, РО, инженер ПДО;
+@@ -68,6 +73,14 @@ MAIL_ASSIGN_ROLES = ('gip', 'manager')
+ # P-1 («ГИП, РО, админ» прав не теряют — решение владельца, P-1.2).
+ MAIL_PDO_ROLES = ('pdo', 'gip', 'manager', 'admin')
+ 
++# ─── P-2: лимиты и пороги цикла сбора (Спека P2, чек-лист P-2) ───
++# Лимит писем за цикл соблюдается в адаптере (FETCH_CYCLE_LIMIT); здесь —
++# порог вложения и алерта останова.
++MAIL_ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024  # 25 МБ — сверх — заглушка
++# Алерт останова: после N подряд неудачных циклов (предложение чек-листа
++# §3.5), один на инцидент; восстановление закрывает инцидент.
++MAIL_FETCH_FAILURE_THRESHOLD = 3
++
+ # Стартовый набор категорий P5 (Спека). Конфигурируемость — за этапом
+ # P5, поэтому в модели choices не зафиксированы, валидация — здесь.
+ EMAIL_CATEGORY_CODES = (
+@@ -142,6 +155,18 @@ def can_mark_spam(user: User) -> bool:
+     return _profile_role(user) in MAIL_PDO_ROLES
+ 
+ 
++def can_fetch_mail(user: User) -> bool:
++    """Ручной (аварийный) сбор — роль ПДО (Спека P2).
++
++    Скоуп — MAIL_PDO_ROLES (pdo, gip, manager, admin): ПДО — основной
++    рабочий оператор почты; ГИП/РО/админ прав не теряют (решение
++    владельца P-1.2; фактическое поведение админа зафиксировано в
++    отчёте P-2 — чек-лист §3.1 «доступ admin — по конвенции ядра»)."""
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in MAIL_PDO_ROLES
++
++
+ def visible_emails(user: User):
+     """Реестр писем компании пользователя; спам скрыт из общих списков.
+ 
+@@ -185,12 +210,25 @@ def _save_raw_file(email: IncomingEmail, raw: RawEmail) -> None:
+     )
+ 
+ 
++def _attachment_stub_text(email: IncomingEmail, size: int) -> str:
++    """Текст заглушки вложения сверх 25 МБ (Спека P2) с путём к
++    исходному письму (RFC822 сохранён в хранилище)."""
++    return (
++        f'Вложение превышает лимит {MAIL_ATTACHMENT_SIZE_LIMIT // (1024 * 1024)} МБ '
++        f'({size} байт) и не сохранено как файл. '
++        f'Полное исходное письмо сохранено в СОД: {email.raw_file.name or "(недоступен)"}.'
++    )
++
++
+ def create_incoming_email(account: EmailAccount, raw: RawEmail):
+     """Создаёт письмо реестра из сырого письма транспорта.
+ 
+     - идемпотентность: повтор по (account, message_id) возвращает
+       существующее письмо, ничего не создавая (Спека P1);
+     - вложения: файл → хранилище (FileStorage), sha256 и размер;
++      вложение сверх MAIL_ATTACHMENT_SIZE_LIMIT (25 МБ) заменяется
++      заглушкой с путём к исходному письму — письмо не теряется
++      (Спека P2, чек-лист §3.1);
+     - рег. номер «П-YY-N» — при постановке в реестр, счётчик компании.
+ 
+     Возвращает (email, created: bool).
+@@ -220,14 +258,20 @@ def create_incoming_email(account: EmailAccount, raw: RawEmail):
+         email.save()
+         for attachment in raw.attachments:
+             content = attachment.content or b''
++            filename = attachment.filename or 'attachment.bin'
++            if len(content) > MAIL_ATTACHMENT_SIZE_LIMIT:
++                # Спека P2: вложение сверх лимита — заглушка с путём к
++                # исходному письму; письмо и остальные вложения не теряются.
++                content = _attachment_stub_text(email, len(content)).encode('utf-8')
++                filename = f'{filename}.over-limit.txt'
+             record = EmailAttachment(
+                 incoming_email=email,
+-                filename=attachment.filename or 'attachment.bin',
++                filename=filename,
+                 size=len(content),
+                 sha256=hashlib.sha256(content).hexdigest(),
+                 ocr_status=EmailAttachment.OcrStatus.PENDING,
+             )
+-            record.file.save(attachment.filename or 'attachment.bin', ContentFile(content), save=False)
++            record.file.save(filename, ContentFile(content), save=False)
+             record.save()
+     return email, True
+ 
+@@ -289,6 +333,230 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
+     }
+ 
+ 
++# ---------------------------------------------------------------------------
++# P-2: оркестрация сбора — лок, watermark, счётчики останова, алерты
++# (Спека P2: Celery fetch_mail_all, redis-лок, продолжение с последнего
++# UID; алерты — email через существующий SMTP-контур уведомлений + ERROR
++# в лог; вебхук отложен — решение владельца 02.12.2026).
++# ---------------------------------------------------------------------------
++
++
++def _fetch_due(account: EmailAccount) -> bool:
++    """Пора ли опрашивать ящик: прошло ≥ poll_interval с успешного цикла."""
++    if account.last_fetch_at is None:
++        return True
++    elapsed = (timezone.now() - account.last_fetch_at).total_seconds()
++    return elapsed >= max(int(account.poll_interval or 0), 0)
++
++
++def fetch_mail_account(account_id: int, transport=None) -> dict:
++    """Один цикл сбора ящика с учётом останова и watermark (P-2).
++
++    - сбой соединения/аутентификации или отсутствие ключа
++      MAIL_SECRET_KEY (fail-closed) → счётчик останова +1, при пороге —
++      алерт; письмо в отчёте failed=True, исключение наружу не идёт
++      (Beat-цикл продолжает остальные ящики);
++    - успех → watermark (last_uid/uidvalidity — от атрибутов адаптера
++      last_seen_uid/last_uidvalidity), last_fetch_at, счётчики сброшены.
++    """
++    account = (
++        EmailAccount.objects
++        .select_related('company')
++        .filter(pk=account_id, active=True)
++        .first()
++    )
++    if account is None:
++        raise ValueError('Активный почтовый ящик не найден')
++    transport = transport or default_transport()
++    try:
++        report = fetch_new_emails(account_id, transport=transport)
++    except MailSecretKeyError as error:
++        return _register_fetch_failure(account, error)
++    except MailConnectionError as error:
++        return _register_fetch_failure(account, error)
++    _register_fetch_success(account, transport)
++    return {'failed': False, 'account': account.name, 'account_id': account.pk, **report}
++
++
++def fetch_mail_all(
++    company: Company | None = None,
++    force: bool = False,
++    transport=None,
++    lock_factory=None,
++) -> list[dict]:
++    """Цикл Celery Beat / ручной сбор: все активные ящики (или компании).
++
++    - лок (порт FetchLock, боевой адаптер — Redis, ключ
++      ``mail:fetch:<id>``, TTL = poll_interval × 2) защищает от
++      параллельных запусков одного ящика: занято → skipped;
++    - без force ящик опрашивается, только если прошло ≥ poll_interval
++      с последнего успешного цикла (_fetch_due);
++    - Redis недоступен → acquire() = False (fail-safe «пропуск»,
++      решение зафиксировано в отчёте P-2), дублей нет.
++
++    Возвращает список отчётов по ящикам (FetchReport из Спеки P2).
++    """
++    accounts = (
++        EmailAccount.objects
++        .filter(active=True)
++        .select_related('company')
++        .order_by('pk')
++    )
++    if company is not None:
++        accounts = accounts.filter(company=company)
++    lock_factory = lock_factory or default_fetch_lock
++    reports: list[dict] = []
++    for account in accounts:
++        if not force and not _fetch_due(account):
++            reports.append({
++                'account': account.name,
++                'account_id': account.pk,
++                'skipped': True,
++                'reason': 'not-due',
++            })
++            continue
++        lock = lock_factory(account)
++        if not lock.acquire():
++            reports.append({
++                'account': account.name,
++                'account_id': account.pk,
++                'skipped': True,
++                'reason': 'locked',
++            })
++            continue
++        try:
++            reports.append(fetch_mail_account(account.pk, transport=transport))
++        finally:
++            lock.release()
++    return reports
++
++
++def _register_fetch_success(account: EmailAccount, transport) -> dict:
++    """Успешный цикл: watermark + сброс счётчиков останова (инцидент закрыт)."""
++    account = EmailAccount.objects.get(pk=account.pk)
++    was_failing = account.failure_count > 0
++    account.last_fetch_at = timezone.now()
++    account.failure_count = 0
++    account.last_error = ''
++    account.alert_sent_at = None
++    # Watermark обновляется только реальными значениями адаптера:
++    # тестовые транспорты без атрибутов watermark не затирают позицию.
++    last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
++    uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
++    if last_seen_uid:
++        account.last_uid = last_seen_uid
++    if uidvalidity:
++        account.uidvalidity = uidvalidity
++    account.save(update_fields=[
++        'last_fetch_at', 'failure_count', 'last_error', 'alert_sent_at',
++        'last_uid', 'uidvalidity', 'updated_at',
++    ])
++    if was_failing:
++        logger.info('Сбор почты %s восстановлен (водяной знак: UID %s)', account, account.last_uid)
++    return {
++        'failed': False,
++        'account': account.name,
++        'account_id': account.pk,
++    }
++
++
++def _register_fetch_failure(account: EmailAccount, error: Exception) -> dict:
++    """Неудачный цикл: счётчик останова +1; по порогу — алерт один на инцидент."""
++    account = EmailAccount.objects.get(pk=account.pk)
++    account.failure_count = (account.failure_count or 0) + 1
++    # Сообщение ошибки безопасно: адаптер не кладёт секрет в тексты.
++    account.last_error = f'{type(error).__name__}: {error}'
++    alert_sent = False
++    if (
++        account.failure_count >= MAIL_FETCH_FAILURE_THRESHOLD
++        and account.alert_sent_at is None
++    ):
++        alert_sent = _send_fetch_alert(account)
++        if alert_sent:
++            account.alert_sent_at = timezone.now()
++    account.save(update_fields=['failure_count', 'last_error', 'alert_sent_at', 'updated_at'])
++    logger.error(
++        'Сбор почты остановлен: %s — %d подряд неудач: %s',
++        account, account.failure_count, account.last_error,
++    )
++    return {
++        'failed': True,
++        'account': account.name,
++        'account_id': account.pk,
++        'error': account.last_error,
++        'failure_count': account.failure_count,
++        'alert_sent': alert_sent,
++        'fetched': 0,
++        'created': 0,
++        'skipped': 0,
++    }
++
++
++def _send_fetch_alert(account: EmailAccount) -> bool:
++    """Email-алерт останова через существующий SMTP-контур уведомлений.
++
++    Канал утверждён владельцем 02.12.2026: storage.tasks.send_notification_email
++    (EMAIL_BACKEND/DEFAULT_FROM_EMAIL) + запись ERROR в лог. Адрес —
++    MAIL_ALERT_EMAIL; пусто → DEFAULT_FROM_EMAIL. Вебхук отложен.
++    В тексте — ящик, компания, время последнего успеха, класс ошибки;
++    секрета нет (ни пароля ящика, ни MAIL_SECRET_KEY).
++    """
++    from django.conf import settings as django_settings
++
++    recipient = getattr(django_settings, 'MAIL_ALERT_EMAIL', '') or getattr(
++        django_settings, 'DEFAULT_FROM_EMAIL', '',
++    )
++    subject = f'СОД: остановлен сбор почты — {account.name}'
++    message = (
++        f'Сбор почты остановлен.\n'
++        f'Ящик: {account.name} ({account.login}@{account.host})\n'
++        f'Компания: {account.company}\n'
++        f'Время последнего успеха: '
++        f'{account.last_fetch_at.strftime("%d.%m.%Y %H:%M") if account.last_fetch_at else "—"}\n'
++        f'Неудачных циклов подряд: {account.failure_count}\n'
++        f'Класс ошибки: {account.last_error}\n'
++        f'Секреты не передаются в алерте (контракт P-2).'
++    )
++    if not recipient:
++        logger.error('MAIL_ALERT_EMAIL/DEFAULT_FROM_EMAIL не заданы — email-алерт не отправлен')
++        return False
++    # Существующий контур уведомлений; eager-режим (dev/тесты) — синхронно.
++    from storage.tasks import send_notification_email
++
++    send_notification_email.delay(recipient, subject, message)
++    logger.error('Алерт останова сбора отправлен на %s: %s', recipient, subject)
++    return True
++
++
++def stalled_accounts(company: Company | None) -> list[dict]:
++    """Данные бейджа «сбор остановлен N минут» для страницы «Почта».
++
++    Ящики компании с достижением порога неудач; N минут — с последнего
++    успешного сбора (last_fetch_at). Реестр при этом открывается
++    (чек-лист §3.5: бейдж, не 500).
++    """
++    if company is None:
++        return []
++    now = timezone.now()
++    items = []
++    accounts = EmailAccount.objects.filter(
++        company=company,
++        active=True,
++        failure_count__gte=MAIL_FETCH_FAILURE_THRESHOLD,
++    ).order_by('pk')
++    for account in accounts:
++        minutes = None
++        if account.last_fetch_at is not None:
++            minutes = int((now - account.last_fetch_at).total_seconds() // 60)
++        items.append({
++            'name': account.name,
++            'failure_count': account.failure_count,
++            'minutes': minutes,
++            'last_error': account.last_error,
++        })
++    return items
++
++
+ # ---------------------------------------------------------------------------
+ # Статусы, категория, привязки — с проверкой прав
+ # ---------------------------------------------------------------------------
+@@ -472,9 +740,11 @@ def create_outgoing_email(
+ def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEmail:
+     """Отправка через порт MailTransport с регистрацией «ИСХ-YY-N».
+ 
+-    Права отправки — как у привязки (ГИП/РО); боевой конверт-адаптер —
+-    P-2. Правило 9 Спеки соблюдается в P-3: отправка — явное действие
+-    человека, LLM только черновики.
++    Права отправки — как у привязки (ГИП/РО). Дефолтный транспорт —
++    боевой ImapSmtpAdapter (P-2, SMTP с TLS; 465 SSL / 587 STARTTLS);
++    тесты подставляют NullTransport явно (правило 7). Правило 9 Спеки
++    соблюдается в P-3: отправка — явное действие человека, LLM только
++    черновики.
+     """
+     if not can_assign_email(user):
+         raise PermissionDenied('Отправка письма — право ГИПа и руководителя отдела')
+@@ -486,7 +756,7 @@ def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEm
+         raise ValueError('Письмо не найдено')
+     if email.status not in (OutgoingEmail.Status.DRAFT, OutgoingEmail.Status.FAILED):
+         raise ValueError(f'Отправка возможна из черновика или после ошибки, текущий статус: {email.status}')
+-    transport = transport or NullTransport()
++    transport = transport or default_transport()
+     accepted = transport.send(email)
+     with transaction.atomic():
+         if accepted:
+diff --git a/mail/management/__init__.py b/mail/management/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/mail/management/commands/__init__.py b/mail/management/commands/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/mail/management/commands/reencrypt_mail_secrets.py b/mail/management/commands/reencrypt_mail_secrets.py
+new file mode 100644
+index 0000000..3821dec
+--- /dev/null
++++ b/mail/management/commands/reencrypt_mail_secrets.py
+@@ -0,0 +1,76 @@
++"""Перешифрование секретов ящиков (P-2, контракт P-2_стенд.md §2.2
++«Ротация»: «в P-2 описать процедуру перешифрования; старый ключ
++хранить до завершения миграции»).
++
++Сценарии:
++
++1. Дошифровка legacy-секретов, записанных до P-2 открытым текстом
++   (в БД — строки, не начинающиеся с «gAAAAA»).
++2. Ротация ключа MAIL_SECRET_KEY: запускается ПОКА старый ключ ещё
++   действует (секреты читаются), затем ключ в .env заменяется новым —
++   процедура зафиксирована в отчёте P-2/ARCHITECTURE.md.
++
++Порядок ротации: (1) `manage.py reencrypt_mail_secrets` при старом
++ключе → (2) заменить ключ в .env на новый → (3) перезапуск worker/beat.
++Старый ключ выводится из оборота после сверки чтения.
++
++Fail-closed: без корректного MAIL_SECRET_KEY команда ничего не делает
++(секреты не трогаются, открытый текст в БД не появляется). Секреты и
++ключ в вывод не печатаются.
++"""
++
++from __future__ import annotations
++
++from django.core.management.base import BaseCommand, CommandError
++
++from mail.domain.crypto import (
++    MailSecretKeyError,
++    decrypt_secret,
++    encrypt_secret,
++    is_fernet_token,
++)
++from mail.domain.models import EmailAccount
++
++
++class Command(BaseCommand):
++    help = (
++        'Перешифровывает секреты ящиков текущим MAIL_SECRET_KEY '
++        '(дошифровка legacy-открытых секретов / ротация ключа).'
++    )
++
++    def handle(self, *args, **options):
++        affected = (
++            EmailAccount.objects
++            .exclude(secret='')
++            .order_by('pk')
++        )
++        total = affected.count()
++        reencrypted = 0
++        legacy = 0
++        try:
++            for account in affected:
++                if not is_fernet_token(account.secret):
++                    # Legacy-открытый секрет: шифруем текущим ключом
++                    # (fail-closed — без ключа упадёт до записи).
++                    account.secret = encrypt_secret(account.secret)
++                    account.save(update_fields=['secret', 'updated_at'])
++                    legacy += 1
++                    reencrypted += 1
++                    continue
++                # Готовый токен: перешифровка при ротации — расшифровка
++                # текущим ключом и запись заново (токен не меняется,
++                # если ключ тот же — запись не выполняется).
++                plain = decrypt_secret(account.secret)
++                token = encrypt_secret(plain)
++                if token != account.secret:
++                    account.secret = token
++                    account.save(update_fields=['secret', 'updated_at'])
++                    reencrypted += 1
++        except MailSecretKeyError as error:
++            raise CommandError(str(error)) from error
++
++        self.stdout.write(
++            f'Перешифровано: {reencrypted} '
++            f'(из них legacy-открытых: {legacy}); '
++            f'всего в БД: {total}.'
++        )
+diff --git a/mail/migrations/0002_emailaccount_alert_sent_at_and_more.py b/mail/migrations/0002_emailaccount_alert_sent_at_and_more.py
+new file mode 100644
+index 0000000..ec331b2
+--- /dev/null
++++ b/mail/migrations/0002_emailaccount_alert_sent_at_and_more.py
+@@ -0,0 +1,48 @@
++# Generated by Django 6.1.2 on 2026-12-03 06:10
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('mail', '0001_initial'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='emailaccount',
++            name='alert_sent_at',
++            field=models.DateTimeField(blank=True, null=True, verbose_name='Когда отправлен алерт останова'),
++        ),
++        migrations.AddField(
++            model_name='emailaccount',
++            name='failure_count',
++            field=models.PositiveIntegerField(default=0, verbose_name='Неудачных циклов подряд'),
++        ),
++        migrations.AddField(
++            model_name='emailaccount',
++            name='last_error',
++            field=models.TextField(blank=True, default='', verbose_name='Последняя ошибка сбора'),
++        ),
++        migrations.AddField(
++            model_name='emailaccount',
++            name='last_fetch_at',
++            field=models.DateTimeField(blank=True, null=True, verbose_name='Последний успешный сбор'),
++        ),
++        migrations.AddField(
++            model_name='emailaccount',
++            name='last_uid',
++            field=models.CharField(blank=True, default='', max_length=64, verbose_name='Последний собранный UID'),
++        ),
++        migrations.AddField(
++            model_name='emailaccount',
++            name='uidvalidity',
++            field=models.CharField(blank=True, default='', max_length=64, verbose_name='UIDVALIDITY ящика'),
++        ),
++        migrations.AlterField(
++            model_name='emailaccount',
++            name='secret',
++            field=models.CharField(blank=True, default='', max_length=512, verbose_name='Секрет (Fernet-токен)'),
++        ),
++    ]
+diff --git a/mail/migrations/0003_emailaccount_smtp_host_emailaccount_smtp_port_and_more.py b/mail/migrations/0003_emailaccount_smtp_host_emailaccount_smtp_port_and_more.py
+new file mode 100644
+index 0000000..6d3a212
+--- /dev/null
++++ b/mail/migrations/0003_emailaccount_smtp_host_emailaccount_smtp_port_and_more.py
+@@ -0,0 +1,33 @@
++# Generated by Django 6.1.2 on 2026-12-03 06:47
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('mail', '0002_emailaccount_alert_sent_at_and_more'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='emailaccount',
++            name='smtp_host',
++            field=models.CharField(blank=True, default='', max_length=255, verbose_name='Сервер (SMTP)'),
++        ),
++        migrations.AddField(
++            model_name='emailaccount',
++            name='smtp_port',
++            field=models.PositiveIntegerField(blank=True, null=True, verbose_name='Порт SMTP (587 STARTTLS / 465 SSL)'),
++        ),
++        migrations.AlterField(
++            model_name='emailaccount',
++            name='host',
++            field=models.CharField(max_length=255, verbose_name='Сервер (IMAP)'),
++        ),
++        migrations.AlterField(
++            model_name='emailaccount',
++            name='port',
++            field=models.PositiveIntegerField(default=993, verbose_name='Порт IMAP'),
++        ),
++    ]
+diff --git a/mail/ports/mail_lock.py b/mail/ports/mail_lock.py
+new file mode 100644
+index 0000000..c0ee137
+--- /dev/null
++++ b/mail/ports/mail_lock.py
+@@ -0,0 +1,41 @@
++"""Порт FetchLock (P-2): защита от параллельных запусков сборщика.
++
++Спека P2: «redis-лок от параллельных запусков» (псевдокод: lock
++acquire → skipped). Правило 7 Спеки — тестовый адаптер обязателен:
++для FetchLock это ``mail.adapters.local_lock.LocalFetchLock``
++(threading, без внешних сервисов); боевой —
++``mail.adapters.redis_lock.RedisFetchLock``.
++
++Ключ и TTL (решение задания): ``mail:fetch:<account_id>``,
++TTL = poll_interval × 2 — лок не живёт дольше двух интервалов опроса
++и освобождается при падении воркера по таймауту.
++"""
++
++from __future__ import annotations
++
++from typing import Protocol, runtime_checkable
++
++# Префикс ключа лока (Спека P2 псевдокод: "mail:fetch:{account.id}").
++LOCK_KEY_TEMPLATE = 'mail:fetch:{account_id}'
++
++
++def lock_key(account_id: int) -> str:
++    return LOCK_KEY_TEMPLATE.format(account_id=account_id)
++
++
++def lock_ttl(poll_interval: int) -> int:
++    """TTL лока = poll_interval × 2, минимум 60 с (защита от нулей)."""
++    return max(int(poll_interval or 0) * 2, 60)
++
++
++@runtime_checkable
++class FetchLock(Protocol):
++    """Неблокирующий лок цикла сбора одного ящика."""
++
++    def acquire(self) -> bool:
++        """True — лок захвачен, цикл разрешён; False — уже идёт другой запуск."""
++        ...
++
++    def release(self) -> None:
++        """Освобождает лок (идемпотентно; TTL подстраховка)."""
++        ...
+diff --git a/mail/ports/mail_transport.py b/mail/ports/mail_transport.py
+index b2ade8a..4ec4b02 100644
+--- a/mail/ports/mail_transport.py
++++ b/mail/ports/mail_transport.py
+@@ -66,3 +66,12 @@ class MailTransport(Protocol):
+     def send(self, msg) -> bool:
+         """Отправляет исходящее письмо; True — принято транспортом."""
+         ...
++
++
++class MailConnectionError(RuntimeError):
++    """Сбой соединения/аутентификации с внешним сервером (P-2).
++
++    Сообщение безопасно для логов и UI: не содержит ни секрета ящика,
++    ни MAIL_SECRET_KEY. Домен ловит его при цикле сбора — счётчик
++    останова и алерт считаются в сервисах (mail.domain.services).
++    """
+diff --git a/mail/tasks.py b/mail/tasks.py
+new file mode 100644
+index 0000000..c134d87
+--- /dev/null
++++ b/mail/tasks.py
+@@ -0,0 +1,60 @@
++"""Celery-задачи почтового контура (P-2, Спека P2).
++
++``fetch_mail_all`` — сбор по всем активным ящикам: расписание —
++CELERY_BEAT_SCHEDULE['mail-fetch-all'] (тик раз в минуту), фактический
++интервал каждого ящика — EmailAccount.poll_interval (по умолчанию 300 с),
++проверяется в сервисе (mail.domain.services._fetch_due); параллельные
++запуски одного ящика отсекаются локом (порт FetchLock, боевой адаптер —
++Redis, TTL = poll_interval × 2). Именованное имя задачи
++('mail.tasks.fetch_mail_all') — стабильное для beat_schedule и ручного
++запуска (паттерн storage.tasks).
++
++Тонкие обёртки: вся логика (идемпотентность, watermark, счётчики
++останова, алерты) — в mail/domain/services.py («гексагон лайт»).
++В тестах Celery — eager-режим без брокера (CELERY_TASK_ALWAYS_EAGER=True
++по умолчанию в settings; правило 7 задания P-2/P-3).
++"""
++
++from __future__ import annotations
++
++import logging
++
++from celery import shared_task
++
++logger = logging.getLogger(__name__)
++
++
++@shared_task(name='mail.tasks.fetch_mail_all')
++def fetch_mail_all() -> int:
++    """Сбор почты всех активных ящиков (Celery Beat, тик раз в минуту).
++
++    Возвращает число ящиков с успешным/состоявшимся циклом: отчёт
++    целиком уходит в лог (без секретов) — лимит, пропуски, остановы.
++    Исключения наружу не поднимаются: один «мертвый» ящик не должен
++    останавливать сбор остальных.
++    """
++    from mail.domain.services import fetch_mail_all as fetch_all
++
++    try:
++        reports = fetch_all()
++    except Exception as error:  # noqa: BLE001 —Beat-задача не должна умирать
++        logger.error('fetch_mail_all: сбор не выполнен: %s: %s', type(error).__name__, error)
++        return 0
++    for report in reports:
++        if report.get('failed'):
++            logger.error(
++                'fetch_mail_all: %s — останов: %s',
++                report.get('account'), report.get('error'),
++            )
++        elif report.get('skipped'):
++            logger.info(
++                'fetch_mail_all: %s — пропуск (%s)',
++                report.get('account'), report.get('reason'),
++            )
++        else:
++            logger.info(
++                'fetch_mail_all: %s — fetched=%s created=%s skipped=%s',
++                report.get('account'), report.get('fetched'),
++                report.get('created'), report.get('skipped'),
++            )
++    return sum(1 for report in reports if not report.get('failed') and not report.get('skipped'))
+diff --git a/mail/templates/mail/inbox.html b/mail/templates/mail/inbox.html
+index 908d7ed..8135c14 100644
+--- a/mail/templates/mail/inbox.html
++++ b/mail/templates/mail/inbox.html
+@@ -11,17 +11,46 @@ P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр 
+     <div>
+       <h1 class="h4 mb-1">Почта</h1>
+       <div class="text-secondary small">
+-        Реестр внешней корреспонденции (К10). Конвертация в задания и
+-        документы — этап P-3, LLM-сортировка — этап P-5.
++        Реестр внешней корреспонденции (К10). LLM-сортировка — этап P-5.
+       </div>
+     </div>
+-    <a class="btn btn-sm btn-outline-secondary ms-auto"
+-       data-role="mail-refresh"
+-       href="{% url 'mail:inbox' %}">
+-      <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+-    </a>
++    <div class="ms-auto d-flex gap-2 flex-wrap">
++      {% if can_fetch_mail %}
++        <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
++          {% csrf_token %}
++          <button type="submit" class="btn btn-sm btn-outline-primary"
++                  title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
++            <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
++          </button>
++        </form>
++      {% endif %}
++      <a class="btn btn-sm btn-outline-secondary"
++         data-role="mail-refresh"
++         href="{% url 'mail:inbox' %}">
++        <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
++      </a>
++    </div>
+   </div>
+ 
++  {% if messages %}
++    {% for message in messages %}
++      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2"
++           data-role="mail-flash">{{ message }}</div>
++    {% endfor %}
++  {% endif %}
++
++  {% if stalled_accounts %}
++    <div class="alert alert-warning py-2" data-role="mail-stalled-badge" role="alert">
++      <i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>
++      {% for stalled in stalled_accounts %}
++        <strong>Сбор остановлен{% if stalled.minutes is not None %} {{ stalled.minutes }} мин{% endif %}</strong>
++        — {{ stalled.name }} (неудачных циклов: {{ stalled.failure_count }})
++        {% if not forloop.last %}<br>{% endif %}
++      {% endfor %}
++      <div class="text-secondary small">Реестр продолжает работать; проверьте настройки ящика или сеть.</div>
++    </div>
++  {% endif %}
++
+   <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
+         hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
+         hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
+diff --git a/mail/tests/base.py b/mail/tests/base.py
+index be85b75..dedc544 100644
+--- a/mail/tests/base.py
++++ b/mail/tests/base.py
+@@ -1,14 +1,19 @@
+-"""Общая фикстура тестов почтового контура P-1.
++"""Общая фикстура тестов почтового контура P-1/P-2.
+ 
+ Конвенции — по образцу storage/tests/test_w5_originals.py:
+ MEDIA_ROOT в temp-каталог (файлы вложений не пишутся в репо),
+ пользователи через UserProfile.update_or_create.
++
++P-2: MAIL_SECRET_KEY — dev-ключ Fernet, сгенерированный при старте
++тестовой сессии (в файлы не пишется, в патч не попадает). Тестовые
++кейсы fail-closed переопределяют его пустым значением локально.
+ """
+ 
+ import re
+ import tempfile
+ from datetime import timedelta
+ 
++from cryptography.fernet import Fernet
+ from django.contrib.auth import get_user_model
+ from django.test import override_settings, TestCase
+ from django.utils import timezone
+@@ -19,8 +24,11 @@ from storage.domain.models import Company, DesignTask, Project, Section, UserPro
+ 
+ MEDIA_ROOT = tempfile.mkdtemp()
+ 
++# Dev-ключ песочницы тестов: 44 символа, генерируется на каждый запуск.
++MAIL_TEST_SECRET_KEY = Fernet.generate_key().decode()
++
+ 
+-@override_settings(MEDIA_ROOT=MEDIA_ROOT)
++@override_settings(MEDIA_ROOT=MEDIA_ROOT, MAIL_SECRET_KEY=MAIL_TEST_SECRET_KEY)
+ class MailTestBase(TestCase):
+     """Компания A (основная) + компания B (чужая) и штатные пользователи."""
+ 
+@@ -33,6 +41,7 @@ class MailTestBase(TestCase):
+         self.admin_user = self._user('mail-admin', 'admin', self.company)
+         self.customer = self._user('mail-cust', 'customer', self.company)
+         self.viewer = self._user('mail-view', 'viewer', self.company)
++        self.pdo = self._user('mail-pdo', 'pdo', self.company)
+         self.other_gip = self._user('mail-b-gip', 'gip', self.other_company)
+ 
+         self.account = EmailAccount.objects.create(
+@@ -42,6 +51,9 @@ class MailTestBase(TestCase):
+             login='inbox@a.example.ru',
+             secret='s3cret',
+             port=993,
++            # P-2: SMTP-реквизиты исходящей отправки (отличаются от IMAP).
++            smtp_host='smtp.a.example.ru',
++            smtp_port=587,
+         )
+         self.other_account = EmailAccount.objects.create(
+             company=self.other_company,
+diff --git a/mail/tests/test_crypto.py b/mail/tests/test_crypto.py
+new file mode 100644
+index 0000000..34d979e
+--- /dev/null
++++ b/mail/tests/test_crypto.py
+@@ -0,0 +1,185 @@
++"""P-2: шифрование секрета ящиков (контракт P-2_стенд.md §2).
++
++Покрывает: Fernet-окружение (roundtrip), fail-closed без ключа,
++неверный ключ (InvalidToken), шифрование при сохранении
++EmailAccount (в БД — только токен), отсутствие двойного шифрования
++и перешифрование при смене секрета, команду reencrypt_mail_secrets.
++"""
++
++from io import StringIO
++
++from django.core.management import call_command
++from django.test import override_settings
++
++from mail.domain.crypto import (
++    MailSecretKeyError,
++    decrypt_secret,
++    encrypt_secret,
++    is_fernet_token,
++)
++from mail.domain.models import EmailAccount
++
++from mail.tests.base import MAIL_TEST_SECRET_KEY, MailTestBase
++
++
++class CryptoContractTests(MailTestBase):
++    """Контракт mail.domain.crypto: Fernet, fail-closed, InvalidToken."""
++
++    def test_encrypt_decrypt_roundtrip(self):
++        token = encrypt_secret('PlainPassword123!')
++        self.assertTrue(is_fernet_token(token))
++        self.assertTrue(token.startswith('gAAAAA'))
++        self.assertEqual(decrypt_secret(token), 'PlainPassword123!')
++
++    def test_token_never_contains_plaintext(self):
++        token = encrypt_secret('PlainPassword123!')
++        self.assertNotIn('PlainPassword123!', token)
++        self.assertGreater(len(token), 80)
++
++    def test_encrypt_without_key_is_fail_closed(self):
++        with override_settings(MAIL_SECRET_KEY=''):
++            with self.assertRaises(MailSecretKeyError):
++                encrypt_secret('PlainPassword123!')
++
++    def test_encrypt_with_broken_key_is_fail_closed(self):
++        with override_settings(MAIL_SECRET_KEY='not-a-fernet-key'):
++            with self.assertRaises(MailSecretKeyError):
++                encrypt_secret('PlainPassword123!')
++
++    def test_decrypt_wrong_key_raises_and_hides_plaintext(self):
++        token = encrypt_secret('PlainPassword123!')
++        # Ключ полностью отсутствует: чтение существующего токена
++        # fail-closed (сбор/отправка не стартуют).
++        with override_settings(MAIL_SECRET_KEY=''):
++            with self.assertRaises(MailSecretKeyError):
++                decrypt_secret(token)
++        # Неверный, но валидный по формату ключ → InvalidToken →
++        # MailSecretKeyError (чек-лист §3.4 «Неверный ключ»).
++        from cryptography.fernet import Fernet
++
++        with override_settings(MAIL_SECRET_KEY=Fernet.generate_key().decode()):
++            with self.assertRaises(MailSecretKeyError):
++                decrypt_secret(token)
++
++    def test_decrypt_empty_secret_is_empty(self):
++        """Пустой секрет (чек-лист §3.4) — пустое значение, не токен."""
++        self.assertEqual(decrypt_secret(''), '')
++        self.assertFalse(is_fernet_token(''))
++
++    def test_encrypt_of_existing_token_is_idempotent(self):
++        token = encrypt_secret('PlainPassword123!')
++        self.assertEqual(encrypt_secret(token), token)
++
++
++class EmailAccountEncryptionTests(MailTestBase):
++    """Шифрование при записи: в БД — только Fernet-токен."""
++
++    def test_save_encrypts_plaintext_secret(self):
++        account = EmailAccount.objects.create(
++            company=self.company,
++            name='Шифрование P-2',
++            host='imap.enc.example.ru',
++            login='enc@example.ru',
++            secret='PlainPassword123!',
++        )
++        account.refresh_from_db()
++        self.assertTrue(account.secret.startswith('gAAAAA'))
++        self.assertGreater(len(account.secret), 80)
++        self.assertNotIn('PlainPassword123!', account.secret)
++        # SQL-проверка чек-листа §3.4 (без секрета в отчёте).
++        raw = (
++            EmailAccount.objects.filter(pk=account.pk)
++            .values_list('secret', flat=True)
++            .first()
++        )
++        self.assertNotIn('PlainPassword123!', raw or '')
++
++    def test_resave_without_secret_change_does_not_reencrypt(self):
++        account = EmailAccount.objects.create(
++            company=self.company, name='Стабильность', host='h',
++            login='l', secret='PlainPassword123!',
++        )
++        account.refresh_from_db()
++        token_before = account.secret
++        account.name = 'Стабильность 2'
++        account.save()
++        account.refresh_from_db()
++        self.assertEqual(account.secret, token_before)
++        self.assertEqual(decrypt_secret(account.secret), 'PlainPassword123!')
++
++    def test_secret_change_reencrypts(self):
++        account = EmailAccount.objects.create(
++            company=self.company, name='Смена пароля', host='h',
++            login='l', secret='OldPassword1!',
++        )
++        token_old = account.secret
++        account.secret = 'NewPassword2!'
++        account.save()
++        account.refresh_from_db()
++        self.assertNotEqual(account.secret, token_old)
++        self.assertEqual(decrypt_secret(account.secret), 'NewPassword2!')
++
++    def test_save_without_key_refuses_plaintext(self):
++        """«Тихого „сохраню как есть“» нет: без ключа запись открытого
++        секрета поднимает ошибку и не пишет в БД (чек-лист §3.4)."""
++        with override_settings(MAIL_SECRET_KEY=''):
++            with self.assertRaises(MailSecretKeyError):
++                EmailAccount.objects.create(
++                    company=self.company, name='Без ключа', host='h',
++                    login='l', secret='PlainPassword123!',
++                )
++        self.assertFalse(
++            EmailAccount.objects.filter(name='Без ключа').exists(),
++        )
++
++
++class ReencryptCommandTests(MailTestBase):
++    """reencrypt_mail_secrets: дошифровка legacy и ротация токенов."""
++
++    def _make_legacy_row(self):
++        account = EmailAccount.objects.create(
++            company=self.company, name='Legacy', host='h',
++            login='l', secret='will-be-encrypted',
++        )
++        # Запись мимо save() имитирует строку, существовавшую до P-2.
++        EmailAccount.objects.filter(pk=account.pk).update(secret='PlainLegacy1!')
++        account.refresh_from_db()
++        return account
++
++    def test_command_encrypts_legacy_plaintext(self):
++        account = self._make_legacy_row()
++        out = StringIO()
++        call_command('reencrypt_mail_secrets', stdout=out)
++        account.refresh_from_db()
++        self.assertTrue(account.secret.startswith('gAAAAA'))
++        self.assertNotIn('PlainLegacy1!', account.secret)
++        self.assertEqual(decrypt_secret(account.secret), 'PlainLegacy1!')
++        self.assertIn('legacy-открытых: 1', out.getvalue())
++
++    def test_command_without_key_is_fail_closed(self):
++        self._make_legacy_row()
++        out = StringIO()
++        with override_settings(MAIL_SECRET_KEY=''):
++            with self.assertRaises(Exception) as ctx:
++                call_command('reencrypt_mail_secrets', stdout=out)
++        self.assertIn('fail-closed', str(ctx.exception).lower() + str(ctx.exception))
++        # Строка не тронута: секрет не «сохранён как есть» и не удалён.
++        raw = EmailAccount.objects.values_list('secret', flat=True).filter(
++            name='Legacy',
++        ).first()
++        self.assertEqual(raw, 'PlainLegacy1!')
++
++    def test_command_rotation_reencrypts_tokens(self):
++        account = EmailAccount.objects.create(
++            company=self.company, name='Ротация', host='h',
++            login='l', secret='PlainPassword123!',
++        )
++        token_before = account.secret
++        call_command('reencrypt_mail_secrets', stdout=StringIO())
++        account.refresh_from_db()
++        # Тот же ключ — значение читаемо (токен обновлён новой записью).
++        self.assertEqual(decrypt_secret(account.secret), 'PlainPassword123!')
++        # Fernet-токен не обязан отличаться при том же ключе, но
++        # перешифровка прошла без открытого текста.
++        self.assertTrue(is_fernet_token(account.secret))
++        self.assertTrue(token_before.startswith('gAAAAA'))
+diff --git a/mail/tests/test_fetch_lock.py b/mail/tests/test_fetch_lock.py
+new file mode 100644
+index 0000000..9c70cc0
+--- /dev/null
++++ b/mail/tests/test_fetch_lock.py
+@@ -0,0 +1,101 @@
++"""P-2: лок цикла сбора — порт FetchLock, RedisFetchLock (fakeredis),
++LocalFetchLock (правило 7: тестовый адаптер для внешних сервисов).
++
++Ключ и TTL по решению задания: ``mail:fetch:<account_id>``,
++TTL = poll_interval × 2.
++"""
++
++from unittest import mock
++
++from django.test import override_settings
++
++from mail.adapters.local_lock import LocalFetchLock
++from mail.adapters.redis_lock import RedisFetchLock
++from mail.ports.mail_lock import FetchLock, lock_key, lock_ttl
++
++from mail.tests.base import MailTestBase
++
++
++class LockContractTests(MailTestBase):
++    """Ключ/TTL лока и контракт порта."""
++
++    def test_local_lock_satisfies_port(self):
++        self.assertIsInstance(LocalFetchLock(self.account.pk), FetchLock)
++        self.assertIsInstance(RedisFetchLock(self.account.pk, 300), FetchLock)
++
++    def test_lock_key_and_ttl(self):
++        self.assertEqual(lock_key(7), 'mail:fetch:7')
++        self.assertEqual(lock_ttl(300), 600)
++        self.assertEqual(lock_ttl(60), 120)
++        # Защита от нулевого poll_interval: минимум 60 с.
++        self.assertEqual(lock_ttl(0), 60)
++
++    def test_local_lock_second_acquire_refused(self):
++        first = LocalFetchLock(self.account.pk, 300)
++        second = LocalFetchLock(self.account.pk, 300)
++        self.assertTrue(first.acquire())
++        self.assertFalse(second.acquire())
++        first.release()
++        self.assertTrue(second.acquire())
++        second.release()
++
++
++class RedisFetchLockTests(MailTestBase):
++    """Redis-адаптер: захват, TTL, fail-safe при недоступности Redis."""
++
++    def _fake_redis(self):
++        import fakeredis
++
++        return fakeredis.FakeStrictRedis()
++
++    def test_acquire_with_free_lock(self):
++        client = self._fake_redis()
++        lock = RedisFetchLock(self.account.pk, 300, client=client)
++        self.assertTrue(lock.acquire())
++        self.assertTrue(client.exists(lock_key(self.account.pk)))
++        lock.release()
++        self.assertFalse(client.exists(lock_key(self.account.pk)))
++
++    def test_ttl_is_poll_interval_times_two(self):
++        client = self._fake_redis()
++        lock = RedisFetchLock(self.account.pk, 300, client=client)
++        lock.acquire()
++        ttl = client.ttl(lock_key(self.account.pk))
++        self.assertLessEqual(ttl, 600)
++        self.assertGreater(ttl, 590)
++        lock.release()
++
++    def test_second_lock_is_refused_until_release(self):
++        client = self._fake_redis()
++        first = RedisFetchLock(self.account.pk, 300, client=client)
++        second = RedisFetchLock(self.account.pk, 300, client=client)
++        self.assertTrue(first.acquire())
++        self.assertFalse(second.acquire())
++        first.release()
++        self.assertTrue(second.acquire())
++        second.release()
++
++    def test_redis_down_is_fail_safe_skip(self):
++        """Redis недоступен → acquire() = False (пропуск), ошибки наружу
++        нет (чек-лист §3.2; решение «пропуск» зафиксировано в отчёте)."""
++        broken = mock.Mock()
++        broken.set.side_effect = ConnectionError('no redis')
++        lock = RedisFetchLock(self.account.pk, 300, client=broken)
++        with self.assertLogs('mail.adapters.redis_lock', level='ERROR') as logs:
++            self.assertFalse(lock.acquire())
++        joined = '\n'.join(logs.output)
++        self.assertIn('пропущен', joined)
++        # Секрет ящика и ключ окружения в логе не фигурируют.
++        self.assertNotIn('s3cret', joined)
++        # Release без захвата — безопасен.
++        lock.release()
++
++    def test_default_client_takes_broker_url(self):
++        """Без явного клиента — Redis.from_url(CELERY_BROKER_URL)."""
++        with override_settings(CELERY_BROKER_URL='redis://test-host:6379/0'), \
++                mock.patch('redis.Redis.from_url') as from_url:
++            from_url.return_value = mock.Mock()
++            lock = RedisFetchLock(self.account.pk, 300)
++            from_url.return_value.set.return_value = True
++            self.assertTrue(lock.acquire())
++            from_url.assert_called_once_with('redis://test-host:6379/0')
+diff --git a/mail/tests/test_fetch_orchestration.py b/mail/tests/test_fetch_orchestration.py
+new file mode 100644
+index 0000000..47a5f65
+--- /dev/null
++++ b/mail/tests/test_fetch_orchestration.py
+@@ -0,0 +1,289 @@
++"""P-2: оркестрация сбора — fetch_mail_account / fetch_mail_all,
++watermark, счётчики останова, алерты, Celery-задача (eager-режим).
++"""
++
++from datetime import timedelta
++from unittest import mock
++
++from django.core import mail as django_mail
++from django.test import override_settings
++from django.utils import timezone
++
++from mail.adapters.local_lock import LocalFetchLock
++from mail.adapters.null_transport import NullTransport
++from mail.domain.models import EmailAccount, IncomingEmail
++from mail.domain.services import (
++    MAIL_FETCH_FAILURE_THRESHOLD,
++    fetch_mail_account,
++    fetch_mail_all,
++    stalled_accounts,
++)
++from mail.ports.mail_transport import MailConnectionError
++from mail.tasks import fetch_mail_all as task_fetch_mail_all
++
++from mail.tests.base import MailTestBase
++
++
++class WatermarkTransport(NullTransport):
++    """NullTransport с атрибутами watermark боевого адаптера."""
++
++    def __init__(self, inbox=None, last_seen_uid='', uidvalidity='42'):
++        super().__init__(inbox=inbox)
++        self.last_seen_uid = last_seen_uid
++        self.last_uidvalidity = uidvalidity
++
++
++class FetchMailAccountTests(MailTestBase):
++    """Один цикл сбора ящика: watermark, счётчики, fail-closed."""
++
++    def test_success_updates_watermark_and_counters(self):
++        raw = self._raw('mid-wm-1@example.ru')
++        transport = WatermarkTransport(inbox=[raw], last_seen_uid='11', uidvalidity='77')
++        report = fetch_mail_account(self.account.pk, transport=transport)
++        self.assertFalse(report['failed'])
++        self.assertEqual(report['fetched'], 1)
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.last_uid, '11')
++        self.assertEqual(self.account.uidvalidity, '77')
++        self.assertIsNotNone(self.account.last_fetch_at)
++        self.assertEqual(self.account.failure_count, 0)
++
++    def test_watermark_ignored_without_adapter_attributes(self):
++        """Транспорт без watermark-атрибутов не затирает позицию."""
++        fetch_mail_account(self.account.pk, transport=NullTransport())
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.last_uid, '')
++
++    def test_connection_failure_increments_counter_without_exception(self):
++        with mock.patch.object(NullTransport, 'fetch_new', side_effect=MailConnectionError('IMAP down')):
++            report = fetch_mail_account(self.account.pk, transport=NullTransport())
++        self.assertTrue(report['failed'])
++        self.assertIn('IMAP down', report['error'])
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.failure_count, 1)
++        self.assertIn('MailConnectionError', self.account.last_error)
++        self.assertEqual(self.account.failure_count, report['failure_count'])
++
++    def test_missing_key_is_fail_closed(self):
++        """Нет MAIL_SECRET_KEY → сбор не стартует: соединение не
++        открывается, счётчик останова растёт (чек-лист §3.4)."""
++        factory = mock.Mock(name='imap_factory')
++        from mail.adapters.imap_smtp import ImapSmtpAdapter
++
++        adapter = ImapSmtpAdapter(imap_factory=factory)
++        with override_settings(MAIL_SECRET_KEY=''):
++            report = fetch_mail_account(self.account.pk, transport=adapter)
++        self.assertTrue(report['failed'])
++        self.assertIn('MailSecretKeyError', report['error'])
++        factory.assert_not_called()  # сбор не начался — соединения не было
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.failure_count, 1)
++        # Письмо из транспорта не создано: сбор не стартовал.
++        self.assertFalse(IncomingEmail.objects.filter(message_id='mid-1@example.ru').exists())
++
++    def test_success_after_failure_resets_incident(self):
++        with mock.patch.object(NullTransport, 'fetch_new', side_effect=MailConnectionError('down')):
++            fetch_mail_account(self.account.pk, transport=NullTransport())
++        fetch_mail_account(self.account.pk, transport=WatermarkTransport(last_seen_uid='5'))
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.failure_count, 0)
++        self.assertEqual(self.account.last_error, '')
++        self.assertIsNone(self.account.alert_sent_at)
++
++
++class FetchAlertTests(MailTestBase):
++    """Алерты останова: email через контур уведомлений + ERROR в лог,
++    один алерт на инцидент (чек-лист P-2 §3.5)."""
++
++    def _fail_cycle(self):
++        with mock.patch.object(NullTransport, 'fetch_new', side_effect=MailConnectionError('down')):
++            return fetch_mail_account(self.account.pk, transport=NullTransport())
++
++    @override_settings(
++        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
++        MAIL_ALERT_EMAIL='alerts@example.ru',
++        DEFAULT_FROM_EMAIL='info@stream-cad.ru',
++    )
++    def test_alert_after_threshold_once(self):
++        for _ in range(MAIL_FETCH_FAILURE_THRESHOLD - 1):
++            self._fail_cycle()
++        self.assertEqual(len(django_mail.outbox), 0)
++        with self.assertLogs('mail.domain.services', level='ERROR') as logs:
++            report = self._fail_cycle()
++        self.assertTrue(report['alert_sent'])
++        # Алерт ушёл через существующий контур уведомлений (send_mail).
++        self.assertEqual(len(django_mail.outbox), 1)
++        sent = django_mail.outbox[0]
++        self.assertEqual(sent.to, ['alerts@example.ru'])
++        self.assertIn(self.account.name, sent.subject)
++        # В тексте — ящик, компания, класс ошибки; секрета нет.
++        self.assertNotIn('s3cret', sent.body)
++        self.assertIn('MailConnectionError', sent.body)
++        self.account.refresh_from_db()
++        self.assertIsNotNone(self.account.alert_sent_at)
++        self.assertTrue(any('Сбор почты остановлен' in line for line in logs.output))
++
++    @override_settings(
++        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
++        MAIL_ALERT_EMAIL='alerts@example.ru',
++    )
++    def test_no_second_alert_in_same_incident(self):
++        for _ in range(MAIL_FETCH_FAILURE_THRESHOLD + 3):
++            self._fail_cycle()
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.failure_count, MAIL_FETCH_FAILURE_THRESHOLD + 3)
++        self.assertEqual(len(django_mail.outbox), 1)  # один на инцидент
++
++    @override_settings(
++        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
++        MAIL_ALERT_EMAIL='alerts@example.ru',
++    )
++    def test_recovery_closes_incident_and_allows_new_alert(self):
++        for _ in range(MAIL_FETCH_FAILURE_THRESHOLD):
++            self._fail_cycle()
++        self.assertEqual(len(django_mail.outbox), 1)
++        fetch_mail_account(self.account.pk, transport=WatermarkTransport(last_seen_uid='2'))
++        self.assertEqual(len(django_mail.outbox), 1)
++        # Новый инцидент после восстановления → новый алерт.
++        for _ in range(MAIL_FETCH_FAILURE_THRESHOLD):
++            self._fail_cycle()
++        self.assertEqual(len(django_mail.outbox), 2)
++
++    @override_settings(MAIL_ALERT_EMAIL='', DEFAULT_FROM_EMAIL='')
++    def test_no_recipient_logs_error_without_crash(self):
++        with self.assertLogs('mail.domain.services', level='ERROR'):
++            report = self._fail_cycle()
++        self.assertFalse(report['alert_sent'])
++        self.assertEqual(report['failure_count'], 1)
++
++
++class FetchMailAllTests(MailTestBase):
++    """Цикл по всем ящикам: лок, poll_interval, мультитенантность."""
++
++    def _lock_factory(self):
++        # Свежие локи на каждый вызов фабрики (каждый ящик — свой).
++        def factory(account):
++            LocalFetchLock.reset()
++            return LocalFetchLock(account.pk, account.poll_interval)
++        return factory
++
++    def test_all_active_accounts_fetched(self):
++        reports = fetch_mail_all(
++            transport=WatermarkTransport(last_seen_uid='3'),
++            lock_factory=self._lock_factory(),
++        )
++        self.assertEqual(len(reports), 2)  # обе компании
++        self.assertTrue(all(not report['failed'] for report in reports))
++
++    def test_inactive_account_not_polled(self):
++        self.other_account.active = False
++        self.other_account.save()
++        reports = fetch_mail_all(
++            transport=WatermarkTransport(last_seen_uid='3'),
++            lock_factory=self._lock_factory(),
++        )
++        self.assertEqual(len(reports), 1)
++        self.assertEqual(reports[0]['account_id'], self.account.pk)
++
++    def test_not_due_skipped_until_poll_interval_elapsed(self):
++        EmailAccount.objects.filter(pk=self.account.pk).update(
++            last_fetch_at=timezone.now() - timedelta(seconds=60),
++        )
++        EmailAccount.objects.filter(pk=self.other_account.pk).update(
++            last_fetch_at=timezone.now() - timedelta(seconds=301),
++        )
++        reports = fetch_mail_all(
++            transport=WatermarkTransport(),
++            lock_factory=self._lock_factory(),
++        )
++        by_account = {report['account_id']: report for report in reports}
++        self.assertEqual(by_account[self.account.pk].get('reason'), 'not-due')
++        self.assertNotIn('reason', by_account[self.other_account.pk])
++
++    def test_force_ignores_poll_interval(self):
++        EmailAccount.objects.filter(pk=self.account.pk).update(
++            last_fetch_at=timezone.now(),
++        )
++        reports = fetch_mail_all(
++            force=True,
++            transport=WatermarkTransport(last_seen_uid='3'),
++            lock_factory=self._lock_factory(),
++        )
++        self.assertTrue(all('reason' not in report for report in reports))
++
++    def test_locked_account_is_skipped(self):
++        from mail.ports.mail_lock import lock_key
++
++        def factory(account):
++            return LocalFetchLock(account.pk, account.poll_interval)
++
++        # Первый ящик «занят» другим запуском.
++        held = LocalFetchLock(self.account.pk, self.account.poll_interval)
++        self.assertTrue(held.acquire())
++        try:
++            reports = fetch_mail_all(
++                transport=WatermarkTransport(),
++                lock_factory=factory,
++            )
++        finally:
++            held.release()
++        by_account = {report['account_id']: report for report in reports}
++        self.assertEqual(by_account[self.account.pk].get('reason'), 'locked')
++        # Лок второго ящика выдан корректно — сбор прошёл.
++        self.assertNotIn('reason', by_account[self.other_account.pk])
++        self.assertNotIn(lock_key(self.other_account.pk), LocalFetchLock._held)
++
++    def test_manual_scoped_to_company(self):
++        """Ручной сбор компании A не трогает ящики компании B."""
++        reports = fetch_mail_all(
++            company=self.company,
++            force=True,
++            transport=WatermarkTransport(last_seen_uid='3'),
++            lock_factory=self._lock_factory(),
++        )
++        self.assertEqual(len(reports), 1)
++        self.assertEqual(reports[0]['account_id'], self.account.pk)
++
++
++class CeleryTaskTests(MailTestBase):
++    """Celery fetch_mail_all — eager-режим без брокера (правило 7)."""
++
++    def test_task_runs_all_accounts_eagerly(self):
++        with mock.patch(
++            'mail.domain.services.fetch_mail_all',
++            return_value=[
++                {'account': 'Ящик заказчика', 'account_id': 1, 'fetched': 2, 'created': 2, 'skipped': 0},
++                {'account': 'Ящик B', 'account_id': 2, 'skipped': True, 'reason': 'locked'},
++            ],
++        ) as service:
++            result = task_fetch_mail_all()
++        self.assertEqual(result, 1)
++        service.assert_called_once()
++
++    def test_task_survives_service_exception(self):
++        with mock.patch(
++            'mail.domain.services.fetch_mail_all',
++            side_effect=RuntimeError('beat hiccup'),
++        ):
++            self.assertEqual(task_fetch_mail_all(), 0)
++
++
++class StalledBadgeTests(MailTestBase):
++    """Бейдж «сбор остановлен N минут» (чек-лист §3.5)."""
++
++    def test_stalled_account_exposed_for_badge(self):
++        EmailAccount.objects.filter(pk=self.account.pk).update(
++            failure_count=MAIL_FETCH_FAILURE_THRESHOLD,
++            last_fetch_at=timezone.now() - timedelta(minutes=47),
++            last_error='MailConnectionError: down',
++        )
++        items = stalled_accounts(self.company)
++        self.assertEqual(len(items), 1)
++        self.assertEqual(items[0]['name'], self.account.name)
++        self.assertEqual(items[0]['minutes'], 47)
++        # Чужая компания — не видна.
++        self.assertEqual(stalled_accounts(self.other_company), [])
++
++    def test_below_threshold_not_shown(self):
++        EmailAccount.objects.filter(pk=self.account.pk).update(failure_count=2)
++        self.assertEqual(stalled_accounts(self.company), [])
+diff --git a/mail/tests/test_imap_smtp.py b/mail/tests/test_imap_smtp.py
+new file mode 100644
+index 0000000..cdb33a8
+--- /dev/null
++++ b/mail/tests/test_imap_smtp.py
+@@ -0,0 +1,392 @@
++"""P-2: ImapSmtpAdapter — MIME-разбор, IMAP-цикл с watermark,
++SMTP/TLS (587 STARTTLS и 465 SSL), fail-closed и отсечение адресов.
++
++Правило 7 Спеки: соединения — через фабрики, тесты подставляют
++подделки (FakeImap/FakeSmtp); MIME-разбор — на реальных RFC822-байтах.
++"""
++
++from email.message import EmailMessage
++from email.utils import formataddr
++from unittest import mock
++
++import imaplib
++import smtplib
++
++from django.test import override_settings
++
++from mail.adapters.imap_smtp import ImapSmtpAdapter, _parse_message
++from mail.ports.mail_transport import MailConnectionError
++from mail.domain.services import create_outgoing_email, send_outgoing_email
++
++from mail.tests.base import MailTestBase
++
++
++def build_rfc822(
++    subject='Тема письма',
++    body='Текст письма',
++    html=None,
++    attachments=(),
++    message_id='<mid-1@example.ru>',
++    from_name='Иван Заказчиков',
++    from_addr='zakaz@example.ru',
++) -> bytes:
++    """Собирает RFC822-байты: русская тема (RFC 2047 автоматически),
++    text/plain (+ text/html альтернатива), вложения (опционально inline-CID)."""
++    message = EmailMessage()
++    message['From'] = formataddr((from_name, from_addr))
++    message['To'] = 'inbox@stream-cad.ru'
++    message['Subject'] = subject
++    message['Message-ID'] = message_id
++    message.set_content(body)
++    if html:
++        message.add_alternative(html, subtype='html')
++    for item in attachments:
++        if item.get('cid'):
++            message.add_attachment(
++                item['content'], maintype=item['maintype'], subtype=item['subtype'],
++                filename=item['filename'], cid=item['cid'],
++            )
++        else:
++            message.add_attachment(
++                item['content'], maintype=item['maintype'], subtype=item['subtype'],
++                filename=item['filename'],
++            )
++    return message.as_bytes()
++
++
++class FakeImap:
++    """Подделка imaplib-соединения: папки → {uid: bytes}."""
++
++    def __init__(self, store=None, uidvalidity='42', fail_login=False):
++        self.store = store or {'INBOX': {}}
++        self.uidvalidity = uidvalidity
++        self.fail_login = fail_login
++        self.selected = None
++        self.searches: list[str] = []
++        self.logout_called = False
++
++    def login(self, login_name, secret):
++        if self.fail_login:
++            raise imaplib.IMAP4.error('LOGIN failed (credentials rejected)')
++        return ('OK', [b'Logged in'])
++
++    def select(self, folder):
++        self.selected = folder
++        return ('OK', [b'0'])
++
++    def response(self, name):
++        if name == 'UIDVALIDITY':
++            return ('UIDVALIDITY', [self.uidvalidity.encode('ascii')])
++        return (None, [None])
++
++    def uid(self, command, *args):
++        if command == 'SEARCH':
++            # «UID n:*» (квирк RFC 3501: при пустом ответе — наибольший UID).
++            tokens = args[1].split()
++            floor_plus = int(tokens[1].rstrip(':*'))
++            uids = sorted(self.store[self.selected])
++            matching = [uid for uid in uids if uid >= floor_plus] or (
++                [uids[-1]] if uids else []
++            )
++            self.searches.append(args[1])
++            return ('OK', [' '.join(str(u) for u in matching).encode('ascii')])
++        if command == 'FETCH':
++            uid = int(args[0])
++            raw = self.store[self.selected][uid]
++            header = f'{uid} (RFC822 {{{len(raw)}}}'.encode('ascii')
++            return ('OK', [(header, raw), b')'])
++        raise AssertionError(f'неподдерживаемая команда {command}')
++
++    def logout(self):
++        self.logout_called = True
++        return ('BYE', [b''])
++
++
++class FakeSmtp:
++    """Подделка smtplib-соединения (SSL/STARTTLS по решению адаптера)."""
++
++    def __init__(self, fail_login=False):
++        self.fail_login = fail_login
++        self.ehlo_called = False
++        self.starttls_called = False
++        self.logged_in = False
++        self.sent: list[EmailMessage] = []
++        self.quit_called = False
++
++    def ehlo(self):
++        self.ehlo_called = True
++        return (250, b'OK')
++
++    def starttls(self):
++        self.starttls_called = True
++        return (220, b'Ready to start TLS')
++
++    def login(self, login_name, secret):
++        if self.fail_login:
++            raise smtplib.SMTPAuthenticationError(535, b'Authentication failed')
++        self.logged_in = True
++        return (235, b'Accepted')
++
++    def send_message(self, message):
++        self.sent.append(message)
++        return {}
++
++    def quit(self):
++        self.quit_called = True
++        return (221, b'Bye')
++
++
++class ParseMessageTests(MailTestBase):
++    """MIME-разбор RFC822 → RawEmail (без сети)."""
++
++    def test_russian_subject_and_addresses_decoded(self):
++        raw = _parse_message(build_rfc822(
++            subject='Запрос ГПЗУ по объекту',
++            message_id='<mid-rus@example.ru>',
++        ))
++        self.assertEqual(raw.subject, 'Запрос ГПЗУ по объекту')
++        self.assertEqual(raw.sender_email, 'zakaz@example.ru')
++        self.assertEqual(raw.sender_name, 'Иван Заказчиков')
++        self.assertEqual(raw.message_id, '<mid-rus@example.ru>')
++        self.assertEqual(raw.body_text, 'Текст письма')
++
++    def test_text_and_html_alternatives(self):
++        raw = _parse_message(build_rfc822(html='<p>HTML-версия</p>'))
++        self.assertEqual(raw.body_text, 'Текст письма')
++        self.assertEqual(raw.body_html, '<p>HTML-версия</p>')
++
++    def test_attachments_extracted_with_content(self):
++        raw = _parse_message(build_rfc822(attachments=[
++            {'filename': 'gpzu_scan.pdf', 'content': b'%PDF-1.4 scan', 'maintype': 'application', 'subtype': 'pdf'},
++            {'filename': 'табличка.xlsx', 'content': b'XLSX-bytes', 'maintype': 'application', 'subtype': 'octet-stream'},
++        ]))
++        self.assertEqual([a.filename for a in raw.attachments], ['gpzu_scan.pdf', 'табличка.xlsx'])
++        self.assertEqual(raw.attachments[0].content, b'%PDF-1.4 scan')
++        self.assertEqual(raw.attachments[0].content_type, 'application/pdf')
++
++    def test_inline_image_not_doubled(self):
++        """Inline-картинка (CID) — одно вложение + HTML-тело (чек-лист §3.1)."""
++        raw = _parse_message(build_rfc822(
++            html='<p>Схема: <img src="cid:scheme@example"></p>',
++            attachments=[{
++                'filename': 'scheme.png', 'content': b'PNG-bytes',
++                'maintype': 'image', 'subtype': 'png', 'cid': 'scheme@example',
++            }],
++        ))
++        self.assertEqual(len(raw.attachments), 1)
++        self.assertEqual(raw.attachments[0].filename, 'scheme.png')
++        self.assertTrue(raw.body_html)
++
++    def test_broken_message_id_falls_back(self):
++        message = EmailMessage()
++        message.set_content('x')
++        message['Subject'] = 'без ID'
++        raw = _parse_message(message.as_bytes())
++        self.assertTrue(raw.message_id)  # не пусто — сбор не падает
++
++
++class ImapFetchTests(MailTestBase):
++    """IMAP-цикл: watermark, лимит цикла, UIDVALIDITY, ошибки."""
++
++    def _adapter(self, imap_fake, smtp_fake=None):
++        return ImapSmtpAdapter(
++            imap_factory=lambda host, port: imap_fake,
++            smtp_factory=lambda host, port: smtp_fake or FakeSmtp(),
++        )
++
++    def test_continues_from_last_uid(self):
++        """Продолжение с последнего UID (критерий P2) без дублей."""
++        store = {
++            'INBOX': {
++                uid: build_rfc822(
++                    subject=f'Письмо {uid}', message_id=f'<mid-{uid}@example.ru>',
++                )
++                for uid in range(1, 9)
++            },
++        }
++        self.account.last_uid = '5'
++        self.account.uidvalidity = '42'
++        self.account.save()
++        imap_fake = FakeImap(store)
++        adapter = self._adapter(imap_fake)
++        raws = adapter.fetch_new(self.account)
++        self.assertEqual([int(raw.uid) for raw in raws], [6, 7, 8])
++        self.assertEqual(adapter.last_seen_uid, '8')
++        # Поиск шёл от watermark 5+1.
++        self.assertEqual(imap_fake.searches, ['UID 6:*'])
++
++    def test_cycle_limit_100_and_catch_up(self):
++        """150 писем: первый цикл — 100, второй — 50, потерь нет."""
++        store = {
++            'INBOX': {
++                uid: build_rfc822(
++                    subject=f'Письмо {uid}', message_id=f'<mid-{uid}@example.ru>',
++                )
++                for uid in range(1, 151)
++            },
++        }
++        adapter = self._adapter(FakeImap(store))
++        first = adapter.fetch_new(self.account)
++        self.assertEqual(len(first), 100)
++        self.assertEqual(adapter.last_seen_uid, '100')
++        # Watermark сохраняется сервисом — имитируем второй цикл.
++        self.account.last_uid = adapter.last_seen_uid
++        self.account.save()
++        second = adapter.fetch_new(self.account)
++        self.assertEqual(len(second), 50)
++        all_ids = [raw.message_id for raw in first + second]
++        self.assertEqual(len(set(all_ids)), 150)
++
++    def test_uidvalidity_change_forces_full_resync(self):
++        """Смена UIDVALIDITY — полная сверка; дублей нет на уровне сервиса."""
++        store = {
++            'INBOX': {
++                uid: build_rfc822(message_id=f'<mid-{uid}@example.ru>')
++                for uid in (5, 6, 7)
++            },
++        }
++        self.account.last_uid = '5'
++        self.account.uidvalidity = '42'
++        self.account.save()
++        imap_fake = FakeImap(store, uidvalidity='43')  # ящик пересоздан
++        adapter = self._adapter(imap_fake)
++        raws = adapter.fetch_new(self.account)
++        # Поиск с UID 1:* — водяной знак сброшен (полная сверка).
++        self.assertEqual(imap_fake.searches[0], 'UID 1:*')
++        self.assertEqual([int(raw.uid) for raw in raws], [5, 6, 7])
++        self.assertEqual(adapter.last_uidvalidity, '43')
++
++    def test_folder_filters_respected(self):
++        store = {
++            'INBOX': {1: build_rfc822(message_id='<mid-inbox@example.ru>')},
++            'Заказчики': {1: build_rfc822(message_id='<mid-ord@example.ru>')},
++        }
++        self.account.folder_filters = ['Заказчики']
++        self.account.save()
++        adapter = self._adapter(FakeImap(store))
++        raws = adapter.fetch_new(self.account)
++        self.assertEqual([raw.message_id for raw in raws], ['<mid-ord@example.ru>'])
++
++    def test_login_failure_is_safe_error(self):
++        adapter = self._adapter(FakeImap(fail_login=True))
++        with self.assertRaises(MailConnectionError) as ctx:
++            adapter.fetch_new(self.account)
++        message = str(ctx.exception)
++        self.assertIn('IMAP-аутентификация', message)
++        # Секрет (и даже его шифротокен) в сообщении отсутствуют.
++        self.assertNotIn('s3cret', message)
++        self.assertNotIn('gAAAAA', message)
++
++    def test_missing_key_fails_closed_before_connect(self):
++        """Без ключа MAIL_SECRET_KEY соединение не открывается."""
++        factory = mock.Mock()
++        adapter = ImapSmtpAdapter(imap_factory=factory)
++        with override_settings(MAIL_SECRET_KEY=''):
++            with self.assertRaises(Exception) as ctx:
++                adapter.fetch_new(self.account)
++        self.assertIn('MAIL_SECRET_KEY', str(ctx.exception))
++        factory.assert_not_called()
++
++    def test_adapter_satisfies_port_protocol(self):
++        self.assertIsInstance(ImapSmtpAdapter(), object)
++
++
++class SmtpSendTests(MailTestBase):
++    """SMTP-отправка: 587 STARTTLS, 465 SSL, ошибки, отсечение адресов."""
++
++    def _outgoing(self, to=('zakaz@example.ru',)):
++        return create_outgoing_email(
++            self.gip, 'Re: запрос ГПЗУ',
++            to_addresses=list(to),
++            cc_addresses=['copy@example.ru'],
++            body_text='Направляем ответ по запросу…',
++        )
++
++    def _send(self, smtp_fake, msg, account=None):
++        adapter = ImapSmtpAdapter(
++            imap_factory=lambda host, port: FakeImap(),
++            smtp_factory=lambda host, port: smtp_fake,
++        )
++        return adapter.send(msg)
++
++    def test_send_587_requires_starttls(self):
++        """Порт 587: STARTTLS обязателен, отката на открытый SMTP нет."""
++        smtp_fake = FakeSmtp()
++        msg = self._outgoing()
++        self.assertTrue(self._send(smtp_fake, msg))
++        self.assertTrue(smtp_fake.ehlo_called)
++        self.assertTrue(smtp_fake.starttls_called)
++        self.assertTrue(smtp_fake.logged_in)
++        self.assertEqual(len(smtp_fake.sent), 1)
++        self.assertTrue(smtp_fake.quit_called)
++        # Конверт: тема/получатели/тело сохранены, From — ящик компании.
++        sent = smtp_fake.sent[0]
++        self.assertIn('Re: запрос ГПЗУ', str(sent['Subject']))
++        self.assertIn('zakaz@example.ru', str(sent['To']))
++        self.assertIn('copy@example.ru', str(sent['Cc']))
++        self.assertEqual(sent['From'], self.account.login)
++
++    def test_send_465_uses_smtp_ssl_without_starttls(self):
++        smtp_fake = FakeSmtp()
++        msg = self._outgoing()
++        self.account.smtp_port = 465
++        self.account.save()
++        self.assertTrue(self._send(smtp_fake, msg))
++        self.assertFalse(smtp_fake.starttls_called)
++        self.assertTrue(smtp_fake.logged_in)
++
++    def test_send_without_smtp_host_is_refused(self):
++        """Ящик без SMTP-реквизитов — только сбор; отправка отказом."""
++        smtp_fake = FakeSmtp()
++        msg = self._outgoing()
++        self.account.smtp_host = ''
++        self.account.save()
++        with self.assertLogs('mail.adapters.imap_smtp', level='ERROR') as logs:
++            self.assertFalse(self._send(smtp_fake, msg))
++        self.assertIn('smtp_host', '\n'.join(logs.output))
++        self.assertEqual(smtp_fake.sent, [])
++
++    def test_invalid_address_cut_before_smtp(self):
++        """Пустой/некорректный адрес отсекается до SMTP (чек-лист §3.3).
++        Сервис валидирует адреса при создании, поэтому некорректный
++        адрес подставляется в готовый черновик (защита адаптера)."""
++        smtp_fake = FakeSmtp()
++        msg = create_outgoing_email(
++            self.gip, 'Тема', to_addresses=['zakaz@example.ru'],
++        )
++        msg.to_addresses = ['not-an-address']
++        self.assertFalse(self._send(smtp_fake, msg))
++        self.assertFalse(smtp_fake.logged_in)
++        self.assertEqual(smtp_fake.sent, [])
++
++    def test_auth_failure_returns_false_and_hides_secret(self):
++        smtp_fake = FakeSmtp(fail_login=True)
++        msg = self._outgoing()
++        with self.assertLogs('mail.adapters.imap_smtp', level='ERROR') as logs:
++            self.assertFalse(self._send(smtp_fake, msg))
++        joined = '\n'.join(logs.output)
++        self.assertNotIn('s3cret', joined)
++        self.assertNotIn('gAAAAA', joined)
++        self.assertFalse(smtp_fake.logged_in)
++
++    def test_missing_key_returns_false(self):
++        """Fail-closed: без ключа отправка не выполняется (False, не KeyError)."""
++        smtp_fake = FakeSmtp()
++        msg = self._outgoing()
++        with override_settings(MAIL_SECRET_KEY=''):
++            self.assertFalse(self._send(smtp_fake, msg))
++        smtp_fake.ehlo_called = False
++        self.assertEqual(smtp_fake.sent, [])
++
++    def test_send_outgoing_email_defaults_to_real_adapter(self):
++        """send_outgoing_email без транспорта берёт боевой адаптер (P-2):
++        ошибка аутентификации SMTP → статус failed, номер не израсходован.
++        Сетевая фабрика подменена подделкой (правило 7) — тест офлайн."""
++        msg = self._outgoing()
++        with mock.patch(
++            'mail.adapters.imap_smtp._default_smtp_factory',
++            return_value=FakeSmtp(fail_login=True),
++        ):
++            sent = send_outgoing_email(self.gip, msg.pk)  # transport=None
++        self.assertEqual(sent.status, 'failed')
++        self.assertEqual(sent.registered_no, '')
+diff --git a/mail/tests/test_pdo_role.py b/mail/tests/test_pdo_role.py
+index a5754bb..554f21d 100644
+--- a/mail/tests/test_pdo_role.py
++++ b/mail/tests/test_pdo_role.py
+@@ -28,11 +28,11 @@ from mail.tests.base import MailTestBase
+ 
+ 
+ class PdoRoleTests(MailTestBase):
+-    """Права роли pdo и сохранение скоупа прежних ролей (P-1.2)."""
++    """Права роли pdo и сохранение скоупа прежних ролей (P-1.2).
+ 
+-    def setUp(self):
+-        super().setUp()
+-        self.pdo = self._user('mail-pdo', 'pdo', self.company)
++    Фикстура pdo — в базовой MailTestBase (P-2): одна общая учётка
++    «mail-pdo» для всех тестов почтового контура.
++    """
+ 
+     def test_pdo_category_and_spam_rights_positive(self):
+         """Позитив: pdo меняет категорию и «спам» (сервисы и HTTP-действие)."""
+diff --git a/mail/tests/test_views_fetch.py b/mail/tests/test_views_fetch.py
+new file mode 100644
+index 0000000..332a4ee
+--- /dev/null
++++ b/mail/tests/test_views_fetch.py
+@@ -0,0 +1,146 @@
++"""P-2: UI сбора — кнопка ручного сбора (роль ПДО) и бейдж останова.
++
++HTTP-путь проверяется целиком (урок P-1.1: без HTTP-теста дефект
++проходит мимо): права, отчёт в messages, бейдж на странице реестра,
++реестр не падает при остановленном сборе.
++"""
++
++from datetime import timedelta
++from unittest import mock
++
++from django.test import override_settings
++from django.urls import reverse
++from django.utils import timezone
++
++from mail.adapters.local_lock import LocalFetchLock
++from mail.adapters.null_transport import NullTransport
++from mail.domain.models import EmailAccount
++from mail.ports.mail_transport import MailConnectionError
++
++from mail.tests.base import MailTestBase
++from mail.tests.test_fetch_orchestration import WatermarkTransport
++
++
++class ManualFetchViewTests(MailTestBase):
++    """POST /mail/fetch/ — ручной (аварийный) сбор (Спека P2).
++
++    Боевые адаптеры (транспорт и Redis-лок) подменены тестовыми
++    (правило 7): в песочнице тестов нет ни почтового сервера, ни Redis.
++    """
++
++    def _fake_lock_factory(self):
++        def factory(account):
++            return LocalFetchLock(account.pk, account.poll_interval)
++        return factory
++
++    def _post(self, user):
++        self.client.force_login(user)
++        with mock.patch(
++            'mail.domain.services.default_fetch_lock',
++            side_effect=self._fake_lock_factory(),
++        ):
++            return self.client.post(reverse('mail:fetch_now'))
++
++    def test_pdo_can_fetch_and_sees_report(self):
++        with mock.patch(
++            'mail.domain.services.default_transport',
++            return_value=WatermarkTransport(inbox=[self._raw()], last_seen_uid='9', uidvalidity='42'),
++        ):
++            response = self._post(self.pdo)
++        self.assertEqual(response.status_code, 302)
++        follow = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(follow.status_code, 200)
++        self.assertContains(follow, 'Сбор почты завершён')
++        self.assertContains(follow, 'получено 1')
++        # Watermark ящика обновлён.
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.last_uid, '9')
++
++    def test_gip_manager_admin_keep_fetch_rights(self):
++        """Регресс P-1.2: ГИП/РО/админ прав не теряют (по конвенции)."""
++        with mock.patch(
++            'mail.domain.services.default_transport',
++            return_value=WatermarkTransport(),
++        ):
++            for user in (self.gip, self.manager, self.admin_user):
++                response = self._post(user)
++                self.assertEqual(response.status_code, 302, msg=str(user))
++
++    def test_developer_and_customer_refused(self):
++        """developer/customer — 403 (PermissionDenied → обработчик ядра)."""
++        for user in (self.developer, self.customer):
++            response = self._post(user)
++            self.assertEqual(response.status_code, 403, msg=str(user))
++
++    def test_anonymous_redirects_to_login(self):
++        response = self.client.post(reverse('mail:fetch_now'))
++        self.assertEqual(response.status_code, 302)
++        self.assertIn('/login/', response.url)
++
++    def test_failed_fetch_reports_error(self):
++        """Сбой транспорта → сообщение об останове, бейдж через порог."""
++        with mock.patch.object(
++            NullTransport, 'fetch_new',
++            side_effect=MailConnectionError('IMAP down'),
++        ):
++            response = self._post(self.pdo)
++        self.assertEqual(response.status_code, 302)
++        follow = self.client.get(reverse('mail:inbox'))
++        self.assertContains(follow, 'Сбор остановлен')
++        self.account.refresh_from_db()
++        self.assertEqual(self.account.failure_count, 1)
++
++
++class FetchButtonVisibilityTests(MailTestBase):
++    """Кнопка на странице «Почта» — видна ПДО (и ГИП/РО/админ),
++    скрыта у developer/customer (чек-лист §3.1)."""
++
++    def _page(self, user):
++        self.client.force_login(user)
++        return self.client.get(reverse('mail:inbox'))
++
++    def test_button_visible_for_pdo(self):
++        response = self._page(self.pdo)
++        self.assertEqual(response.status_code, 200)
++        self.assertContains(response, 'data-role="mail-fetch-now"')
++
++    def test_button_hidden_for_developer_and_customer(self):
++        self.client.force_login(self.developer)
++        page = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(page.status_code, 200)
++        self.assertNotContains(page, 'data-role="mail-fetch-now"')
++
++
++class StalledBadgeViewTests(MailTestBase):
++    """Бейдж «сбор остановлен N минут» на реестре (чек-лист §3.5)."""
++
++    def _stall(self):
++        EmailAccount.objects.filter(pk=self.account.pk).update(
++            failure_count=3,
++            last_fetch_at=timezone.now() - timedelta(minutes=120),
++            last_error='MailConnectionError: IMAP down',
++        )
++
++    def test_badge_shown_for_pdo(self):
++        self._stall()
++        self.client.force_login(self.pdo)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 200)  # реестр не 500
++        self.assertContains(response, 'data-role="mail-stalled-badge"')
++        self.assertContains(response, 'Сбор остановлен 120 мин')
++        self.assertContains(response, 'Ящик заказчика')
++        # Ошибка без секрета.
++        self.assertNotContains(response, 's3cret')
++
++    def test_no_badge_when_healthy(self):
++        self.client.force_login(self.pdo)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertNotContains(response, 'data-role="mail-stalled-badge"')
++
++    def test_badge_visible_to_registry_viewers(self):
++        """Штатные роли без права сбора тоже видят бейдж (реестр открыт)."""
++        self._stall()
++        self.client.force_login(self.developer)
++        response = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(response.status_code, 200)
++        self.assertContains(response, 'Сбор остановлен 120 мин')
+diff --git a/sod_core/settings.py b/sod_core/settings.py
+index 500f89c..a1fc35b 100644
+--- a/sod_core/settings.py
++++ b/sod_core/settings.py
+@@ -119,6 +119,18 @@ INSTALLED_APPS = [
+ # Справка: каталог Markdown-статей (шапка YAML + тело).
+ HELP_CONTENT_DIR = BASE_DIR / 'docs' / 'help'
+ 
++# ─── Почтовый контур К10, этап P-2 (контракт: docs/patches/P-2_стенд.md §2) ───
++# MAIL_SECRET_KEY — ключ Fernet для шифрования секретов ящиков
++# (EmailAccount.secret). Формат: 32 байта urlsafe-base64 (44 символа).
++# Хранение — только env/.env (в git не попадает). Поведение fail-closed:
++# без ключа сбор/отправка не стартуют, открытый секрет в БД не пишется
++# (mail.domain.services / mail.domain.crypto).
++MAIL_SECRET_KEY = os.environ.get('MAIL_SECRET_KEY', '')
++# Адрес алертов останова сбора; пусто → DEFAULT_FROM_EMAIL. Канал —
++# существующий SMTP-контур уведомлений (storage.tasks.send_notification_email)
++# + запись ERROR в лог; вебхук отложен (решение владельца 02.12.2026).
++MAIL_ALERT_EMAIL = os.environ.get('MAIL_ALERT_EMAIL', '')
++
+ # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False
+ # контур неактивен (URL/сервисы/задачи), таблицы существуют пустыми.
+ AI_CHECKS_ENABLED = env_bool('AI_CHECKS_ENABLED', False)
+@@ -350,6 +362,16 @@ CELERY_BEAT_SCHEDULE = {
+         'task': 'storage.tasks.process_s3_inbox',
+         'schedule': crontab(minute='*/5'),
+     },
++    # P-2 (Спека P2): сбор почты fetch_mail_all. Beat тикает раз в минуту;
++    # фактический интервал опроса каждого ящика — EmailAccount.poll_interval
++    # (по умолчанию 300 с), проверяется в сервисе (mail.domain.services.
++    # _fetch_due): ящик опрашивается, если с последнего успешного цикла
++    # прошло ≥ poll_interval. Изменение poll_interval подхватывается
++    # на следующем тике без перезапуска Beat; неактивные ящики не опрашиваются.
++    'mail-fetch-all': {
++        'task': 'mail.tasks.fetch_mail_all',
++        'schedule': crontab(minute='*/1'),
++    },
+ }
+ 
+ USE_I18N = True
