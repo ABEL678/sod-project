@@ -1,5 +1,5 @@
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 652a2bd..6e6457b 100644
+index 652a2bd..22417ec 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -893,24 +893,46 @@ mail/
@@ -64,7 +64,7 @@ index 652a2bd..6e6457b 100644
 +- `ImapSmtpAdapter` (mail/adapters/imap_smtp.py, P-2): imaplib/smtplib + TLS. Сбор — IMAP4_SSL (порт 993), поиск «UID last+1:*» по watermark `EmailAccount.last_uid` (квирк RFC 3501 — сам last фильтруется); смена UIDVALIDITY — полная сверка, дублей по (account, message_id) нет. Лимиты цикла: 100 писем (остаток добирается следующим циклом), вложение 25 МБ (сверх — заглушка с путём к исходному письму). Отправка — SMTP с TLS: 465 → SMTP_SSL, прочие (587) → STARTTLS обязателен, отката на открытый SMTP нет; некорректный адрес отсекается до SMTP; SMTP-реквизиты — smtp_host/smtp_port ящика. Состояние последнего цикла — атрибуты адаптера last_seen_uid/last_uidvalidity (сигнатура порта не меняется). Соединения — через фабрики (тесты подставляют подделки, правило 7).
 +- Celery `fetch_mail_all` по Beat (тик 1 мин; фактический интервал — poll_interval ящика, неактивные не опрашиваются), redis-лок параллельных запусков, шифрование секрета, лимиты цикла — **реализовано в P-2**.
 +- Сбор: `fetch_new_emails(account_id, transport=None)` — синхронный цикл «транспорт → create_incoming_email» (идемпотентность по (email_account, message_id)); `fetch_mail_account` — с watermark и счётчиками останова; `fetch_mail_all(company, force, transport, lock_factory)` — цикл по ящикам с локом (порт FetchLock).
-+- Лок (P-2): ключ `mail:fetch:<account_id>`, TTL = poll_interval × 2. Боевой адаптер RedisFetchLock — redis-py (`redis==6.4.0`, уже в requirements; Django-кэш FileBasedCache не имеет lock(), django-redis — новая зависимость, не согласована). Redis недоступен → acquire() = False (пропуск цикла + ERROR в лог; решение «пропуск, не ретрай» зафиксировано в отчёте P-2). Тестовый адаптер — LocalFetchLock (правило 7).
++- Лок (P-2): ключ `mail:fetch:<account_id>`, TTL = poll_interval × 2. Боевой адаптер RedisFetchLock — redis-py (`redis==6.4.0`, уже в requirements; Django-кэш FileBasedCache не имеет lock(), django-redis — новая зависимость, не согласована). Redis недоступен → acquire() = False (пропуск цикла + ERROR в лог; решение «пропуск, не ретрай» зафиксировано в отчёте P-2). Тестовый адаптер — LocalFetchLock (правило 7). `release()` — атомарное compare-and-delete по уникальному токену владельца (Lua-скрипт): истёкший и перевзятый другим воркером лок не снимается (доработка приёмки D2).
 +- Секрет ящика (P-2, контракт P-2_стенд.md §2): в БД только Fernet-токен («gAAAAA…»); `EmailAccount.save()` шифрует изменённый открытый секрет; без/с неверным MAIL_SECRET_KEY — MailSecretKeyError: сбор/отправка не стартуют, открытый секрет в БД не пишется. Ротация — `manage.py reencrypt_mail_secrets` (дошифровка legacy + перешифровка; порядок: команда при старом ключе → замена ключа в .env → перезапуск worker/beat).
 +- Алерты останова (P-2, канал утверждён владельцем 02.12.2026): после 3 подряд неудачных циклов — email через существующий SMTP-контур уведомлений (storage.tasks.send_notification_email) на MAIL_ALERT_EMAIL (пусто → DEFAULT_FROM_EMAIL) + ERROR в лог; один алерт на инцидент (alert_sent_at), восстановление закрывает инцидент; вебхук отложен. В тексте алерта — ящик, компания, время последнего успеха, класс ошибки; секрета нет.
 +- UI (P-2): кнопка «Собрать почту» (POST /mail/fetch/, скоуп MAIL_PDO_ROLES — фактическое поведение admin/gip/manager по конвенции ядра зафиксировано в отчёте) и бейдж «сбор остановлен N минут» на странице «Почта» (реестр при останове не падает).
@@ -570,10 +570,10 @@ index 0000000..84ed141
 +            cls._held.clear()
 diff --git a/mail/adapters/redis_lock.py b/mail/adapters/redis_lock.py
 new file mode 100644
-index 0000000..8342f50
+index 0000000..e0df554
 --- /dev/null
 +++ b/mail/adapters/redis_lock.py
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,114 @@
 +"""RedisFetchLock — боевой адаптер FetchLock (P-2).
 +
 +Реализация на redis-py (``redis==6.4.0`` уже в requirements.txt — новые
@@ -592,12 +592,21 @@ index 0000000..8342f50
 +from __future__ import annotations
 +
 +import logging
++import uuid
 +
 +from django.conf import settings
 +
 +from mail.ports.mail_lock import lock_key, lock_ttl
 +
 +logger = logging.getLogger(__name__)
++
++# Приёмка D2: release снимает только свой лок — атомарное
++# compare-and-delete по токену владельца (Lua на боевом Redis).
++_RELEASE_SCRIPT = (
++    "if redis.call('get', KEYS[1]) == ARGV[1] then "
++    "return redis.call('del', KEYS[1]) "
++    "else return 0 end"
++)
 +
 +
 +class RedisFetchLock:
@@ -625,11 +634,15 @@ index 0000000..8342f50
 +            logger.error('RedisFetchLock: клиент недоступен (%s)', type(error).__name__)
 +            return False
 +        try:
-+            # set(nx=True) — атомарный захват; token нужен для release.
-+            self._token = client.set(self._key, '1', nx=True, ex=self._ttl)
-+            return bool(self._token)
++            # set(nx=True) — атомарный захват; значение — уникальный токен
++            # владельца: по нему release снимает только свой лок (D2).
++            token = uuid.uuid4().hex
++            acquired = client.set(self._key, token, nx=True, ex=self._ttl)
++            self._token = token if acquired else None
++            return bool(acquired)
 +        except Exception as error:  # noqa: BLE001 — недоступность Redis
 +            # Fail-safe: пропуск + алерт в лог (чек-лист §3.2, решение «пропуск»).
++            self._token = None
 +            logger.error(
 +                'RedisFetchLock %s: Redis недоступен — цикл пропущен '
 +                '(fail-safe, без ретрая): %s',
@@ -640,11 +653,41 @@ index 0000000..8342f50
 +    def release(self) -> None:
 +        if self._token is None:
 +            return
++        token, self._token = self._token, None
 +        try:
-+            self._get_client().delete(self._key)
++            released = self._compare_and_delete(self._get_client(), token)
 +        except Exception as error:  # noqa: BLE001 — TTL подстрахует
 +            logger.warning('RedisFetchLock %s: release не удался (%s)', self._key, type(error).__name__)
-+        self._token = None
++            return
++        if not released:
++            # Чужой лок (истёк и перевзят другим воркером) не трогаем.
++            logger.warning(
++                'RedisFetchLock %s: лок не снят — токен не совпал '
++                '(истёк или сменён владельцем)', self._key,
++            )
++
++    def _compare_and_delete(self, client, token: str) -> bool:
++        """Compare-and-delete по токену (приёмка D2).
++
++        Боевой Redis — атомарный Lua-скрипт; клиенты без ``eval``
++        (in-memory double тестов, контракт D1) — через get+compare+
++delete: двойник однопоточный, гонки между проверкой и удалением нет.
++        """
++        try:
++            return bool(client.eval(_RELEASE_SCRIPT, 1, self._key, token))
++        except AttributeError:
++            current = client.get(self._key)
++            if current is None or self._decode(current) != token:
++                return False
++            client.delete(self._key)
++            return True
++
++    @staticmethod
++    def _decode(value) -> str:
++        """redis-py возвращает bytes; double — str."""
++        if isinstance(value, bytes):
++            return value.decode()
++        return str(value)
 diff --git a/mail/adapters/urls.py b/mail/adapters/urls.py
 index 81c3ead..34a3a36 100644
 --- a/mail/adapters/urls.py
@@ -991,7 +1034,7 @@ index 07a1982..b59f6a3 100644
  class IncomingEmail(models.Model):
      """Входящее письмо реестра (Спека P1).
 diff --git a/mail/domain/services.py b/mail/domain/services.py
-index 68d1852..9b7c1df 100644
+index 68d1852..40c36bd 100644
 --- a/mail/domain/services.py
 +++ b/mail/domain/services.py
 @@ -20,6 +20,7 @@ redis-лок от параллельных запусков, шифровани
@@ -1108,7 +1151,7 @@ index 68d1852..9b7c1df 100644
              record.save()
      return email, True
  
-@@ -289,6 +333,230 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
+@@ -289,6 +333,251 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
      }
  
  
@@ -1186,27 +1229,45 @@ index 68d1852..9b7c1df 100644
 +    lock_factory = lock_factory or default_fetch_lock
 +    reports: list[dict] = []
 +    for account in accounts:
-+        if not force and not _fetch_due(account):
-+            reports.append({
-+                'account': account.name,
-+                'account_id': account.pk,
-+                'skipped': True,
-+                'reason': 'not-due',
-+            })
-+            continue
-+        lock = lock_factory(account)
-+        if not lock.acquire():
-+            reports.append({
-+                'account': account.name,
-+                'account_id': account.pk,
-+                'skipped': True,
-+                'reason': 'locked',
-+            })
-+            continue
 +        try:
-+            reports.append(fetch_mail_account(account.pk, transport=transport))
-+        finally:
-+            lock.release()
++            if not force and not _fetch_due(account):
++                reports.append({
++                    'account': account.name,
++                    'account_id': account.pk,
++                    'skipped': True,
++                    'reason': 'not-due',
++                })
++                continue
++            lock = lock_factory(account)
++            if not lock.acquire():
++                reports.append({
++                    'account': account.name,
++                    'account_id': account.pk,
++                    'skipped': True,
++                    'reason': 'locked',
++                })
++                continue
++            try:
++                reports.append(fetch_mail_account(account.pk, transport=transport))
++            finally:
++                lock.release()
++        except Exception as error:  # noqa: BLE001 — приёмка D3: один ящик
++            # не валит цикл Beat: остальные продолжают, по упавшему —
++            # failed-отчёт. Сообщение ошибки может быть небезопасным
++            # (неожиданный класс) — в отчёт идёт только имя класса.
++            logger.error(
++                'fetch_mail_all: неожиданный сбой цикла ящика %s: %s: %s',
++                account.name, type(error).__name__, error,
++            )
++            reports.append({
++                'failed': True,
++                'account': account.name,
++                'account_id': account.pk,
++                'error': type(error).__name__,
++                'fetched': 0,
++                'created': 0,
++                'skipped': 0,
++            })
 +    return reports
 +
 +
@@ -1245,6 +1306,9 @@ index 68d1852..9b7c1df 100644
 +    account.failure_count = (account.failure_count or 0) + 1
 +    # Сообщение ошибки безопасно: адаптер не кладёт секрет в тексты.
 +    account.last_error = f'{type(error).__name__}: {error}'
++    # Приёмка D3: счётчик и ошибка сохраняются ДО отправки алерта —
++    # падение процесса между send и save больше не теряет инцидент.
++    account.save(update_fields=['failure_count', 'last_error', 'updated_at'])
 +    alert_sent = False
 +    if (
 +        account.failure_count >= MAIL_FETCH_FAILURE_THRESHOLD
@@ -1253,7 +1317,7 @@ index 68d1852..9b7c1df 100644
 +        alert_sent = _send_fetch_alert(account)
 +        if alert_sent:
 +            account.alert_sent_at = timezone.now()
-+    account.save(update_fields=['failure_count', 'last_error', 'alert_sent_at', 'updated_at'])
++            account.save(update_fields=['alert_sent_at', 'updated_at'])
 +    logger.error(
 +        'Сбор почты остановлен: %s — %d подряд неудач: %s',
 +        account, account.failure_count, account.last_error,
@@ -1339,7 +1403,7 @@ index 68d1852..9b7c1df 100644
  # ---------------------------------------------------------------------------
  # Статусы, категория, привязки — с проверкой прав
  # ---------------------------------------------------------------------------
-@@ -472,9 +740,11 @@ def create_outgoing_email(
+@@ -472,9 +761,11 @@ def create_outgoing_email(
  def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEmail:
      """Отправка через порт MailTransport с регистрацией «ИСХ-YY-N».
  
@@ -1354,7 +1418,7 @@ index 68d1852..9b7c1df 100644
      """
      if not can_assign_email(user):
          raise PermissionDenied('Отправка письма — право ГИПа и руководителя отдела')
-@@ -486,7 +756,7 @@ def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEm
+@@ -486,7 +777,7 @@ def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEm
          raise ValueError('Письмо не найдено')
      if email.status not in (OutgoingEmail.Status.DRAFT, OutgoingEmail.Status.FAILED):
          raise ValueError(f'Отправка возможна из черновика или после ошибки, текущий статус: {email.status}')
@@ -1981,15 +2045,22 @@ index 0000000..34d979e
 +        self.assertTrue(token_before.startswith('gAAAAA'))
 diff --git a/mail/tests/test_fetch_lock.py b/mail/tests/test_fetch_lock.py
 new file mode 100644
-index 0000000..9c70cc0
+index 0000000..069e221
 --- /dev/null
 +++ b/mail/tests/test_fetch_lock.py
-@@ -0,0 +1,101 @@
-+"""P-2: лок цикла сбора — порт FetchLock, RedisFetchLock (fakeredis),
+@@ -0,0 +1,157 @@
++"""P-2: лок цикла сбора — порт FetchLock, RedisFetchLock (in-memory double),
 +LocalFetchLock (правило 7: тестовый адаптер для внешних сервисов).
 +
 +Ключ и TTL по решению задания: ``mail:fetch:<account_id>``,
 +TTL = poll_interval × 2.
++
++Приёмка D1: fakeredis заменён встроенным in-memory double — на чистой
++среде и в CI mail поднимается без новых зависимостей (fakeredis в
++requirements.txt не входит; добавление — только через согласование
++владельца). Контракт двойника — только то, что использует
++RedisFetchLock: ``set(nx, ex)``, ``get``, ``exists``, ``ttl``,
++``delete``.
 +"""
 +
 +from unittest import mock
@@ -2001,6 +2072,41 @@ index 0000000..9c70cc0
 +from mail.ports.mail_lock import FetchLock, lock_key, lock_ttl
 +
 +from mail.tests.base import MailTestBase
++
++
++class InMemoryRedis:
++    """In-memory double redis-клиента (без новой зависимости, D1).
++
++    Семантика ответов — как у redis-py: ``set`` → True/None (None —
++    отказ nx), ``exists`` → 0/1, ``ttl`` → секунды (ключи double всегда
++    с ex; нет ключа → -2), ``delete`` → 0/1. Однопоточный — гонок нет.
++    """
++
++    def __init__(self):
++        self._store: dict[str, str] = {}
++        self._expires: dict[str, int] = {}
++
++    def set(self, key, value, nx=False, ex=None):
++        if nx and key in self._store:
++            return None
++        self._store[key] = value
++        if ex is not None:
++            self._expires[key] = int(ex)
++        return True
++
++    def get(self, key):
++        return self._store.get(key)
++
++    def exists(self, key):
++        return 1 if key in self._store else 0
++
++    def ttl(self, key):
++        if key not in self._store:
++            return -2
++        return self._expires.get(key, -1)
++
++    def delete(self, key):
++        return 1 if self._store.pop(key, None) is not None else 0
 +
 +
 +class LockContractTests(MailTestBase):
@@ -2031,9 +2137,7 @@ index 0000000..9c70cc0
 +    """Redis-адаптер: захват, TTL, fail-safe при недоступности Redis."""
 +
 +    def _fake_redis(self):
-+        import fakeredis
-+
-+        return fakeredis.FakeStrictRedis()
++        return InMemoryRedis()
 +
 +    def test_acquire_with_free_lock(self):
 +        client = self._fake_redis()
@@ -2062,6 +2166,22 @@ index 0000000..9c70cc0
 +        self.assertTrue(second.acquire())
 +        second.release()
 +
++    def test_release_keeps_foreign_lock(self):
++        """Приёмка D2: release снимает только свой лок (compare-and-delete
++        по токену). Лок, перевзятый другим владельцем (наш истёк),
++        остаётся на месте."""
++        client = self._fake_redis()
++        lock = RedisFetchLock(self.account.pk, 300, client=client)
++        self.assertTrue(lock.acquire())
++        # Лок перезаписан другим владельцем — наш токен уже не в ключе.
++        client.set(lock_key(self.account.pk), 'foreign-owner-token', ex=600)
++        with self.assertLogs('mail.adapters.redis_lock', level='WARNING'):
++            lock.release()
++        self.assertEqual(client.get(lock_key(self.account.pk)), 'foreign-owner-token')
++        # Повторный release после чужого перевзятия — безвреден.
++        lock.release()
++        self.assertEqual(client.get(lock_key(self.account.pk)), 'foreign-owner-token')
++
 +    def test_redis_down_is_fail_safe_skip(self):
 +        """Redis недоступен → acquire() = False (пропуск), ошибки наружу
 +        нет (чек-лист §3.2; решение «пропуск» зафиксировано в отчёте)."""
@@ -2088,10 +2208,10 @@ index 0000000..9c70cc0
 +            from_url.assert_called_once_with('redis://test-host:6379/0')
 diff --git a/mail/tests/test_fetch_orchestration.py b/mail/tests/test_fetch_orchestration.py
 new file mode 100644
-index 0000000..47a5f65
+index 0000000..a015dd0
 --- /dev/null
 +++ b/mail/tests/test_fetch_orchestration.py
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,320 @@
 +"""P-2: оркестрация сбора — fetch_mail_account / fetch_mail_all,
 +watermark, счётчики останова, алерты, Celery-задача (eager-режим).
 +"""
@@ -2338,6 +2458,37 @@ index 0000000..47a5f65
 +        self.assertEqual(len(reports), 1)
 +        self.assertEqual(reports[0]['account_id'], self.account.pk)
 +
++    def test_unexpected_account_error_does_not_stop_cycle(self):
++        """Приёмка D3: неожиданный сбой одного ящика (не MailConnectionError)
++        не валит цикл Beat — остальные ящики собираются, по упавшему
++        failed-отчёт; лок при этом снят."""
++        def flaky_fetch(account_id, transport=None):
++            if account_id == self.account.pk:
++                raise RuntimeError('unexpected boom')
++            return {
++                'failed': False, 'account': 'B', 'account_id': account_id,
++                'fetched': 0, 'created': 0, 'skipped': 0,
++            }
++
++        with mock.patch(
++            'mail.domain.services.fetch_mail_account',
++            side_effect=flaky_fetch,
++        ):
++            with self.assertLogs('mail.domain.services', level='ERROR'):
++                reports = fetch_mail_all(
++                    transport=WatermarkTransport(),
++                    lock_factory=self._lock_factory(),
++                )
++        by_account = {report['account_id']: report for report in reports}
++        self.assertTrue(by_account[self.account.pk]['failed'])
++        self.assertEqual(by_account[self.account.pk]['error'], 'RuntimeError')
++        # Второй ящик собран несмотря на сбой первого.
++        self.assertFalse(by_account[self.other_account.pk]['failed'])
++        # Лок упавшего ящика снят (finally) — следующий цикл возможен.
++        from mail.ports.mail_lock import lock_key
++
++        self.assertNotIn(lock_key(self.account.pk), LocalFetchLock._held)
++
 +
 +class CeleryTaskTests(MailTestBase):
 +    """Celery fetch_mail_all — eager-режим без брокера (правило 7)."""
@@ -2383,10 +2534,10 @@ index 0000000..47a5f65
 +        self.assertEqual(stalled_accounts(self.company), [])
 diff --git a/mail/tests/test_imap_smtp.py b/mail/tests/test_imap_smtp.py
 new file mode 100644
-index 0000000..cdb33a8
+index 0000000..939be3f
 --- /dev/null
 +++ b/mail/tests/test_imap_smtp.py
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,393 @@
 +"""P-2: ImapSmtpAdapter — MIME-разбор, IMAP-цикл с watermark,
 +SMTP/TLS (587 STARTTLS и 465 SSL), fail-closed и отсечение адресов.
 +
@@ -2404,7 +2555,7 @@ index 0000000..cdb33a8
 +from django.test import override_settings
 +
 +from mail.adapters.imap_smtp import ImapSmtpAdapter, _parse_message
-+from mail.ports.mail_transport import MailConnectionError
++from mail.ports.mail_transport import MailConnectionError, MailTransport
 +from mail.domain.services import create_outgoing_email, send_outgoing_email
 +
 +from mail.tests.base import MailTestBase
@@ -2677,7 +2828,8 @@ index 0000000..cdb33a8
 +        factory.assert_not_called()
 +
 +    def test_adapter_satisfies_port_protocol(self):
-+        self.assertIsInstance(ImapSmtpAdapter(), object)
++        # Приёмка D4: проверка против порта, а не object.
++        self.assertIsInstance(ImapSmtpAdapter(), MailTransport)
 +
 +
 +class SmtpSendTests(MailTestBase):

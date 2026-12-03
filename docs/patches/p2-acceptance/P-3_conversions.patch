@@ -1,5 +1,5 @@
 diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
-index 6e6457b..1954a78 100644
+index 22417ec..a8c36fb 100644
 --- a/docs/ARCHITECTURE.md
 +++ b/docs/ARCHITECTURE.md
 @@ -894,11 +894,12 @@ mail/
@@ -555,7 +555,7 @@ index 12bafa8..6689355 100644
  
  class MailAttachmentDownloadView(MailAccessMixin, View):
 diff --git a/mail/domain/services.py b/mail/domain/services.py
-index 9b7c1df..dc0adca 100644
+index 40c36bd..4780a97 100644
 --- a/mail/domain/services.py
 +++ b/mail/domain/services.py
 @@ -37,12 +37,14 @@ from mail.domain.crypto import MailSecretKeyError
@@ -574,7 +574,7 @@ index 9b7c1df..dc0adca 100644
  
  logger = logging.getLogger(__name__)
  
-@@ -778,3 +780,298 @@ def overdue_email_ids(user: User, within_days: int | None = None) -> list[int]:
+@@ -799,3 +801,298 @@ def overdue_email_ids(user: User, within_days: int | None = None) -> list[int]:
      else:
          queryset = queryset.filter(due_date__lt=today)
      return list(queryset.values_list('pk', flat=True))
