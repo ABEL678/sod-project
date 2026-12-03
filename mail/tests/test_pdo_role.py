@@ -28,11 +28,11 @@ from mail.tests.base import MailTestBase
 
 
 class PdoRoleTests(MailTestBase):
-    """Права роли pdo и сохранение скоупа прежних ролей (P-1.2)."""
+    """Права роли pdo и сохранение скоупа прежних ролей (P-1.2).
 
-    def setUp(self):
-        super().setUp()
-        self.pdo = self._user('mail-pdo', 'pdo', self.company)
+    Фикстура pdo — в базовой MailTestBase (P-2): одна общая учётка
+    «mail-pdo» для всех тестов почтового контура.
+    """
 
     def test_pdo_category_and_spam_rights_positive(self):
         """Позитив: pdo меняет категорию и «спам» (сервисы и HTTP-действие)."""

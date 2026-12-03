@@ -1,11 +1,11 @@
 {% extends 'storage/base.html' %}
 {% comment %}
 P-1: карточка письма — вложения, панель действий, индикатор
-LLM-подсказки. Действия «Создать задание» / «Зарегистрировать
-документ» / «Перенаправить» — заглушки 501 (этап P-3); привязка
-проекта/исполнителя и «Спам» — реальные действия P-1. Данные
-LLM-подсказки (категория + уверенность) придут в этапе P-5 — разметка
-индикатора уже есть.
+LLM-подсказки. P-3: конвертации «Создать задание» /
+«Зарегистрировать документ» / «Перенаправить» — реальные формы
+(право MAIL_PDO_ROLES); привязка проекта/исполнителя и «Спам» —
+действия P-1. Данные LLM-подсказки (категория + уверенность)
+придут в этапе P-5 — разметка индикатора уже есть.
 {% endcomment %}
 {% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
 {% block content %}
@@ -34,18 +34,20 @@ LLM-подсказки (категория + уверенность) приду�
           </button>
         </form>
       {% endif %}
-      <a class="btn btn-sm btn-outline-primary" data-role="mail-create-task"
-         href="{% url 'mail:email_create_task' email.pk %}">
-        <i class="bi bi-plus-square me-1" aria-hidden="true"></i>Создать задание
-      </a>
-      <a class="btn btn-sm btn-outline-primary" data-role="mail-register-document"
-         href="{% url 'mail:email_register_document' email.pk %}">
-        <i class="bi bi-file-earmark-plus me-1" aria-hidden="true"></i>Зарегистрировать документ
-      </a>
-      <a class="btn btn-sm btn-outline-primary" data-role="mail-forward"
-         href="{% url 'mail:email_forward' email.pk %}">
-        <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>Перенаправить
-      </a>
+      {% if can_convert_email %}
+        <a class="btn btn-sm btn-outline-primary" data-role="mail-create-task"
+           href="{% url 'mail:email_create_task' email.pk %}">
+          <i class="bi bi-plus-square me-1" aria-hidden="true"></i>Создать задание
+        </a>
+        <a class="btn btn-sm btn-outline-primary" data-role="mail-register-document"
+           href="{% url 'mail:email_register_document' email.pk %}">
+          <i class="bi bi-file-earmark-plus me-1" aria-hidden="true"></i>Зарегистрировать документ
+        </a>
+        <a class="btn btn-sm btn-outline-primary" data-role="mail-forward"
+           href="{% url 'mail:email_forward' email.pk %}">
+          <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>Перенаправить
+        </a>
+      {% endif %}
     </div>
   </div>
 
@@ -218,15 +220,21 @@ LLM-подсказки (категория + уверенность) приду�
           <div class="mb-2">
             <div class="text-secondary">Задания (EmailTaskLink):</div>
             {% for link in task_links %}
-              <div>· {{ link.task.title }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
-            {% empty %}<div class="text-secondary">— нет (создание задания — P-3)</div>
+              <div>
+                · <a href="{% url 'storage:task_detail' link.task.project_id link.task_id %}">{{ link.task.title }}</a>
+                <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span>
+              </div>
+            {% empty %}<div class="text-secondary">— нет (действие «Создать задание»)</div>
             {% endfor %}
           </div>
           <div>
             <div class="text-secondary">Документы (EmailDocumentLink):</div>
             {% for link in document_links %}
-              <div>· {{ link.document.name }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
-            {% empty %}<div class="text-secondary">— нет (регистрация документа — P-3)</div>
+              <div>
+                · <a href="{% url 'storage:document_detail' link.document_id %}">{{ link.document.name }}</a>
+                <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span>
+              </div>
+            {% empty %}<div class="text-secondary">— нет (действие «Зарегистрировать документ»)</div>
             {% endfor %}
           </div>
         </div>

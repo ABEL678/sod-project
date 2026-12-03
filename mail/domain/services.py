@@ -20,6 +20,7 @@ redis-лок от параллельных запусков, шифровани�
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from datetime import timedelta
 from typing import Iterable
@@ -30,16 +31,22 @@ from django.core.files.base import ContentFile
 from django.db import transaction
 from django.utils import timezone
 
+from mail.adapters import default_fetch_lock, default_transport
 from mail.adapters.null_transport import NullTransport
+from mail.domain.crypto import MailSecretKeyError
 from mail.domain.models import (
     EmailAccount,
     EmailAttachment,
+    EmailDocumentLink,
     EmailNumberRegistry,
+    EmailTaskLink,
     IncomingEmail,
     OutgoingEmail,
 )
-from mail.ports.mail_transport import RawEmail
-from storage.domain.models import Company, Project, UserProfile
+from mail.ports.mail_transport import MailConnectionError, RawEmail
+from storage.domain.models import Company, DesignTask, Folder, Project, Section, UserProfile
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Роли и права (Спека P1: «просмотр реестра — все штатные; привязка
@@ -67,6 +74,14 @@ MAIL_ASSIGN_ROLES = ('gip', 'manager')
 # Смена категории и «спам»/восстановление: инженер ПДО + прежний скоуп
 # P-1 («ГИП, РО, админ» прав не теряют — решение владельца, P-1.2).
 MAIL_PDO_ROLES = ('pdo', 'gip', 'manager', 'admin')
+
+# ─── P-2: лимиты и пороги цикла сбора (Спека P2, чек-лист P-2) ───
+# Лимит писем за цикл соблюдается в адаптере (FETCH_CYCLE_LIMIT); здесь —
+# порог вложения и алерта останова.
+MAIL_ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024  # 25 МБ — сверх — заглушка
+# Алерт останова: после N подряд неудачных циклов (предложение чек-листа
+# §3.5), один на инцидент; восстановление закрывает инцидент.
+MAIL_FETCH_FAILURE_THRESHOLD = 3
 
 # Стартовый набор категорий P5 (Спека). Конфигурируемость — за этапом
 # P5, поэтому в модели choices не зафиксированы, валидация — здесь.
@@ -142,6 +157,18 @@ def can_mark_spam(user: User) -> bool:
     return _profile_role(user) in MAIL_PDO_ROLES
 
 
+def can_fetch_mail(user: User) -> bool:
+    """Ручной (аварийный) сбор — роль ПДО (Спека P2).
+
+    Скоуп — MAIL_PDO_ROLES (pdo, gip, manager, admin): ПДО — основной
+    рабочий оператор почты; ГИП/РО/админ прав не теряют (решение
+    владельца P-1.2; фактическое поведение админа зафиксировано в
+    отчёте P-2 — чек-лист §3.1 «доступ admin — по конвенции ядра»)."""
+    if user.is_superuser:
+        return True
+    return _profile_role(user) in MAIL_PDO_ROLES
+
+
 def visible_emails(user: User):
     """Реестр писем компании пользователя; спам скрыт из общих списков.
 
@@ -185,12 +212,25 @@ def _save_raw_file(email: IncomingEmail, raw: RawEmail) -> None:
     )
 
 
+def _attachment_stub_text(email: IncomingEmail, size: int) -> str:
+    """Текст заглушки вложения сверх 25 МБ (Спека P2) с путём к
+    исходному письму (RFC822 сохранён в хранилище)."""
+    return (
+        f'Вложение превышает лимит {MAIL_ATTACHMENT_SIZE_LIMIT // (1024 * 1024)} МБ '
+        f'({size} байт) и не сохранено как файл. '
+        f'Полное исходное письмо сохранено в СОД: {email.raw_file.name or "(недоступен)"}.'
+    )
+
+
 def create_incoming_email(account: EmailAccount, raw: RawEmail):
     """Создаёт письмо реестра из сырого письма транспорта.
 
     - идемпотентность: повтор по (account, message_id) возвращает
       существующее письмо, ничего не создавая (Спека P1);
     - вложения: файл → хранилище (FileStorage), sha256 и размер;
+      вложение сверх MAIL_ATTACHMENT_SIZE_LIMIT (25 МБ) заменяется
+      заглушкой с путём к исходному письму — письмо не теряется
+      (Спека P2, чек-лист §3.1);
     - рег. номер «П-YY-N» — при постановке в реестр, счётчик компании.
 
     Возвращает (email, created: bool).
@@ -220,14 +260,20 @@ def create_incoming_email(account: EmailAccount, raw: RawEmail):
         email.save()
         for attachment in raw.attachments:
             content = attachment.content or b''
+            filename = attachment.filename or 'attachment.bin'
+            if len(content) > MAIL_ATTACHMENT_SIZE_LIMIT:
+                # Спека P2: вложение сверх лимита — заглушка с путём к
+                # исходному письму; письмо и остальные вложения не теряются.
+                content = _attachment_stub_text(email, len(content)).encode('utf-8')
+                filename = f'{filename}.over-limit.txt'
             record = EmailAttachment(
                 incoming_email=email,
-                filename=attachment.filename or 'attachment.bin',
+                filename=filename,
                 size=len(content),
                 sha256=hashlib.sha256(content).hexdigest(),
                 ocr_status=EmailAttachment.OcrStatus.PENDING,
             )
-            record.file.save(attachment.filename or 'attachment.bin', ContentFile(content), save=False)
+            record.file.save(filename, ContentFile(content), save=False)
             record.save()
     return email, True
 
@@ -287,6 +333,251 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
         'created': created_count,
         'skipped': skipped_count,
     }
+
+
+# ---------------------------------------------------------------------------
+# P-2: оркестрация сбора — лок, watermark, счётчики останова, алерты
+# (Спека P2: Celery fetch_mail_all, redis-лок, продолжение с последнего
+# UID; алерты — email через существующий SMTP-контур уведомлений + ERROR
+# в лог; вебхук отложен — решение владельца 02.12.2026).
+# ---------------------------------------------------------------------------
+
+
+def _fetch_due(account: EmailAccount) -> bool:
+    """Пора ли опрашивать ящик: прошло ≥ poll_interval с успешного цикла."""
+    if account.last_fetch_at is None:
+        return True
+    elapsed = (timezone.now() - account.last_fetch_at).total_seconds()
+    return elapsed >= max(int(account.poll_interval or 0), 0)
+
+
+def fetch_mail_account(account_id: int, transport=None) -> dict:
+    """Один цикл сбора ящика с учётом останова и watermark (P-2).
+
+    - сбой соединения/аутентификации или отсутствие ключа
+      MAIL_SECRET_KEY (fail-closed) → счётчик останова +1, при пороге —
+      алерт; письмо в отчёте failed=True, исключение наружу не идёт
+      (Beat-цикл продолжает остальные ящики);
+    - успех → watermark (last_uid/uidvalidity — от атрибутов адаптера
+      last_seen_uid/last_uidvalidity), last_fetch_at, счётчики сброшены.
+    """
+    account = (
+        EmailAccount.objects
+        .select_related('company')
+        .filter(pk=account_id, active=True)
+        .first()
+    )
+    if account is None:
+        raise ValueError('Активный почтовый ящик не найден')
+    transport = transport or default_transport()
+    try:
+        report = fetch_new_emails(account_id, transport=transport)
+    except MailSecretKeyError as error:
+        return _register_fetch_failure(account, error)
+    except MailConnectionError as error:
+        return _register_fetch_failure(account, error)
+    _register_fetch_success(account, transport)
+    return {'failed': False, 'account': account.name, 'account_id': account.pk, **report}
+
+
+def fetch_mail_all(
+    company: Company | None = None,
+    force: bool = False,
+    transport=None,
+    lock_factory=None,
+) -> list[dict]:
+    """Цикл Celery Beat / ручной сбор: все активные ящики (или компании).
+
+    - лок (порт FetchLock, боевой адаптер — Redis, ключ
+      ``mail:fetch:<id>``, TTL = poll_interval × 2) защищает от
+      параллельных запусков одного ящика: занято → skipped;
+    - без force ящик опрашивается, только если прошло ≥ poll_interval
+      с последнего успешного цикла (_fetch_due);
+    - Redis недоступен → acquire() = False (fail-safe «пропуск»,
+      решение зафиксировано в отчёте P-2), дублей нет.
+
+    Возвращает список отчётов по ящикам (FetchReport из Спеки P2).
+    """
+    accounts = (
+        EmailAccount.objects
+        .filter(active=True)
+        .select_related('company')
+        .order_by('pk')
+    )
+    if company is not None:
+        accounts = accounts.filter(company=company)
+    lock_factory = lock_factory or default_fetch_lock
+    reports: list[dict] = []
+    for account in accounts:
+        try:
+            if not force and not _fetch_due(account):
+                reports.append({
+                    'account': account.name,
+                    'account_id': account.pk,
+                    'skipped': True,
+                    'reason': 'not-due',
+                })
+                continue
+            lock = lock_factory(account)
+            if not lock.acquire():
+                reports.append({
+                    'account': account.name,
+                    'account_id': account.pk,
+                    'skipped': True,
+                    'reason': 'locked',
+                })
+                continue
+            try:
+                reports.append(fetch_mail_account(account.pk, transport=transport))
+            finally:
+                lock.release()
+        except Exception as error:  # noqa: BLE001 — приёмка D3: один ящик
+            # не валит цикл Beat: остальные продолжают, по упавшему —
+            # failed-отчёт. Сообщение ошибки может быть небезопасным
+            # (неожиданный класс) — в отчёт идёт только имя класса.
+            logger.error(
+                'fetch_mail_all: неожиданный сбой цикла ящика %s: %s: %s',
+                account.name, type(error).__name__, error,
+            )
+            reports.append({
+                'failed': True,
+                'account': account.name,
+                'account_id': account.pk,
+                'error': type(error).__name__,
+                'fetched': 0,
+                'created': 0,
+                'skipped': 0,
+            })
+    return reports
+
+
+def _register_fetch_success(account: EmailAccount, transport) -> dict:
+    """Успешный цикл: watermark + сброс счётчиков останова (инцидент закрыт)."""
+    account = EmailAccount.objects.get(pk=account.pk)
+    was_failing = account.failure_count > 0
+    account.last_fetch_at = timezone.now()
+    account.failure_count = 0
+    account.last_error = ''
+    account.alert_sent_at = None
+    # Watermark обновляется только реальными значениями адаптера:
+    # тестовые транспорты без атрибутов watermark не затирают позицию.
+    last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
+    uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
+    if last_seen_uid:
+        account.last_uid = last_seen_uid
+    if uidvalidity:
+        account.uidvalidity = uidvalidity
+    account.save(update_fields=[
+        'last_fetch_at', 'failure_count', 'last_error', 'alert_sent_at',
+        'last_uid', 'uidvalidity', 'updated_at',
+    ])
+    if was_failing:
+        logger.info('Сбор почты %s восстановлен (водяной знак: UID %s)', account, account.last_uid)
+    return {
+        'failed': False,
+        'account': account.name,
+        'account_id': account.pk,
+    }
+
+
+def _register_fetch_failure(account: EmailAccount, error: Exception) -> dict:
+    """Неудачный цикл: счётчик останова +1; по порогу — алерт один на инцидент."""
+    account = EmailAccount.objects.get(pk=account.pk)
+    account.failure_count = (account.failure_count or 0) + 1
+    # Сообщение ошибки безопасно: адаптер не кладёт секрет в тексты.
+    account.last_error = f'{type(error).__name__}: {error}'
+    # Приёмка D3: счётчик и ошибка сохраняются ДО отправки алерта —
+    # падение процесса между send и save больше не теряет инцидент.
+    account.save(update_fields=['failure_count', 'last_error', 'updated_at'])
+    alert_sent = False
+    if (
+        account.failure_count >= MAIL_FETCH_FAILURE_THRESHOLD
+        and account.alert_sent_at is None
+    ):
+        alert_sent = _send_fetch_alert(account)
+        if alert_sent:
+            account.alert_sent_at = timezone.now()
+            account.save(update_fields=['alert_sent_at', 'updated_at'])
+    logger.error(
+        'Сбор почты остановлен: %s — %d подряд неудач: %s',
+        account, account.failure_count, account.last_error,
+    )
+    return {
+        'failed': True,
+        'account': account.name,
+        'account_id': account.pk,
+        'error': account.last_error,
+        'failure_count': account.failure_count,
+        'alert_sent': alert_sent,
+        'fetched': 0,
+        'created': 0,
+        'skipped': 0,
+    }
+
+
+def _send_fetch_alert(account: EmailAccount) -> bool:
+    """Email-алерт останова через существующий SMTP-контур уведомлений.
+
+    Канал утверждён владельцем 02.12.2026: storage.tasks.send_notification_email
+    (EMAIL_BACKEND/DEFAULT_FROM_EMAIL) + запись ERROR в лог. Адрес —
+    MAIL_ALERT_EMAIL; пусто → DEFAULT_FROM_EMAIL. Вебхук отложен.
+    В тексте — ящик, компания, время последнего успеха, класс ошибки;
+    секрета нет (ни пароля ящика, ни MAIL_SECRET_KEY).
+    """
+    from django.conf import settings as django_settings
+
+    recipient = getattr(django_settings, 'MAIL_ALERT_EMAIL', '') or getattr(
+        django_settings, 'DEFAULT_FROM_EMAIL', '',
+    )
+    subject = f'СОД: остановлен сбор почты — {account.name}'
+    message = (
+        f'Сбор почты остановлен.\n'
+        f'Ящик: {account.name} ({account.login}@{account.host})\n'
+        f'Компания: {account.company}\n'
+        f'Время последнего успеха: '
+        f'{account.last_fetch_at.strftime("%d.%m.%Y %H:%M") if account.last_fetch_at else "—"}\n'
+        f'Неудачных циклов подряд: {account.failure_count}\n'
+        f'Класс ошибки: {account.last_error}\n'
+        f'Секреты не передаются в алерте (контракт P-2).'
+    )
+    if not recipient:
+        logger.error('MAIL_ALERT_EMAIL/DEFAULT_FROM_EMAIL не заданы — email-алерт не отправлен')
+        return False
+    # Существующий контур уведомлений; eager-режим (dev/тесты) — синхронно.
+    from storage.tasks import send_notification_email
+
+    send_notification_email.delay(recipient, subject, message)
+    logger.error('Алерт останова сбора отправлен на %s: %s', recipient, subject)
+    return True
+
+
+def stalled_accounts(company: Company | None) -> list[dict]:
+    """Данные бейджа «сбор остановлен N минут» для страницы «Почта».
+
+    Ящики компании с достижением порога неудач; N минут — с последнего
+    успешного сбора (last_fetch_at). Реестр при этом открывается
+    (чек-лист §3.5: бейдж, не 500).
+    """
+    if company is None:
+        return []
+    now = timezone.now()
+    items = []
+    accounts = EmailAccount.objects.filter(
+        company=company,
+        active=True,
+        failure_count__gte=MAIL_FETCH_FAILURE_THRESHOLD,
+    ).order_by('pk')
+    for account in accounts:
+        minutes = None
+        if account.last_fetch_at is not None:
+            minutes = int((now - account.last_fetch_at).total_seconds() // 60)
+        items.append({
+            'name': account.name,
+            'failure_count': account.failure_count,
+            'minutes': minutes,
+            'last_error': account.last_error,
+        })
+    return items
 
 
 # ---------------------------------------------------------------------------
@@ -472,9 +763,11 @@ def create_outgoing_email(
 def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEmail:
     """Отправка через порт MailTransport с регистрацией «ИСХ-YY-N».
 
-    Права отправки — как у привязки (ГИП/РО); боевой конверт-адаптер —
-    P-2. Правило 9 Спеки соблюдается в P-3: отправка — явное действие
-    человека, LLM только черновики.
+    Права отправки — как у привязки (ГИП/РО). Дефолтный транспорт —
+    боевой ImapSmtpAdapter (P-2, SMTP с TLS; 465 SSL / 587 STARTTLS);
+    тесты подставляют NullTransport явно (правило 7). Правило 9 Спеки
+    соблюдается в P-3: отправка — явное действие человека, LLM только
+    черновики.
     """
     if not can_assign_email(user):
         raise PermissionDenied('Отправка письма — право ГИПа и руководителя отдела')
@@ -486,7 +779,7 @@ def send_outgoing_email(user: User, email_id: int, transport=None) -> OutgoingEm
         raise ValueError('Письмо не найдено')
     if email.status not in (OutgoingEmail.Status.DRAFT, OutgoingEmail.Status.FAILED):
         raise ValueError(f'Отправка возможна из черновика или после ошибки, текущий статус: {email.status}')
-    transport = transport or NullTransport()
+    transport = transport or default_transport()
     accepted = transport.send(email)
     with transaction.atomic():
         if accepted:
@@ -508,3 +801,298 @@ def overdue_email_ids(user: User, within_days: int | None = None) -> list[int]:
     else:
         queryset = queryset.filter(due_date__lt=today)
     return list(queryset.values_list('pk', flat=True))
+
+
+# ---------------------------------------------------------------------------
+# P-3 (Спека P3): конвертации «Создать задание / Зарегистрировать документ /
+# Перенаправить» вместо заглушек 501; ответы «Re:» из задания; статусы
+# in_task/registered. Право — MAIL_PDO_ROLES (действия инженера ПДО;
+# ГИП/РО/админ прав не теряют — решение владельца P-1.2). Исходные статусы
+# конвертаций — CONVERSION_SOURCE_STATUSES: archived/spam — терминальные,
+# конвертациям недоступны (правило 2 Спеки, схема §10.3 ARCHITECTURE.md).
+# Один к одному «письмо → несколько заданий» разрешено (EmailTaskLink —
+# many-to-many); каждое задание наследует проект письма, если задан.
+# ---------------------------------------------------------------------------
+
+CONVERSION_SOURCE_STATUSES = frozenset({
+    IncomingEmail.Status.NEW,
+    IncomingEmail.Status.CLASSIFIED,
+    IncomingEmail.Status.IN_TASK,
+    IncomingEmail.Status.REGISTERED,
+})
+
+
+def can_convert_email(user: User) -> bool:
+    """Конвертации письма и черновики ответов — MAIL_PDO_ROLES.
+
+    Спека P3 описывает действия инженера ПДО; отправка письма — по-прежнему
+    can_assign_email (ГИП/РО), черновик может готовить ПДО.
+    """
+    if user.is_superuser:
+        return True
+    return _profile_role(user) in MAIL_PDO_ROLES
+
+
+def _mark_converted(email: IncomingEmail, new_status: str) -> None:
+    """Перевод письма в in_task/registered конвертацией P-3.
+
+    Из архива и спама конвертации не выполняются (терминальные статусы).
+    """
+    if email.status not in CONVERSION_SOURCE_STATUSES:
+        raise ValueError(
+            f'Из статуса «{email.get_status_display()}» конвертация не выполняется',
+        )
+    email.status = new_status
+    email.save(update_fields=['status', 'updated_at'])
+
+
+def create_task_from_email(
+    user: User,
+    email_id: int,
+    *,
+    project_id: int,
+    source_section_id: int,
+    target_section_id: int,
+    title: str,
+    description: str,
+    assignee_id: int | None = None,
+    due_date=None,
+    priority: str = 'normal',
+):
+    """«Создать задание» из письма (Спека P3 п. 1).
+
+    Задание создаётся в статусе DRAFT ядра DesignTask; письмо → источник
+    (EmailTaskLink), статус письма → in_task. Форма предзаполняется
+    темой/текстом письма (UI); ГИП выбирает исполнителя и срок.
+
+    Почему не storage.create_task: там проверяется write-доступ
+    инициатора к разделу-источнику (developer/gip), а конвертацию
+    выполняет инженер ПДО — секционных прав у него по модели прав ядра
+    нет (Спека P3 назначает действие ПДО). Право проверяется здесь
+    (can_convert_email) + мультитенантность; отклонение зафиксировано
+    в отчёте P-3.
+    """
+    if not can_convert_email(user):
+        raise PermissionDenied('Конвертация письма в задание — право инженера ПДО, ГИПа, РО и админа')
+    email = _get_company_email(user, email_id)
+    title = (title or '').strip()
+    description = (description or '').strip()
+    if not title:
+        raise ValueError('Название задания обязательно')
+    if not description:
+        raise ValueError('Описание задания обязательно (предзаполняется текстом письма)')
+    if len(title) > 255:
+        raise ValueError('Название не должно превышать 255 символов')
+    if priority not in DesignTask.Priority.values:
+        raise ValueError(f'Неизвестный приоритет: {priority}')
+    project = (
+        Project.objects
+        .filter(pk=project_id, company=email.company, is_deleted=False)
+        .first()
+    )
+    if project is None:
+        raise ValueError('Проект не найден в компании письма')
+    source_section = Section.objects.filter(pk=source_section_id, project=project).first()
+    target_section = Section.objects.filter(pk=target_section_id, project=project).first()
+    if source_section is None or target_section is None:
+        raise ValueError('Разделы задания должны принадлежать проекту письма')
+    assignee = None
+    if assignee_id:
+        profile = (
+            UserProfile.objects
+            .filter(user_id=assignee_id, company=email.company)
+            .exclude(role__in=('customer', 'contractor'))
+            .first()
+        )
+        if profile is None:
+            raise ValueError('Исполнитель не найден в компании письма')
+        assignee = profile.user
+
+    with transaction.atomic():
+        task = DesignTask.objects.create(
+            project=project,
+            source_section=source_section,
+            target_section=target_section,
+            author=user,
+            assignee=assignee,
+            title=title,
+            description=description,
+            due_date=due_date,
+            status=DesignTask.Status.DRAFT,
+            priority=priority,
+        )
+        EmailTaskLink.objects.get_or_create(
+            incoming_email=email,
+            task=task,
+            defaults={'created_by': user},
+        )
+        _mark_converted(email, IncomingEmail.Status.IN_TASK)
+    logger.info(
+        'create_task_from_email: user=%s email=%s task=%s (%s)',
+        user.pk, email.registered_no, task.pk, project.code,
+    )
+    return task, email
+
+
+def register_email_document(
+    user: User,
+    email_id: int,
+    *,
+    section_id: int,
+    name: str = '',
+    code: str = '',
+    folder_id: int | None = None,
+):
+    """«Зарегистрировать документ» из письма (Спека P3 п. 2).
+
+    Вложения письма уходят в регистрацию входящего документа ядра через
+    upload_document (единственная точка создания версий; существующий
+    контур), создаётся EmailDocumentLink, статус письма → registered.
+    Документ один: первое вложение задаёт шифр (пустой → ГОСТ-генерация),
+    остальные — версии того же документа.
+
+    skip_section_write_check/skip_zone_check: у инженера ПДО нет
+    секционных/зонных прав ядра (действие назначено ПДО Спекой P3);
+    компенсирующие проверки — can_convert_email, мультитенантность письма
+    и раздела, валидация файлов upload_document. Отклонение — в отчёте P-3.
+    """
+    if not can_convert_email(user):
+        raise PermissionDenied('Регистрация документа из письма — право инженера ПДО, ГИПа, РО и админа')
+    email = _get_company_email(user, email_id)
+    attachments = list(email.attachments.order_by('pk'))
+    if not attachments:
+        raise ValueError('У письма нет вложений — регистрировать нечего')
+    section = (
+        Section.objects
+        .select_related('project')
+        .filter(
+            pk=section_id,
+            project__company=email.company,
+            project__is_deleted=False,
+        )
+        .first()
+    )
+    if section is None:
+        raise ValueError('Раздел не найден в компании письма')
+    folder = None
+    if folder_id:
+        folder = Folder.objects.filter(pk=folder_id, project=section.project).first()
+        if folder is None:
+            raise ValueError('Папка не найдена в проекте раздела')
+    reason_text = (
+        f'Регистрация входящего письма {email.registered_no} (К10, P-3)'
+    )
+    from storage.domain.services import upload_document
+
+    document = None
+    with transaction.atomic():
+        for attachment in attachments:
+            version = upload_document(
+                user=user,
+                project=section.project,
+                section=section,
+                # Документ один: после первого вложения — его шифр.
+                code=document.code if document is not None else (code or ''),
+                name=(name or email.subject or attachment.filename or '').strip()[:255],
+                doc_type='',
+                file=attachment.file,
+                comment=f'Вложение письма {email.registered_no}',
+                folder=folder,
+                skip_section_write_check=True,
+                skip_zone_check=True,
+                reason_type='other',
+                reason_text=reason_text,
+            )
+            document = version.document
+        EmailDocumentLink.objects.get_or_create(
+            incoming_email=email,
+            document=document,
+        )
+        _mark_converted(email, IncomingEmail.Status.REGISTERED)
+    logger.info(
+        'register_email_document: user=%s email=%s document=%s versions=%d',
+        user.pk, email.registered_no, document.pk, len(attachments),
+    )
+    return document, email
+
+
+def forward_email(user: User, email_id: int, *, recipient: str, comment: str = '') -> OutgoingEmail:
+    """«Перенаправить» письмо (Спека P3): черновик OutgoingEmail с цитатой
+    письма и вводимым получателем; related_object — само письмо
+    (прослеживаемость). Отправка — отдельное явное действие
+    (send_outgoing_email, право ГИП/РО), статус письма не меняется.
+    """
+    if not can_convert_email(user):
+        raise PermissionDenied('Перенаправление письма — право инженера ПДО, ГИПа, РО и админа')
+    email = _get_company_email(user, email_id)
+    to_addresses = _validate_addresses([recipient], 'Кому')
+    if not to_addresses:
+        raise ValueError('Укажите адрес получателя')
+    quoted = (
+        f'Перенаправление письма {email.registered_no}.\n'
+        f'От: {email.sender_name} <{email.sender_email}>\n'
+        f'Получено: {timezone.localtime(email.received_at).strftime("%d.%m.%Y %H:%M")}\n'
+        f'Тема: {email.subject or "(без темы)"}\n\n'
+        f'{email.body_text}\n'
+    )
+    if (comment or '').strip():
+        quoted += f'\nКомментарий: {comment.strip()}\n'
+    draft = create_outgoing_email(
+        user,
+        subject=f'Fwd: {email.subject or "(без темы)"}'[:500],
+        to_addresses=to_addresses,
+        body_text=quoted,
+        related_object=email,
+    )
+    logger.info(
+        'forward_email: user=%s email=%s draft=%s',
+        user.pk, email.registered_no, draft.pk,
+    )
+    return draft
+
+
+def reply_to_task(user: User, task_id: int, body_text: str = '') -> OutgoingEmail:
+    """«Ответить письмом» из задания (Спека P3 п. 3): черновик OutgoingEmail
+    с подстановкой адреса отправителя письма-источника и темы «Re: …»;
+    related_object — задание. Отправка — send_outgoing_email (ГИП/РО).
+    """
+    if not can_convert_email(user):
+        raise PermissionDenied('Ответ письмом — право инженера ПДО, ГИПа, РО и админа')
+    link = (
+        EmailTaskLink.objects
+        .select_related('incoming_email', 'task')
+        .filter(task_id=task_id)
+        .order_by('pk')
+        .first()
+    )
+    if link is None:
+        raise ValueError('У задания нет источника-письма (EmailTaskLink)')
+    email = link.incoming_email
+    task = link.task
+    company = get_mail_company(user)
+    if not user.is_superuser and (company is None or email.company_id != company.pk):
+        raise ValueError('Задание не найдено')
+    if not email.sender_email:
+        raise ValueError('У письма-источника нет адреса отправителя — ответить нельзя')
+    subject_value = email.subject or ''
+    subject = (
+        subject_value
+        if subject_value.lower().startswith('re:')
+        else f'Re: {subject_value or "(без темы)"}'
+    )[:500]
+    body = (body_text or '').strip() or (
+        f'Ответ по заданию «{task.title}» (#{task.pk}) '
+        f'по письму {email.registered_no}.'
+    )
+    draft = create_outgoing_email(
+        user,
+        subject=subject,
+        to_addresses=[email.sender_email],
+        body_text=body,
+        related_object=task,
+    )
+    logger.info(
+        'reply_to_task: user=%s task=%s draft=%s',
+        user.pk, task.pk, draft.pk,
+    )
+    return draft

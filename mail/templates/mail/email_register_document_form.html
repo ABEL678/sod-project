@@ -1,0 +1,73 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-3 (Спека P3 п. 2): «Зарегистрировать документ» из письма.
+Вложения письма уходят в регистрацию входящего документа ядра через
+upload_document (существующий контур); первый вложенный файл создаёт
+документ (пустой шифр → ГОСТ-генерация), остальные — версии того же
+документа; EmailDocumentLink, письмо → registered.
+{% endcomment %}
+{% block title %}Регистрация документа из письма {{ email.registered_no }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container py-3" data-role="mail-register-document-form">
+  <a href="{% url 'mail:email_card' email.pk %}" class="text-decoration-none small">&larr; Карточка письма {{ email.registered_no }}</a>
+  <h1 class="h4 mb-3 mt-1">Зарегистрировать документ из письма</h1>
+
+  {% if errors %}
+    <div class="alert alert-danger py-2" data-role="form-errors">
+      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-header small text-secondary">
+      Вложения письма ({{ attachments|length }}) — станут версиями документа
+    </div>
+    <div class="card-body p-0">
+      <table class="table table-sm mb-0">
+        <tbody>
+          {% for attachment in attachments %}
+            <tr>
+              <td><i class="bi bi-file-earmark me-1" aria-hidden="true"></i>{{ attachment.filename }}</td>
+              <td class="text-secondary small">{{ attachment.size }} байт</td>
+            </tr>
+          {% empty %}
+            <tr><td class="text-secondary small p-2">Вложений нет — регистрировать нечего.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <form method="post" class="row g-3">
+    {% csrf_token %}
+    <div class="col-12">
+      <label class="form-label" for="rdSection">Раздел регистрации</label>
+      <select id="rdSection" name="section_id" class="form-select" required>
+        <option value="">— выберите раздел —</option>
+        {% for group in project_sections %}
+          <optgroup label="{{ group.project.code }}{% if group.sections|length == 0 %} (нет разделов){% endif %}">
+            {% for section in group.sections %}
+              <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
+            {% endfor %}
+          </optgroup>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-8">
+      <label class="form-label" for="rdName">Название документа (из темы письма)</label>
+      <input id="rdName" name="name" class="form-control" maxlength="255"
+             value="{{ form_data.name }}">
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="rdCode">Шифр (пусто — ГОСТ-генерация)</label>
+      <input id="rdCode" name="code" class="form-control" value="{{ form_data.code }}">
+    </div>
+    <div class="col-12 d-flex gap-2">
+      <button type="submit" class="btn btn-primary" data-role="mail-register-document-submit">
+        Зарегистрировать документ
+      </button>
+      <a class="btn btn-outline-secondary" href="{% url 'mail:email_card' email.pk %}">Отмена</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

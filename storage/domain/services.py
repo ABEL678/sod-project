@@ -3853,7 +3853,9 @@ def upload_document(
         # W4-2: архивация больше не является безоговорочным запретом.
         # Без утверждённого РВИ загрузка отклоняется сообщением об
         # основании; с РВИ — разрешена (админ), связь расходуется.
-        if not check_zone_permission(
+        # P-3: проверка уважает skip_zone_check — как и проверка целевой
+        # папки ниже (системные пути: RFI, регистрация из письма К10).
+        if not skip_zone_check and not check_zone_permission(
             user, existing_doc.folder, section, zone=existing_zone
         ):
             zone_name = (
