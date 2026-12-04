@@ -9,8 +9,10 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
 {% block title %}Почта — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-inbox">
-  {# P-5c: шапочная зона реестра — заголовок/действия и фильтры — закреплена
-     целиком под sticky-топбаром (top: var(--topbar-h), см. redesign.css). #}
+  {% comment %}
+    P-5c: шапочная зона реестра — заголовок/действия и фильтры — закреплена
+    целиком под sticky-топбаром (top: var(--topbar-h), см. redesign.css).
+  {% endcomment %}
   <div class="mail-sticky-head" data-role="mail-sticky-head">
     <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
       <div>
@@ -49,9 +51,11 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       </div>
     </div>
 
-    {# P-5c: на телефоне фильтры сворачиваются в кнопку, чтобы sticky-зона
-       не занимала пол-экрана; на планшете/десктопе (≥768px) форма видна
-       всегда (d-md-block). Bootstrap collapse — уже подключённый bundle. #}
+    {% comment %}
+      P-5c: на телефоне фильтры сворачиваются в кнопку, чтобы sticky-зона
+      не занимала пол-экрана; на планшете/десктопе (≥768px) форма видна
+      всегда (d-md-block). Bootstrap collapse — уже подключённый bundle.
+    {% endcomment %}
     <button type="button"
             class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
             data-bs-toggle="collapse" data-bs-target="#mailFiltersCollapse"
