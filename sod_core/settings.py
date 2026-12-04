@@ -130,6 +130,14 @@ MAIL_SECRET_KEY = os.environ.get('MAIL_SECRET_KEY', '')
 # существующий SMTP-контур уведомлений (storage.tasks.send_notification_email)
 # + запись ERROR в лог; вебхук отложен (решение владельца 02.12.2026).
 MAIL_ALERT_EMAIL = os.environ.get('MAIL_ALERT_EMAIL', '')
+# В11 (ТЗ 3.10, аудит п. 1): суточный лимит принятых входящих писем на
+# организацию. Уровень проекта (настройки ящика не вводятся — решение
+# владельца); 10 000 по ТЗ, переопределяется env для стенда/тестов.
+# 0 — лимит не применяется. Счётчик — агрегат по created_at компании
+# за календарные сутки в зоне проекта (mail.domain.services).
+MAIL_DAILY_INCOMING_LIMIT = int(
+    os.environ.get('MAIL_DAILY_INCOMING_LIMIT', '10000') or 0,
+)
 
 # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False
 # контур неактивен (URL/сервисы/задачи), таблицы существуют пустыми.
@@ -270,6 +278,9 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'issues.context_processors.notifications_badges',
+                # Волна P: пункт меню «Почта» — только роли контура
+                # (ПДО, ГИП, РО, админ; mail.domain.services).
+                'mail.context_processors.mail_menu',
                 # Этап 19: флаг для UI ИИ-контура (панель «Проверить»)
                 'ai_checks.context_processors.ai_checks',
             ],

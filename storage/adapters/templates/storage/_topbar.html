@@ -65,6 +65,13 @@
                     {% endif %}
                 </a>
             </li>
+            {% if can_view_mail_menu %}
+                <li>
+                    <a class="dropdown-item" href="{% url 'mail:inbox' %}">
+                        <i class="bi bi-envelope me-2" aria-hidden="true"></i>Почта
+                    </a>
+                </li>
+            {% endif %}
             <li>
                 <a class="dropdown-item" href="{% url 'help:article' 'start' %}">
                     <i class="bi bi-question-circle me-2" aria-hidden="true"></i>Помощь
@@ -101,6 +108,17 @@
                 {% if my_open_issues_count %}
                     <span class="badge rounded-pill text-bg-primary ms-1">{{ my_open_issues_count }}</span>
                 {% endif %}
+            </a>
+        {% endif %}
+
+        {# Волна P: пункт «Почта» — только роли контура (ПДО, ГИП, РО, админ) #}
+        {% if can_view_mail_menu %}
+            <a href="{% url 'mail:inbox' %}"
+               class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+               title="Почта — реестр корреспонденции"
+               aria-label="Почта">
+                <i class="bi bi-envelope" aria-hidden="true"></i>
+                <span class="d-none d-xl-inline ms-1">Почта</span>
             </a>
         {% endif %}
 
