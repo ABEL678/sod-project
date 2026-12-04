@@ -2013,6 +2013,25 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
 
         checklist_items = list(task.checklist_items.order_by('id'))
 
+        # P-3 (Спека P3 п. 3): блок «Источники» — письма-источники задания
+        # (EmailTaskLink) и черновик ответа «Re: …». Импорт на уровне
+        # функции: storage не зависит от mail на уровне модуля.
+        from mail.domain.services import can_convert_email
+
+        email_sources = list(
+            task.email_links.select_related(
+                'incoming_email__email_account',
+            ).order_by('pk')
+        )
+        reply_subject = ''
+        if email_sources:
+            source_subject = email_sources[0].incoming_email.subject or '(без темы)'
+            reply_subject = (
+                source_subject
+                if source_subject.lower().startswith('re:')
+                else f'Re: {source_subject}'
+            )
+
         context = {
             'task': task,
             'project': task.project,
@@ -2029,6 +2048,9 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
                 1 for item in checklist_items if item.is_done
             ),
             'status_logs': status_logs,
+            'email_sources': email_sources,
+            'can_reply_email': bool(email_sources) and can_convert_email(user),
+            'reply_subject': reply_subject,
         }
         context.update(flags)
         return render(request, self.template_name, context)

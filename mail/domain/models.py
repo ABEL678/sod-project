@@ -16,6 +16,11 @@
                       (паттерн ChangePermissionRegistry ядра:
                       select_for_update, сквозной номер).
 
+P-2 (Спека P2): у EmailAccount появились watermark сборщика
+(last_uid, uidvalidity, last_fetch_at) и счётчики останова
+(last_error, failure_count, alert_sent_at) — миграция mail/0002;
+секрет шифруется Fernet при сохранении (mail/domain/crypto.py,
+ключ MAIL_SECRET_KEY из окружения, fail-closed).
 Миграции не входят в патч P-1 — генерирует Координатор локально
 (правило 4 Спеки: патч = код + тесты + docs).
 """
@@ -33,10 +38,23 @@ from storage.domain.models import Company
 class EmailAccount(models.Model):
     """Подключение внешнего ящика (Спека P1).
 
-    Поле ``secret`` — пароль/токен ящика; шифрование на сервере с
-    ключом из окружения — этап P-2 (Спека P2: «Пароли — шифрование на
-    сервере, ключ в окружении, не в коде»; правки зависимостей — P-2).
-    В P-1 поле хранится как есть и не выводится в UI.
+    Поле ``secret`` — пароль/токен ящика. P-2 (Спека P2, контракт
+    P-2_стенд.md §2): хранится ТОЛЬКО как Fernet-токен; ключ —
+    MAIL_SECRET_KEY из окружения. ``save()`` шифрует изменённый
+    открытый секрет и не пишет открытый текст в БД без ключа
+    (fail-closed, mail.domain.crypto). Для соединения используйте
+    ``decrypt_secret`` (mail.domain.crypto) — открытое значение не
+    кэшируется и не выводится в UI/логи.
+
+    Watermark сборщика (P-2, решение владельца от 02.12.2026,
+    п. 6 стендового отчёта):
+    - ``last_uid``/``uidvalidity`` — продолжение с последнего UID
+      после обрыва сети (критерий P2); смена UIDVALIDITY — полная
+      сверка, дублей по (account, message_id) нет;
+    - ``last_fetch_at`` — время последнего успешного цикла;
+    - ``last_error``/``failure_count``/``alert_sent_at`` — счётчики
+      останова: алерт — один на инцидент после
+      MAIL_FETCH_FAILURE_THRESHOLD подряд неудач.
     """
 
     class Protocol(models.TextChoices):
@@ -55,15 +73,32 @@ class EmailAccount(models.Model):
         default=Protocol.IMAP,
         verbose_name='Протокол',
     )
-    host = models.CharField(max_length=255, verbose_name='Сервер')
-    port = models.PositiveIntegerField(default=993, verbose_name='Порт')
+    host = models.CharField(max_length=255, verbose_name='Сервер (IMAP)')
+    port = models.PositiveIntegerField(default=993, verbose_name='Порт IMAP')
+    # P-2: SMTP-реквизиты исходящей отправки (Спека P2: send(msg)).
+    # Пустые → ящик годится только для сбора; отправка через него не
+    # выполняется (решение по итогам смоук-теста P-2, зафиксировано в
+    # отчёте: IMAP/SMTP-хосты различаются, например
+    # imap.timeweb.ru:993 / smtp.timeweb.ru:587).
+    smtp_host = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Сервер (SMTP)',
+    )
+    smtp_port = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        verbose_name='Порт SMTP (587 STARTTLS / 465 SSL)',
+    )
     login = models.CharField(max_length=255, verbose_name='Логин')
     secret = models.CharField(
         max_length=512,
         blank=True,
         default='',
-        # Шифрование секрета — P-2 (правки зависимостей там же).
-        verbose_name='Секрет (шифрование — P-2)',
+        # P-2: в БД — только Fernet-токен («gAAAAA…»); шифрование при
+        # сохранении (save()), ключ — MAIL_SECRET_KEY (окружение).
+        verbose_name='Секрет (Fernet-токен)',
     )
     folder_filters = models.JSONField(
         default=list,
@@ -79,6 +114,39 @@ class EmailAccount(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
 
+    # ── P-2: watermark сборщика и счётчики останова (миграция mail/0002) ──
+    last_uid = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name='Последний собранный UID',
+    )
+    uidvalidity = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name='UIDVALIDITY ящика',
+    )
+    last_fetch_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Последний успешный сбор',
+    )
+    last_error = models.TextField(
+        blank=True,
+        default='',
+        verbose_name='Последняя ошибка сбора',
+    )
+    failure_count = models.PositiveIntegerField(
+        default=0,
+        verbose_name='Неудачных циклов подряд',
+    )
+    alert_sent_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Когда отправлен алерт останова',
+    )
+
     class Meta:
         verbose_name = 'Почтовый ящик'
         verbose_name_plural = 'Почтовые ящики'
@@ -92,6 +160,29 @@ class EmailAccount(models.Model):
 
     def __str__(self):
         return f'{self.name} ({self.login}@{self.host})'
+
+    def save(self, *args, **kwargs):
+        """Шифрование секрета при записи (P-2, fail-closed).
+
+        Изменённый открытый секрет превращается в Fernet-токен до
+        попадания в БД. Без ключа MAIL_SECRET_KEY запись открытого
+        секрета поднимает MailSecretKeyError — «тихого „сохраню как
+        есть“» нет (чек-лист P-2 §3.4). Fernet-токен при перезаписи
+        идентичным значением не перешифровывается повторно.
+        """
+        from mail.domain.crypto import encrypt_secret, is_fernet_token
+
+        changed = True
+        if self.pk is not None:
+            previous = (
+                EmailAccount.objects.filter(pk=self.pk)
+                .values_list('secret', flat=True)
+                .first()
+            ) or ''
+            changed = self.secret != previous
+        if changed and self.secret and not is_fernet_token(self.secret):
+            self.secret = encrypt_secret(self.secret)
+        super().save(*args, **kwargs)
 
 
 class IncomingEmail(models.Model):

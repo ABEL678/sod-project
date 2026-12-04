@@ -119,6 +119,18 @@ INSTALLED_APPS = [
 # Справка: каталог Markdown-статей (шапка YAML + тело).
 HELP_CONTENT_DIR = BASE_DIR / 'docs' / 'help'
 
+# ─── Почтовый контур К10, этап P-2 (контракт: docs/patches/P-2_стенд.md §2) ───
+# MAIL_SECRET_KEY — ключ Fernet для шифрования секретов ящиков
+# (EmailAccount.secret). Формат: 32 байта urlsafe-base64 (44 символа).
+# Хранение — только env/.env (в git не попадает). Поведение fail-closed:
+# без ключа сбор/отправка не стартуют, открытый секрет в БД не пишется
+# (mail.domain.services / mail.domain.crypto).
+MAIL_SECRET_KEY = os.environ.get('MAIL_SECRET_KEY', '')
+# Адрес алертов останова сбора; пусто → DEFAULT_FROM_EMAIL. Канал —
+# существующий SMTP-контур уведомлений (storage.tasks.send_notification_email)
+# + запись ERROR в лог; вебхук отложен (решение владельца 02.12.2026).
+MAIL_ALERT_EMAIL = os.environ.get('MAIL_ALERT_EMAIL', '')
+
 # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False
 # контур неактивен (URL/сервисы/задачи), таблицы существуют пустыми.
 AI_CHECKS_ENABLED = env_bool('AI_CHECKS_ENABLED', False)
@@ -349,6 +361,16 @@ CELERY_BEAT_SCHEDULE = {
     's3-sync-inbox': {
         'task': 'storage.tasks.process_s3_inbox',
         'schedule': crontab(minute='*/5'),
+    },
+    # P-2 (Спека P2): сбор почты fetch_mail_all. Beat тикает раз в минуту;
+    # фактический интервал опроса каждого ящика — EmailAccount.poll_interval
+    # (по умолчанию 300 с), проверяется в сервисе (mail.domain.services.
+    # _fetch_due): ящик опрашивается, если с последнего успешного цикла
+    # прошло ≥ poll_interval. Изменение poll_interval подхватывается
+    # на следующем тике без перезапуска Beat; неактивные ящики не опрашиваются.
+    'mail-fetch-all': {
+        'task': 'mail.tasks.fetch_mail_all',
+        'schedule': crontab(minute='*/1'),
     },
 }
 

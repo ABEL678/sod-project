@@ -11,16 +11,45 @@ P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр �
     <div>
       <h1 class="h4 mb-1">Почта</h1>
       <div class="text-secondary small">
-        Реестр внешней корреспонденции (К10). Конвертация в задания и
-        документы — этап P-3, LLM-сортировка — этап P-5.
+        Реестр внешней корреспонденции (К10). LLM-сортировка — этап P-5.
       </div>
     </div>
-    <a class="btn btn-sm btn-outline-secondary ms-auto"
-       data-role="mail-refresh"
-       href="{% url 'mail:inbox' %}">
-      <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
-    </a>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      {% if can_fetch_mail %}
+        <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-sm btn-outline-primary"
+                  title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
+            <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
+          </button>
+        </form>
+      {% endif %}
+      <a class="btn btn-sm btn-outline-secondary"
+         data-role="mail-refresh"
+         href="{% url 'mail:inbox' %}">
+        <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+      </a>
+    </div>
   </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  {% if stalled_accounts %}
+    <div class="alert alert-warning py-2" data-role="mail-stalled-badge" role="alert">
+      <i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>
+      {% for stalled in stalled_accounts %}
+        <strong>Сбор остановлен{% if stalled.minutes is not None %} {{ stalled.minutes }} мин{% endif %}</strong>
+        — {{ stalled.name }} (неудачных циклов: {{ stalled.failure_count }})
+        {% if not forloop.last %}<br>{% endif %}
+      {% endfor %}
+      <div class="text-secondary small">Реестр продолжает работать; проверьте настройки ящика или сеть.</div>
+    </div>
+  {% endif %}
 
   <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
         hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"

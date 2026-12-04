@@ -1,0 +1,34 @@
+{
+  "total_in_mailbox": 1001,
+  "corpus_by_marker": 1000,
+  "corpus_by_message_id": 1000,
+  "service_count": 1,
+  "corpus_expected": 1000,
+  "duplicate": {
+    "message_id": "<sod-p2-corpus-dup-0250@corpus.sod.test>",
+    "uid_count": 2,
+    "subjects": [
+      "Согласование замены утеплителя в осях 7–12 (повторное направление)",
+      "Согласование замены утеплителя в осях 7–12 (повторное направление)"
+    ],
+    "expected_subject": "Согласование замены утеплителя в осях 7–12 (повторное направление)"
+  },
+  "big": {
+    "expected_marker": "sod-p2-corpus-0500",
+    "uid_count": 1,
+    "uid": "1037",
+    "server_rfc822_size": 37311436,
+    "uploaded_raw_size": 37311436,
+    "built_raw_size": 37311436,
+    "attachment_bytes": 27263297,
+    "attachment_encoded_size": 37307672,
+    "size_matches": true
+  },
+  "rfc2047": {
+    "uid": "7",
+    "raw_subject": "=?utf-8?b?0KHQvtCz0LvQsNGB0L7QstCw0L3QuNC1INC30LDQvNC10L3RiyDRgdCy?=\r\n =?utf-8?b?0LXRgtC40LvRjNC90LjQutC+0LIg0LIg0YDQsNC30LTQtdC70LUg0K3QntCc?=",
+    "decoded_subject": "Согласование замены светильников в разделе ЭОМ",
+    "encoded": true
+  },
+  "ok": true
+}

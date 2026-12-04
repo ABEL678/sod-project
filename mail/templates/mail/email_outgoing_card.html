@@ -1,0 +1,82 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-3: карточка исходящего письма — черновик «Re: …» / «Fwd: …» /
+созданное вручную; явная отправка (право ГИП/РО) через боевой
+SMTP-транспорт P-2; при отправке присваивается рег. № «ИСХ-YY-N».
+{% endcomment %}
+{% block title %}Исходящее письмо {{ outgoing.registered_no|default:"(черновик)" }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container py-3" data-role="mail-outgoing-card">
+  <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+  <h1 class="h4 mb-0 mt-1" data-role="outgoing-subject">{{ outgoing.subject }}</h1>
+  <div class="d-flex flex-wrap gap-2 align-items-center mt-2 mb-3">
+    <span class="badge
+      {% if outgoing.status == 'draft' %}text-bg-secondary
+      {% elif outgoing.status == 'sent' %}text-bg-success
+      {% elif outgoing.status == 'failed' %}text-bg-danger
+      {% else %}text-bg-info{% endif %}" data-role="outgoing-status">
+      {{ outgoing.get_status_display }}
+    </span>
+    <span class="text-secondary small">Рег. №:</span>
+    <strong data-role="outgoing-reg-no">{{ outgoing.registered_no|default:"—" }}</strong>
+    <span class="text-secondary small">· Автор:</span>
+    <span class="small">{{ outgoing.created_by.username|default:"—" }}</span>
+    {% if outgoing.sent_at %}
+      <span class="text-secondary small">· Отправлено:</span>
+      <span class="small">{{ outgoing.sent_at|date:"d.m.Y H:i" }}</span>
+    {% endif %}
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2" data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-body">
+      <dl class="row mb-0 small">
+        <dt class="col-sm-2 text-secondary">Кому</dt>
+        <dd class="col-sm-10" data-role="outgoing-to">{{ outgoing.to_addresses|join:", " }}</dd>
+        {% if outgoing.cc_addresses %}
+          <dt class="col-sm-2 text-secondary">Копия</dt>
+          <dd class="col-sm-10">{{ outgoing.cc_addresses|join:", " }}</dd>
+        {% endif %}
+        {% if related %}
+          <dt class="col-sm-2 text-secondary">Источник</dt>
+          <dd class="col-sm-10">
+            {% if outgoing.content_type.model == 'designtask' %}
+              Задание «{{ related.title }}» (#{% if related.pk %}{{ related.pk }}{% endif %})
+            {% elif outgoing.content_type.model == 'incomingemail' %}
+              Письмо {{ related.registered_no }} — {{ related.subject|default:"(без темы)" }}
+            {% else %}
+              {{ related }}
+            {% endif %}
+          </dd>
+        {% endif %}
+      </dl>
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-header small text-secondary">Текст письма</div>
+    <div class="card-body" style="white-space: pre-wrap;" data-role="outgoing-body">{{ outgoing.body_text|default:"(пусто)" }}</div>
+  </div>
+
+  {% if can_send and outgoing.status == 'draft' or can_send and outgoing.status == 'failed' %}
+    <form method="post" action="{% url 'mail:outgoing_send' outgoing.pk %}" data-role="outgoing-send-form">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-primary" data-role="outgoing-send">
+        <i class="bi bi-send me-1" aria-hidden="true"></i>Отправить письмо
+      </button>
+      <span class="text-secondary small ms-2">Отправка через SMTP-транспорт ящика компании; при отправке присваивается «ИСХ-YY-N».</span>
+    </form>
+  {% elif outgoing.status == 'sent' %}
+    <div class="alert alert-success py-2 mb-0">Письмо отправлено.</div>
+  {% else %}
+    <div class="text-secondary small">
+      Отправка — право ГИПа и руководителя отдела (для черновика и после ошибки).
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

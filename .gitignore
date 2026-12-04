@@ -25,3 +25,5 @@ audit-history-*.zip
 # OS
 .DS_Store
 Thumbs.db
+
+tmp*/

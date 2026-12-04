@@ -10,6 +10,8 @@ app_name = 'mail'
 urlpatterns = [
     # P-1: реестр «Почта» — список с фильтрами и HTMX-перегрузкой.
     path('', views.MailInboxView.as_view(), name='inbox'),
+    # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
+    path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
     path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
     # Действия P-1 (реальные, с проверкой прав в сервисах).
     path(
@@ -32,21 +34,38 @@ urlpatterns = [
         views.MailSpamRestoreActionView.as_view(),
         name='email_spam_restore',
     ),
-    # Действия P-3 — вьюхи-заглушки (501), панель и маршруты есть.
+    # Действия P-3 — реальные конвертации (Спека P3): формы с
+    # предзаполнением, статусы in_task/registered.
     path(
         '<int:email_id>/create-task/',
-        views.MailCreateTaskStubView.as_view(),
+        views.MailCreateTaskFormView.as_view(),
         name='email_create_task',
     ),
     path(
         '<int:email_id>/register-document/',
-        views.MailRegisterDocumentStubView.as_view(),
+        views.MailRegisterDocumentFormView.as_view(),
         name='email_register_document',
     ),
     path(
         '<int:email_id>/forward/',
-        views.MailForwardStubView.as_view(),
+        views.MailForwardFormView.as_view(),
         name='email_forward',
+    ),
+    # P-3: ответ «Re: …» из задания, карточка исходящего и отправка.
+    path(
+        'tasks/<int:task_id>/reply/',
+        views.MailTaskReplyActionView.as_view(),
+        name='task_reply',
+    ),
+    path(
+        'outgoing/<int:email_id>/',
+        views.MailOutgoingCardView.as_view(),
+        name='outgoing_card',
+    ),
+    path(
+        'outgoing/<int:email_id>/send/',
+        views.MailOutgoingSendActionView.as_view(),
+        name='outgoing_send',
     ),
     path(
         'attachments/<int:attachment_id>/download/',

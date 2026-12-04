@@ -274,6 +274,38 @@
                 </ul>
             </div>
 
+            {# P-3 (Спека P3 п. 3): блок «Источники» — письма-источники задания #}
+            {% if email_sources %}
+            <div class="card shadow-sm mb-3" data-role="task-email-sources">
+                <div class="card-header small text-muted">Источники (письма К10)</div>
+                <div class="card-body small">
+                    {% for link in email_sources %}
+                        <div class="mb-1">
+                            <i class="bi bi-envelope me-1" aria-hidden="true"></i>
+                            <a href="{% url 'mail:email_card' link.incoming_email_id %}">
+                                {{ link.incoming_email.registered_no }} — {{ link.incoming_email.subject|default:"(без темы)"|truncatechars:60 }}
+                            </a>
+                        </div>
+                    {% endfor %}
+                    {% if can_reply_email %}
+                    <form method="post" action="{% url 'mail:task_reply' task.pk %}" data-role="task-reply-email" class="mt-2">
+                        {% csrf_token %}
+                        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="replyBody">Ответ письмом ({{ reply_subject }})</label>
+                            <textarea id="replyBody" name="body_text" class="form-control form-control-sm" rows="3"
+                                      placeholder="Текст ответа (пусто — шаблонная фраза)"></textarea>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-outline-primary" data-role="task-reply-email-submit">
+                            <i class="bi bi-reply me-1" aria-hidden="true"></i>Создать черновик ответа
+                        </button>
+                        <span class="text-muted small">отправка — отдельным действием (ГИП/РО)</span>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+            {% endif %}
+
             <p class="small text-muted">
                 <i class="bi bi-shield-check me-1" aria-hidden="true"></i>
                 Права и допустимость переходов проверяются на сервере — кнопки
