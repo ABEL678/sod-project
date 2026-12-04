@@ -12,7 +12,7 @@ from django.utils import timezone
 import django_filters
 
 from mail.domain.models import IncomingEmail
-from mail.domain.services import EMAIL_CATEGORY_CODES
+from mail.domain.services import category_choices
 
 FILTER_FORM_ID = 'mailFiltersForm'
 
@@ -62,8 +62,9 @@ class IncomingEmailFilter(django_filters.FilterSet):
         }),
     )
     category = django_filters.ChoiceFilter(
-        # Коды — стартовый набор P5 (конфигурируемый); choices не в модели.
-        choices=[(code, code) for code in EMAIL_CATEGORY_CODES],
+        # Коды — активный справочник EmailCategory (P5, конфигурируемые
+        # данные БД); choices подставляются в __init__ (см. ниже).
+        choices=[],
         label='Категория',
         empty_label='Все категории',
         widget=forms.Select(attrs={
@@ -131,6 +132,15 @@ class IncomingEmailFilter(django_filters.FilterSet):
     class Meta:
         model = IncomingEmail
         fields = ['status', 'category', 'project', 'assigned_to', 'due']
+
+    def __init__(self, *args, **kwargs):
+        """Справочник категорий — из БД на момент запроса (P5).
+
+        Правка справочника в админке видна в фильтре без релиза
+        (ТЗ 5.2/8.3); неактивные категории в фильтр не попадают.
+        """
+        super().__init__(*args, **kwargs)
+        self.filters['category'].extra['choices'] = category_choices()
 
     def filter_due(self, queryset, name, value):
         """Фильтр «срок»: просроченные / в течение недели / без срока."""

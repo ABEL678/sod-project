@@ -24,7 +24,7 @@ from django.views.generic import TemplateView
 from mail.adapters.filters import IncomingEmailFilter
 from mail.domain.models import EmailAttachment, IncomingEmail, OutgoingEmail
 from mail.domain.services import (
-    EMAIL_CATEGORY_CODES,
+    active_category_codes,
     assign_email,
     can_assign_email,
     can_change_category,
@@ -120,7 +120,9 @@ class MailInboxView(MailAccessMixin, TemplateView):
             'filter': filter_set,
             'emails': emails,
             'status_choices': IncomingEmail.Status.choices,
-            'category_choices': EMAIL_CATEGORY_CODES,
+            # P5: коды — активный справочник EmailCategory (правка
+            # администратором без релиза, ТЗ 5.2/8.3).
+            'category_choices': active_category_codes(),
             # P-2: бейдж «сбор остановлен N минут» (чек-лист §3.5) —
             # ящики компании с достижением порога неудач; реестр при
             # этом открывается (не 500).
@@ -163,6 +165,9 @@ class MailFetchNowView(MailAccessMixin, View):
         skipped = sum(report.get('skipped', 0) for report in reports)
         failed = [report for report in reports if report.get('failed')]
         locked = [report for report in reports if report.get('reason') == 'locked']
+        # В11 (ТЗ 3.10): остановка по суточному лимиту компании — отдельное
+        # предупреждение; принятые до превышения письма уже в реестре.
+        limit_stopped = [report for report in reports if report.get('limit_reached')]
         if failed:
             messages.error(
                 request,
@@ -174,6 +179,13 @@ class MailFetchNowView(MailAccessMixin, View):
                 request,
                 f'Сбор почты завершён: получено {fetched}, новых {created}, '
                 f'дублей пропущено {skipped}.',
+            )
+        for report in limit_stopped:
+            messages.warning(
+                request,
+                f'Сбор остановлен по суточному лимиту организации: принято '
+                f'{report.get("accepted_today")} из {report.get("limit")} писем. '
+                'Письма до превышения сохранены; лимит обнулится на следующие сутки.',
             )
         if locked:
             messages.warning(
@@ -197,7 +209,8 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
             'attachments': email.attachments.all(),
             'task_links': email.task_links.select_related('task'),
             'document_links': email.document_links.select_related('document'),
-            'category_choices': EMAIL_CATEGORY_CODES,
+            # P5: коды — активный справочник EmailCategory (БД).
+            'category_choices': active_category_codes(),
             'project_choices': Project.objects.filter(
                 company=email.company, is_deleted=False,
             ).order_by('code'),
@@ -357,6 +370,8 @@ class MailCreateTaskFormView(_MailConversionContextMixin, View):
             'assignee_id': str(email.assigned_to_id or ''),
             'due_date': email.due_date.isoformat() if email.due_date else '',
             'priority': 'normal',
+            # В8: копирование вложений в задание — по умолчанию выключено.
+            'copy_attachments': False,
         }
         return {
             'email': email,
@@ -388,6 +403,8 @@ class MailCreateTaskFormView(_MailConversionContextMixin, View):
                 'title', 'description', 'assignee_id', 'due_date', 'priority',
             )
         }
+        # В8: чекбокс «Копировать вложения в задание» (default — выключен).
+        data['copy_attachments'] = bool(request.POST.get('copy_attachments'))
         errors: list[str] = []
         for field in ('project_id', 'source_section_id', 'target_section_id'):
             if not data[field].isdigit():
@@ -412,6 +429,7 @@ class MailCreateTaskFormView(_MailConversionContextMixin, View):
                 assignee_id=int(data['assignee_id']) if data['assignee_id'].isdigit() else None,
                 due_date=due_date,
                 priority=data['priority'] or 'normal',
+                copy_attachments=data['copy_attachments'],
             )
         except PermissionDenied:
             raise

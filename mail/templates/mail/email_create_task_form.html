@@ -102,6 +102,23 @@ EmailTaskLink, письмо → in_task. Разделы сгруппирован
       <input id="ctDue" name="due_date" type="date" class="form-control"
              value="{{ form_data.due_date }}">
     </div>
+    {# В8 (аудит п. 3): ссылка на письмо создаётся всегда; копия файлов — по флагу. #}
+    <div class="col-12">
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" value="1"
+               id="ctCopyAttachments" name="copy_attachments"
+               data-role="mail-copy-attachments"
+               {% if form_data.copy_attachments %}checked{% endif %}>
+        <label class="form-check-label" for="ctCopyAttachments">
+          Копировать вложения в задание
+        </label>
+        <div class="form-text">
+          По умолчанию задание ссылается на письмо (файлы остаются в карточке письма).
+          При включении файлы письма копируются как вложения задания; исходные файлы
+          письма не изменяются.
+        </div>
+      </div>
+    </div>
     <div class="col-12 d-flex gap-2">
       <button type="submit" class="btn btn-primary" data-role="mail-create-task-submit">
         Создать задание

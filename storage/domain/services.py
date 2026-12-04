@@ -2754,6 +2754,10 @@ def check_read_permission(user: User, document: Document) -> bool:
     - developer читает всё в своих проектах.
     - checker, normocontrol, customer, viewer читают всё в своей компании.
     - contractor читает только если раздел документа в allowed_sections.
+    - pdo (ПДО) читает карточки документов, созданных из писем ЕГО
+      компании (В6, аудит/открытый вопрос P-3): связь EmailDocumentLink →
+      IncomingEmail → account.company. Редактирование pdo по-прежнему
+      запрещено (check_write_permission роль pdo не разрешает).
     """
     if user.is_superuser:
         return True
@@ -2782,6 +2786,19 @@ def check_read_permission(user: User, document: Document) -> bool:
     if role in ('checker', 'normocontrol', 'customer', 'viewer', 'manager'):
         return True
 
+    if role == 'pdo':
+        # В6: только карточки документов, созданных из писем его компании.
+        # Локальный импорт — приложение mail не должно грузиться при
+        # импорте storage.domain.services (порядок загрузки приложений).
+        from mail.domain.models import EmailDocumentLink
+
+        if profile.company_id is None:
+            return False
+        return EmailDocumentLink.objects.filter(
+            document=document,
+            incoming_email__company_id=profile.company_id,
+        ).exists()
+
     if role == 'contractor':
         # contractor читает только разрешенные разделы
         return document.section.pk in _allowed_section_ids(user, profile)
@@ -2803,7 +2820,10 @@ def get_readable_documents(user: User, project: Project | None = None):
     - gip — свой проект или членство role_in_project='gip';
     - developer — членство role_in_project in (gip, developer);
     - contractor — get_accessible_documents уже ограничил разделами
-      allowed_sections, что и есть правило чтения contractor'а.
+      allowed_sections, что и есть правило чтения contractor'а;
+    - pdo — только документы, созданные из писем его компании (В6):
+      тот же предикат, что в check_read_permission (SQL-фильтр по
+      EmailDocumentLink, без запроса на документ).
 
     Расхождение с check_read_permission покрывает тест сервиса
     (issues/tests::RightsServiceTests) — при изменении правил проверять
@@ -2838,6 +2858,15 @@ def get_readable_documents(user: User, project: Project | None = None):
         ).distinct()
     if role == 'contractor':
         return qs
+    if role == 'pdo':
+        # В6: документы, созданные из писем компании пользователя.
+        from mail.domain.models import EmailDocumentLink
+
+        return qs.filter(
+            pk__in=EmailDocumentLink.objects.filter(
+                incoming_email__company_id=profile.company_id,
+            ).values('document_id'),
+        )
     return Document.objects.none()
 
 

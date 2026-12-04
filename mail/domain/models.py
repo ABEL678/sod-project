@@ -14,7 +14,9 @@
 - EmailDocumentLink — письмо ↔ документ ядра;
 - EmailNumberRegistry — счётчик регистрационных номеров НА КОМПАНИЮ
                       (паттерн ChangePermissionRegistry ядра:
-                      select_for_update, сквозной номер).
+                      select_for_update, сквозной номер);
+- EmailCategory     — справочник категорий сортировки P5 (ТЗ 5.2/8.3:
+                      конфигурируемые данные, правка без релиза).
 
 P-2 (Спека P2): у EmailAccount появились watermark сборщика
 (last_uid, uidvalidity, last_fetch_at) и счётчики останова
@@ -30,6 +32,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
+from django.core.exceptions import ValidationError
 from django.db import models
 
 from storage.domain.models import Company
@@ -195,14 +198,18 @@ class IncomingEmail(models.Model):
                  └──────────────┴────────────┴──→ archived
         любой (кроме archived) ─→ spam (восстановимо, право ПДО)
 
-    ``category`` — коды сортировки P5 (стартовый набор конфигурируемый,
-    поэтому choices не фиксируются в модели; валидация — в сервисе:
-    TASK_REQUEST, IRD_REQUEST, REVIEW_REMARK, DOC_DELIVERY, CONTRACT,
-    INFO, SPAM).
+    ``category`` — код из справочника EmailCategory (P5; ТЗ 5.2/8.3:
+    конфигурируемые данные, правка администратором без релиза). Коды не
+    фиксируются choices — набор живёт в БД; валидация кода — сервис
+    ``set_email_category`` и ``clean()`` ниже (неизвестный код — fail).
+
+    ``category_confirmed_by/at`` — кто и когда подтвердил (или
+    исправил) категорию вручную; метрика «доля писем без ручной правки»
+    (P5) считается по этим полям.
 
     ``llm_run`` — запись существующего журнала вызовов LLM Ф0–Ф2
     (ai_checks.LLMCallLog, правило 9 Спеки). Запись появляется на этапе
-    P-5; в P-1 поле есть и всегда NULL.
+    P-5 (purpose ``mail_classify``); метаданные, без raw-текста.
 
     ``search_vector`` — tsvector-колонка по body_text (GIN-индекс ниже);
     заполнение — конвейер RAG-индексации P6, в P-1 колонка пустая.
@@ -262,12 +269,29 @@ class IncomingEmail(models.Model):
         null=True,
         blank=True,
         db_index=True,
-        # Коды P5: TASK_REQUEST/IRD_REQUEST/REVIEW_REMARK/DOC_DELIVERY/
-        # CONTRACT/INFO/SPAM. Choices не фиксируются: набор P5
-        # конфигурируемый.
+        # Код из справочника EmailCategory (P5). Choices не фиксируются:
+        # набор — конфигурируемые данные БД (ТЗ 5.2/8.3); валидация —
+        # set_email_category() и clean().
         verbose_name='Категория (P5)',
     )
     category_confidence = models.FloatField(null=True, blank=True, verbose_name='Уверенность категории')
+    # Часть Б.3 (аудит п. 25): факт подтверждения/ручной правки категории
+    # человеком с правом can_change_category. Заполняются сервисом
+    # set_email_category; сбрасываются при смене категории и при
+    # применении предложения модели (apply_mail_classification).
+    category_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='mail_category_confirmations',
+        verbose_name='Категорию подтвердил',
+    )
+    category_confirmed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Когда подтверждена категория',
+    )
     llm_run = models.ForeignKey(
         'ai_checks.LLMCallLog',
         on_delete=models.SET_NULL,
@@ -334,7 +358,32 @@ class IncomingEmail(models.Model):
                 fields=['search_vector'],
                 name='mail_incoming_body_gin_idx',
             ),
+            # В11 (ТЗ 3.10, аудит п. 1): суточный счётчик принятых писем
+            # компании — агрегат по created_at (серверное время приёма).
+            models.Index(
+                fields=['company', 'created_at'],
+                name='mail_incoming_comp_created_idx',
+            ),
         ]
+
+    def clean(self):
+        """Категория — только код из активного справочника EmailCategory.
+
+        Неизвестный/отключённый код — ValidationError (fail). Справочник
+        читается из БД (конфигурируемые данные P5), без константы в коде.
+        """
+        super().clean()
+        if not self.category:
+            return
+        from mail.domain.services import category_is_active
+
+        if not category_is_active(self.category):
+            raise ValidationError({
+                'category': (
+                    f'Неизвестная категория: {self.category}. '
+                    'Коды задаются справочником «Категории писем» (P5).'
+                ),
+            })
 
     def __str__(self):
         no = self.registered_no or self.message_id
@@ -565,3 +614,125 @@ class EmailNumberRegistry(models.Model):
 
     def __str__(self):
         return f'{self.company}: П-{self.last_incoming} / ИСХ-{self.last_outgoing}'
+
+
+# ---------------------------------------------------------------------------
+# Справочник категорий сортировки (P5, ТЗ 5.2/8.3)
+#
+# Требование ТЗ: категории — конфигурируемые данные, правка администратором
+# или методологом без релиза. Поэтому набор живёт в таблице EmailCategory,
+# а не в константе кода. EMAIL_CATEGORY_SEED ниже — стартовый набор для
+# data-миграции mail/0005 и тестов (fallback-источник), в боевом пути
+# справочник читается из БД (mail.domain.services.active_categories).
+# ---------------------------------------------------------------------------
+
+EMAIL_CATEGORY_SEED = (
+    {
+        'code': 'TASK_REQUEST',
+        'title': 'Запрос/поручение — требует задания',
+        'description': 'Письмо содержит запрос, поручение или просьбу выполнить работу.',
+        'notify_route': 'task',
+        'sort_order': 10,
+    },
+    {
+        'code': 'IRD_REQUEST',
+        'title': 'Запрос ИРД / исходных данных',
+        'description': 'Запрос исходно-разрешительной документации или исходных данных.',
+        'notify_route': 'task',
+        'sort_order': 20,
+    },
+    {
+        'code': 'REVIEW_REMARK',
+        'title': 'Замечание к переданной документации',
+        'description': 'Замечание заказчика/экспертизы к переданной документации.',
+        'notify_route': 'notify',
+        'sort_order': 30,
+    },
+    {
+        'code': 'DOC_DELIVERY',
+        'title': 'Передача документов от контрагента',
+        'description': 'Контрагент передаёт документы — регистрация входящего документа.',
+        'notify_route': 'document',
+        'sort_order': 40,
+    },
+    {
+        'code': 'CONTRACT',
+        'title': 'Договоры и ОРД',
+        'description': 'Договоры, соглашения и организационно-распорядительная документация.',
+        'notify_route': 'none',
+        'sort_order': 50,
+    },
+    {
+        'code': 'INFO',
+        'title': 'Информационное, без действия',
+        'description': 'Информационное письмо, действий не требует.',
+        'notify_route': 'none',
+        'sort_order': 60,
+    },
+    {
+        'code': 'SPAM',
+        'title': 'Спам',
+        'description': 'Нежелательная корреспонденция; скрытие — только человеком (ПДО).',
+        'notify_route': 'none',
+        'sort_order': 70,
+    },
+)
+
+
+class EmailCategory(models.Model):
+    """Категория сортировки писем — конфигурируемый справочник (P5).
+
+    ТЗ 5.2/8.3: категории сортировки писем хранятся как конфигурируемые
+    данные; обновление вносит администратор/методолог, без релиза
+    (аудит п. 5). ``code`` — технический ключ, на него ссылается
+    ``IncomingEmail.category``; после создания не редактируется
+    (админка), чтобы не оставить письма с «висячим» кодом.
+
+    ``notify_route`` — маршрут категории на будущее (P5/волна W):
+    до появления сервиса уведомлений W3 маршрутизация не выполняется,
+    но маршруты уже фиксируются в справочнике (решение Р5).
+    """
+
+    class NotifyRoute(models.TextChoices):
+        NONE = 'none', 'Без маршрута'
+        TASK = 'task', 'Черновик задания'
+        DOCUMENT = 'document', 'Регистрация документа'
+        NOTIFY = 'notify', 'Уведомление ГИПу'
+
+    code = models.SlugField(
+        max_length=32,
+        unique=True,
+        verbose_name='Код',
+    )
+    title = models.CharField(max_length=150, verbose_name='Название')
+    description = models.TextField(
+        blank=True,
+        default='',
+        verbose_name='Описание (подсказка UI/промпта)',
+    )
+    notify_route = models.CharField(
+        max_length=10,
+        choices=NotifyRoute.choices,
+        default=NotifyRoute.NONE,
+        verbose_name='Маршрут по умолчанию',
+    )
+    sort_order = models.PositiveIntegerField(
+        default=100,
+        verbose_name='Порядок сортировки',
+    )
+    is_active = models.BooleanField(
+        default=True,
+        verbose_name='Активна',
+    )
+    updated_at = models.DateTimeField(
+        auto_now=True,
+        verbose_name='Обновлено',
+    )
+
+    class Meta:
+        verbose_name = 'Категория письма'
+        verbose_name_plural = 'Категории писем'
+        ordering = ['sort_order', 'code']
+
+    def __str__(self):
+        return f'{self.code} — {self.title}'

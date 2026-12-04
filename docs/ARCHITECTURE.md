@@ -892,11 +892,12 @@ mail/
 ├── domain/
 │   ├── models.py      # EmailAccount, IncomingEmail, EmailAttachment,
 │   │                  # OutgoingEmail, EmailTaskLink, EmailDocumentLink,
-│   │                  # EmailNumberRegistry
+│   │                  # EmailNumberRegistry, EmailCategory (справочник P5)
 │   ├── services.py    # сбор из RawEmail, оркестрация P-2 (лок, watermark,
-│   │                  # счётчики останова, алерты), конвертации P-3
-│   │                  # (задание/документ/перенаправление, «Re:»),
-│   │                  # статусы/категории/привязки с правами, «спам»,
+│   │                  # счётчики останова, алерты, суточный лимит В11),
+│   │                  # конвертации P-3 (задание/документ/перенаправление,
+│   │                  # «Re:»), статусы/категории/привязки с правами,
+│   │                  # «спам», справочник категорий, журнал LLM (метаданные),
 │   │                  # номера «П-YY-N»/«ИСХ-YY-N»
 │   ├── crypto.py      # P-2: Fernet-шифрование секрета, MAIL_SECRET_KEY,
 │   │                  # fail-closed (без ключа сбор/отправка не стартуют)
@@ -939,12 +940,13 @@ eager-режим (CELERY_TASK_ALWAYS_EAGER=True, брокер не нужен).
 | Модель | Суть | Ключевые правила |
 |---|---|---|
 | EmailAccount | Ящик: name, protocol(imap), host, port, smtp_host, smtp_port, login, secret, folder_filters(JSON), active, poll_interval; watermark сборщика last_uid/uidvalidity/last_fetch_at; счётчики останова last_error/failure_count/alert_sent_at | company FK (мультитенантность 0.3 Спеки); secret — ТОЛЬКО Fernet-токен (шифруется при сохранении, ключ MAIL_SECRET_KEY из окружения, fail-closed); уникальность (company, host, login); smtp_host пуст → ящик только для сбора (P-2: SMTP-сервер может отличаться от IMAP, напр. imap.timeweb.ru:993 / smtp.timeweb.ru:587) |
-| IncomingEmail | Письмо реестра: message_id, subject, sender_name/sender_email, received_at, registered_no «П-YY-N», status, category, category_confidence, llm_run FK, assigned_to FK, project FK, raw_file, body_text, body_html, search_vector, urgency(low/normal/high), due_date | уникальность (email_account, message_id) — идемпотентность сборщика; индекс (company, status, received_at); GIN по tsvector (search_vector, заполнение — P6); llm_run → ai_checks.LLMCallLog (журнал Ф0–Ф2, правило 9 Спеки), заполняется с P-5; PROTECT по ящику |
+| IncomingEmail | Письмо реестра: message_id, subject, sender_name/sender_email, received_at, registered_no «П-YY-N», status, category (код справочника EmailCategory), category_confidence, category_confirmed_by/at (подтверждение человеком, аудит п. 25), llm_run FK, assigned_to FK, project FK, raw_file, body_text, body_html, search_vector, urgency(low/normal/high), due_date | уникальность (email_account, message_id) — идемпотентность сборщика; индекс (company, status, received_at) и (company, created_at) — суточный счётчик В11; GIN по tsvector (search_vector, заполнение — P6); llm_run → ai_checks.LLMCallLog (журнал Ф0–Ф2, правило 9 Спеки), purpose mail_classify, только метаданные (P-5); PROTECT по ящику |
 | EmailAttachment | Вложение: filename, size, sha256, file (FileStorage), ocr_status | sha256 — контроль целостности; OCR — P-6 |
 | OutgoingEmail | Исходящее: subject, to_addresses/cc_addresses(JSON), registered_no «ИСХ-YY-N», body_text, sent_at, status draft\|queued\|sent\|failed, related_object (полиморфная ссылка contenttypes), created_by | номер присваивается при отправке (P-3); task/transmittal/invoice — related_object в волну T |
 | EmailTaskLink | Письмо ↔ DesignTask, created_by, created_at | many-to-many (письмо → несколько заданий, P-3); уникальность (incoming_email, task) |
 | EmailDocumentLink | Письмо ↔ Document ядра, note | уникальность (incoming_email, document); PROTECT по документу |
 | EmailNumberRegistry | Счётчик номеров НА КОМПАНИЮ: last_incoming, last_outgoing | паттерн ChangePermissionRegistry ядра: select_for_update, сквозные номера без дыр |
+| EmailCategory | Справочник категорий сортировки P5: code (slug, уникальный), title, description, notify_route(none\|task\|document\|notify), sort_order, is_active, updated_at | ТЗ 5.2/8.3 — конфигурируемые данные, правка администратором без релиза (аудит п. 5); стартовый набор 7 кодов сеется data-миграцией mail/0005; письмо хранит код, неизвестный/отключённый — отказ; используемую категорию нельзя удалить (только отключить); маршруты зафиксированы на будущее (до W не выполняются — Р5) |
 
 ### 10.3. Схема статусов письма (правило 2 Спеки)
 
@@ -979,6 +981,8 @@ class MailTransport(Protocol):
 - Лок (P-2): ключ `mail:fetch:<account_id>`, TTL = poll_interval × 2. Боевой адаптер RedisFetchLock — redis-py (`redis==6.4.0`, уже в requirements; Django-кэш FileBasedCache не имеет lock(), django-redis — новая зависимость, не согласована). Redis недоступен → acquire() = False (пропуск цикла + ERROR в лог; решение «пропуск, не ретрай» зафиксировано в отчёте P-2). Тестовый адаптер — LocalFetchLock (правило 7). `release()` — атомарное compare-and-delete по уникальному токену владельца (Lua-скрипт): истёкший и перевзятый другим воркером лок не снимается (доработка приёмки D2).
 - Секрет ящика (P-2, контракт P-2_стенд.md §2): в БД только Fernet-токен («gAAAAA…»); `EmailAccount.save()` шифрует изменённый открытый секрет; без/с неверным MAIL_SECRET_KEY — MailSecretKeyError: сбор/отправка не стартуют, открытый секрет в БД не пишется. Ротация — `manage.py reencrypt_mail_secrets` (дошифровка legacy + перешифровка; порядок: команда при старом ключе → замена ключа в .env → перезапуск worker/beat).
 - Алерты останова (P-2, канал утверждён владельцем 02.12.2026): после 3 подряд неудачных циклов — email через существующий SMTP-контур уведомлений (storage.tasks.send_notification_email) на MAIL_ALERT_EMAIL (пусто → DEFAULT_FROM_EMAIL) + ERROR в лог; один алерт на инцидент (alert_sent_at), восстановление закрывает инцидент; вебхук отложен. В тексте алерта — ящик, компания, время последнего успеха, класс ошибки; секрета нет.
+- Суточный лимит организации (В11, ТЗ 3.10, аудит п. 1): `MAIL_DAILY_INCOMING_LIMIT` (settings, 10 000) — число принятых писем компании за календарные сутки зоны проекта (агрегат по `created_at`; дата из заголовка письма недоверенная). При исчерпании цикл останавливается: сообщение в `last_error` ящика и в алерт-канал (тот же SMTP-контур), письма до превышения сохранены (fail-safe, каждая запись в своей транзакции); `last_error` не затирается успешным циклом; на следующие сутки счётчик обнуляется.
+- Админка (P-2 UI): модели mail зарегистрированы в Django admin; watermark-поля ящика — readonly (часть Е.1), активный ящик без секрета — не блокирующее предупреждение (часть Е.2); справочник категорий редактируется без релиза, занятую категорию удалить нельзя.
 - UI (P-2): кнопка «Собрать почту» (POST /mail/fetch/, скоуп MAIL_PDO_ROLES — фактическое поведение admin/gip/manager по конвенции ядра зафиксировано в отчёте) и бейдж «сбор остановлен N минут» на странице «Почта» (реестр при останове не падает).
 
 ### 10.5. Права (Спека P1) и роль ПДО
@@ -989,6 +993,8 @@ class MailTransport(Protocol):
 | Привязка проекта/исполнителя | ГИП, РО | gip, manager |
 | Смена категории | ГИП, РО, инженер ПДО | pdo, gip, manager, admin — роль pdo добавлена к скоупу P-1, прежние роли прав не теряют |
 | «Спам» / восстановление | ПДО | pdo, gip, manager, admin — отклонение от Спеки («только ПДО») по решению владельца: прежние роли прав не теряют (зафиксировано в отчёте P-1.2) |
+| Ручной (аварийный) сбор | ПДО | pdo, gip, manager, admin — решение владельца P-1.2 (аудит п. 21) |
+| Чтение карточки документа, созданного из письма | — (открытый вопрос P-3) | pdo читает документы, созданные из писем ЕГО компании (В6, аудит/Р7): check_read_permission → EmailDocumentLink → IncomingEmail → company; редактирование pdo по-прежнему запрещено |
 
 Суперюзер проходит проверки по конвенции ядра (is_superuser). Мультитенантность: письма фильтруются по компании профиля; письма компании A не видны B (включая действия).
 
@@ -998,7 +1004,7 @@ class MailTransport(Protocol):
 - Карточка письма (`/mail/<id>/`): вложения с SHA-256 и скачиванием (`mail:attachment_download`), панель действий, индикатор LLM-подсказки (данные с P-5).
 - Действия P-1: привязка (проект/исполнитель), категория, «Спам»/«Не спам».
 - Конвертации P-3 (**реализовано**, заглушки 501 сняты):
-  - «Создать задание» (`GET/POST /mail/<id>/create-task/`): форма предзаполнена темой/текстом письма (2000 знаков)/сроком; проект и разделы (optgroup по проектам, без COMMON), исполнитель, приоритет — выбор человека; POST → задание DRAFT ядра, EmailTaskLink, письмо → in_task, редирект в карточку задания;
+  - «Создать задание» (`GET/POST /mail/<id>/create-task/`): форма предзаполнена темой/текстом письма (2000 знаков)/сроком; проект и разделы (optgroup по проектам, без COMMON), исполнитель, приоритет — выбор человека; POST → задание DRAFT ядра, EmailTaskLink (всегда), письмо → in_task, редирект в карточку задания. Чекбокс «Копировать вложения в задание» (default выкл., В8): при включении файлы письма копируются как DesignTaskAttachment kind=input (исходные не трогаются); автор задания — инициатор конвертации (В9);
   - «Зарегистрировать документ» (`GET/POST /mail/<id>/register-document/`): вложения письма → версии одного документа ядра через upload_document (пустой шифр → ГОСТ-генерация; шифр первого файла переиспользуется для остальных), EmailDocumentLink, письмо → registered, редирект в карточку письма (прослеживаемость — блок «Связи»);
   - «Перенаправить» (`GET/POST /mail/<id>/forward/`): черновик «Fwd: …» с цитатой письма, related_object — письмо;
   - карточка исходящего (`/mail/outgoing/<id>/`) — черновик «Re: …»/«Fwd: …», явная отправка (ГИП/РО) через боевой SMTP-транспорт P-2, рег. № «ИСХ-YY-N»;
@@ -1008,7 +1014,7 @@ class MailTransport(Protocol):
 
 - ~~P-2: ImapSmtpAdapter, Celery/Beat, redis-лок, шифрование секрета, алерты останова сбора, лимиты~~ — реализовано в P-2 (см. §10.4, миграции mail/0002–0003; живой смоук-тест ящика — в отчёте P-2).
 - ~~P-3: конвертации «письмо → задание/документ», «Перенаправить», отправка ответов~~ — реализовано в P-3 (см. §10.3/§10.6; конвертации — скоуп MAIL_PDO_ROLES, отправка — ГИП/РО; расхождения — в отчёте P-3).
-- P-5: LLM-сортировка и запись в журнал Ф0–Ф2 (поле llm_run заполнится там; Purpose-код вызова — отдельное решение, расширение choices LLMCallLog — изменение существующей модели и в P-1 запрещено).
+- P-5: LLM-сортировка и запись в журнал Ф0–Ф2. Подготовлено (аудит п. 25): Purpose `mail_classify` добавлен в LLMCallLog (ai_checks/0014), `IncomingEmail.category_confirmed_by/at` и метрика «доля без ручной правки» — в схеме; сервис `record_mail_classification` пишет ТОЛЬКО метаданные (raw-текст в БД не хранится, правило приватности 357–364), `apply_mail_classification` применяет категорию модели и не применяет SPAM (В12). Категории — справочник EmailCategory в БД, старый `EMAIL_CATEGORY_CODES` оставлен как fallback-сид/тест.
 - P-6: заполнение search_vector (GIN готов), OCR вложений.
 
 ### 10.8. Конвертации P-3 — решения и отклонения (зафиксировано в отчёте P-3)
@@ -1016,5 +1022,5 @@ class MailTransport(Protocol):
 - Право конвертаций — `can_convert_email` = MAIL_PDO_ROLES (Спека P3: действия инженера ПДО; ГИП/РО/админ прав не теряют — решение владельца P-1.2). Отправка письма — по-прежнему `can_assign_email` (ГИП/РО): ПДО готовит черновик, отправляет ГИП/РО.
 - «Создать задание» не использует `storage.create_task`: там проверяется write-доступ инициатора к разделу-источнику (developer/gip), а ПДО секционных прав по модели ядра не имеет. Задание создаётся напрямую в сервисе mail с проверками: can_convert_email, мультитенантность письма, проект/разделы/исполнитель в компании письма, статус конвертации.
 - «Зарегистрировать документ» вызывает `upload_document` с `skip_section_write_check=True`/`skip_zone_check=True` (прецедент — системный путь RFI); **точечный синх ядра:** существующая зонная проверка существующего документа приведена в соответствие со `skip_zone_check` (как и проверка целевой папки) — иначе системные пути ломались на второй версии. Валидации файлов/лимитов/основания версии — полностью ядерные.
-- **Открытый вопрос владельцу:** `check_read_permission` не включает роль pdo (manager/checker/... читают документы всей компании, pdo — нет): Инженер ПДО регистрирует документ, но не может открыть карточку документа ядра (редирект — в карточку письма, прослеживаемость через «Связи»). Расширение матрицы чтения на pdo — решение владельца (вне P-3).
+- **В6 (решение владельца, аудит/Р7) — закрыто:** `check_read_permission` включает роль pdo для документов, созданных из писем его компании (EmailDocumentLink → IncomingEmail → company); `get_readable_documents` синхронизирован тем же SQL-предикатом. Редактирование pdo по-прежнему запрещено. Карточка документа открывается ПДО (200), редирект после регистрации остаётся в карточку письма (прослеживаемость — блок «Связи»).
 - Отправка OutgoingEmail через SMTP: реквизиты — первый активный ящик компании с заполненным smtp_host (OutgoingEmail не хранит ссылку на ящик — расширения модели Спеки P1 не потребовалось).

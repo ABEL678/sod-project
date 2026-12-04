@@ -364,6 +364,11 @@ class LLMCallLog(models.Model):
     class Purpose(models.TextChoices):
         RAG_ANSWER = 'rag_answer', 'Ответ RAG'
         GIP_REPORT = 'gip_report', 'Отчёт ГИПа'
+        # P5 (аудит п. 25): классификация входящих писем К10. В журнал
+        # пишутся только метаданные вызова (mail.domain.services.
+        # record_mail_classification); raw-вывод модели в БД не хранится
+        # (правило приватности — см. docstring класса).
+        MAIL_CLASSIFY = 'mail_classify', 'Сортировка почты'
 
     class Status(models.TextChoices):
         OK = 'ok', 'Успешно'

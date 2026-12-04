@@ -37,6 +37,7 @@ from mail.domain.crypto import MailSecretKeyError
 from mail.domain.models import (
     EmailAccount,
     EmailAttachment,
+    EmailCategory,
     EmailDocumentLink,
     EmailNumberRegistry,
     EmailTaskLink,
@@ -83,8 +84,11 @@ MAIL_ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024  # 25 МБ — сверх — за
 # §3.5), один на инцидент; восстановление закрывает инцидент.
 MAIL_FETCH_FAILURE_THRESHOLD = 3
 
-# Стартовый набор категорий P5 (Спека). Конфигурируемость — за этапом
-# P5, поэтому в модели choices не зафиксированы, валидация — здесь.
+# Стартовый набор категорий P5 — ИСТОЧНИК СИДОВ И ТЕСТОВ (fallback).
+# Боевой путь читает справочник из БД: mail/domain/models.py::EmailCategory
+# (ТЗ 5.2/8.3 — конфигурируемые данные, правка без релиза; аудит п. 5).
+# Код из этого кортежа обязан совпадать с data-миграцией mail/0005 —
+# проверяется тестом.
 EMAIL_CATEGORY_CODES = (
     'TASK_REQUEST',
     'IRD_REQUEST',
@@ -94,6 +98,50 @@ EMAIL_CATEGORY_CODES = (
     'INFO',
     'SPAM',
 )
+
+# Кэш активных категорий в рамках процесса. Инвалидация — по подписи
+# справочника (число строк + max(updated_at)): правка категории в админке
+# любого воркера видна остальным без перезапуска и без сигналов.
+_ACTIVE_CATEGORIES_CACHE: dict = {'signature': None, 'rows': ()}
+
+
+def _category_cache_signature() -> tuple:
+    from django.db.models import Count, Max, Q
+
+    aggregate = EmailCategory.objects.aggregate(
+        count=Count('pk'),
+        active=Count('pk', filter=Q(is_active=True)),
+        updated=Max('updated_at'),
+    )
+    return (aggregate['count'], aggregate['active'], aggregate['updated'])
+
+
+def active_categories() -> list[EmailCategory]:
+    """Активные категории справочника P5, порядок — sort_order, pk."""
+    signature = _category_cache_signature()
+    cache = _ACTIVE_CATEGORIES_CACHE
+    if cache['signature'] != signature:
+        cache['rows'] = tuple(
+            EmailCategory.objects.filter(is_active=True).order_by('sort_order', 'pk')
+        )
+        cache['signature'] = signature
+    return list(cache['rows'])
+
+
+def active_category_codes() -> tuple[str, ...]:
+    """Коды активных категорий — единственный допустимый набор для писем."""
+    return tuple(category.code for category in active_categories())
+
+
+def category_is_active(code: str) -> bool:
+    """Код есть в активном справочнике (валидация «неизвестный — fail»)."""
+    return bool(code) and code in active_category_codes()
+
+
+def category_choices() -> list[tuple[str, str]]:
+    """Пары (код, название) для фильтров и форм категории."""
+    return [(category.code, category.title) for category in active_categories()]
+
 
 # Разрешённые переходы статуса (правило 2 Спеки; смена в in_task/
 # registered выполняется конвертациями P-3, здесь — хвостовые ветки).
@@ -167,6 +215,23 @@ def can_fetch_mail(user: User) -> bool:
     if user.is_superuser:
         return True
     return _profile_role(user) in MAIL_PDO_ROLES
+
+
+def can_view_mail_menu(user: User) -> bool:
+    """Пункт меню «Почта» — операционные роли контура.
+
+    Видимость пункта уже доступа к реестру (``can_view_mail_registry``:
+    все штатные роли открывают /mail/ по прямой ссылке — поведение не
+    меняется). Меню показываем инженеру ПДО, ГИПу, РО и админу —
+    скоуп MAIL_PDO_ROLES (суперюзер — по конвенции ядра) с компанией
+    профиля: без неё реестр отдаёт 403 и пункт был бы «мёртвым».
+    """
+    if user.is_superuser:
+        return True
+    return (
+        _profile_role(user) in MAIL_PDO_ROLES
+        and get_mail_company(user) is not None
+    )
 
 
 def visible_emails(user: User):
@@ -303,12 +368,51 @@ def _next_outgoing_no(company: Company) -> str:
     return f'ИСХ-{year_suffix:02d}-{registry.last_outgoing}'
 
 
+def mail_daily_incoming_count(company: Company) -> int:
+    """Принятые письма компании за текущие календарные сутки (В11).
+
+    Считаются СОЗДАННЫЕ записи реестра (``created_at`` — серверное время
+    приёма), а не ``received_at`` из заголовка письма: дата получения
+    управляется отправителем, и по ней суточный лимит обходился бы
+    подделкой заголовка. Границы суток — временная зона проекта
+    (``created_at__date`` в локальной зоне).
+    """
+    return IncomingEmail.objects.filter(
+        company=company,
+        created_at__date=timezone.localdate(),
+    ).count()
+
+
+def _daily_incoming_limit() -> int:
+    """Суточный лимит принятых писем на организацию (settings, В11).
+
+    Уровень проекта — ``MAIL_DAILY_INCOMING_LIMIT`` (10 000 по ТЗ 3.10);
+    настройки ящика не вводятся (решение владельца). 0/пусто — лимит
+    не применяется (значение по умолчанию задано в settings).
+    """
+    from django.conf import settings as django_settings
+
+    try:
+        return max(int(getattr(django_settings, 'MAIL_DAILY_INCOMING_LIMIT', 0) or 0), 0)
+    except (TypeError, ValueError):
+        logger.error(
+            'MAIL_DAILY_INCOMING_LIMIT=%r не является числом — лимит отключён',
+            getattr(django_settings, 'MAIL_DAILY_INCOMING_LIMIT', None),
+        )
+        return 0
+
+
 def fetch_new_emails(account_id: int, transport=None) -> dict:
     """Один цикл сбора ящика (критерий P1: «сбор → карточка»).
 
     Транспорт — за портом MailTransport; в P-1 доступен NullTransport,
-    ImapSmtpAdapter — P-2. Celery Beat / redis-лок / лимиты цикла —
-    P-2 (Спека P2); здесь синхронный вызов для тестов и ручного сбора.
+    ImapSMTP — P-2. Celery Beat / redis-лок / лимиты цикла — P-2.
+
+    В11 (аудит п. 1): перед приёмом очередного письма проверяется
+    суточный лимит компании. При исчерпании цикл останавливается:
+    письма, принятые до превышения, уже сохранены (fail-safe, не
+    fail-atomic — каждая запись в своей транзакции), в отчёт идёт
+    ``limit_reached``, в last_error ящика и алерт-канал — сообщение.
     """
     account = (
         EmailAccount.objects
@@ -320,19 +424,35 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
         raise ValueError('Активный почтовый ящик не найден')
     transport = transport or NullTransport()
     raws = transport.fetch_new(account)
+    limit = _daily_incoming_limit()
+    accepted_today = mail_daily_incoming_count(account.company) if limit else 0
     created_count = 0
     skipped_count = 0
+    limit_reached = False
     for raw in raws:
+        if limit and accepted_today >= limit:
+            limit_reached = True
+            break
         _, created = create_incoming_email(account, raw)
         if created:
             created_count += 1
+            accepted_today += 1
         else:
             skipped_count += 1
-    return {
+    if limit_reached:
+        _register_limit_stop(account, accepted_today, limit)
+    report = {
         'fetched': len(raws),
         'created': created_count,
         'skipped': skipped_count,
     }
+    if limit_reached:
+        report.update({
+            'limit_reached': True,
+            'limit': limit,
+            'accepted_today': accepted_today,
+        })
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +496,11 @@ def fetch_mail_account(account_id: int, transport=None) -> dict:
         return _register_fetch_failure(account, error)
     except MailConnectionError as error:
         return _register_fetch_failure(account, error)
-    _register_fetch_success(account, transport)
+    # В11: при остановке по суточному лимиту last_error несёт сообщение
+    # об остановке и не должен затираться успешным циклом.
+    _register_fetch_success(
+        account, transport, keep_error=bool(report.get('limit_reached')),
+    )
     return {'failed': False, 'account': account.name, 'account_id': account.pk, **report}
 
 
@@ -451,13 +575,23 @@ def fetch_mail_all(
     return reports
 
 
-def _register_fetch_success(account: EmailAccount, transport) -> dict:
-    """Успешный цикл: watermark + сброс счётчиков останова (инцидент закрыт)."""
+def _register_fetch_success(
+    account: EmailAccount,
+    transport,
+    *,
+    keep_error: bool = False,
+) -> dict:
+    """Успешный цикл: watermark + сброс счётчиков останова (инцидент закрыт).
+
+    ``keep_error=True`` — цикл завершился остановкой по суточному лимиту
+    (В11): last_error с сообщением об остановке сохраняется.
+    """
     account = EmailAccount.objects.get(pk=account.pk)
     was_failing = account.failure_count > 0
     account.last_fetch_at = timezone.now()
     account.failure_count = 0
-    account.last_error = ''
+    if not keep_error:
+        account.last_error = ''
     account.alert_sent_at = None
     # Watermark обновляется только реальными значениями адаптера:
     # тестовые транспорты без атрибутов watermark не затирают позицию.
@@ -515,6 +649,15 @@ def _register_fetch_failure(account: EmailAccount, error: Exception) -> dict:
     }
 
 
+def _alert_recipient() -> str:
+    """Адрес алерт-канала mail: MAIL_ALERT_EMAIL, пусто → DEFAULT_FROM_EMAIL."""
+    from django.conf import settings as django_settings
+
+    return getattr(django_settings, 'MAIL_ALERT_EMAIL', '') or getattr(
+        django_settings, 'DEFAULT_FROM_EMAIL', '',
+    )
+
+
 def _send_fetch_alert(account: EmailAccount) -> bool:
     """Email-алерт останова через существующий SMTP-контур уведомлений.
 
@@ -524,11 +667,7 @@ def _send_fetch_alert(account: EmailAccount) -> bool:
     В тексте — ящик, компания, время последнего успеха, класс ошибки;
     секрета нет (ни пароля ящика, ни MAIL_SECRET_KEY).
     """
-    from django.conf import settings as django_settings
-
-    recipient = getattr(django_settings, 'MAIL_ALERT_EMAIL', '') or getattr(
-        django_settings, 'DEFAULT_FROM_EMAIL', '',
-    )
+    recipient = _alert_recipient()
     subject = f'СОД: остановлен сбор почты — {account.name}'
     message = (
         f'Сбор почты остановлен.\n'
@@ -548,6 +687,49 @@ def _send_fetch_alert(account: EmailAccount) -> bool:
 
     send_notification_email.delay(recipient, subject, message)
     logger.error('Алерт останова сбора отправлен на %s: %s', recipient, subject)
+    return True
+
+
+def _register_limit_stop(account: EmailAccount, accepted: int, limit: int) -> bool:
+    """Остановка сбора по суточному лимиту компании (В11, ТЗ 3.10).
+
+    Поведение по решению владельца: цикл останавливается; сообщение —
+    в last_error ящика и в алерт-канал mail (существующий механизм
+    алертов). Письма, принятые до превышения, сохранены (fail-safe).
+    ``alert_sent_at`` не трогается: это счётчик инцидентов недоступности
+    ящика, а лимит — не сбой соединения.
+    """
+    message = (
+        f'Суточный лимит входящих писем организации исчерпан: '
+        f'{accepted} из {limit}. Сбор остановлен до следующих календарных суток.'
+    )
+    account.last_error = message
+    account.save(update_fields=['last_error', 'updated_at'])
+    logger.error('Сбор почты остановлен по лимиту: %s — %s', account, message)
+    return _send_limit_alert(account, accepted, limit)
+
+
+def _send_limit_alert(account: EmailAccount, accepted: int, limit: int) -> bool:
+    """Email-алерт остановки по суточному лимиту (канал — как у P-2)."""
+    recipient = _alert_recipient()
+    subject = f'СОД: суточный лимит входящих писем исчерпан — {account.company}'
+    message = (
+        f'Сбор почты остановлен по суточному лимиту организации.\n'
+        f'Компания: {account.company}\n'
+        f'Ящик: {account.name} ({account.login}@{account.host})\n'
+        f'Принято за сутки: {accepted}\n'
+        f'Лимит (MAIL_DAILY_INCOMING_LIMIT): {limit}\n'
+        f'Следующие сутки — лимит обнуляется автоматически (счётчик по дате приёма).\n'
+        f'Принятые до превышения письма сохранены в реестре.\n'
+        f'Секреты не передаются в алерте (контракт P-2).'
+    )
+    if not recipient:
+        logger.error('MAIL_ALERT_EMAIL/DEFAULT_FROM_EMAIL не заданы — email-алерт не отправлен')
+        return False
+    from storage.tasks import send_notification_email
+
+    send_notification_email.delay(recipient, subject, message)
+    logger.error('Алерт суточного лимита отправлен на %s: %s', recipient, subject)
     return True
 
 
@@ -641,25 +823,173 @@ def set_email_category(
     category: str,
     confidence: float | None = None,
 ) -> IncomingEmail:
-    """Смена категории — инженер ПДО, ГИП, РО, админ (скоуп P-1.2).
+    """Смена/подтверждение категории — MAIL_PDO_ROLES (скоуп P-1.2).
 
     Ручное подтверждение категории по правилу P5 переводит письмо из
     ``new`` в ``classified``; категория SPAM скрывает письмо (статус
-    spam, восстановимо).
+    spam, восстановимо; В12 — только человеком, модель письмо не скрывает).
+
+    Код категории обязан существовать в активном справочнике
+    EmailCategory (неизвестный — ValueError). Действие человека
+    фиксируется в ``category_confirmed_by/at``; при смене категории
+    прежнее подтверждение сбрасывается (аудит п. 25).
     """
     if not can_change_category(user):
         raise PermissionDenied('Смена категории — право инженера ПДО, ГИПа, РО и админа')
     email = _get_company_email(user, email_id)
-    if category not in EMAIL_CATEGORY_CODES:
+    if not category_is_active(category):
         raise ValueError(f'Неизвестная категория: {category}')
+    changed = email.category != category
+    if changed:
+        # Старое подтверждение относится к прежней категории — сброс.
+        reset_category_confirmation(email, save=False)
     email.category = category
     email.category_confidence = confidence
+    email.category_confirmed_by = user
+    email.category_confirmed_at = timezone.now()
     if email.status == IncomingEmail.Status.NEW:
         email.status = IncomingEmail.Status.CLASSIFIED
     if category == 'SPAM':
         email.status = IncomingEmail.Status.SPAM
-    email.save(update_fields=['category', 'category_confidence', 'status', 'updated_at'])
+    email.save(update_fields=[
+        'category', 'category_confidence', 'status',
+        'category_confirmed_by', 'category_confirmed_at', 'updated_at',
+    ])
     return email
+
+
+def reset_category_confirmation(email: IncomingEmail, *, save: bool = True) -> None:
+    """Сброс отметки «категория подтверждена человеком» (аудит п. 25).
+
+    Вызывается при смене категории и при применении предложения модели:
+    подтверждение относится к конкретной категории и после её смены
+    недействительно (метрика «доля без ручной правки» не завышается).
+    """
+    email.category_confirmed_by = None
+    email.category_confirmed_at = None
+    if save:
+        email.save(update_fields=[
+            'category_confirmed_by', 'category_confirmed_at', 'updated_at',
+        ])
+
+
+def apply_mail_classification(
+    email: IncomingEmail,
+    *,
+    category: str | None,
+    confidence: float | None,
+    run=None,
+) -> IncomingEmail:
+    """Применяет результат классификации модели (P-5, журнал Ф0–Ф2).
+
+    Правила:
+    - категория — только код активного справочника; SPAM моделью не
+      применяется вовсе (В12: автоскрытие письма решением модели
+      запрещено — категорию SPAM ставит человек);
+    - отметка подтверждения сбрасывается: это решение модели, а не
+      человека (аудит п. 25);
+    - запись журнала LLM передаётся в ``run`` (llm_run), метаданные
+      пишет ``record_mail_classification``; raw-текста ответа в БД нет.
+    """
+    if category is not None and not category_is_active(category):
+        raise ValueError(f'Неизвестная категория: {category}')
+    if category == 'SPAM':
+        # Предложение модели не применяется: письмо остаётся как было.
+        if run is not None and email.llm_run_id != run.pk:
+            email.llm_run = run
+            email.save(update_fields=['llm_run', 'updated_at'])
+        return email
+    if category is None:
+        email.category = None
+        email.category_confidence = None
+        if email.status == IncomingEmail.Status.CLASSIFIED:
+            email.status = IncomingEmail.Status.NEW
+    else:
+        email.category = category
+        email.category_confidence = confidence
+        if email.status == IncomingEmail.Status.NEW:
+            email.status = IncomingEmail.Status.CLASSIFIED
+    reset_category_confirmation(email, save=False)
+    if run is not None:
+        email.llm_run = run
+    email.save(update_fields=[
+        'category', 'category_confidence', 'status', 'llm_run', 'updated_at',
+        'category_confirmed_by', 'category_confirmed_at',
+    ])
+    return email
+
+
+def record_mail_classification(
+    email: IncomingEmail,
+    *,
+    provider: str,
+    model: str,
+    latency_ms: int | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    status: str = 'ok',
+    error_message: str = '',
+    prompt_version: str = '',
+    user: User | None = None,
+):
+    """Журнал LLM для классификации почты — ТОЛЬКО метаданные (аудит п. 25).
+
+    В LLMCallLog (правило приватности 357–364: тексты промптов и
+    ответов в БД не хранятся) пишутся run-метаданные вызова:
+    purpose=mail_classify (ai_checks Purpose), provider/model, задержка,
+    токены, версия промпта, статус; ссылка на письмо — ``llm_run``.
+    Ни тело письма, ни raw-вывод модели сюда не попадают — это
+    исправление псевдокода Спеки P5 ``llm_log.write(..., raw=out)``.
+    Возвращает созданную запись журнала.
+    """
+    from ai_checks.domain.models import LLMCallLog
+
+    run = LLMCallLog.objects.create(
+        provider=provider,
+        model=model,
+        purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
+        prompt_tokens=prompt_tokens or 0,
+        completion_tokens=completion_tokens or 0,
+        latency_ms=latency_ms,
+        status=status,
+        error_message=error_message or '',
+        prompt_version=prompt_version or '',
+        user=user,
+    )
+    email.llm_run = run
+    email.save(update_fields=['llm_run', 'updated_at'])
+    return run
+
+
+def mail_category_manual_stats(
+    company: Company,
+    since,
+    until=None,
+) -> dict:
+    """Метрика P5 «доля писем без ручной правки категории» (В14, п. 25).
+
+    Считается по ``category_confirmed_by/at``: письмо попадает в
+    знаменатель, если у него проставлена категория; в числитель
+    «без ручной правки» — если категорию не подтверждал и не исправлял
+    человек. Период — по ``received_at`` (объём входящей за период).
+    UI не делается: метрика входит в дашборд ПДО этапа P-5.
+    """
+    queryset = IncomingEmail.objects.filter(
+        company=company,
+        received_at__gte=since,
+    )
+    if until is not None:
+        queryset = queryset.filter(received_at__lt=until)
+    classified = queryset.exclude(category__isnull=True).exclude(category='')
+    total = classified.count()
+    manual = classified.filter(category_confirmed_by__isnull=False).count()
+    without_manual = total - manual
+    return {
+        'total': total,
+        'manual': manual,
+        'without_manual': without_manual,
+        'without_manual_share': (without_manual / total) if total else None,
+    }
 
 
 def change_status(user: User, email_id: int, new_status: str) -> IncomingEmail:
@@ -858,12 +1188,23 @@ def create_task_from_email(
     assignee_id: int | None = None,
     due_date=None,
     priority: str = 'normal',
+    copy_attachments: bool = False,
 ):
     """«Создать задание» из письма (Спека P3 п. 1).
 
     Задание создаётся в статусе DRAFT ядра DesignTask; письмо → источник
     (EmailTaskLink), статус письма → in_task. Форма предзаполняется
     темой/текстом письма (UI); ГИП выбирает исполнителя и срок.
+
+    Вложения (В8, аудит п. 3): ссылка на письмо (EmailTaskLink)
+    создаётся ВСЕГДА; файлы письма физически не копируются, пока в
+    форме не отмечен чекбокс «Копировать вложения в задание»
+    (``copy_attachments=True``). При копировании файлы EmailAttachment
+    читаются и сохраняются как вложения задания (DesignTaskAttachment,
+    kind=input); исходные файлы письма не изменяются.
+
+    Автор задания — инициатор конвертации (В9): отправитель письма
+    остаётся в карточке письма, авторство действия фиксируется в ядре.
 
     Почему не storage.create_task: там проверяется write-доступ
     инициатора к разделу-источнику (developer/gip), а конвертацию
@@ -926,6 +1267,21 @@ def create_task_from_email(
             task=task,
             defaults={'created_by': user},
         )
+        if copy_attachments:
+            # В8: копия файлов письма — ТОЛЬКО по явному флагу; файлы
+            # письма читаются, не перемещаются и не изменяются.
+            from storage.domain.services import add_task_attachment
+
+            for attachment in email.attachments.order_by('pk'):
+                add_task_attachment(
+                    user=user,
+                    task=task,
+                    kind='input',
+                    file=ContentFile(
+                        attachment.file.read(),
+                        name=attachment.filename,
+                    ),
+                )
         _mark_converted(email, IncomingEmail.Status.IN_TASK)
     logger.info(
         'create_task_from_email: user=%s email=%s task=%s (%s)',
