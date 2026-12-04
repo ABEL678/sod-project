@@ -58,3 +58,38 @@ def fetch_mail_all() -> int:
                 report.get('created'), report.get('skipped'),
             )
     return sum(1 for report in reports if not report.get('failed') and not report.get('skipped'))
+
+
+@shared_task(name='mail.tasks.classify_queued_emails')
+def classify_queued_emails() -> dict:
+    """Разбор очереди LLM-сортировки (P-5, Спека P5).
+
+    Beat тикает раз в минуту; за тик классифицируется не больше
+    ``MAIL_CLASSIFY_QUEUE_BATCH`` писем. Конвейер сбора только ставит
+    письма в очередь (``classification_queued_at``) — LLM в момент
+    сбора не вызывается. Если локальная модель не настроена/недоступна,
+    письма остаются в очереди (она копится, письма в new — критерий P5).
+    Исключения наружу не поднимаются: Beat-задача не должна умирать.
+    """
+    from mail.domain.classify import process_classification_queue
+
+    try:
+        counts = process_classification_queue()
+    except Exception as error:  # noqa: BLE001 — Beat-задача не должна умирать
+        logger.error(
+            'classify_queued_emails: разбор очереди не выполнен: %s: %s',
+            type(error).__name__, error,
+        )
+        return {
+            'processed': 0, 'hinted': 0, 'skipped': 0,
+            'errors': 0, 'remaining': 0,
+        }
+    if counts['processed']:
+        logger.info(
+            'classify_queued_emails: обработано=%s подсказок=%s '
+            'ошибок=%s в очереди=%s',
+            counts['processed'], counts['hinted'],
+            counts['errors'], counts['remaining'],
+        )
+    return counts
+

@@ -11,6 +11,7 @@ from django.utils import timezone
 
 import django_filters
 
+from mail.domain.classify import pending_confirmation_filter
 from mail.domain.models import IncomingEmail
 from mail.domain.services import category_choices
 
@@ -128,10 +129,27 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'aria-label': 'Фильтр по сроку отработки',
         }),
     )
+    # P-5: очередь «Подтвердить» — признак «требует подтверждения»
+    # (подсказка LLM есть, человек категорию не подтверждал).
+    pending = django_filters.ChoiceFilter(
+        method='filter_pending',
+        label='Подтверждение',
+        empty_label='Все письма',
+        choices=[('1', 'Требует подтверждения')],
+        widget=forms.Select(attrs={
+            'form': FILTER_FORM_ID,
+            'class': 'form-select form-select-sm',
+            'hx-get': '',
+            'hx-target': '#mail-list',
+            'hx-trigger': 'change',
+            'hx-include': 'closest form',
+            'aria-label': 'Фильтр по очереди подтверждения категории',
+        }),
+    )
 
     class Meta:
         model = IncomingEmail
-        fields = ['status', 'category', 'project', 'assigned_to', 'due']
+        fields = ['status', 'category', 'project', 'assigned_to', 'due', 'pending']
 
     def __init__(self, *args, **kwargs):
         """Справочник категорий — из БД на момент запроса (P5).
@@ -154,4 +172,10 @@ class IncomingEmailFilter(django_filters.FilterSet):
             )
         if value == 'no_due':
             return queryset.filter(due_date__isnull=True)
+        return queryset
+
+    def filter_pending(self, queryset, name, value):
+        """«Требует подтверждения» — очередь «Подтвердить» (P-5)."""
+        if value == '1':
+            return pending_confirmation_filter(queryset)
         return queryset

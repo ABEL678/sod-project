@@ -2,6 +2,9 @@
 P-1: HTMX-фрагмент реестра писем — перегружается формой фильтров.
 Спам скрыт из общих списков (виден только держателям права «спам»
 при явном фильтре статуса).
+P-5: письмо с подсказкой LLM без подтверждения человеком помечается
+в реестре признаком «Подтвердить» (очередь «Подтвердить», фильтр
+«Подтверждение»).
 {% endcomment %}
 <div id="mail-list" data-role="mail-list">
   <div class="table-responsive">
@@ -48,8 +51,20 @@ P-1: HTMX-фрагмент реестра писем — перегружает�
                 {% elif email.status == 'registered' %}text-bg-success
                 {% elif email.status == 'spam' %}text-bg-danger
                 {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
+              {% if email.needs_category_confirmation %}
+                <span class="badge text-bg-warning ms-1"
+                      data-role="mail-needs-confirm"
+                      title="Есть подсказка LLM — требуется подтверждение категории человеком">
+                  Подтвердить
+                </span>
+              {% endif %}
             </td>
-            <td class="small">{{ email.category|default:"—" }}</td>
+            <td class="small">
+              {% if email.category %}{{ email.category }}
+              {% elif email.suggested_category %}
+                <span class="text-secondary">{{ email.suggested_category }} (подсказка)</span>
+              {% else %}—{% endif %}
+            </td>
             <td class="small">{{ email.project.code|default:"—" }}</td>
             <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
             <td class="text-nowrap small">

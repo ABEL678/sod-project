@@ -139,6 +139,23 @@ MAIL_DAILY_INCOMING_LIMIT = int(
     os.environ.get('MAIL_DAILY_INCOMING_LIMIT', '10000') or 0,
 )
 
+# ─── Почтовый контур К10, этап P-5: локальная LLM-сортировка ───
+# Спека P5 (решение владельца, ПП № 614): классификация писем — ТОЛЬКО
+# локальная модель (данные не покидают контур). Адаптер —
+# OpenAI-совместимый API (vLLM или аналог, см. ТЗ 7.4), температура 0,
+# структурированный вывод JSON. Адрес/модель/ключ — окружение; без
+# MAIL_CLASSIFY_LLM_BASE_URL очередь копится, письма остаются в new
+# (критерий P5), внешняя модель для сортировки не вызывается.
+MAIL_CLASSIFY_LLM_BASE_URL = os.environ.get('MAIL_CLASSIFY_LLM_BASE_URL', '')
+MAIL_CLASSIFY_LLM_MODEL = os.environ.get(
+    'MAIL_CLASSIFY_LLM_MODEL', 'qwen2.5-7b-instruct',
+)
+MAIL_CLASSIFY_LLM_API_KEY = os.environ.get('MAIL_CLASSIFY_LLM_API_KEY', '')
+# Критерий P5: локальная модель отвечает ≤ 30 с на письмо.
+MAIL_CLASSIFY_LLM_TIMEOUT = int(
+    os.environ.get('MAIL_CLASSIFY_LLM_TIMEOUT', '30') or 30,
+)
+
 # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False
 # контур неактивен (URL/сервисы/задачи), таблицы существуют пустыми.
 AI_CHECKS_ENABLED = env_bool('AI_CHECKS_ENABLED', False)
@@ -381,6 +398,14 @@ CELERY_BEAT_SCHEDULE = {
     # на следующем тике без перезапуска Beat; неактивные ящики не опрашиваются.
     'mail-fetch-all': {
         'task': 'mail.tasks.fetch_mail_all',
+        'schedule': crontab(minute='*/1'),
+    },
+    # P-5 (Спека P5): разбор очереди LLM-сортировки. Сбор только
+    # помечает новые письма (classification_queued_at), классификация —
+    # отдельным тиком (батч 20 писем), чтобы LLM не вызывалась в цикле
+    # сбора. Без локальной модели письма остаются в очереди и new.
+    'mail-classify-queue': {
+        'task': 'mail.tasks.classify_queued_emails',
         'schedule': crontab(minute='*/1'),
     },
 }

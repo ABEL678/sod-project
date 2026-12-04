@@ -24,6 +24,7 @@ from django.views.generic import TemplateView
 from mail.adapters.filters import IncomingEmailFilter
 from mail.domain.models import EmailAttachment, IncomingEmail, OutgoingEmail
 from mail.domain.services import (
+    MAIL_DASHBOARD_DEFAULT_PERIOD,
     active_category_codes,
     assign_email,
     can_assign_email,
@@ -32,10 +33,13 @@ from mail.domain.services import (
     can_fetch_mail,
     can_mark_spam,
     can_view_mail_registry,
+    can_view_pdo_dashboard,
+    category_choices,
     create_task_from_email,
     fetch_mail_all,
     forward_email,
     get_mail_company,
+    mail_dashboard_metrics,
     mark_email_as_spam,
     register_email_document,
     reply_to_task,
@@ -68,7 +72,17 @@ def _mail_context_flags(user) -> dict:
         # P-3: конвертации «Создать задание / Зарегистрировать документ /
         # Перенаправить» и черновики ответов — MAIL_PDO_ROLES.
         'can_convert_email': can_convert_email(user),
+        # P-5: дашборд ПДО — те же операционные роли (MAIL_PDO_ROLES).
+        'can_view_pdo_dashboard': can_view_pdo_dashboard(user),
     }
+
+
+def _category_options() -> list[dict]:
+    """Активный справочник категорий для форм UI (P5: из БД, не константа)."""
+    return [
+        {'code': code, 'title': title}
+        for code, title in category_choices()
+    ]
 
 
 def _get_visible_email(user, email_id: int) -> IncomingEmail:
@@ -146,6 +160,41 @@ class MailInboxView(MailAccessMixin, TemplateView):
         )
 
 
+class MailDashboardView(MailAccessMixin, TemplateView):
+    """Дашборд ПДО (P-5, Спека P5/В14): три метрики, без графиков.
+
+    Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin). Период — селектор
+    7/30 дней (GET ``period``). Метрики: объём входящей за период,
+    доля писем без ручной правки категории (планка ≥ 70 % — ориентир),
+    просроченная отработка. Разграничение по компании пользователя.
+    """
+
+    template_name = 'mail/dashboard.html'
+
+    def get_context_data(self, **kwargs):
+        if not can_view_pdo_dashboard(self.request.user):
+            raise PermissionDenied(
+                'Дашборд ПДО — право инженера ПДО, ГИПа, РО и админа',
+            )
+        company = get_mail_company(self.request.user)
+        if company is None:
+            raise PermissionDenied('Нет компании для дашборда ПДО')
+        period_raw = (self.request.GET.get('period') or '').strip()
+        try:
+            days = int(period_raw)
+        except (TypeError, ValueError):
+            days = MAIL_DASHBOARD_DEFAULT_PERIOD
+        metrics = mail_dashboard_metrics(company, days)
+        context = super().get_context_data(**kwargs)
+        context.update(metrics)
+        context['company'] = company
+        context['manual_share_percent'] = (
+            round(metrics['manual_share'] * 100, 1)
+            if metrics['manual_share'] is not None else None
+        )
+        return context
+
+
 class MailFetchNowView(MailAccessMixin, View):
     """Ручной (аварийный) сбор почты — роль ПДО (Спека P2).
 
@@ -203,7 +252,8 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         email = _get_visible_email(self.request.user, kwargs['email_id'])
-        company = get_mail_company(self.request.user)
+        options = _category_options()
+        titles = {item['code']: item['title'] for item in options}
         context.update({
             'email': email,
             'attachments': email.attachments.all(),
@@ -211,6 +261,10 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
             'document_links': email.document_links.select_related('document'),
             # P5: коды — активный справочник EmailCategory (БД).
             'category_choices': active_category_codes(),
+            # P-5: подсказка LLM — code + title из БД на момент запроса.
+            'category_options': options,
+            'suggested_title': titles.get(email.suggested_category or '', ''),
+            'confirmed_title': titles.get(email.category or '', ''),
             'project_choices': Project.objects.filter(
                 company=email.company, is_deleted=False,
             ).order_by('code'),
@@ -285,6 +339,43 @@ class MailCategoryActionView(MailEmailActionMixin, View):
             if not 0 <= confidence <= 1:
                 raise ValueError('Уверенность должна быть числом 0..1')
         set_email_category(request.user, email.pk, category, confidence)
+        return None
+
+
+class MailClassifyNowView(MailEmailActionMixin, View):
+    """Постановка письма в очередь LLM-сортировки (кнопка карточки, P-5).
+
+    Классификация в запросе НЕ выполняется (LLM ≤ 30 с): письмо
+    помечается в очереди, разбор — Celery Beat
+    (``mail.tasks.classify_queued_emails``). Право — MAIL_PDO_ROLES
+    (``can_change_category``): подсказку запрашивает оператор почты.
+    """
+
+    success_message = ''
+
+    def run_action(self, request, email):
+        if not can_change_category(request.user):
+            raise PermissionDenied(
+                'Запрос LLM-подсказки — право инженера ПДО, ГИПа, РО и админа',
+            )
+        if (
+            email.suggested_category
+            and email.category_confirmed_at is None
+            and email.llm_run_id
+        ):
+            messages.info(
+                request,
+                'Подсказка уже есть — подтвердите категорию или выберите другую.',
+            )
+            return None
+        from mail.domain.classify import schedule_email_classify
+
+        schedule_email_classify(email.pk)
+        messages.success(
+            request,
+            'Письмо поставлено в очередь LLM-сортировки; подсказка '
+            'появится после обработки (без вызова модели в запросе).',
+        )
         return None
 
 

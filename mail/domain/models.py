@@ -211,6 +211,11 @@ class IncomingEmail(models.Model):
     (ai_checks.LLMCallLog, правило 9 Спеки). Запись появляется на этапе
     P-5 (purpose ``mail_classify``); метаданные, без raw-текста.
 
+    P-5: ``suggested_category/confidence/at`` — подсказка LLM, отдельная
+    от ``category`` (модель ничего не применяет сама); ``is_control_set``
+    и ``control_gold_category`` — контрольный набор писем с золотой
+    разметкой (accuracy), в бизнес-метрики не входит.
+
     ``search_vector`` — tsvector-колонка по body_text (GIN-индекс ниже);
     заполнение — конвейер RAG-индексации P6, в P-1 колонка пустая.
     """
@@ -300,6 +305,59 @@ class IncomingEmail(models.Model):
         related_name='incoming_emails',
         verbose_name='Запись журнала LLM (Ф0–Ф2)',
     )
+    # ── P-5: подсказка LLM-сортировки (Спека P5, правило 9) ──
+    # Модель НЕ применяет категорию сама: предложение хранится отдельно
+    # от ``category`` и является черновиком-подсказкой. Человек
+    # подтверждает/правит через ``set_email_category`` → заполняются
+    # category_confirmed_by/at. Так «Подтвердить» (очередь P-5) — это
+    # письма с подсказкой без подтверждения, а SPAM (В12) применяет
+    # только человек. Код подсказки — из активного справочника
+    # EmailCategory на момент вызова; неизвестный код не сохраняется.
+    suggested_category = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name='Подсказка LLM: категория',
+    )
+    suggested_confidence = models.FloatField(
+        null=True,
+        blank=True,
+        verbose_name='Подсказка LLM: уверенность',
+    )
+    suggested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Подсказка LLM: когда получена',
+    )
+    # Очередь LLM-сортировки (P-5, Спека P5 «schedule_email_classify»):
+    # конвейер сбора только ставит отметку (один UPDATE, без вызова
+    # LLM); Celery Beat разбирает очередь отдельной задачей. Так сбор
+    # не ждёт модель, а при недоступной модели очередь копится
+    # (критерий P5), письма остаются в new.
+    classification_queued_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name='Поставлено в очередь LLM-сортировки',
+    )
+    # ── P-5: контрольный набор 200 писем (критерий P5) ──
+    # Синтетические письма с золотой разметкой создаются через сервисы
+    # реестра (management-команда generate_mail_control_set). В метрики
+    # дашборда ПДО и в очередь «Подтвердить» не входят: они не реальная
+    # корреспонденция (иначе 200 писем искажали бы объём и долю ручной
+    # правки). gold-категория — эталон для accuracy, а не решение LLM.
+    is_control_set = models.BooleanField(
+        default=False,
+        db_index=True,
+        verbose_name='Письмо контрольного набора',
+    )
+    control_gold_category = models.CharField(
+        max_length=32,
+        blank=True,
+        default='',
+        verbose_name='Контрольный набор: золотая категория',
+    )
     assigned_to = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -388,6 +446,26 @@ class IncomingEmail(models.Model):
     def __str__(self):
         no = self.registered_no or self.message_id
         return f'{no} — {self.subject or "(без темы)"}'
+
+    @property
+    def needs_category_confirmation(self) -> bool:
+        """Письмо в очереди «Подтвердить» (P-5).
+
+        Подсказка LLM есть, человек категорию не подтверждал; архив и
+        спам — работа закрыта/скрыта, контрольный набор — синтетика.
+        То же правило задаёт SQL-фильтр
+        ``mail.domain.classify.pending_confirmation_filter`` (бейдж и
+        фильтр реестра), см. тест согласованности.
+        """
+        return bool(
+            self.suggested_category
+            and self.category_confirmed_at is None
+            and not self.is_control_set
+            and self.status not in (
+                self.Status.ARCHIVED,
+                self.Status.SPAM,
+            )
+        )
 
 
 class EmailAttachment(models.Model):

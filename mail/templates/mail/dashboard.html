@@ -1,0 +1,137 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрики за период,
+без графиков (простые карточки и таблица):
+
+1. объём входящей корреспонденции за период (7/30 дней, селектор);
+2. доля писем без ручной правки категории (mail_category_manual_stats;
+   планка ≥ 70 % — ориентир, не блокирующее правило);
+3. просроченная отработка: due_date < сегодня вне статусов
+   «в задании»/«зарегистрировано»/«архив» (+ скрытый спам).
+
+Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin); данные — только своей
+компании. Контрольный набор писем в метрики не входит.
+{% endcomment %}
+{% block title %}Дашборд ПДО — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-dashboard">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-0 mt-1">Дашборд ПДО</h1>
+      <div class="text-secondary small">
+        Почтовый контур К10 · {{ company.name }} · период: последние {{ days }} дней
+        ({{ since|date:"d.m.Y H:i" }} — {{ until|date:"d.m.Y H:i" }})
+      </div>
+    </div>
+    <div class="ms-auto">
+      <form method="get" class="d-flex align-items-end gap-2" data-role="mail-dashboard-period">
+        <div>
+          <label class="form-label small mb-1" for="mailDashboardPeriod">Период</label>
+          <select id="mailDashboardPeriod" name="period" class="form-select form-select-sm"
+                  aria-label="Период дашборда: 7 или 30 дней">
+            {% for option in periods %}
+              <option value="{{ option }}" {% if option == days %}selected{% endif %}>
+                {{ option }} дней
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+        <button type="submit" class="btn btn-sm btn-outline-primary">Показать</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="row g-3 mb-3">
+    <div class="col-md-4">
+      <div class="card shadow-sm h-100" data-role="metric-volume">
+        <div class="card-body">
+          <div class="text-secondary small mb-1">Объём входящей за период</div>
+          <div class="display-6" data-role="metric-volume-value">{{ volume }}</div>
+          <div class="text-secondary small">писем получено за {{ days }} дней (без контрольного набора)</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-4">
+      <div class="card shadow-sm h-100" data-role="metric-manual-share">
+        <div class="card-body">
+          <div class="text-secondary small mb-1">Доля писем без ручной правки категории</div>
+          <div class="display-6" data-role="metric-manual-share-value">
+            {% if manual_share_percent is not None %}{{ manual_share_percent }} %{% else %}—{% endif %}
+          </div>
+          <div class="small mb-1">
+            <span class="badge {% if manual_share_met %}text-bg-success{% else %}text-bg-warning{% endif %}">
+              планка ≥ 70 %
+            </span>
+            {% if manual_share_met %}достигнута{% elif manual_share_percent is not None %}ниже ориентира{% else %}нет данных{% endif %}
+          </div>
+          <div class="text-secondary small">
+            категория проставлена у {{ manual_total }} писем; правил человек — {{ manual_count }};
+            без ручной правки — {{ manual_without }}
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-4">
+      <div class="card shadow-sm h-100" data-role="metric-overdue">
+        <div class="card-body">
+          <div class="text-secondary small mb-1">Просроченная отработка</div>
+          <div class="display-6" data-role="metric-overdue-value">{{ overdue_count }}</div>
+          <div class="text-secondary small">
+            писем со сроком раньше сегодня вне статусов «в задании»,
+            «зарегистрировано» и «архив»
+          </div>
+          <a class="small" href="{% url 'mail:inbox' %}?due=overdue">Открыть просроченные в реестре</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm">
+    <div class="card-header small text-secondary">
+      Просроченные письма (первые {{ overdue_emails|length }} из {{ overdue_count }})
+    </div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm mb-0" data-role="mail-overdue-table">
+          <thead>
+            <tr>
+              <th scope="col">Рег. №</th>
+              <th scope="col">Тема</th>
+              <th scope="col">Отправитель</th>
+              <th scope="col">Срок</th>
+              <th scope="col">Статус</th>
+              <th scope="col">Проект</th>
+              <th scope="col">Исполнитель</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for email in overdue_emails %}
+              <tr data-role="mail-overdue-row">
+                <td class="text-nowrap">
+                  <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no }}</a>
+                </td>
+                <td>{{ email.subject|default:"(без темы)"|truncatechars:60 }}</td>
+                <td class="small">
+                  {{ email.sender_name|default:"—" }}
+                  {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
+                </td>
+                <td class="text-nowrap small">{{ email.due_date|date:"d.m.Y" }}</td>
+                <td class="small">{{ email.get_status_display }}</td>
+                <td class="small">{{ email.project.code|default:"—" }}</td>
+                <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
+              </tr>
+            {% empty %}
+              <tr>
+                <td colspan="7" class="text-center text-secondary py-4">
+                  Просроченных писем нет.
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

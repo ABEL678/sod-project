@@ -69,6 +69,11 @@
                 <li>
                     <a class="dropdown-item" href="{% url 'mail:inbox' %}">
                         <i class="bi bi-envelope me-2" aria-hidden="true"></i>Почта
+                        {% if mail_pending_count %}
+                            <span class="badge rounded-pill text-bg-warning ms-1"
+                                  data-role="mail-pending-badge-mobile"
+                                  title="Очередь «Подтвердить»: {{ mail_pending_count }}">{{ mail_pending_count }}</span>
+                        {% endif %}
                     </a>
                 </li>
             {% endif %}
@@ -114,11 +119,17 @@
         {# Волна P: пункт «Почта» — только роли контура (ПДО, ГИП, РО, админ) #}
         {% if can_view_mail_menu %}
             <a href="{% url 'mail:inbox' %}"
-               class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+               class="btn btn-sm btn-outline-secondary position-relative topbar-action-desktop"
                title="Почта — реестр корреспонденции"
                aria-label="Почта">
                 <i class="bi bi-envelope" aria-hidden="true"></i>
                 <span class="d-none d-xl-inline ms-1">Почта</span>
+                {# P-5: бейдж-счётчик очереди «Подтвердить» (один агрегат на страницу) #}
+                {% if mail_pending_count %}
+                    <span class="badge rounded-pill text-bg-warning ms-1"
+                          data-role="mail-pending-badge"
+                          title="Очередь «Подтвердить»: {{ mail_pending_count }}">{{ mail_pending_count }}</span>
+                {% endif %}
             </a>
         {% endif %}
 

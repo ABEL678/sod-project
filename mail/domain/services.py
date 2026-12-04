@@ -10,8 +10,11 @@
 - смена статуса/категории/привязки проекта и исполнителя с проверкой
   прав; «спам» — скрытие из общих списков, восстановимо;
 - конвертации «Создать задание» / «Зарегистрировать документ» /
-  «Перенаправить» и LLM-сортировка — этапы P-3 и P-5, здесь только
-  статусы и связи.
+  «Перенаправить» — этап P-3;
+- P-5: подсказка LLM-сортировки (отдельный модуль
+  ``mail.domain.classify``), очередь «Подтвердить» и бейдж-счётчик,
+  дашборд ПДО (три метрики), постановка новых писем в очередь
+  классификации из цикла сбора.
 
 Отложено в P-2 (Спека P2): ImapSmtpAdapter, Celery-задача fetch_mail_all,
 redis-лок от параллельных запусков, шифрование секрета, лимиты цикла.
@@ -29,6 +32,7 @@ from django.contrib.auth.models import User  # type: ignore[attr-defined]
 from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
 from mail.adapters import default_fetch_lock, default_transport
@@ -428,15 +432,24 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
     accepted_today = mail_daily_incoming_count(account.company) if limit else 0
     created_count = 0
     skipped_count = 0
+    queued_count = 0
     limit_reached = False
     for raw in raws:
         if limit and accepted_today >= limit:
             limit_reached = True
             break
-        _, created = create_incoming_email(account, raw)
+        email, created = create_incoming_email(account, raw)
         if created:
             created_count += 1
             accepted_today += 1
+            # P-5 (Спека P5, п. 26 конвейера): новое письмо ставится в
+            # очередь LLM-сортировки. Это только отметка очереди — LLM в
+            # момент сбора НЕ вызывается (разбор очереди — Celery Beat,
+            # mail.domain.classify.process_classification_queue).
+            from mail.domain.classify import schedule_email_classify
+
+            if schedule_email_classify(email.pk):
+                queued_count += 1
         else:
             skipped_count += 1
     if limit_reached:
@@ -445,6 +458,7 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
         'fetched': len(raws),
         'created': created_count,
         'skipped': skipped_count,
+        'queued': queued_count,
     }
     if limit_reached:
         report.update({
@@ -968,27 +982,179 @@ def mail_category_manual_stats(
 ) -> dict:
     """Метрика P5 «доля писем без ручной правки категории» (В14, п. 25).
 
-    Считается по ``category_confirmed_by/at``: письмо попадает в
-    знаменатель, если у него проставлена категория; в числитель
-    «без ручной правки» — если категорию не подтверждал и не исправлял
-    человек. Период — по ``received_at`` (объём входящей за период).
-    UI не делается: метрика входит в дашборд ПДО этапа P-5.
+    Считается по ``category_confirmed_by/at`` и подсказке LLM. Письмо
+    попадает в знаменатель, если у него проставлена категория; в
+    числитель «без ручной правки» — если человек категорию не
+    подтверждал/не исправлял ИЛИ подтвердил предложение модели как есть
+    (``category == suggested_category``). Ручная правка — выбор другой
+    категории, чем предложила модель, либо выбор категории без
+    подсказки. Так метрика осмысленна и в P-5, где модель ничего не
+    применяет сама (только подсказывает): «один клик по подсказке» не
+    считается ручной правкой, «выбрал другое» — считается.
+
+    Период — по ``received_at`` (объём входящей за период).
+    Контрольный набор 200 писем (P-5) в метрику не входит: это
+    синтетика для accuracy, не корреспонденция.
     """
     queryset = IncomingEmail.objects.filter(
         company=company,
         received_at__gte=since,
+        # P-5: контрольный набор 200 писем — синтетика для accuracy, в
+        # бизнес-метрику «доля без ручной правки» не входит.
+        is_control_set=False,
     )
     if until is not None:
         queryset = queryset.filter(received_at__lt=until)
     classified = queryset.exclude(category__isnull=True).exclude(category='')
     total = classified.count()
-    manual = classified.filter(category_confirmed_by__isnull=False).count()
-    without_manual = total - manual
+    without_manual = classified.filter(
+        Q(category_confirmed_by__isnull=True)
+        | (
+            Q(suggested_category__isnull=False)
+            & Q(category=F('suggested_category'))
+        ),
+    ).count()
+    manual = total - without_manual
     return {
         'total': total,
         'manual': manual,
         'without_manual': without_manual,
         'without_manual_share': (without_manual / total) if total else None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# P-5: очередь «Подтвердить», бейдж-счётчик и дашборд ПДО (Спека P5, В14)
+#
+# Очередь «Подтвердить» — письма с подсказкой LLM без подтверждения
+# человеком (category_confirmed_at пуст). Счётчик бейджа у пункта меню
+# «Почта» — ОДИН агрегат на страницу (COUNT через
+# pending_confirmation_filter), без выборки писем.
+# ---------------------------------------------------------------------------
+
+# Периоды дашборда ПДО — 7 и 30 дней (Спека P5: селектор).
+MAIL_DASHBOARD_PERIODS = (7, 30)
+MAIL_DASHBOARD_DEFAULT_PERIOD = 7
+# Планка «доля писем без ручной правки категории» — ориентир ≥ 70 %.
+MAIL_MANUAL_SHARE_TARGET = 0.70
+# Сколько просроченных писем показывает таблица дашборда.
+MAIL_DASHBOARD_OVERDUE_LIMIT = 20
+# Просроченная отработка — письма с due_date < сегодня ВНЕ статусов
+# «в задании» / «зарегистрировано» / «архив» (Спека P5, формулировка
+# задания). Спам исключён отдельно: он скрыт из работы и списков.
+MAIL_OVERDUE_EXCLUDED_STATUSES = (
+    IncomingEmail.Status.IN_TASK,
+    IncomingEmail.Status.REGISTERED,
+    IncomingEmail.Status.ARCHIVED,
+    IncomingEmail.Status.SPAM,
+)
+
+
+def can_view_pdo_dashboard(user: User) -> bool:
+    """Дашборд ПДО — операционные роли контура (MAIL_PDO_ROLES)."""
+    if user.is_superuser:
+        return True
+    return _profile_role(user) in MAIL_PDO_ROLES
+
+
+def pending_confirmation_emails(company: Company, *, only_ids: bool = False):
+    """Письма компании в очереди «Подтвердить» (Спека P5)."""
+    from mail.domain.classify import pending_confirmation_filter
+
+    queryset = IncomingEmail.objects.filter(company=company)
+    if not only_ids:
+        queryset = queryset.select_related('project', 'assigned_to')
+    return pending_confirmation_filter(queryset)
+
+
+def pending_confirmation_count(company: Company | None) -> int:
+    """Счётчик бейджа меню «Почта»: один агрегат COUNT (Спека P5)."""
+    if company is None:
+        return 0
+    return pending_confirmation_emails(company, only_ids=True).count()
+
+
+def mail_period_bounds(days: int) -> tuple:
+    """Границы периода дашборда: [сейчас − days, сейчас) в UTC-времени."""
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = MAIL_DASHBOARD_DEFAULT_PERIOD
+    if days <= 0:
+        days = MAIL_DASHBOARD_DEFAULT_PERIOD
+    until = timezone.now()
+    return until - timedelta(days=days), until
+
+
+def mail_incoming_volume(company: Company, since, until=None) -> int:
+    """Объём входящей корреспонденции компании за период (без контроля)."""
+    queryset = IncomingEmail.objects.filter(
+        company=company,
+        is_control_set=False,
+        received_at__gte=since,
+    )
+    if until is not None:
+        queryset = queryset.filter(received_at__lt=until)
+    return queryset.count()
+
+
+def overdue_open_emails(company: Company):
+    """Просроченная отработка: due_date < сегодня вне «в работе»/архива."""
+    today = timezone.localdate()
+    return (
+        IncomingEmail.objects
+        .filter(
+            company=company,
+            is_control_set=False,
+            due_date__isnull=False,
+            due_date__lt=today,
+        )
+        .exclude(status__in=MAIL_OVERDUE_EXCLUDED_STATUSES)
+        .select_related('project', 'assigned_to')
+        .order_by('due_date', 'pk')
+    )
+
+
+def mail_dashboard_metrics(
+    company: Company,
+    days: int = MAIL_DASHBOARD_DEFAULT_PERIOD,
+) -> dict:
+    """Три метрики дашборда ПДО за период (Спека P5, В14).
+
+    - объём входящей за период (7/30 дней);
+    - доля писем без ручной правки категории (mail_category_manual_stats;
+      планка ≥ 70 % — ориентир, не блокирующее правило);
+    - просроченная отработка (due_date < сегодня вне
+      in_task/registered/archived).
+
+    Контрольный набор 200 писем исключён из всех трёх метрик.
+    """
+    try:
+        days = int(days)
+    except (TypeError, ValueError):
+        days = MAIL_DASHBOARD_DEFAULT_PERIOD
+    if days not in MAIL_DASHBOARD_PERIODS:
+        days = MAIL_DASHBOARD_DEFAULT_PERIOD
+    since, until = mail_period_bounds(days)
+    stats = mail_category_manual_stats(company, since=since, until=until)
+    share = stats['without_manual_share']
+    overdue = overdue_open_emails(company)
+    return {
+        'days': days,
+        'periods': MAIL_DASHBOARD_PERIODS,
+        'since': since,
+        'until': until,
+        'volume': mail_incoming_volume(company, since, until),
+        'manual_total': stats['total'],
+        'manual_count': stats['manual'],
+        'manual_without': stats['without_manual'],
+        'manual_share': share,
+        'manual_share_target': MAIL_MANUAL_SHARE_TARGET,
+        'manual_share_met': (
+            share is not None and share >= MAIL_MANUAL_SHARE_TARGET
+        ),
+        'overdue_count': overdue.count(),
+        'overdue_emails': list(overdue[:MAIL_DASHBOARD_OVERDUE_LIMIT]),
     }
 
 

@@ -1,11 +1,12 @@
 {% extends 'storage/base.html' %}
 {% comment %}
-P-1: карточка письма — вложения, панель действий, индикатор
-LLM-подсказки. P-3: конвертации «Создать задание» /
-«Зарегистрировать документ» / «Перенаправить» — реальные формы
-(право MAIL_PDO_ROLES); привязка проекта/исполнителя и «Спам» —
-действия P-1. Данные LLM-подсказки (категория + уверенность)
-придут в этапе P-5 — разметка индикатора уже есть.
+P-1: карточка письма — вложения, панель действий.
+P-3: конвертации «Создать задание» / «Зарегистрировать документ» /
+«Перенаправить» — реальные формы (право MAIL_PDO_ROLES).
+P-5: блок «Подсказка LLM» — предложенная категория из активного
+справочника EmailCategory (БД) + уверенность + кнопки «Подтвердить» и
+«Выбрать другую». Подтверждение пишет category_confirmed_by/at через
+set_email_category; модель категорию не применяет (правило 9, В12).
 {% endcomment %}
 {% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
 {% block content %}
@@ -75,6 +76,12 @@ LLM-подсказки. P-3: конвертации «Создать задан�
             {{ email.received_at|date:"d.m.Y H:i" }}
             <span class="text-secondary">· Ящик:</span>
             {{ email.email_account.name }}
+            {% if email.is_control_set %}
+              <span class="badge text-bg-light border" data-role="mail-control-set"
+                    title="Синтетическое письмо контрольного набора P-5 (в метриках не участвует)">
+                Контрольный набор · gold: {{ email.control_gold_category }}
+              </span>
+            {% endif %}
           </div>
           <dl class="row mb-0 small">
             <dt class="col-sm-3 text-secondary">Отправитель</dt>
@@ -129,28 +136,98 @@ LLM-подсказки. P-3: конвертации «Создать задан�
     <div class="col-lg-4">
       <div class="card shadow-sm mb-3" data-role="mail-llm-hint">
         <div class="card-header small text-secondary">
-          Подсказка LLM-сортировки <span class="badge text-bg-light border">P-5</span>
+          Подсказка LLM-сортировки
         </div>
         <div class="card-body small">
-          {% if email.category and email.category_confidence %}
+          {% if email.suggested_category %}
             <div class="mb-1">
-              Категория: <strong>{{ email.category }}</strong>
-              · уверенность: {{ email.category_confidence|floatformat:2 }}
+              Предложенная категория:
+              <strong data-role="mail-suggested-code">{{ email.suggested_category }}</strong>
+              {% if suggested_title %}<span class="text-secondary">— {{ suggested_title }}</span>{% endif %}
+            </div>
+            <div class="mb-2 text-secondary">
+              уверенность:
+              <span data-role="mail-suggested-confidence">{{ email.suggested_confidence|floatformat:2 }}</span>
+              {% if email.llm_run %}
+                · {{ email.llm_run.model }} · {{ email.llm_run.created_at|date:"d.m.Y H:i" }}
+                {% if email.llm_run.latency_ms %}· {{ email.llm_run.latency_ms }} мс{% endif %}
+              {% endif %}
             </div>
             <div class="progress mb-2" style="height: 6px;">
-              <div class="progress-bar" style="width: {% widthratio email.category_confidence 1 100 %}%;"></div>
+              <div class="progress-bar bg-info"
+                   style="width: {% widthratio email.suggested_confidence 1 100 %}%;"></div>
             </div>
-            <div class="d-flex gap-2">
-              <button type="button" class="btn btn-sm btn-success" disabled
-                      title="Подтверждение категории — этап P-5">Принять</button>
-              <button type="button" class="btn btn-sm btn-outline-secondary" disabled
-                      title="Изменение категории — этап P-5">Изменить</button>
-            </div>
+
+            {% if email.category_confirmed_at %}
+              <div class="alert alert-success py-1 px-2 mb-2" data-role="mail-category-confirmed">
+                Категория подтверждена человеком{% if email.category_confirmed_by %}:
+                  {{ email.category_confirmed_by.get_full_name|default:email.category_confirmed_by.username }}{% endif %}
+                {% if email.category_confirmed_at %} · {{ email.category_confirmed_at|date:"d.m.Y H:i" }}{% endif %}
+                {% if email.category and email.category != email.suggested_category %}
+                  (выбрано: {{ email.category }}{% if confirmed_title %} — {{ confirmed_title }}{% endif %})
+                {% endif %}
+              </div>
+            {% elif can_change_category %}
+              <form method="post" action="{% url 'mail:email_category' email.pk %}"
+                    class="d-flex gap-2 mb-2" data-role="mail-confirm-hint">
+                {% csrf_token %}
+                <input type="hidden" name="category" value="{{ email.suggested_category }}">
+                <input type="hidden" name="category_confidence" value="{{ email.suggested_confidence|floatformat:2 }}">
+                <button type="submit" class="btn btn-sm btn-success" data-role="mail-confirm-category">
+                  <i class="bi bi-check2 me-1" aria-hidden="true"></i>Подтвердить
+                </button>
+              </form>
+              <details data-role="mail-choose-other">
+                <summary class="btn btn-sm btn-outline-secondary d-inline-block">Выбрать другую</summary>
+                <form method="post" action="{% url 'mail:email_category' email.pk %}" class="mt-2">
+                  {% csrf_token %}
+                  <select name="category" class="form-select form-select-sm mb-2" required
+                          aria-label="Категория из справочника">
+                    <option value="">— выберите из справочника —</option>
+                    {% for option in category_options %}
+                      <option value="{{ option.code }}"
+                              {% if email.category == option.code %}selected{% endif %}>
+                        {{ option.code }} — {{ option.title }}
+                      </option>
+                    {% endfor %}
+                  </select>
+                  <input name="category_confidence" type="number" min="0" max="1" step="0.01"
+                         class="form-control form-control-sm mb-2" placeholder="уверенность 0..1 (необязательно)">
+                  <button type="submit" class="btn btn-sm btn-primary w-100">Сохранить категорию</button>
+                </form>
+              </details>
+            {% endif %}
+
+            {% if email.suggested_category == 'SPAM' %}
+              <div class="alert alert-warning py-1 px-2 mt-2 mb-0" data-role="mail-spam-hint-note">
+                SPAM — только предложение: письмо скрывает человек кнопкой «Спам»
+                (решение модели не применяется, В12).
+              </div>
+            {% endif %}
           {% else %}
-            <span class="text-secondary">
-              Данные подсказки появятся после включения LLM-сортировки (этап P-5,
-              журнал вызовов Ф0–Ф2).
+            <span class="text-secondary" data-role="mail-no-hint">
+              Подсказки нет: модель не предложила категорию, уверенность ниже
+              0.6 или письмо ещё не классифицировано — категорию выбирает человек.
             </span>
+            {% if email.llm_run %}
+              <div class="text-secondary mt-2" data-role="mail-last-run">
+                Последний вызов LLM: {{ email.llm_run.get_status_display|lower }}
+                · {{ email.llm_run.model }}
+                · {{ email.llm_run.created_at|date:"d.m.Y H:i" }}
+                {% if email.llm_run.prompt_version %}· промпт {{ email.llm_run.prompt_version }}{% endif %}
+              </div>
+            {% endif %}
+          {% endif %}
+
+          {% if can_change_category %}
+            <form method="post" action="{% url 'mail:email_classify' email.pk %}" class="mt-2">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-sm btn-outline-secondary"
+                      data-role="mail-classify-request"
+                      title="Поставить письмо в очередь LLM-сортировки (без вызова модели в запросе)">
+                <i class="bi bi-stars me-1" aria-hidden="true"></i>Запросить подсказку LLM
+              </button>
+            </form>
           {% endif %}
         </div>
       </div>
@@ -163,10 +240,14 @@ LLM-подсказки. P-3: конвертации «Создать задан�
               {% csrf_token %}
               <div class="row g-2">
                 <div class="col-7">
-                  <select name="category" class="form-select form-select-sm" required>
+                  <select name="category" class="form-select form-select-sm" required
+                          aria-label="Категория из справочника">
                     <option value="">— выберите —</option>
-                    {% for code in category_choices %}
-                      <option value="{{ code }}" {% if email.category == code %}selected{% endif %}>{{ code }}</option>
+                    {% for option in category_options %}
+                      <option value="{{ option.code }}"
+                              {% if email.category == option.code %}selected{% endif %}>
+                        {{ option.code }} — {{ option.title }}
+                      </option>
                     {% endfor %}
                   </select>
                 </div>

@@ -141,7 +141,7 @@ class EmailCardTests(MailTestBase):
     """Карточка письма: вложения, действия, LLM-индикатор, доступ."""
 
     def test_card_shows_attachments_actions_and_llm_placeholder(self):
-        """Карточка: вложение с SHA-256, панель действий, метка P-5."""
+        """Карточка: вложение с SHA-256, панель действий, блок подсказки LLM."""
         email, _ = self._create_email('mid-card@example.ru')
         self.client.force_login(self.gip)
         response = self.client.get(reverse('mail:email_card', args=[email.pk]))
@@ -150,8 +150,11 @@ class EmailCardTests(MailTestBase):
         self.assertIn('gpzu_scan.pdf', content)
         self.assertIn(email.attachments.first().sha256[:12], content)
         self.assertIn(reverse('mail:email_create_task', args=[email.pk]), content)
+        # P-5: блок подсказки LLM на месте, запрос подсказки доступен роли
+        # MAIL_PDO_ROLES (вместо заглушки «этап P-5»).
         self.assertIn('mail-llm-hint', content)
-        self.assertIn('P-5', content)
+        self.assertIn('mail-classify-request', content)
+        self.assertIn(reverse('mail:email_classify', args=[email.pk]), content)
         self.assertIn(email.registered_no, content)
 
     def test_card_hidden_for_other_company(self):

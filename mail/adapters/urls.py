@@ -10,6 +10,8 @@ app_name = 'mail'
 urlpatterns = [
     # P-1: реестр «Почта» — список с фильтрами и HTMX-перегрузкой.
     path('', views.MailInboxView.as_view(), name='inbox'),
+    # P-5: дашборд ПДО — три метрики (MAIL_PDO_ROLES, период 7/30 дней).
+    path('dashboard/', views.MailDashboardView.as_view(), name='dashboard'),
     # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
     path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
     path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
@@ -23,6 +25,12 @@ urlpatterns = [
         '<int:email_id>/category/',
         views.MailCategoryActionView.as_view(),
         name='email_category',
+    ),
+    # P-5: поставить письмо в очередь LLM-сортировки (подсказка).
+    path(
+        '<int:email_id>/classify/',
+        views.MailClassifyNowView.as_view(),
+        name='email_classify',
     ),
     path(
         '<int:email_id>/spam/',

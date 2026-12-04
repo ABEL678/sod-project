@@ -50,7 +50,10 @@ User = get_user_model()
 # +1 — состав проекта (ProjectMembership) для проверки прав ГИП
 # (_is_project_gip, перевод ГИП на состав). Константа, от числа задач
 # не зависит.
-DASHBOARD_PAGE_QUERIES = 23
+# +1 — P-5: бейдж-счётчик очереди «Подтвердить» у пункта меню «Почта»
+# (mail.context_processors.mail_menu, один COUNT на страницу для ролей
+# MAIL_PDO_ROLES; для gip-страницы дашборда запрос выполняется).
+DASHBOARD_PAGE_QUERIES = 24
 
 
 class DashboardTestBase(TestCase):
