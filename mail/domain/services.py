@@ -147,6 +147,49 @@ def category_choices() -> list[tuple[str, str]]:
     return [(category.code, category.title) for category in active_categories()]
 
 
+def category_titles(*, include_inactive: bool = False) -> dict[str, str]:
+    """Карта «код → человекочитаемое название» справочника EmailCategory.
+
+    Для реестра/карточки (P-5b): показываем название из БД, код — вторичной
+    меткой/тултипом. ``include_inactive=True`` нужен для писем со старой
+    (отключённой) категорией: название всё равно берём из справочника, а
+    если строки нет вовсе — вызывающий показывает код как есть, без падения.
+    """
+    queryset = EmailCategory.objects.all()
+    if not include_inactive:
+        queryset = queryset.filter(is_active=True)
+    return dict(queryset.values_list('code', 'title'))
+
+
+# Единый человекочитаемый текст ошибки уверенности (P-5b): в баннер
+# django.messages не должен попадать технический текст float()/ValueError.
+MAIL_CONFIDENCE_ERROR = 'Уверенность — число от 0 до 1'
+
+
+def parse_category_confidence(raw) -> float | None:
+    """Разбор уверенности из формы: принимает ``0.1`` и ``0,1`` (P-5b).
+
+    Пустое значение — None (поле необязательное). Разделитель-запятая
+    нормализуется в точку; нечисловое значение или выход за [0, 1] —
+    ValueError с человекочитаемым текстом ``MAIL_CONFIDENCE_ERROR``.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None
+        try:
+            value = float(text.replace(',', '.'))
+        except (TypeError, ValueError):
+            raise ValueError(MAIL_CONFIDENCE_ERROR) from None
+    if not 0 <= value <= 1:
+        raise ValueError(MAIL_CONFIDENCE_ERROR)
+    return value
+
+
 # Разрешённые переходы статуса (правило 2 Спеки; смена в in_task/
 # registered выполняется конвертациями P-3, здесь — хвостовые ветки).
 STATUS_TRANSITIONS: dict[str, frozenset[str]] = {

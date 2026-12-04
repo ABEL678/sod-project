@@ -12,16 +12,17 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрик
 Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin); данные — только своей
 компании. Контрольный набор писем в метрики не входит.
 {% endcomment %}
-{% block title %}Дашборд ПДО — Stream-CAD{% endblock %}
+{% block title %}Сводка по почте — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-dashboard">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
-      <h1 class="h4 mb-0 mt-1">Дашборд ПДО</h1>
+      {# P-5b: без служебного субтитра «Почтовый контур К10» — нейтральный заголовок и период по-человечески. #}
+      <h1 class="h4 mb-0 mt-1">Почта: сводка за период</h1>
       <div class="text-secondary small">
-        Почтовый контур К10 · {{ company.name }} · период: последние {{ days }} дней
-        ({{ since|date:"d.m.Y H:i" }} — {{ until|date:"d.m.Y H:i" }})
+        Компания «{{ company.name }}» · за последние {{ days }} дней
+        ({{ since|date:"d.m.Y" }} — {{ until|date:"d.m.Y" }})
       </div>
     </div>
     <div class="ms-auto">
@@ -48,7 +49,15 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрик
         <div class="card-body">
           <div class="text-secondary small mb-1">Объём входящей за период</div>
           <div class="display-6" data-role="metric-volume-value">{{ volume }}</div>
-          <div class="text-secondary small">писем получено за {{ days }} дней (без контрольного набора)</div>
+          {% if volume %}
+            <div class="text-secondary small">писем получено за {{ days }} дней (без контрольного набора)</div>
+          {% else %}
+            {# P-5b: пустое состояние вместо сухого нуля — пояснение и действие. #}
+            <div class="small mb-1" data-role="metric-volume-empty">
+              За период писем не было — проверьте сбор почты.
+            </div>
+            <a class="small" href="{% url 'mail:inbox' %}">Открыть реестр</a>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -56,18 +65,27 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрик
       <div class="card shadow-sm h-100" data-role="metric-manual-share">
         <div class="card-body">
           <div class="text-secondary small mb-1">Доля писем без ручной правки категории</div>
-          <div class="display-6" data-role="metric-manual-share-value">
-            {% if manual_share_percent is not None %}{{ manual_share_percent }} %{% else %}—{% endif %}
-          </div>
-          <div class="small mb-1">
-            <span class="badge {% if manual_share_met %}text-bg-success{% else %}text-bg-warning{% endif %}">
-              планка ≥ 70 %
-            </span>
-            {% if manual_share_met %}достигнута{% elif manual_share_percent is not None %}ниже ориентира{% else %}нет данных{% endif %}
-          </div>
-          <div class="text-secondary small">
-            категория проставлена у {{ manual_total }} писем; правил человек — {{ manual_count }};
-            без ручной правки — {{ manual_without }}
+          {% if manual_share_percent is not None %}
+            <div class="display-6" data-role="metric-manual-share-value">{{ manual_share_percent }} %</div>
+            <div class="small mb-1">
+              <span class="badge {% if manual_share_met %}text-bg-success{% else %}text-bg-warning{% endif %}">
+                планка ≥ 70 %
+              </span>
+              {% if manual_share_met %}достигнута{% else %}ниже ориентира{% endif %}
+            </div>
+            <div class="text-secondary small">
+              категория проставлена у {{ manual_total }} писем; правил человек — {{ manual_count }};
+              без ручной правки — {{ manual_without }}
+            </div>
+          {% else %}
+            {# P-5b: вместо «—»/«нет данных» — пояснение и действие. #}
+            <div class="small mb-1" data-role="metric-manual-share-empty">
+              Категории ещё не проставлялись — обработайте очередь «Подтвердить».
+            </div>
+            <a class="small" href="{% url 'mail:inbox' %}?pending=1">Открыть очередь «Подтвердить»</a>
+          {% endif %}
+          <div class="text-secondary small mt-2" data-role="metric-manual-share-note">
+            контрольный набор в метриках не учитывается
           </div>
         </div>
       </div>
@@ -77,11 +95,17 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрик
         <div class="card-body">
           <div class="text-secondary small mb-1">Просроченная отработка</div>
           <div class="display-6" data-role="metric-overdue-value">{{ overdue_count }}</div>
-          <div class="text-secondary small">
-            писем со сроком раньше сегодня вне статусов «в задании»,
-            «зарегистрировано» и «архив»
-          </div>
-          <a class="small" href="{% url 'mail:inbox' %}?due=overdue">Открыть просроченные в реестре</a>
+          {% if overdue_count %}
+            <div class="text-secondary small">
+              писем со сроком раньше сегодня вне статусов «в задании»,
+              «зарегистрировано» и «архив»
+            </div>
+            <a class="small" href="{% url 'mail:inbox' %}?due=overdue">Открыть просроченные в реестре</a>
+          {% else %}
+            <div class="text-secondary small" data-role="metric-overdue-empty">
+              Просроченных писем нет — все сроки в порядке.
+            </div>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -89,7 +113,11 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрик
 
   <div class="card shadow-sm">
     <div class="card-header small text-secondary">
-      Просроченные письма (первые {{ overdue_emails|length }} из {{ overdue_count }})
+      {% if overdue_count %}
+        Просроченные письма (первые {{ overdue_emails|length }} из {{ overdue_count }})
+      {% else %}
+        Просроченные письма
+      {% endif %}
     </div>
     <div class="card-body p-0">
       <div class="table-responsive">
@@ -124,7 +152,7 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрик
             {% empty %}
               <tr>
                 <td colspan="7" class="text-center text-secondary py-4">
-                  Просроченных писем нет.
+                  Просроченных писем нет — все сроки в порядке.
                 </td>
               </tr>
             {% endfor %}

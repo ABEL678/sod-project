@@ -35,12 +35,14 @@ from mail.domain.services import (
     can_view_mail_registry,
     can_view_pdo_dashboard,
     category_choices,
+    category_titles,
     create_task_from_email,
     fetch_mail_all,
     forward_email,
     get_mail_company,
     mail_dashboard_metrics,
     mark_email_as_spam,
+    parse_category_confidence,
     register_email_document,
     reply_to_task,
     restore_email_from_spam,
@@ -129,7 +131,18 @@ class MailInboxView(MailAccessMixin, TemplateView):
             .filter(userprofile__company=company)
             .exclude(userprofile__role__in=('customer', 'contractor'))
         )
-        emails = filter_set.qs
+        emails = list(filter_set.qs)
+        # P-5b: человекочитаемые названия категорий из справочника БД —
+        # одним запросом на страницу (не N+1). Код остаётся вторичной
+        # меткой/тултипом; для старой (отключённой) категории название
+        # всё равно показываем, а отсутствующий в справочнике код —
+        # как есть, без падения.
+        titles = category_titles(include_inactive=True)
+        for email in emails:
+            email.category_title = titles.get(email.category or '', '')
+            email.suggested_category_title = titles.get(
+                email.suggested_category or '', '',
+            )
         context.update({
             'filter': filter_set,
             'emails': emails,
@@ -253,7 +266,10 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         email = _get_visible_email(self.request.user, kwargs['email_id'])
         options = _category_options()
-        titles = {item['code']: item['title'] for item in options}
+        # P-5b: названия — из справочника БД, включая отключённые категории
+        # (письмо со старой категорией/золотой разметкой не должно терять
+        # подпись). Формы по-прежнему предлагают только активные коды.
+        titles = category_titles(include_inactive=True)
         context.update({
             'email': email,
             'attachments': email.attachments.all(),
@@ -265,6 +281,9 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
             'category_options': options,
             'suggested_title': titles.get(email.suggested_category or '', ''),
             'confirmed_title': titles.get(email.category or '', ''),
+            'control_gold_title': titles.get(
+                email.control_gold_category or '', '',
+            ),
             'project_choices': Project.objects.filter(
                 company=email.company, is_deleted=False,
             ).order_by('code'),
@@ -329,15 +348,11 @@ class MailCategoryActionView(MailEmailActionMixin, View):
 
     def run_action(self, request, email):
         category = (request.POST.get('category') or '').strip()
-        confidence_raw = (request.POST.get('category_confidence') or '').strip()
-        confidence = None
-        if confidence_raw:
-            try:
-                confidence = float(confidence_raw)
-            except ValueError:
-                raise ValueError('Уверенность должна быть числом 0..1')
-            if not 0 <= confidence <= 1:
-                raise ValueError('Уверенность должна быть числом 0..1')
+        # P-5b: «0.1» и «0,1» — оба формата; ошибка — человекочитаемая,
+        # без технического текста float()/ValueError в баннере.
+        confidence = parse_category_confidence(
+            request.POST.get('category_confidence'),
+        )
         set_email_category(request.user, email.pk, category, confidence)
         return None
 

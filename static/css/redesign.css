@@ -2,7 +2,11 @@
 /* Спринт 8 (правка): топбар — тёмный графит #1E293B (см. tokens.json).
    Кнопки — ghost с полупрозрачным белым фоном, лого — в белой плашке,
    крошки — светлые (текст on-dark). */
-.topbar { position: relative; z-index: 1045; height: 52px; background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
+/* P-5b: шапка закреплена (sticky) — не уезжает при прокрутке длинных
+   реестров/дашбордов. z-index 1045 — выше контента, но ниже модалок
+   Bootstrap (1055); собственные дропдауны топбара живут в его
+   stacking context (isolation: isolate) и остаются кликабельными. */
+.topbar { position: sticky; top: 0; z-index: 1045; height: 52px; background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
 .topbar .brand { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .topbar .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--c-accent); color: var(--c-text-inverse); display: grid; place-items: center; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .topbar .crumb { color: var(--c-text-on-dark-muted); font-size: 13.5px; display: flex; gap: 6px; }
@@ -40,9 +44,8 @@ body { background: var(--c-bg-app); font-family: 'Golos Text', 'Inter', system-u
 /* T83: watermark brand.
    Аудит 6.0: правило ниже дублировалось вторым блоком (~строка 997) с другим
    opacity — оставлен один каноничный блок (opacity 0.30, см. низ файла). */
-.topbar {
-    position: relative;
-}
+/* P-5b: дублирующее position: relative снято — оно перекрывало sticky
+   из каноничного правила выше и возвращало «уезжающую» шапку. */
 
 .topbar > *:not(.brand-watermark) {
     position: relative;

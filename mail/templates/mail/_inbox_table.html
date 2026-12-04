@@ -37,6 +37,13 @@ P-5: письмо с подсказкой LLM без подтверждения 
                   <i class="bi bi-paperclip" aria-hidden="true"></i> {{ email.attachments.count }}
                 </span>
               {% endif %}
+              {% if email.is_control_set %}
+                <span class="badge text-bg-light border ms-1"
+                      data-role="mail-control-set"
+                      title="Синтетическое письмо контрольного набора — в метриках не участвует">
+                  Контрольный набор
+                </span>
+              {% endif %}
             </td>
             <td class="small">
               {{ email.sender_name }}
@@ -60,9 +67,28 @@ P-5: письмо с подсказкой LLM без подтверждения 
               {% endif %}
             </td>
             <td class="small">
-              {% if email.category %}{{ email.category }}
+              {% comment %}
+                P-5b: название категории из справочника БД, код — вторичной
+                меткой/тултипом. Старая (отключённая) категория или код,
+                которого нет в справочнике, показываются как есть.
+              {% endcomment %}
+              {% if email.category %}
+                {% if email.category_title %}
+                  <span data-role="mail-category-title">{{ email.category_title }}</span>
+                  <span class="text-secondary"
+                        title="Код категории: {{ email.category }}">· {{ email.category }}</span>
+                {% else %}
+                  <span class="text-secondary"
+                        title="Категория не найдена в справочнике — показана как есть">{{ email.category }}</span>
+                {% endif %}
               {% elif email.suggested_category %}
-                <span class="text-secondary">{{ email.suggested_category }} (подсказка)</span>
+                {% if email.suggested_category_title %}
+                  <span class="text-secondary" data-role="mail-suggested-category-title">{{ email.suggested_category_title }}
+                    <span title="Код категории: {{ email.suggested_category }}">· {{ email.suggested_category }}</span>
+                    (подсказка)</span>
+                {% else %}
+                  <span class="text-secondary">{{ email.suggested_category }} (подсказка)</span>
+                {% endif %}
               {% else %}—{% endif %}
             </td>
             <td class="small">{{ email.project.code|default:"—" }}</td>
