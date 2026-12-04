@@ -1,0 +1,379 @@
+diff --git a/mail/templates/mail/inbox.html b/mail/templates/mail/inbox.html
+index 55f9773..fb53ff3 100644
+--- a/mail/templates/mail/inbox.html
++++ b/mail/templates/mail/inbox.html
+@@ -9,40 +9,91 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер
+ {% block title %}Почта — Stream-CAD{% endblock %}
+ {% block content %}
+ <div class="container-fluid py-3" data-role="mail-inbox">
+-  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+-    <div>
+-      <h1 class="h4 mb-1">Почта</h1>
+-      {# P-5b: одна строка без внутренних номеров контуров (К10). #}
+-      <div class="text-secondary small">
+-        Подсказка LLM применяется только после подтверждения человеком.
++  {# P-5c: шапочная зона реестра — заголовок/действия и фильтры — закреплена
++     целиком под sticky-топбаром (top: var(--topbar-h), см. redesign.css). #}
++  <div class="mail-sticky-head" data-role="mail-sticky-head">
++    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
++      <div>
++        <h1 class="h4 mb-1">Почта</h1>
++        {# P-5b: одна строка без внутренних номеров контуров (К10). #}
++        <div class="text-secondary small">
++          Подсказка LLM применяется только после подтверждения человеком.
++        </div>
+       </div>
+-    </div>
+-    <div class="ms-auto d-flex gap-2 flex-wrap">
+-      {% if can_view_pdo_dashboard %}
+-        <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
+-           href="{% url 'mail:dashboard' %}">
+-          <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
++      <div class="ms-auto d-flex gap-2 flex-wrap">
++        {% if can_view_pdo_dashboard %}
++          <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
++             href="{% url 'mail:dashboard' %}">
++            <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
++          </a>
++        {% endif %}
++        <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"
++           href="{% url 'mail:inbox' %}?pending=1"
++           title="Письма с подсказкой LLM без подтверждения категории человеком">
++          <i class="bi bi-patch-check me-1" aria-hidden="true"></i>Подтвердить{% if mail_pending_count %} ({{ mail_pending_count }}){% endif %}
++        </a>
++        {% if can_fetch_mail %}
++          <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
++            {% csrf_token %}
++            <button type="submit" class="btn btn-sm btn-outline-primary"
++                    title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
++              <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
++            </button>
++          </form>
++        {% endif %}
++        <a class="btn btn-sm btn-outline-secondary"
++           data-role="mail-refresh"
++           href="{% url 'mail:inbox' %}">
++          <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+         </a>
+-      {% endif %}
+-      <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"
+-         href="{% url 'mail:inbox' %}?pending=1"
+-         title="Письма с подсказкой LLM без подтверждения категории человеком">
+-        <i class="bi bi-patch-check me-1" aria-hidden="true"></i>Подтвердить{% if mail_pending_count %} ({{ mail_pending_count }}){% endif %}
+-      </a>
+-      {% if can_fetch_mail %}
+-        <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
+-          {% csrf_token %}
+-          <button type="submit" class="btn btn-sm btn-outline-primary"
+-                  title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
+-            <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
+-          </button>
+-        </form>
+-      {% endif %}
+-      <a class="btn btn-sm btn-outline-secondary"
+-         data-role="mail-refresh"
+-         href="{% url 'mail:inbox' %}">
+-        <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+-      </a>
++      </div>
++    </div>
++
++    {# P-5c: на телефоне фильтры сворачиваются в кнопку, чтобы sticky-зона
++       не занимала пол-экрана; на планшете/десктопе (≥768px) форма видна
++       всегда (d-md-block). Bootstrap collapse — уже подключённый bundle. #}
++    <button type="button"
++            class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
++            data-bs-toggle="collapse" data-bs-target="#mailFiltersCollapse"
++            aria-expanded="{% if request.GET %}true{% else %}false{% endif %}"
++            aria-controls="mailFiltersCollapse"
++            data-role="mail-filters-toggle">
++      <i class="bi bi-funnel me-1" aria-hidden="true"></i>Фильтры
++    </button>
++    <div class="collapse d-md-block{% if request.GET %} show{% endif %}" id="mailFiltersCollapse">
++      <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mail-filters"
++            hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
++            hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
++            data-role="mail-filters">
++        <div class="col-6 col-md-2">
++          <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
++          {{ filter.form.status }}
++        </div>
++        <div class="col-6 col-md-2">
++          <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
++          {{ filter.form.category }}
++        </div>
++        <div class="col-6 col-md-2">
++          <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
++          {{ filter.form.project }}
++        </div>
++        <div class="col-6 col-md-2">
++          <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
++          {{ filter.form.assigned_to }}
++        </div>
++        <div class="col-6 col-md-2">
++          <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
++          {{ filter.form.due }}
++        </div>
++        <div class="col-6 col-md-2">
++          <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
++          {{ filter.form.pending }}
++        </div>
++        <div class="col-12 text-end">
++          <button type="reset" class="btn btn-sm btn-outline-secondary"
++                  onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
++        </div>
++      </form>
+     </div>
+   </div>
+ 
+@@ -65,40 +116,6 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер
+     </div>
+   {% endif %}
+ 
+-  <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
+-        hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
+-        hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
+-        data-role="mail-filters">
+-    <div class="col-6 col-md-2">
+-      <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
+-      {{ filter.form.status }}
+-    </div>
+-    <div class="col-6 col-md-2">
+-      <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
+-      {{ filter.form.category }}
+-    </div>
+-    <div class="col-6 col-md-2">
+-      <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
+-      {{ filter.form.project }}
+-    </div>
+-    <div class="col-6 col-md-2">
+-      <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
+-      {{ filter.form.assigned_to }}
+-    </div>
+-    <div class="col-6 col-md-2">
+-      <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
+-      {{ filter.form.due }}
+-    </div>
+-    <div class="col-6 col-md-2">
+-      <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
+-      {{ filter.form.pending }}
+-    </div>
+-    <div class="col-12 text-end">
+-      <button type="reset" class="btn btn-sm btn-outline-secondary"
+-              onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
+-    </div>
+-  </form>
+-
+   {% include 'mail/_inbox_table.html' %}
+ </div>
+ {% endblock %}
+diff --git a/mail/tests/test_p5c_sticky.py b/mail/tests/test_p5c_sticky.py
+new file mode 100644
+index 0000000..d6d56fa
+--- /dev/null
++++ b/mail/tests/test_p5c_sticky.py
+@@ -0,0 +1,88 @@
++"""P-5c: закреплённая шапочная зона реестра почты (действия + фильтры).
++
++Проверяется:
++- в разметке реестра есть общий sticky-контейнер, внутри него — панель
++  действий и форма фильтров (до таблицы);
++- на мобильном фильтры сворачиваются (Bootstrap collapse), на ≥768px
++  видны всегда (`d-md-block`);
++- в CSS панель sticky под топбаром: top: var(--topbar-h), z-index ниже
++  топбара (1045) и выше строк, непрозрачный фон; топбар использует ту же
++  переменную высоты.
++"""
++
++from __future__ import annotations
++
++import re
++from pathlib import Path
++
++from django.conf import settings
++from django.test import SimpleTestCase
++from django.urls import reverse
++
++from mail.tests.base import MailTestBase
++
++
++def _css_rule(css: str, selector: str) -> str:
++    """Тело первого CSS-правила для точного селектора (без @media)."""
++    match = re.search(
++        rf'(?m)^\s*{re.escape(selector)}\s*\{{(?P<body>[^}}]*)\}}',
++        css,
++    )
++    assert match is not None, selector
++    return match.group('body')
++
++
++class StickyRegistryHeaderMarkupTests(MailTestBase):
++    """Разметка: действия и фильтры — в одном sticky-контейнере."""
++
++    def test_sticky_head_contains_actions_and_filters_before_table(self):
++        self.client.force_login(self.gip)
++        content = self.client.get(reverse('mail:inbox')).content.decode()
++
++        head_start = content.index('data-role="mail-sticky-head"')
++        filters_start = content.index('data-role="mail-filters"')
++        table_start = content.index('data-role="mail-list"')
++        self.assertLess(head_start, filters_start)
++        self.assertLess(filters_start, table_start)
++
++        block = content[head_start:table_start]
++        for marker in (
++            'mail-dashboard-link',
++            'mail-pending-link',
++            'mail-fetch-now',
++            'mail-refresh',
++            'mailFiltersForm',
++        ):
++            self.assertIn(marker, block, marker)
++
++    def test_mobile_filters_collapse_and_desktop_always_visible(self):
++        self.client.force_login(self.gip)
++        content = self.client.get(reverse('mail:inbox')).content.decode()
++        self.assertIn('mail-filters-toggle', content)
++        self.assertIn('data-bs-target="#mailFiltersCollapse"', content)
++        self.assertIn('id="mailFiltersCollapse"', content)
++        self.assertIn('collapse d-md-block', content)
++
++
++class StickyRegistryHeaderCssTests(SimpleTestCase):
++    """CSS: контракт sticky-панели и общей высоты топбара."""
++
++    def test_mail_sticky_head_css(self):
++        css = (Path(settings.BASE_DIR) / 'static/css/redesign.css').read_text(
++            encoding='utf-8',
++        )
++        body = _css_rule(css, '.mail-sticky-head')
++        self.assertIn('position: sticky', body)
++        self.assertIn('top: var(--topbar-h)', body)
++        self.assertIn('z-index: 1040', body)
++        self.assertIn('background: var(--c-bg-app)', body)
++        self.assertIn('border-bottom:', body)
++
++    def test_topbar_height_variable_shared_with_panels(self):
++        css = (Path(settings.BASE_DIR) / 'static/css/redesign.css').read_text(
++            encoding='utf-8',
++        )
++        self.assertIn('--topbar-h: 56px', css)
++        self.assertIn('height: var(--topbar-h)', _css_rule(css, '.topbar'))
++        # Самый узкий экран: топбар переносится — переменная увеличена.
++        self.assertIn('--topbar-h: 84px', css)
+diff --git a/static/css/app.css b/static/css/app.css
+index 516df88..4f009f0 100644
+--- a/static/css/app.css
++++ b/static/css/app.css
+@@ -1606,10 +1606,12 @@ body.modal-open {
+     .topbar {
+         gap: 6px;
+         /* Спринт 8 (правка): на мобильном переносим элементы (аватар/«Выйти»),
+-           иначе топбар переполняет body (замер: body 474px при 375px). */
++           иначе топбар переполняет body (замер: body 474px при 375px).
++           P-5c: высота — из --topbar-h (см. redesign.css); sticky-зоны
++           страниц встают по той же переменной. */
+         flex-wrap: wrap;
+         height: auto;
+-        min-height: 52px;
++        min-height: var(--topbar-h);
+         row-gap: 4px;
+         padding: 4px 8px;
+     }
+diff --git a/static/css/redesign.css b/static/css/redesign.css
+index 4bb5251..1586b71 100644
+--- a/static/css/redesign.css
++++ b/static/css/redesign.css
+@@ -5,8 +5,14 @@
+ /* P-5b: шапка закреплена (sticky) — не уезжает при прокрутке длинных
+    реестров/дашбордов. z-index 1045 — выше контента, но ниже модалок
+    Bootstrap (1055); собственные дропдауны топбара живут в его
+-   stacking context (isolation: isolate) и остаются кликабельными. */
+-.topbar { position: sticky; top: 0; z-index: 1045; height: 52px; background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
++   stacking context (isolation: isolate) и остаются кликабельными.
++   P-5c: высота шапки — единая переменная: по ней же встают sticky-зоны
++   страниц (панель действий + фильтры реестра почты). */
++:root {
++    --topbar-h: 56px;
++}
++
++.topbar { position: sticky; top: 0; z-index: 1045; height: var(--topbar-h); background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
+ .topbar .brand { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+ .topbar .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--c-accent); color: var(--c-text-inverse); display: grid; place-items: center; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
+ .topbar .crumb { color: var(--c-text-on-dark-muted); font-size: 13.5px; display: flex; gap: 6px; }
+@@ -157,8 +163,8 @@ tr[data-href],
+     overflow: visible;
+     gap: 8px;
+     min-width: 0;
+-    min-height: 52px;
+-    height: auto;
++    min-height: var(--topbar-h);
++    height: var(--topbar-h);
+     padding-top: 4px;
+     padding-bottom: 4px;
+     isolation: isolate;
+@@ -246,6 +252,51 @@ tr[data-href],
+     min-width: 8px;
+ }
+ 
++/* ==========================================================================
++   P-5c: шапочная зона реестра почты — панель действий + панель фильтров
++   закреплены ЦЕЛИКОМ под sticky-топбаром.
++   top — высота топбара (--topbar-h); z-index 1040 ниже топбара (1045)
++   и выше строк таблицы; фон непрозрачный (--c-bg-app), иначе строки
++   просвечивают сквозь панель. Отрицательные поля компенсируют padding
++   .container-fluid, чтобы фон закрывал всю ширину, а содержимое осталось
++   выровненным по сетке.
++   ========================================================================== */
++.mail-sticky-head {
++    position: sticky;
++    top: var(--topbar-h);
++    z-index: 1040;
++    background: var(--c-bg-app);
++    margin: 0 calc(var(--bs-gutter-x, 1.5rem) * -0.5) 12px;
++    padding: 0 calc(var(--bs-gutter-x, 1.5rem) * 0.5) 10px;
++    border-bottom: 1px solid var(--c-border-soft);
++    box-shadow: 0 10px 18px -18px rgba(15, 23, 42, 0.55);
++}
++
++.mail-sticky-head .mail-filters {
++    margin-bottom: 0;
++}
++
++.mail-filters-toggle {
++    margin-bottom: 8px;
++}
++
++/* На узком экране фильтры по-прежнему переносятся (Bootstrap col-6 →
++   два столбца), зона остаётся sticky; высота топбара задана переменной,
++   поэтому панель не заезжает под шапку. На самых узких экранах (≤339px)
++   топбар переносится на вторую строку — переменная увеличена под факт
++   (замер headless Chrome: 79px при 320px, округлено до 84px). */
++@media (max-width: 339px) {
++    :root {
++        --topbar-h: 84px;
++    }
++}
++
++@media (max-width: 820px) {
++    .mail-sticky-head {
++        padding-bottom: 8px;
++    }
++}
++
+ /* ==========================================================================
+    Волна 3: зоны ISO 19650 (сегмент-контрол + workflow-кнопки)
+    ========================================================================== */
+diff --git a/storage/adapters/templates/storage/base.html b/storage/adapters/templates/storage/base.html
+index 2626f27..2985412 100644
+--- a/storage/adapters/templates/storage/base.html
++++ b/storage/adapters/templates/storage/base.html
+@@ -27,7 +27,7 @@ document_detail — у него своя разметка и свой набор
+     <link rel="stylesheet" href="{% static 'design-tokens/tokens.css' %}?v=20261111-a6">
+     {# Спринт 6: фирменные шрифты (Golos Text/JetBrains Mono) на всех страницах #}
+     <link rel="stylesheet" href="{% static 'fonts/fonts.css' %}">
+-    <link rel="stylesheet" href="{% static 'css/redesign.css' %}?v=20261204-p5b">
++    <link rel="stylesheet" href="{% static 'css/redesign.css' %}?v=20261204-p5c">
+     <link rel="stylesheet" href="{% static 'fonts/bootstrap-icons/bootstrap-icons.min.css' %}">
+     <link rel="stylesheet" href="{% static 'css/app.css' %}?v=20261127-w2mob">
+     {% block extra_css %}{% endblock %}

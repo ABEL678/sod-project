@@ -5,8 +5,14 @@
 /* P-5b: шапка закреплена (sticky) — не уезжает при прокрутке длинных
    реестров/дашбордов. z-index 1045 — выше контента, но ниже модалок
    Bootstrap (1055); собственные дропдауны топбара живут в его
-   stacking context (isolation: isolate) и остаются кликабельными. */
-.topbar { position: sticky; top: 0; z-index: 1045; height: 52px; background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
+   stacking context (isolation: isolate) и остаются кликабельными.
+   P-5c: высота шапки — единая переменная: по ней же встают sticky-зоны
+   страниц (панель действий + фильтры реестра почты). */
+:root {
+    --topbar-h: 56px;
+}
+
+.topbar { position: sticky; top: 0; z-index: 1045; height: var(--topbar-h); background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
 .topbar .brand { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .topbar .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--c-accent); color: var(--c-text-inverse); display: grid; place-items: center; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .topbar .crumb { color: var(--c-text-on-dark-muted); font-size: 13.5px; display: flex; gap: 6px; }
@@ -157,8 +163,8 @@ tr[data-href],
     overflow: visible;
     gap: 8px;
     min-width: 0;
-    min-height: 52px;
-    height: auto;
+    min-height: var(--topbar-h);
+    height: var(--topbar-h);
     padding-top: 4px;
     padding-bottom: 4px;
     isolation: isolate;
@@ -244,6 +250,51 @@ tr[data-href],
 .topbar .spacer {
     flex: 0 0 auto;
     min-width: 8px;
+}
+
+/* ==========================================================================
+   P-5c: шапочная зона реестра почты — панель действий + панель фильтров
+   закреплены ЦЕЛИКОМ под sticky-топбаром.
+   top — высота топбара (--topbar-h); z-index 1040 ниже топбара (1045)
+   и выше строк таблицы; фон непрозрачный (--c-bg-app), иначе строки
+   просвечивают сквозь панель. Отрицательные поля компенсируют padding
+   .container-fluid, чтобы фон закрывал всю ширину, а содержимое осталось
+   выровненным по сетке.
+   ========================================================================== */
+.mail-sticky-head {
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: 1040;
+    background: var(--c-bg-app);
+    margin: 0 calc(var(--bs-gutter-x, 1.5rem) * -0.5) 12px;
+    padding: 0 calc(var(--bs-gutter-x, 1.5rem) * 0.5) 10px;
+    border-bottom: 1px solid var(--c-border-soft);
+    box-shadow: 0 10px 18px -18px rgba(15, 23, 42, 0.55);
+}
+
+.mail-sticky-head .mail-filters {
+    margin-bottom: 0;
+}
+
+.mail-filters-toggle {
+    margin-bottom: 8px;
+}
+
+/* На узком экране фильтры по-прежнему переносятся (Bootstrap col-6 →
+   два столбца), зона остаётся sticky; высота топбара задана переменной,
+   поэтому панель не заезжает под шапку. На самых узких экранах (≤339px)
+   топбар переносится на вторую строку — переменная увеличена под факт
+   (замер headless Chrome: 79px при 320px, округлено до 84px). */
+@media (max-width: 339px) {
+    :root {
+        --topbar-h: 84px;
+    }
+}
+
+@media (max-width: 820px) {
+    .mail-sticky-head {
+        padding-bottom: 8px;
+    }
 }
 
 /* ==========================================================================

@@ -9,40 +9,91 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
 {% block title %}Почта — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-inbox">
-  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-    <div>
-      <h1 class="h4 mb-1">Почта</h1>
-      {# P-5b: одна строка без внутренних номеров контуров (К10). #}
-      <div class="text-secondary small">
-        Подсказка LLM применяется только после подтверждения человеком.
+  {# P-5c: шапочная зона реестра — заголовок/действия и фильтры — закреплена
+     целиком под sticky-топбаром (top: var(--topbar-h), см. redesign.css). #}
+  <div class="mail-sticky-head" data-role="mail-sticky-head">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <div>
+        <h1 class="h4 mb-1">Почта</h1>
+        {# P-5b: одна строка без внутренних номеров контуров (К10). #}
+        <div class="text-secondary small">
+          Подсказка LLM применяется только после подтверждения человеком.
+        </div>
+      </div>
+      <div class="ms-auto d-flex gap-2 flex-wrap">
+        {% if can_view_pdo_dashboard %}
+          <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
+             href="{% url 'mail:dashboard' %}">
+            <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
+          </a>
+        {% endif %}
+        <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"
+           href="{% url 'mail:inbox' %}?pending=1"
+           title="Письма с подсказкой LLM без подтверждения категории человеком">
+          <i class="bi bi-patch-check me-1" aria-hidden="true"></i>Подтвердить{% if mail_pending_count %} ({{ mail_pending_count }}){% endif %}
+        </a>
+        {% if can_fetch_mail %}
+          <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-primary"
+                    title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
+              <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
+            </button>
+          </form>
+        {% endif %}
+        <a class="btn btn-sm btn-outline-secondary"
+           data-role="mail-refresh"
+           href="{% url 'mail:inbox' %}">
+          <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+        </a>
       </div>
     </div>
-    <div class="ms-auto d-flex gap-2 flex-wrap">
-      {% if can_view_pdo_dashboard %}
-        <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
-           href="{% url 'mail:dashboard' %}">
-          <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
-        </a>
-      {% endif %}
-      <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"
-         href="{% url 'mail:inbox' %}?pending=1"
-         title="Письма с подсказкой LLM без подтверждения категории человеком">
-        <i class="bi bi-patch-check me-1" aria-hidden="true"></i>Подтвердить{% if mail_pending_count %} ({{ mail_pending_count }}){% endif %}
-      </a>
-      {% if can_fetch_mail %}
-        <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
-          {% csrf_token %}
-          <button type="submit" class="btn btn-sm btn-outline-primary"
-                  title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
-            <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
-          </button>
-        </form>
-      {% endif %}
-      <a class="btn btn-sm btn-outline-secondary"
-         data-role="mail-refresh"
-         href="{% url 'mail:inbox' %}">
-        <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
-      </a>
+
+    {# P-5c: на телефоне фильтры сворачиваются в кнопку, чтобы sticky-зона
+       не занимала пол-экрана; на планшете/десктопе (≥768px) форма видна
+       всегда (d-md-block). Bootstrap collapse — уже подключённый bundle. #}
+    <button type="button"
+            class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
+            data-bs-toggle="collapse" data-bs-target="#mailFiltersCollapse"
+            aria-expanded="{% if request.GET %}true{% else %}false{% endif %}"
+            aria-controls="mailFiltersCollapse"
+            data-role="mail-filters-toggle">
+      <i class="bi bi-funnel me-1" aria-hidden="true"></i>Фильтры
+    </button>
+    <div class="collapse d-md-block{% if request.GET %} show{% endif %}" id="mailFiltersCollapse">
+      <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mail-filters"
+            hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
+            hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
+            data-role="mail-filters">
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
+          {{ filter.form.status }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
+          {{ filter.form.category }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
+          {{ filter.form.project }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
+          {{ filter.form.assigned_to }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
+          {{ filter.form.due }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
+          {{ filter.form.pending }}
+        </div>
+        <div class="col-12 text-end">
+          <button type="reset" class="btn btn-sm btn-outline-secondary"
+                  onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -64,40 +115,6 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       <div class="text-secondary small">Реестр продолжает работать; проверьте настройки ящика или сеть.</div>
     </div>
   {% endif %}
-
-  <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
-        hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
-        hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
-        data-role="mail-filters">
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
-      {{ filter.form.status }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
-      {{ filter.form.category }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
-      {{ filter.form.project }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
-      {{ filter.form.assigned_to }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
-      {{ filter.form.due }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
-      {{ filter.form.pending }}
-    </div>
-    <div class="col-12 text-end">
-      <button type="reset" class="btn btn-sm btn-outline-secondary"
-              onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
-    </div>
-  </form>
 
   {% include 'mail/_inbox_table.html' %}
 </div>
