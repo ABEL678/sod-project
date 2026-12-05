@@ -11,18 +11,25 @@
 - SPAM — только предложение, применяет человек;
 - промпт строится по активному справочнику EmailCategory из БД;
 - очередь: конвейер сбора только помечает письмо, LLM в цикле сбора не
-  вызывается; разбор очереди — отдельный процесс/задача.
+  вызывается; разбор очереди — отдельный процесс/задача;
+- P-5h: одна повторная попытка при ReadTimeout, попытки видны в журнале;
+  при падении вызова письмо связано с ошибочной записью LLMCallLog.
 """
 
 from __future__ import annotations
 
 from unittest import mock
 
+import httpx
 from django.conf import settings
 from django.test import override_settings
 
 from ai_checks.domain.models import LLMCallLog
-from mail.adapters.classify_llm import LocalLLMClassifier
+from mail.adapters.classify_llm import (
+    MAIL_CLASSIFY_RETRY_ATTEMPTS,
+    MAIL_CLASSIFY_RETRY_DELAY,
+    LocalLLMClassifier,
+)
 from mail.adapters.null_transport import NullTransport
 from mail.domain.classify import (
     MAIL_CLASSIFY_MIN_CONFIDENCE,
@@ -379,3 +386,71 @@ class ClassificationQueueTests(MailTestBase):
         self.assertEqual(result['remaining'], 1)
         email.refresh_from_db()
         self.assertIsNotNone(email.classification_queued_at)
+
+class ClassificationRetryTests(MailTestBase):
+    """P-5h: одна повторная попытка при ReadTimeout/сбое связи."""
+
+    def test_transient_timeout_is_retried_and_hint_saved(self):
+        email, _ = self._create_email('mid-p5-retry-ok@example.ru')
+        provider = ScriptedProvider([
+            httpx.ReadTimeout('temporary provider timeout'),
+            {'category': 'INFO', 'confidence': 0.9},
+        ])
+        with mock.patch(
+            'mail.adapters.classify_llm.MAIL_CLASSIFY_RETRY_DELAY', 0,
+        ):
+            outcome = classify_email(email.pk, provider=provider)
+
+        self.assertEqual(outcome.status, 'hinted')
+        self.assertEqual(len(provider.calls), 2)
+        email.refresh_from_db()
+        self.assertEqual(email.suggested_category, 'INFO')
+        self.assertEqual(email.status, IncomingEmail.Status.NEW)
+        runs = list(
+            LLMCallLog.objects
+            .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
+            .order_by('pk')
+        )
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[0].status, LLMCallLog.Status.ERROR)
+        self.assertIn('attempt 1/2', runs[0].error_message)
+        self.assertEqual(runs[1].status, LLMCallLog.Status.OK)
+        # Письмо связано с итоговой (успешной) записью журнала.
+        self.assertEqual(email.llm_run_id, runs[1].pk)
+        # Ровно одна повторная попытка, пауза 2–3 с.
+        self.assertEqual(MAIL_CLASSIFY_RETRY_ATTEMPTS, 2)
+        self.assertGreaterEqual(MAIL_CLASSIFY_RETRY_DELAY, 2)
+        self.assertLessEqual(MAIL_CLASSIFY_RETRY_DELAY, 3)
+
+    def test_both_timeouts_fail_without_hint_and_email_linked(self):
+        email, _ = self._create_email('mid-p5-retry-fail@example.ru')
+        provider = ScriptedProvider([
+            httpx.ReadTimeout('first timeout'),
+            httpx.ReadTimeout('second timeout'),
+        ])
+        with mock.patch(
+            'mail.adapters.classify_llm.MAIL_CLASSIFY_RETRY_DELAY', 0,
+        ):
+            outcome = classify_email(email.pk, provider=provider)
+
+        self.assertEqual(outcome.status, 'error')
+        self.assertIn('RuntimeError', outcome.error)
+        email.refresh_from_db()
+        self.assertIsNone(email.suggested_category)
+        self.assertIsNone(email.suggested_confidence)
+        self.assertEqual(email.status, IncomingEmail.Status.NEW)
+        runs = list(
+            LLMCallLog.objects
+            .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
+            .order_by('pk')
+        )
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(
+            [run.status for run in runs],
+            [LLMCallLog.Status.ERROR, LLMCallLog.Status.ERROR],
+        )
+        self.assertIn('attempt 1/2', runs[0].error_message)
+        self.assertIn('attempt 2/2', runs[1].error_message)
+        # P-5h: связь письма с журналом есть и при падении вызова.
+        self.assertEqual(email.llm_run_id, runs[1].pk)
+        self.assertEqual(email.llm_run.status, LLMCallLog.Status.ERROR)

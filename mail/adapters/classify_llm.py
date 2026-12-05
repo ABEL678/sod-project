@@ -27,6 +27,69 @@ from django.conf import settings
 
 from ai_checks.ports.llm import LLMResponse
 
+# P-5h: одна повторная попытка при ReadTimeout/сбое связи. Пауза 2.5 с —
+# «короткая» по требованию; вторая неудача — RuntimeError (письмо
+# пропускается, подсказка не пишется, В12 не ослабляется).
+MAIL_CLASSIFY_RETRY_ATTEMPTS = 2
+MAIL_CLASSIFY_RETRY_DELAY = 2.5
+
+# Ошибки транспорта, при которых имеет смысл ровно один повтор.
+RETRYABLE_LLM_ERRORS = (httpx.TimeoutException, httpx.TransportError)
+
+
+class MailClassifyLLMError(RuntimeError):
+    """Сбой локальной модели с признаком «можно повторить»."""
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def is_retryable_llm_error(exc: Exception) -> bool:
+    """ReadTimeout/сбой связи (в т.ч. обёрнутый адаптером) — можно повторить."""
+    return bool(
+        isinstance(exc, RETRYABLE_LLM_ERRORS)
+        or getattr(exc, 'retryable', False)
+    )
+
+
+def complete_with_retry(
+    provider,
+    messages: list[dict],
+    *,
+    json_mode: bool = True,
+    on_attempt_error=None,
+):
+    """Вызов провайдера с одной повторной попыткой при сбое связи.
+
+    ``on_attempt_error(attempt, exc, latency_ms)`` вызывается перед паузой
+    и повтором — домен пишет отдельную запись журнала LLMCallLog, чтобы
+    попытки различались. Вторая неудача поднимает RuntimeError.
+    """
+    last_error: Exception | None = None
+    for attempt in range(1, MAIL_CLASSIFY_RETRY_ATTEMPTS + 1):
+        started = time.monotonic()
+        try:
+            return provider.complete(messages, json_mode=json_mode)
+        except Exception as exc:  # noqa: BLE001 — решение ниже по типу
+            latency_ms = int((time.monotonic() - started) * 1000)
+            last_error = exc
+            retryable = is_retryable_llm_error(exc)
+            if not retryable or attempt >= MAIL_CLASSIFY_RETRY_ATTEMPTS:
+                if retryable and not isinstance(exc, RuntimeError):
+                    raise RuntimeError(
+                        'Локальная LLM-сортировка недоступна: '
+                        f'{type(exc).__name__}',
+                    ) from exc
+                raise
+            if on_attempt_error is not None:
+                on_attempt_error(attempt, exc, latency_ms)
+            time.sleep(MAIL_CLASSIFY_RETRY_DELAY)
+    raise RuntimeError(
+        'Локальная LLM-сортировка недоступна: '
+        f'{type(last_error).__name__}',
+    )
+
 
 class LocalLLMClassifier:
     """OpenAI-совместимый локальный LLM (vLLM/аналог) для классификации.
@@ -102,9 +165,10 @@ class LocalLLMClassifier:
                 if attempt < self.retries - 1:
                     time.sleep(0.5 * (attempt + 1))
         # В текст ошибки не попадают ни тело письма, ни промпт, ни ключ.
-        raise RuntimeError(
+        raise MailClassifyLLMError(
             'Локальная LLM-сортировка недоступна: '
             f'{type(last_error).__name__}',
+            retryable=isinstance(last_error, RETRYABLE_LLM_ERRORS),
         )
 
 

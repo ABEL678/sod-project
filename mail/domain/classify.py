@@ -436,9 +436,39 @@ def classify_email(
     provider_name = getattr(provider, 'name', 'unknown')
     provider_model = getattr(provider, 'model', '') or 'unknown'
     messages = build_mail_classify_messages(email, categories)
+
+    # P-5h: одна повторная попытка при ReadTimeout/сбое связи. Каждая
+    # неудачная попытка — отдельная запись журнала (попытки различаются),
+    # чтобы по LLMCallLog было видно ретрай; финальная ошибка/успех —
+    # отдельной записью ниже.
+    from mail.adapters.classify_llm import (
+        MAIL_CLASSIFY_RETRY_ATTEMPTS,
+        complete_with_retry,
+    )
+
+    def _log_attempt_error(attempt, exc, latency_ms):
+        record_mail_classification(
+            email,
+            provider=provider_name,
+            model=provider_model,
+            latency_ms=latency_ms,
+            status='error',
+            error_message=(
+                f'attempt {attempt}/{MAIL_CLASSIFY_RETRY_ATTEMPTS}: '
+                f'{type(exc).__name__}: {exc}'
+            )[:1000],
+            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
+            user=user,
+        )
+
     started = time.monotonic()
     try:
-        response = provider.complete(messages, json_mode=True)
+        response = complete_with_retry(
+            provider,
+            messages,
+            json_mode=True,
+            on_attempt_error=_log_attempt_error,
+        )
     except Exception as exc:  # noqa: BLE001 — сбой модели не роняет письмо
         latency_ms = int((time.monotonic() - started) * 1000)
         logger.exception(
@@ -451,10 +481,18 @@ def classify_email(
             model=provider_model,
             latency_ms=latency_ms,
             status='error',
-            error_message=f'{type(exc).__name__}: {exc}'[:1000],
+            error_message=(
+                f'attempt {MAIL_CLASSIFY_RETRY_ATTEMPTS}/'
+                f'{MAIL_CLASSIFY_RETRY_ATTEMPTS}: '
+                f'{type(exc).__name__}: {exc}'
+            )[:1000],
             prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
             user=user,
         )
+        # P-5h: связь письма с журналом фиксируется и при ошибке, а не
+        # только на успешном пути.
+        email.llm_run = run
+        email.save(update_fields=['llm_run', 'updated_at'])
         return ClassificationOutcome(
             email_id=email_id,
             status='error',
