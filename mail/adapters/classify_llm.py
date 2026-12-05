@@ -7,10 +7,11 @@ GigaChat — облачный контур, он для черновиков о�
 сортировки).
 
 Транспорт — OpenAI-совместимый API (vLLM или аналог, ТЗ 7.4):
-``POST {base_url}/chat/completions``, температура 0, JSON-ответ
-(``response_format=json_object``). Адрес, модель, ключ и таймаут —
-``settings.MAIL_CLASSIFY_LLM_*`` (окружение); без адреса фабрика
-возвращает ``None`` — очередь копится, письма остаются в ``new``
+``POST {base_url}/chat/completions``, температура 0 (P-5g: настройка
+``MAIL_CLASSIFY_LLM_TEMPERATURE``, по умолчанию 0 — воспроизводимость
+прогонов), JSON-ответ (``response_format=json_object``). Адрес, модель,
+ключ и таймаут — ``settings.MAIL_CLASSIFY_LLM_*`` (окружение); без адреса
+фабрика возвращает ``None`` — очередь копится, письма остаются в ``new``
 (критерий P5), внешняя модель не вызывается.
 
 Контракт провайдера — ``ai_checks.ports.llm.LLMProvider``
@@ -44,12 +45,14 @@ class LocalLLMClassifier:
         model: str = 'qwen2.5-7b-instruct',
         api_key: str = '',
         timeout: float = 30.0,
+        temperature: float = 0.0,
         retries: int = 1,
     ) -> None:
         self.base_url = (base_url or '').rstrip('/')
         self.model = model
         self.api_key = api_key
         self.timeout = float(timeout)
+        self.temperature = float(temperature)
         self.retries = max(int(retries), 1)
 
     def complete(
@@ -62,7 +65,7 @@ class LocalLLMClassifier:
         payload = {
             'model': model or self.model,
             'messages': messages,
-            'temperature': 0,
+            'temperature': self.temperature,
         }
         if json_mode:
             payload['response_format'] = {'type': 'json_object'}
@@ -125,6 +128,9 @@ def get_mail_classify_provider():
         api_key=getattr(settings, 'MAIL_CLASSIFY_LLM_API_KEY', '') or '',
         timeout=float(
             getattr(settings, 'MAIL_CLASSIFY_LLM_TIMEOUT', 30) or 30,
+        ),
+        temperature=float(
+            getattr(settings, 'MAIL_CLASSIFY_LLM_TEMPERATURE', 0) or 0,
         ),
         retries=1,
     )

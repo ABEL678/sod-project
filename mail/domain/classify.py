@@ -21,10 +21,9 @@
   ``process_classification_queue`` из Celery Beat. Неизвестный код,
   низкая уверенность, сбой модели — письмо остаётся без подсказки
   (не падает), очередь при недоступной модели копится.
-- **Промпт версионирован в коде:** активен ``mail_classify_v3`` (P-5f:
-  якоря «договор как предмет просьбы» и «финансовые документы договорной
-  линии»); ``mail_classify_v1`` и ``mail_classify_v2`` сохранены для
-  воспроизводимости/регресса.
+- **Промпт версионирован в коде:** активен ``mail_classify_v4`` (P-5g:
+  якорь «реклама и рассылки → SPAM» и граница с INFO); ``mail_classify_v1``,
+  ``v2`` и ``v3`` сохранены для воспроизводимости/регресса.
 """
 
 from __future__ import annotations
@@ -43,13 +42,14 @@ logger = logging.getLogger(__name__)
 
 # Версия промпта сортировки (Спека P5: результат без версии промпта не
 # записывается; LLMCallLog.prompt_version). P-5d: v2 — различители границ
-# и шкала уверенности. P-5f: v3 — два якоря на CONTRACT (договор как
-# предмет просьбы; финансовые документы договорной линии); v1/v2 оставлены
-# в коде для воспроизводимости старых прогонов и регресса.
+# и шкала уверенности. P-5f: v3 — два якоря на CONTRACT. P-5g: v4 — якорь
+# «реклама и рассылки → SPAM» и граница с INFO; v1–v3 оставлены в коде для
+# воспроизводимости старых прогонов и регресса.
 MAIL_CLASSIFY_PROMPT_VERSION_V1 = 'mail_classify_v1'
 MAIL_CLASSIFY_PROMPT_VERSION_V2 = 'mail_classify_v2'
 MAIL_CLASSIFY_PROMPT_VERSION_V3 = 'mail_classify_v3'
-MAIL_CLASSIFY_PROMPT_VERSION = MAIL_CLASSIFY_PROMPT_VERSION_V3
+MAIL_CLASSIFY_PROMPT_VERSION_V4 = 'mail_classify_v4'
+MAIL_CLASSIFY_PROMPT_VERSION = MAIL_CLASSIFY_PROMPT_VERSION_V4
 
 # Порог подсказки (Спека P5: < 0.6 — «не отсортировано», письмо без
 # подсказки; 0.6–0.75/≥0.75 — подсказка с подтверждением человеком,
@@ -258,6 +258,41 @@ def _system_prompt_v3(categories: list[EmailCategory]) -> str:
     return '\n'.join(lines)
 
 
+def _system_prompt_v4(categories: list[EmailCategory]) -> str:
+    """Системный промпт v4 (P-5g): якорь «реклама и рассылки → SPAM».
+
+    Берём v3 без изменений (CONTRACT-якоря, различитель IRD_REQUEST/
+    TASK_REQUEST и шкала уверенности сохраняются) и вставляем перед шкалой
+    границу SPAM/INFO: реклама, кредиты, подписки, рассылки и промо —
+    SPAM даже в спокойном «информационном» тоне; INFO — только целевые
+    уведомления по проекту/договору в рабочем контексте.
+    """
+    base_lines = _system_prompt_v3(categories).split('\n')
+    insert_at = base_lines.index('Шкала уверенности:')
+    anchor_lines = [
+        '3) Реклама и рассылки vs целевое уведомление:',
+        '   - Реклама услуг и товаров (включая кредиты, банковские офферы, '
+        '«одобрение за N минут»), приглашения оформить подписку, рассылки '
+        'новостей, акции и промо-материалы партнёров — SPAM, даже если '
+        'письмо составлено в спокойном «информационном» тоне и не содержит '
+        'грубых признаков спама.',
+        '   - INFO — только целевые уведомления по проекту/договору '
+        '(сроки, изменения регламента, нормативные требования, статусы '
+        'работ), пришедшие в рабочем контексте переписки. Массовый оффер '
+        'без адресата и без проектного действия — не INFO.',
+        '   Примеры: «Банковский кредит для проектных компаний, решение '
+        'за пару минут» — SPAM; «Подпишитесь на дайджест отраслевых '
+        'новостей» — SPAM; «Напоминаем: срок сдачи раздела АР по '
+        'договору — 20 декабря» — INFO; «С 1 января заявки на '
+        'согласование принимаются только через СОД» — INFO.',
+        '   Ключевая пара: «Оформите подписку на дайджест» — SPAM; '
+        '«Срок сдачи раздела АР — 20 декабря» — INFO.',
+        '',
+    ]
+    lines = base_lines[:insert_at] + anchor_lines + base_lines[insert_at:]
+    return '\n'.join(lines)
+
+
 def build_mail_classify_messages(
     email: IncomingEmail,
     categories: list[EmailCategory] | None = None,
@@ -268,9 +303,9 @@ def build_mail_classify_messages(
 
     Активные категории читаются на момент вызова (ТЗ 5.2/8.3: правка
     справочника в админке меняет промпт без релиза). ``version`` —
-    ``mail_classify_v3`` по умолчанию; ``mail_classify_v1``/``v2`` оставлены
-    для совместимости. В промпте — код, название и описание; правила
-    «не уверен — без подсказки» и «SPAM — только предложение» (В12)
+    ``mail_classify_v4`` по умолчанию; ``mail_classify_v1``/``v2``/``v3``
+    оставлены для совместимости. В промпте — код, название и описание;
+    правила «не уверен — без подсказки» и «SPAM — только предложение» (В12)
     заданы явно.
     """
     if categories is None:
@@ -282,8 +317,10 @@ def build_mail_classify_messages(
         system_prompt = _system_prompt_v1(categories)
     elif version == MAIL_CLASSIFY_PROMPT_VERSION_V2:
         system_prompt = _system_prompt_v2(categories)
-    else:
+    elif version == MAIL_CLASSIFY_PROMPT_VERSION_V3:
         system_prompt = _system_prompt_v3(categories)
+    else:
+        system_prompt = _system_prompt_v4(categories)
     body = (email.body_text or '').strip()
     if not body:
         body = '(тело письма пусто)'
