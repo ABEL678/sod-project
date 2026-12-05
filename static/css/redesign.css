@@ -282,32 +282,91 @@ tr[data-href],
 
 /* ==========================================================================
    М-4-UI-2а: компактный фильтр-бар реестра почты.
-   Верхний ряд — всегда видимые условия (отправитель, категория, статус,
-   сортировка); остальные — в <details> «Ещё фильтры». Чипы активных
-   фильтров — над таблицей, в потоке (не в sticky-зоне).
+   Верхний ряд — всегда видимые условия (поиск, отправитель, категория,
+   статус, сортировка); остальные — в <details> «Ещё фильтры». Чипы
+   активных фильтров — над таблицей, в потоке (не в sticky-зоне).
+   М-4-UI-2а-fix: вместо Bootstrap-сетки на всю ширину — плотный flex-ряд;
+   ширина каждого поля фиксирована по содержимому и не растягивается на
+   колонку. Перенос строк — только при нехватке ширины.
    ========================================================================== */
-.mail-filters__primary {
-    --bs-gutter-y: 0.35rem;
+.mail-filters__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px 10px;
 }
 
+.mail-field {
+    min-width: 0;
+}
+
+.mail-field .form-control,
+.mail-field .form-select {
+    width: 100%;
+}
+
+/* Ширины полей (flex-basis, без роста): селекты 200–240px,
+   «От кого» 260px, даты 140px. */
+.mail-field--q { flex: 0 1 220px; }
+.mail-field--sender { flex: 0 1 260px; }
+.mail-field--category { flex: 0 1 240px; }
+.mail-field--status { flex: 0 1 200px; }
+.mail-field--sort { flex: 0 1 200px; }
+.mail-field--project { flex: 0 1 220px; }
+.mail-field--assignee { flex: 0 1 220px; }
+.mail-field--due { flex: 0 1 200px; }
+.mail-field--pending { flex: 0 1 200px; }
+.mail-field--date { flex: 0 1 140px; }
+
 .mail-filters .form-label {
+    display: block;
+    margin-bottom: 2px;
     font-size: 11px;
+    line-height: 1.2;
     letter-spacing: 0.02em;
     text-transform: uppercase;
     color: var(--c-text-secondary);
 }
 
-.mail-filters__note {
-    margin-top: 2px;
-    font-size: 10px;
-    line-height: 1.15;
+/* М-4-UI-2а-fix: лейбл категории и мелкая подсказка «только
+   подтверждённые» — в одну строку (подсказка 10.5px, полный текст в
+   title), а не отдельной строкой под полем. */
+.mail-field__caption {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+}
+
+.mail-field__hint {
+    min-width: 0;
+    font-size: 10.5px;
+    line-height: 1.2;
+    color: var(--c-text-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
+/* Действия в шапке реестра: та же плотность, что и у полей. */
+.mail-head-row {
+    margin-bottom: 8px;
+}
+
+.mail-actions {
+    gap: 6px;
+}
+
+.mail-actions form {
+    margin: 0;
+}
+
+.mail-actions .btn {
+    white-space: nowrap;
+}
+
 .mail-more-filters {
-    margin-top: 8px;
+    margin-top: 6px;
     border: 1px solid var(--c-border-soft);
     border-radius: 8px;
     background: var(--c-bg-surface);
@@ -317,8 +376,8 @@ tr[data-href],
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 10px;
-    font-size: 12.5px;
+    padding: 2px 8px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--c-text-secondary);
     cursor: pointer;
@@ -357,9 +416,32 @@ tr[data-href],
 }
 
 .mail-more-filters__fields {
-    --bs-gutter-y: 0.35rem;
-    padding: 6px 10px 10px;
+    padding: 6px 8px 8px;
     border-top: 1px dashed var(--c-border-default);
+}
+
+/* М-4-UI-2а-fix: мобильная вёрстка — прежние 1–2 колонки, поля на всю
+   ширину (на десктопе — плотный ряд фиксированной ширины, см. выше). */
+@media (max-width: 767.98px) {
+    .mail-filters__row {
+        gap: 8px;
+    }
+
+    .mail-field {
+        flex: 1 1 calc(50% - 4px);
+    }
+
+    .mail-field--q,
+    .mail-field--sender,
+    .mail-field--date {
+        flex: 1 1 100%;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .mail-field {
+        flex: 1 1 100%;
+    }
 }
 
 .mail-active-filters {
