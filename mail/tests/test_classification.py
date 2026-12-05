@@ -4,7 +4,7 @@
 - подсказка сохраняется отдельно от итоговой категории (модель не
   применяет решение сама — правило 9, В12);
 - журнал LLMCallLog: purpose=mail_classify, активная версия промпта
-  mail_classify_v2 (v1 сохранён), только метаданные (без тела письма и
+  mail_classify_v3 (v1/v2 сохранены), только метаданные (без тела письма и
   raw-вывода);
 - неизвестный код / низкая уверенность / невалидный JSON / сбой модели —
   письмо без подсказки, обработка не падает;
@@ -27,6 +27,7 @@ from mail.domain.classify import (
     MAIL_CLASSIFY_PROMPT_VERSION,
     MAIL_CLASSIFY_PROMPT_VERSION_V1,
     MAIL_CLASSIFY_PROMPT_VERSION_V2,
+    MAIL_CLASSIFY_PROMPT_VERSION_V3,
     build_mail_classify_messages,
     classify_email,
     parse_mail_classify_output,
@@ -67,7 +68,7 @@ class ClassificationServiceTests(MailTestBase):
         run = email.llm_run
         self.assertEqual(run.purpose, LLMCallLog.Purpose.MAIL_CLASSIFY)
         self.assertEqual(run.prompt_version, MAIL_CLASSIFY_PROMPT_VERSION)
-        self.assertEqual(run.prompt_version, 'mail_classify_v2')
+        self.assertEqual(run.prompt_version, 'mail_classify_v3')
         self.assertEqual(run.provider, 'scripted')
         self.assertEqual(run.model, 'scripted-1')
         self.assertEqual(run.latency_ms, 7)
@@ -84,7 +85,8 @@ class ClassificationServiceTests(MailTestBase):
         system = provider.calls[0]['messages'][0]['content']
         for code in active_category_codes():
             self.assertIn(code, system)
-        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION, 'mail_classify_v2')
+        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION, 'mail_classify_v3')
+        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION_V3, 'mail_classify_v3')
         self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION_V2, 'mail_classify_v2')
         self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION_V1, 'mail_classify_v1')
         # v2: различители двух границ из прогона контрольного набора
@@ -100,6 +102,21 @@ class ClassificationServiceTests(MailTestBase):
         self.assertIn('0.8 — уверен', system)
         self.assertIn('0.6 и ниже — сомнение', system)
         self.assertIn('не выдавай одно и то же значение', system)
+        # v3 (P-5f): два якоря на CONTRACT из фактуры ошибок v2.
+        self.assertIn('Дополнительные якоря', system)
+        self.assertIn('Договор как предмет просьбы', system)
+        self.assertIn(
+            'даже если письмо сформулировано как просьба или задание',
+            system,
+        )
+        self.assertIn(
+            'только когда предмет — производственные работы или их результат',
+            system,
+        )
+        self.assertIn('Финансовые документы договорной линии', system)
+        self.assertIn('счёт на оплату', system)
+        self.assertIn('«направляем счёт на оплату»', system)
+        self.assertIn('«направляем подписанный акт»', system)
         # Правила Спеки P5: «сомнение — без подсказки», «SPAM — только
         # предложение» заданы в системном промпте явно.
         self.assertIn('без подсказки', system)
@@ -112,6 +129,14 @@ class ClassificationServiceTests(MailTestBase):
         self.assertIn('SPAM — только предложение', v1_system)
         self.assertNotIn('Различай две близкие границы', v1_system)
         self.assertNotEqual(system, v1_system)
+        # v2 сохранён: различители/шкала без якорей v3.
+        v2_system = build_mail_classify_messages(
+            email, version=MAIL_CLASSIFY_PROMPT_VERSION_V2,
+        )[0]['content']
+        self.assertIn('Различай две близкие границы', v2_system)
+        self.assertIn('Шкала уверенности', v2_system)
+        self.assertNotIn('Дополнительные якоря', v2_system)
+        self.assertNotEqual(system, v2_system)
         # Справочник читается из БД: отключённая категория из промпта
         # уходит без релиза (ТЗ 5.2/8.3).
         EmailCategory.objects.filter(code='CONTRACT').update(is_active=False)
