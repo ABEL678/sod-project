@@ -90,6 +90,7 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mail-filters"
             hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
             hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
+            hx-push-url="true"
             data-role="mail-filters">
         <div class="col-6 col-md-2">
           <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
@@ -98,9 +99,10 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
         <div class="col-6 col-md-2">
           <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
           {{ filter.form.category }}
+          <div class="form-text">Только подтверждённые; без подтверждения — при пустом фильтре.</div>
         </div>
         <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
+          <label class="form-label small mb-1" for="mailProjectFilter">Проект / объект</label>
           {{ filter.form.project }}
         </div>
         <div class="col-6 col-md-2">
@@ -114,6 +116,35 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
         <div class="col-6 col-md-2">
           <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
           {{ filter.form.pending }}
+        </div>
+        <div class="col-6 col-md-3">
+          <label class="form-label small mb-1" for="mailSenderFilter">От кого</label>
+          {{ filter.form.sender }}
+          <datalist id="mailSenderOptions">
+            {% for option in sender_options %}
+              <option value="{{ option.value }}">{% if option.label %}{{ option.label }}{% endif %}</option>
+            {% endfor %}
+          </datalist>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailReceivedFromFilter">Получено с</label>
+          {{ filter.form.received_from }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailReceivedToFilter">Получено по</label>
+          {{ filter.form.received_to }}
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-1" for="mailSortFilter">Сортировка</label>
+          <select id="mailSortFilter" name="sort" class="form-select form-select-sm"
+                  form="mailFiltersForm"
+                  hx-get="" hx-target="#mail-list" hx-trigger="change"
+                  hx-include="closest form"
+                  aria-label="Сортировка реестра по дате получения">
+            {% for code, title in sort_choices %}
+              <option value="{{ code }}" {% if sort == code %}selected{% endif %}>{{ title }}</option>
+            {% endfor %}
+          </select>
         </div>
         <div class="col-12 text-end">
           <button type="reset" class="btn btn-sm btn-outline-secondary"

@@ -45,7 +45,8 @@ P-6a: форма подтверждения привязки письма вла
             <dt class="col-sm-3 text-secondary">Подсказка LLM</dt>
             <dd class="col-sm-9">
               {% if email.suggested_category %}
-                <strong data-role="mail-suggested-category">{{ email.suggested_category }}</strong>
+                <strong data-role="mail-suggested-category">{{ suggested_title|default:email.suggested_category }}</strong>
+                <span class="text-secondary small" title="Код категории: {{ email.suggested_category }}">· {{ email.suggested_category }}</span>
                 {% if email.suggested_confidence %}({{ email.suggested_confidence|floatformat:2 }}){% endif %}
               {% else %}
                 <span class="text-secondary">подсказки нет — категорию выберите сами</span>
@@ -96,7 +97,7 @@ P-6a: форма подтверждения привязки письма вла
               {% for option in category_options %}
                 <option value="{{ option.code }}"
                         {% if form_data.category == option.code %}selected{% endif %}>
-                  {{ option.code }} — {{ option.title }}
+                  {{ option.title }} ({{ option.code }})
                 </option>
               {% endfor %}
             </select>

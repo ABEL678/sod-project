@@ -112,6 +112,42 @@ def _category_options() -> list[dict]:
     ]
 
 
+# М-4-UI: сортировка реестра по дате получения (дефолт — новые сверху).
+MAIL_SORT_CHOICES = (
+    ('date_desc', 'Сначала новые'),
+    ('date_asc', 'Сначала старые'),
+)
+
+
+def _sender_options(company) -> list[dict]:
+    """Фактические отправители писем компании для datalist фильтра «От кого».
+
+    Одна строка на адрес (или имя, если адреса нет); значения — подстрока
+    для свободного ввода. Группировка по контактам не делается (бэклог).
+    """
+    if company is None:
+        return []
+    rows = (
+        IncomingEmail.objects
+        .filter(company=company)
+        .values_list('sender_email', 'sender_name')
+        .order_by('sender_email')
+        .distinct()[:300]
+    )
+    options: list[dict] = []
+    seen: set[str] = set()
+    for sender_email, sender_name in rows:
+        email = (sender_email or '').strip()
+        name = (sender_name or '').strip()
+        value = email or name
+        key = value.lower()
+        if not value or key in seen:
+            continue
+        seen.add(key)
+        options.append({'value': value, 'label': name})
+    return options
+
+
 def _get_visible_email(user, email_id: int) -> IncomingEmail:
     """Письмо из видимого реестра или 404 (чужие письма не видны).
 
@@ -159,7 +195,16 @@ class MailInboxView(MailAccessMixin, TemplateView):
             .filter(userprofile__company=company)
             .exclude(userprofile__role__in=('customer', 'contractor'))
         )
-        emails = list(filter_set.qs)
+        # М-4-UI: сортировка по дате получения; дефолт — по убыванию.
+        sort = (self.request.GET.get('sort') or 'date_desc').strip()
+        if sort not in {code for code, _title in MAIL_SORT_CHOICES}:
+            sort = 'date_desc'
+        filtered = filter_set.qs
+        if sort == 'date_asc':
+            filtered = filtered.order_by('received_at', 'pk')
+        else:
+            filtered = filtered.order_by('-received_at', '-pk')
+        emails = list(filtered)
         # P-5b: человекочитаемые названия категорий из справочника БД —
         # одним запросом на страницу (не N+1). Код остаётся вторичной
         # меткой/тултипом; для старой (отключённой) категории название
@@ -178,6 +223,11 @@ class MailInboxView(MailAccessMixin, TemplateView):
             # P5: коды — активный справочник EmailCategory (правка
             # администратором без релиза, ТЗ 5.2/8.3).
             'category_choices': active_category_codes(),
+            # М-4-UI: фильтры «От кого» (фактические отправители) и
+            # сортировка по дате получения.
+            'sender_options': _sender_options(company),
+            'sort': sort,
+            'sort_choices': MAIL_SORT_CHOICES,
             # P-2: бейдж «сбор остановлен N минут» (чек-лист §3.5) —
             # ящики компании с достижением порога неудач; реестр при
             # этом открывается (не 500).
@@ -908,11 +958,13 @@ class MailImportEmlView(MailAccessMixin, TemplateView):
             )
             return redirect(reverse('mail:email_card', args=[email.pk]))
         hint = getattr(result.outcome, 'category', None) if result.outcome else ''
+        hint_title = category_titles(include_inactive=True).get(hint or '', '')
+        hint_label = hint_title or hint or 'нет'
         object_hint = email.suggested_object.code if email.suggested_object else ''
         messages.success(
             request,
             f'Письмо завезено: {email.registered_no}. '
-            f'Подсказка категории: {hint or "нет"}; '
+            f'Подсказка категории: {hint_label}; '
             f'подсказка объекта: {object_hint or "нет"}. '
             'Подтвердите привязку к объекту.',
         )
@@ -1071,8 +1123,10 @@ class MailConfirmBindingView(MailAccessMixin, View):
             ),
             'due_date': default_due.isoformat() if default_due else '',
         }
+        titles = category_titles(include_inactive=True)
         return {
             'email': email,
+            'suggested_title': titles.get(email.suggested_category or '', ''),
             'projects': Project.objects.filter(
                 company=email.company, is_deleted=False,
             ).order_by('code'),

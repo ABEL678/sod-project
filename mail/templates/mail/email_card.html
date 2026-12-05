@@ -144,8 +144,8 @@ set_email_category; модель категорию не применяет (п�
           {% if email.suggested_category %}
             <div class="mb-1">
               Предложенная категория:
-              <strong data-role="mail-suggested-code">{{ email.suggested_category }}</strong>
-              {% if suggested_title %}<span class="text-secondary">— {{ suggested_title }}</span>{% endif %}
+              <strong data-role="mail-suggested-code">{{ suggested_title|default:email.suggested_category }}</strong>
+              <span class="text-secondary small" title="Код категории: {{ email.suggested_category }}">· {{ email.suggested_category }}</span>
             </div>
             <div class="mb-2 text-secondary">
               уверенность:
@@ -166,7 +166,8 @@ set_email_category; модель категорию не применяет (п�
                   {{ email.category_confirmed_by.get_full_name|default:email.category_confirmed_by.username }}{% endif %}
                 {% if email.category_confirmed_at %} · {{ email.category_confirmed_at|date:"d.m.Y H:i" }}{% endif %}
                 {% if email.category and email.category != email.suggested_category %}
-                  (выбрано: {{ email.category }}{% if confirmed_title %} — {{ confirmed_title }}{% endif %})
+                  (выбрано: {{ confirmed_title|default:email.category }}
+                  <span class="text-secondary" title="Код категории: {{ email.category }}">· {{ email.category }}</span>)
                 {% endif %}
               </div>
             {% elif can_change_category %}
@@ -189,7 +190,7 @@ set_email_category; модель категорию не применяет (п�
                     {% for option in category_options %}
                       <option value="{{ option.code }}"
                               {% if email.category == option.code %}selected{% endif %}>
-                        {{ option.code }} — {{ option.title }}
+                        {{ option.title }} ({{ option.code }})
                       </option>
                     {% endfor %}
                   </select>
@@ -239,7 +240,8 @@ set_email_category; модель категорию не применяет (п�
 
       {% if can_change_category %}
         <div class="card shadow-sm mb-3">
-          <div class="card-header small text-secondary">Категория (вручную)</div>          <div class="card-body">
+          <div class="card-header small text-secondary">Категория (вручную)</div>
+          <div class="card-body">
             <form method="post" action="{% url 'mail:email_category' email.pk %}" data-role="mail-category-form">
               {% csrf_token %}
               <div class="row g-2">
@@ -250,7 +252,7 @@ set_email_category; модель категорию не применяет (п�
                     {% for option in category_options %}
                       <option value="{{ option.code }}"
                               {% if email.category == option.code %}selected{% endif %}>
-                        {{ option.code }} — {{ option.title }}
+                        {{ option.title }} ({{ option.code }})
                       </option>
                     {% endfor %}
                   </select>

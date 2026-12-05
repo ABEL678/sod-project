@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from django import forms
 from django.contrib.auth.models import User  # type: ignore[attr-defined]
+from django.db.models import Q
 from django.utils import timezone
 
 import django_filters
@@ -16,6 +17,14 @@ from mail.domain.models import IncomingEmail
 from mail.domain.services import category_choices
 
 FILTER_FORM_ID = 'mailFiltersForm'
+
+# HTMX-атрибуты полей фильтра: перегрузка только списка (#mail-list).
+_HX_FILTER_ATTRS = {
+    'hx-get': '',
+    'hx-target': '#mail-list',
+    'hx-trigger': 'change',
+    'hx-include': 'closest form',
+}
 
 
 def assignee_label(user) -> str:
@@ -60,11 +69,17 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'hx-trigger': 'change',
             'hx-include': 'closest form',
             'aria-label': 'Фильтр по статусу письма',
+            'id': 'mailStatusFilter',
         }),
     )
     category = django_filters.ChoiceFilter(
         # Коды — активный справочник EmailCategory (P5, конфигурируемые
         # данные БД); choices подставляются в __init__ (см. ниже).
+        # М-4-UI: фильтр — по ПОДТВЕРЖДЁННОЙ категории (email.category);
+        # подсказка LLM (suggested_category) в фильтр не попадает:
+        # письма без подтверждения видны только при пустом фильтре.
+        field_name='category',
+        method='filter_category',
         choices=[],
         label='Категория',
         empty_label='Все категории',
@@ -76,6 +91,7 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'hx-trigger': 'change',
             'hx-include': 'closest form',
             'aria-label': 'Фильтр по категории LLM-сортировки',
+            'id': 'mailCategoryFilter',
         }),
     )
     project = django_filters.ModelChoiceFilter(
@@ -91,6 +107,7 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'hx-trigger': 'change',
             'hx-include': 'closest form',
             'aria-label': 'Фильтр по проекту',
+            'id': 'mailProjectFilter',
         }),
     )
     assigned_to = AssigneeChoiceFilter(
@@ -108,6 +125,7 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'hx-trigger': 'change',
             'hx-include': 'closest form',
             'aria-label': 'Фильтр по исполнителю',
+            'id': 'mailAssigneeFilter',
         }),
     )
     due = django_filters.ChoiceFilter(
@@ -127,6 +145,7 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'hx-trigger': 'change',
             'hx-include': 'closest form',
             'aria-label': 'Фильтр по сроку отработки',
+            'id': 'mailDueFilter',
         }),
     )
     # P-5: очередь «Подтвердить» — признак «требует подтверждения»
@@ -144,12 +163,65 @@ class IncomingEmailFilter(django_filters.FilterSet):
             'hx-trigger': 'change',
             'hx-include': 'closest form',
             'aria-label': 'Фильтр по очереди подтверждения категории',
+            'id': 'mailPendingFilter',
+        }),
+    )
+
+    sender = django_filters.CharFilter(
+        method='filter_sender',
+        label='От кого',
+        widget=forms.TextInput(attrs={
+            'form': FILTER_FORM_ID,
+            'class': 'form-control form-control-sm',
+            'placeholder': 'адрес или имя',
+            'list': 'mailSenderOptions',
+            'id': 'mailSenderFilter',
+            'hx-get': '',
+            'hx-target': '#mail-list',
+            'hx-trigger': 'change, keyup changed delay:500ms',
+            'hx-include': 'closest form',
+            'aria-label': 'Фильтр по отправителю: подстрока адреса или имени',
+        }),
+    )
+    received_from = django_filters.DateFilter(
+        field_name='received_at',
+        lookup_expr='date__gte',
+        label='Получено с',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={
+            'form': FILTER_FORM_ID,
+            'class': 'form-control form-control-sm',
+            'type': 'date',
+            'id': 'mailReceivedFromFilter',
+            'hx-get': '',
+            'hx-target': '#mail-list',
+            'hx-trigger': 'change',
+            'hx-include': 'closest form',
+            'aria-label': 'Фильтр по дате получения: с (включительно)',
+        }),
+    )
+    received_to = django_filters.DateFilter(
+        field_name='received_at',
+        lookup_expr='date__lte',
+        label='Получено по',
+        widget=forms.DateInput(format='%Y-%m-%d', attrs={
+            'form': FILTER_FORM_ID,
+            'class': 'form-control form-control-sm',
+            'type': 'date',
+            'id': 'mailReceivedToFilter',
+            'hx-get': '',
+            'hx-target': '#mail-list',
+            'hx-trigger': 'change',
+            'hx-include': 'closest form',
+            'aria-label': 'Фильтр по дате получения: по (включительно)',
         }),
     )
 
     class Meta:
         model = IncomingEmail
-        fields = ['status', 'category', 'project', 'assigned_to', 'due', 'pending']
+        fields = [
+            'status', 'category', 'project', 'assigned_to', 'due', 'pending',
+            'sender', 'received_from', 'received_to',
+        ]
 
     def __init__(self, *args, **kwargs):
         """Справочник категорий — из БД на момент запроса (P5).
@@ -159,6 +231,27 @@ class IncomingEmailFilter(django_filters.FilterSet):
         """
         super().__init__(*args, **kwargs)
         self.filters['category'].extra['choices'] = category_choices()
+
+    def filter_category(self, queryset, name, value):
+        """М-4-UI: подтверждённая категория; пусто — все письма.
+
+        Письма без подтверждённой категории при выбранной категории не
+        показываются (они видны только при пустом фильтре); подсказка
+        LLM в фильтрации не участвует.
+        """
+        value = (value or '').strip()
+        if not value:
+            return queryset
+        return queryset.filter(category=value)
+
+    def filter_sender(self, queryset, name, value):
+        """М-4-UI: подстрока адреса ИЛИ имени отправителя."""
+        value = (value or '').strip()
+        if not value:
+            return queryset
+        return queryset.filter(
+            Q(sender_email__icontains=value) | Q(sender_name__icontains=value),
+        )
 
     def filter_due(self, queryset, name, value):
         """Фильтр «срок»: просроченные / в течение недели / без срока."""
