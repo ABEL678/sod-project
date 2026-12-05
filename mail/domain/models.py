@@ -542,6 +542,16 @@ class IncomingEmail(models.Model):
                 fields=['email_account', 'message_id'],
                 name='mail_incoming_uniq_account_message_id',
             ),
+            # P-7а-fix (аудит В-2): дедуп ручного завоза на уровне БД.
+            # Только письма с ящиком: legacy-письма сборщика (mailbox
+            # NULL) и осиротевшие ручные записи не ограничиваем, чтобы
+            # не ломать историю P-1/P-2. PostgreSQL — частичный
+            # уникальный индекс WHERE mailbox IS NOT NULL.
+            models.UniqueConstraint(
+                fields=['company', 'message_id'],
+                condition=models.Q(mailbox__isnull=False),
+                name='mail_incoming_uniq_company_manual_mid',
+            ),
         ]
         indexes = [
             # Спека P1: фильтры реестра (компания, статус, срок получения).

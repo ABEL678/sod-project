@@ -122,10 +122,15 @@ class Command(BaseCommand):
 
         email = result.email
         if result.duplicate:
-            self.stdout.write(self.style.WARNING(
-                f'Дубль по Message-ID: письмо уже в реестре — '
-                f'{email.registered_no} (pk={email.pk})',
-            ))
+            if result.duplicate_foreign:
+                self.stdout.write(self.style.WARNING(
+                    'Дубль по Message-ID: письмо уже зарегистрировано.',
+                ))
+            else:
+                self.stdout.write(self.style.WARNING(
+                    f'Дубль по Message-ID: письмо уже в вашем ящике — '
+                    f'{email.registered_no} (pk={email.pk})',
+                ))
             return
         hint = getattr(result.outcome, 'category', None) if result.outcome else None
         self.stdout.write(self.style.SUCCESS(

@@ -32,7 +32,7 @@ from typing import Iterable
 from django.contrib.auth.models import User  # type: ignore[attr-defined]
 from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
@@ -295,9 +295,16 @@ def visible_emails(user: User):
     (``mailbox`` заполнен), до подтверждения привязки владельцем видно
     ТОЛЬКО владельцу ящика. После подтверждения — владельцу,
     ответственным заданий по объекту и операционным ролям почты
-    (MAIL_PDO_ROLES). Старые письма сборщика (``mailbox`` пуст, P-1/P-2)
-    сохраняют прежнюю видимость реестра компании — правило этапа не
-    ломает их историю.
+    (MAIL_PDO_ROLES).
+
+    P-7а-fix (аудит В-1): письма без ящика делятся на два вида:
+
+    - legacy-письма сборщика P-2 (``mailbox`` пуст, ``email_account``
+      заполнен) — сохраняют прежние правила видимости реестра компании;
+    - осиротевший ручной завоз (``mailbox`` пуст, ``email_account``
+      пуст — ящик удалён) — не виден никому, кроме администратора
+      (роль ``admin``) и суперюзера. Владелец удалённого ящика его
+      больше не видит и не подтверждает (``can_confirm_binding``).
     """
     company = get_mail_company(user)
     if company is None:
@@ -312,27 +319,36 @@ def visible_emails(user: User):
         .prefetch_related('attachments')
     )
     if not user.is_superuser:
-        if _profile_role(user) in MAIL_PDO_ROLES:
-            visible = (
-                Q(mailbox__isnull=True)
-                | Q(mailbox__user=user)
-                | Q(binding_confirmed_at__isnull=False)
-            )
-        else:
+        role = _profile_role(user)
+        # P-2: только legacy-письма сборщика (аккаунт есть), не путать
+        # с осиротевшим ручным завозом (аккаунта нет).
+        legacy = Q(mailbox__isnull=True, email_account__isnull=False)
+        own = Q(mailbox__user=user)
+        confirmed = Q(binding_confirmed_at__isnull=False)
+        if role == 'admin':
+            # Администратор видит и осиротевшие ручные письма.
+            visible = Q(mailbox__isnull=True) | own | confirmed
+        elif role in MAIL_PDO_ROLES:
             # Ответственный задания видит подтверждённые письма объекта,
             # по которому у него есть задание (досье объекта).
+            visible = legacy | own | confirmed
+        else:
             assigned_objects = MailTask.objects.filter(
                 assignee=user,
             ).values('object_id')
             visible = (
-                Q(mailbox__isnull=True)
-                | Q(mailbox__user=user)
-                | (
-                    Q(binding_confirmed_at__isnull=False)
-                    & Q(project__in=assigned_objects)
-                )
+                legacy
+                | own
+                | (confirmed & Q(project__in=assigned_objects))
             )
         queryset = queryset.filter(visible)
+    if not user.is_superuser and _profile_role(user) != 'admin':
+        # Осиротевший ручной завоз не показываем никому, кроме админа,
+        # даже если привязка была подтверждена до удаления ящика.
+        queryset = queryset.exclude(
+            mailbox__isnull=True,
+            email_account__isnull=True,
+        )
     if not can_mark_spam(user):
         queryset = queryset.exclude(status=IncomingEmail.Status.SPAM)
     return queryset
@@ -1732,6 +1748,23 @@ class EmlImportResult:
     created: bool
     outcome: object | None = None
     duplicate: bool = False
+    # P-7а-fix (аудит М-3): дубль принадлежит чужому ящику/legacy — вьюха
+    # и команда не показывают его registered_no.
+    duplicate_foreign: bool = False
+
+
+def _duplicate_import_result(user: User, existing: IncomingEmail) -> EmlImportResult:
+    """Результат дедупа: своё письмо можно показать, чужое — нейтрально."""
+    own = bool(
+        existing.mailbox_id
+        and existing.mailbox.user_id == user.pk
+    )
+    return EmlImportResult(
+        email=existing,
+        created=False,
+        duplicate=True,
+        duplicate_foreign=not own,
+    )
 
 
 @dataclass
@@ -1876,13 +1909,12 @@ _DUE_KEYWORD_DATE_RE = re.compile(
     r'\s*[:\-–—]?\s*(\d{1,2})[./](\d{1,2})[./](\d{2,4})',
     re.IGNORECASE,
 )
-# Любая дата «DD.MM.YYYY» / «DD.MM.YY» / «DD/MM/YYYY».
-_DUE_NUMERIC_RE = re.compile(
-    r'(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{2,4})(?!\d)',
-)
-# «20 декабря 2026» / «до 20 декабря 2026».
-_DUE_TEXT_RE = re.compile(
-    r'(?<!\d)(\d{1,2})\s+([а-яё]+)\s+(\d{4})(?!\d)',
+# «срок до 20 декабря 2026» / «к 20 декабря 2026» — текстовая форма
+# месяца допустима только при ключевом слове срока (P-7а-fix, М-2).
+_DUE_KEYWORD_TEXT_RE = re.compile(
+    r'(?:(?<![а-яё])до(?![а-яё])|(?<![а-яё])к(?![а-яё])'
+    r'|не\s+позднее|не\s+позже|срок[а-яё]*)'
+    r'\s*[:\-–—]?\s*(\d{1,2})\s+([а-яё]+)\s+(\d{4})(?!\d)',
     re.IGNORECASE,
 )
 
@@ -1906,10 +1938,11 @@ def _build_due_date(day, month, year) -> date | None:
 def parse_due_date(*texts: str) -> date | None:
     """Эвристический разбор срока из темы/тела письма (P-6a).
 
-    Формы: «срок до DD.MM.YYYY», «до/к/не позднее/не позже DD.MM.YYYY»,
-    «срок — DD.MM.YYYY», «DD.MM.YY», «DD месяца YYYY». Первым ищется
-    дата с ключевым словом срока (менее случайная), затем любая дата,
-    затем текстовая форма. Невалидные даты (32.13.2026) пропускаются;
+    Формы с ключевым словом срока: «срок до DD.MM.YYYY», «до/к/не
+    позднее/не позже DD.MM.YYYY», «срок — DD.MM.YYYY», «DD.MM.YY»,
+    «20 декабря 2026». P-7а-fix (аудит М-2): «первая любая дата» больше
+    не используется — дата без контекста срока (дата письма, подпись,
+    реквизиты) не превращается в срок. Невалидные даты пропускаются;
     нет срока — None (владелец впишет вручную).
     """
     haystack = ' '.join(text for text in texts if text)
@@ -1919,11 +1952,7 @@ def parse_due_date(*texts: str) -> date | None:
         parsed = _build_due_date(*match.groups())
         if parsed is not None:
             return parsed
-    for match in _DUE_NUMERIC_RE.finditer(haystack):
-        parsed = _build_due_date(*match.groups())
-        if parsed is not None:
-            return parsed
-    for match in _DUE_TEXT_RE.finditer(haystack):
+    for match in _DUE_KEYWORD_TEXT_RE.finditer(haystack):
         day, month_name, year = match.groups()
         month = _RU_MONTHS.get((month_name or '').lower())
         if month is None:
@@ -2004,6 +2033,7 @@ def import_eml(
 
     existing = (
         IncomingEmail.objects
+        .select_related('mailbox')
         .filter(company=company, message_id=parsed.message_id)
         .first()
     )
@@ -2012,9 +2042,7 @@ def import_eml(
             'import_eml: дубль по Message-ID %s — письмо %s уже в реестре',
             parsed.message_id, existing.pk,
         )
-        return EmlImportResult(
-            email=existing, created=False, duplicate=True,
-        )
+        return _duplicate_import_result(user, existing)
 
     # Ящик создаётся только когда завоз действительно новый: дубль не
     # оставляет побочных записей (владелец без ящика не получает его за
@@ -2023,33 +2051,55 @@ def import_eml(
     if mailbox.company_id != company.pk:
         raise ValueError('Ящик не принадлежит компании пользователя')
 
-    with transaction.atomic():
-        email = IncomingEmail(
-            company=company,
-            # У ручного завоза нет серверного EmailAccount (P-6б добавит
-            # IMAP-подключение и креденшелы); источник — рабочий ящик.
-            email_account=None,
-            mailbox=mailbox,
-            message_id=parsed.message_id,
-            subject=parsed.subject,
-            sender_name=parsed.sender_name,
-            sender_email=parsed.sender_email,
-            to_addresses=list(parsed.to_addresses),
-            received_at=parsed.received_at,
-            registered_no=_next_incoming_no(company),
-            status=IncomingEmail.Status.NEW,
-            body_text=parsed.body_text,
-            body_html=parsed.body_html,
-            suggested_object=object_hint or guess_object(
-                company, parsed.subject, parsed.body_text,
-            ),
+    try:
+        with transaction.atomic():
+            email = IncomingEmail(
+                company=company,
+                # У ручного завоза нет серверного EmailAccount (P-6б добавит
+                # IMAP-подключение и креденшелы); источник — рабочий ящик.
+                email_account=None,
+                mailbox=mailbox,
+                message_id=parsed.message_id,
+                subject=parsed.subject,
+                sender_name=parsed.sender_name,
+                sender_email=parsed.sender_email,
+                to_addresses=list(parsed.to_addresses),
+                received_at=parsed.received_at,
+                registered_no=_next_incoming_no(company),
+                status=IncomingEmail.Status.NEW,
+                body_text=parsed.body_text,
+                body_html=parsed.body_html,
+                suggested_object=object_hint or guess_object(
+                    company, parsed.subject, parsed.body_text,
+                ),
+            )
+            email.raw_file.save(
+                f'{_sanitize_message_id(parsed.message_id)}.eml',
+                ContentFile(parsed.raw_bytes),
+                save=False,
+            )
+            email.save()
+    except IntegrityError:
+        # P-7а-fix (аудит В-2): параллельный завоз того же Message-ID.
+        # Частичный уникальный индекс (company, message_id) WHERE
+        # mailbox IS NOT NULL уже отсекает дубль; возвращаем найденное
+        # письмо с тем же нейтральным контрактом, что и обычный дедуп.
+        existing = (
+            IncomingEmail.objects
+            .select_related('mailbox')
+            .filter(company=company, message_id=parsed.message_id)
+            .first()
         )
-        email.raw_file.save(
-            f'{_sanitize_message_id(parsed.message_id)}.eml',
-            ContentFile(parsed.raw_bytes),
-            save=False,
-        )
-        email.save()
+        if existing is not None:
+            logger.info(
+                'import_eml: гонка по Message-ID %s — возвращено письмо %s',
+                parsed.message_id, existing.pk,
+            )
+            return _duplicate_import_result(user, existing)
+        raise ValueError(
+            'Письмо с таким Message-ID уже зарегистрировано — '
+            'повторный завоз невозможен',
+        ) from None
 
     outcome = None
     if classify:
@@ -2256,7 +2306,12 @@ def can_manage_mail_task(user: User, task: MailTask) -> bool:
 
 
 def my_mail_tasks(user: User):
-    """«Мои задания» — задания, где пользователь ответственный (P-6a)."""
+    """«Мои задания» — задания, где пользователь ответственный (P-6a).
+
+    P-7а-fix (аудит В-1): задания, чьё письмо-источник осиротело (ящик
+    удалён), обычным ролям не показываем — иначе через title/description
+    утекало бы содержимое скрытого письма. Админ/суперюзер видят.
+    """
     company = get_mail_company(user)
     queryset = (
         MailTask.objects
@@ -2267,6 +2322,11 @@ def my_mail_tasks(user: User):
         if company is None:
             return MailTask.objects.none()
         queryset = queryset.filter(company=company)
+    if not user.is_superuser and _profile_role(user) != 'admin':
+        queryset = queryset.exclude(
+            email__mailbox__isnull=True,
+            email__email_account__isnull=True,
+        )
     return queryset.order_by(F('due_date').asc(nulls_last=True), '-created_at')
 
 
@@ -2285,6 +2345,14 @@ def set_mail_task_status(user: User, task_id: int, status: str) -> MailTask:
         company is None or task.company_id != company.pk
     ):
         # Чужие задания не видны вовсе (мультитенантность).
+        raise ValueError('Задание не найдено')
+    if (
+        not user.is_superuser
+        and _profile_role(user) != 'admin'
+        and task.email.mailbox_id is None
+        and task.email.email_account_id is None
+    ):
+        # P-7а-fix (В-1): осиротевшее письмо скрыто — его задание тоже.
         raise ValueError('Задание не найдено')
     if not can_manage_mail_task(user, task):
         raise PermissionDenied(
@@ -2327,9 +2395,14 @@ def can_view_object_dossier(user: User, project: Project) -> bool:
     ).exists()
 
 
-def object_dossier_emails(project: Project):
-    """Подтверждённые письма досье объекта (входящие), новые сверху."""
-    return (
+def object_dossier_emails(project: Project, *, include_orphaned: bool = False):
+    """Подтверждённые письма досье объекта (входящие), новые сверху.
+
+    P-7а-fix (аудит В-1): осиротевший ручной завоз (ящик удалён) в досье
+    видят только администратор/суперюзер; ``include_orphaned`` задаёт
+    это явно, чтобы обычные роли не получили письмо через досье.
+    """
+    queryset = (
         IncomingEmail.objects
         .filter(
             company=project.company,
@@ -2340,16 +2413,32 @@ def object_dossier_emails(project: Project):
         .select_related('mailbox', 'mailbox__user', 'assigned_to', 'email_account')
         .order_by('-received_at', '-pk')
     )
+    if not include_orphaned:
+        queryset = queryset.exclude(
+            mailbox__isnull=True,
+            email_account__isnull=True,
+        )
+    return queryset
 
 
-def object_dossier_tasks(project: Project):
-    """Задания досье объекта: по сроку (без срока — в конце), потом новые."""
-    return (
+def object_dossier_tasks(project: Project, *, include_orphaned: bool = False):
+    """Задания досье объекта: по сроку (без срока — в конце), потом новые.
+
+    Задания, чьё письмо-источник осиротело, скрыты от обычных ролей:
+    их title/description — производные от письма (P-7а-fix, В-1).
+    """
+    queryset = (
         MailTask.objects
         .filter(company=project.company, object=project)
         .select_related('assignee', 'email', 'created_by')
         .order_by(F('due_date').asc(nulls_last=True), '-created_at')
     )
+    if not include_orphaned:
+        queryset = queryset.exclude(
+            email__mailbox__isnull=True,
+            email__email_account__isnull=True,
+        )
+    return queryset
 
 
 def object_dossier(user: User, project_id: int) -> dict:
@@ -2369,8 +2458,15 @@ def object_dossier(user: User, project_id: int) -> dict:
         raise ValueError('Объект не найден')
     if not can_view_object_dossier(user, project):
         raise PermissionDenied('Досье объекта доступно владельцу ящика, ответственным заданий и ПДО/администратору')
+    include_orphaned = bool(
+        user.is_superuser or _profile_role(user) == 'admin'
+    )
     return {
         'object': project,
-        'emails': list(object_dossier_emails(project)),
-        'tasks': list(object_dossier_tasks(project)),
+        'emails': list(object_dossier_emails(
+            project, include_orphaned=include_orphaned,
+        )),
+        'tasks': list(object_dossier_tasks(
+            project, include_orphaned=include_orphaned,
+        )),
     }

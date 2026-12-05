@@ -103,19 +103,22 @@ def _category_options() -> list[dict]:
 
 
 def _get_visible_email(user, email_id: int) -> IncomingEmail:
-    """Письмо из видимого реестра или 404 (чужие письма не видны)."""
+    """Письмо из видимого реестра или 404 (чужие письма не видны).
+
+    P-7а-fix (аудит К-1): никакого fallback «по компании» больше нет.
+    Даже роли pdo/gip/manager/admin получают письмо только через
+    ``visible_emails``; чужое неподтверждённое письмо (``mailbox``
+    заполнен, владелец другой) недоступно ни в карточке, ни в
+    POST-действиях. Legacy-письма P-2 и письма без ящика разрешает
+    сама ``visible_emails`` по своим правилам.
+    """
     email = (
         visible_emails(user)
         .filter(pk=email_id)
         .first()
     )
     if email is None:
-        # Для пользователя с правом «спам» письмо-спам тоже видно.
-        if can_mark_spam(user):
-            company = get_mail_company(user)
-            email = IncomingEmail.objects.filter(pk=email_id, company=company).first()
-        if email is None:
-            raise Http404('Письмо не найдено')
+        raise Http404('Письмо не найдено')
     return email
 
 
@@ -767,12 +770,16 @@ class MailAttachmentDownloadView(MailAccessMixin, View):
     """Выдача вложения (файл через FileStorage) — только своей компании."""
 
     def get(self, request, attachment_id: int):
-        company = get_mail_company(request.user)
         queryset = EmailAttachment.objects.select_related('incoming_email__company')
         if request.user.is_superuser:
             attachment = queryset.filter(pk=attachment_id).first()
         else:
-            attachment = queryset.filter(pk=attachment_id, incoming_email__company=company).first()
+            # P-7а-fix (аудит М-1): вложение доступно только вместе с
+            # письмом, которое разрешено visible_emails (а не всей компании).
+            attachment = queryset.filter(
+                pk=attachment_id,
+                incoming_email__in=visible_emails(request.user),
+            ).first()
         if attachment is None:
             raise Http404('Вложение не найдено')
         return FileResponse(
@@ -876,9 +883,17 @@ class MailImportEmlView(MailAccessMixin, TemplateView):
             )
         email = result.email
         if result.duplicate:
+            # P-7а-fix (аудит М-3): чужой дубль не раскрывает registered_no
+            # и не ведёт в чужую карточку (она всё равно недоступна).
+            if result.duplicate_foreign:
+                messages.info(
+                    request,
+                    'Письмо с таким Message-ID уже зарегистрировано.',
+                )
+                return redirect(reverse('mail:import_eml'))
             messages.info(
                 request,
-                f'Письмо с этим Message-ID уже есть в компании — '
+                f'Письмо с этим Message-ID уже есть в вашем ящике — '
                 f'{email.registered_no}. Дубль не создан.',
             )
             return redirect(reverse('mail:email_card', args=[email.pk]))
