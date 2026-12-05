@@ -1,0 +1,128 @@
+{% comment %}
+  М-4-UI-2а: чипы активных фильтров над реестром писем.
+  Каждый чип — обычная ссылка (полная перезагрузка страницы), поэтому
+  форма фильтров остаётся синхронизированной с URL; параметры остальных
+  фильтров сохраняются через {% querystring %} (Django ≥ 5.1).
+  Фрагмент рендерится из _inbox_table.html, поэтому при HTMX-свопе
+  списка чипы обновляются вместе с ним.
+{% endcomment %}
+{% with q=request.GET %}
+{% if q.status or q.category or q.project or q.assigned_to or q.due or q.pending or q.sender or q.received_from or q.received_to %}
+  <div class="mail-active-filters" data-role="mail-active-filters"
+       role="status" aria-label="Активные фильтры">
+    <span class="mail-active-filters__hint">
+      <i class="bi bi-funnel-fill" aria-hidden="true"></i> Активные фильтры:
+    </span>
+
+    {% if q.sender %}
+      <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="sender"
+         href="{% querystring sender=None %}" title="Убрать фильтр «От кого»">
+        <span class="mail-filter-chip__name">От кого:</span>
+        <span class="mail-filter-chip__value">{{ q.sender }}</span>
+        <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+      </a>
+    {% endif %}
+
+    {% if q.category %}
+      {% for code, title in filter.form.category.field.choices %}
+        {% if code == q.category %}
+          <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="category"
+             href="{% querystring category=None %}" title="Убрать фильтр «Категория»">
+            <span class="mail-filter-chip__name">Категория:</span>
+            <span class="mail-filter-chip__value">{{ title }}</span>
+            <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+
+    {% if q.status %}
+      {% for code, title in filter.form.status.field.choices %}
+        {% if code == q.status %}
+          <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="status"
+             href="{% querystring status=None %}" title="Убрать фильтр «Статус»">
+            <span class="mail-filter-chip__name">Статус:</span>
+            <span class="mail-filter-chip__value">{{ title }}</span>
+            <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+
+    {% if q.project %}
+      {% for project in filter.form.project.field.queryset %}
+        {% if project.pk|stringformat:"s" == q.project %}
+          <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="project"
+             href="{% querystring project=None %}" title="Убрать фильтр «Проект / объект»">
+            <span class="mail-filter-chip__name">Проект:</span>
+            <span class="mail-filter-chip__value">{{ project.code }}</span>
+            <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+
+    {% if q.assigned_to %}
+      {% for assignee in filter.form.assigned_to.field.queryset %}
+        {% if assignee.pk|stringformat:"s" == q.assigned_to %}
+          <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="assigned_to"
+             href="{% querystring assigned_to=None %}" title="Убрать фильтр «Исполнитель»">
+            <span class="mail-filter-chip__name">Исполнитель:</span>
+            <span class="mail-filter-chip__value">{% firstof assignee.get_full_name assignee.username %}</span>
+            <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+
+    {% if q.due %}
+      {% for code, title in filter.form.due.field.choices %}
+        {% if code == q.due %}
+          <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="due"
+             href="{% querystring due=None %}" title="Убрать фильтр «Срок»">
+            <span class="mail-filter-chip__name">Срок:</span>
+            <span class="mail-filter-chip__value">{{ title }}</span>
+            <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+
+    {% if q.pending %}
+      {% for code, title in filter.form.pending.field.choices %}
+        {% if code == q.pending %}
+          <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="pending"
+             href="{% querystring pending=None %}" title="Убрать фильтр «Подтверждение»">
+            <span class="mail-filter-chip__name">Подтверждение:</span>
+            <span class="mail-filter-chip__value">{{ title }}</span>
+            <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+          </a>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+
+    {% if q.received_from %}
+      <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="received_from"
+         href="{% querystring received_from=None %}" title="Убрать нижнюю границу периода">
+        <span class="mail-filter-chip__name">Получено с:</span>
+        <span class="mail-filter-chip__value">{{ q.received_from }}</span>
+        <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+      </a>
+    {% endif %}
+
+    {% if q.received_to %}
+      <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="received_to"
+         href="{% querystring received_to=None %}" title="Убрать верхнюю границу периода">
+        <span class="mail-filter-chip__name">Получено по:</span>
+        <span class="mail-filter-chip__value">{{ q.received_to }}</span>
+        <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+      </a>
+    {% endif %}
+
+    <a class="mail-active-filters__reset" data-role="mail-active-filters-reset"
+       href="{% url 'mail:inbox' %}" title="Сбросить все фильтры реестра">
+      <i class="bi bi-x-circle" aria-hidden="true"></i> Сбросить всё
+    </a>
+  </div>
+{% endif %}
+{% endwith %}

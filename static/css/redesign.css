@@ -280,6 +280,186 @@ tr[data-href],
     margin-bottom: 8px;
 }
 
+/* ==========================================================================
+   М-4-UI-2а: компактный фильтр-бар реестра почты.
+   Верхний ряд — всегда видимые условия (отправитель, категория, статус,
+   сортировка); остальные — в <details> «Ещё фильтры». Чипы активных
+   фильтров — над таблицей, в потоке (не в sticky-зоне).
+   ========================================================================== */
+.mail-filters__primary {
+    --bs-gutter-y: 0.35rem;
+}
+
+.mail-filters .form-label {
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--c-text-secondary);
+}
+
+.mail-filters__note {
+    margin-top: 2px;
+    font-size: 10px;
+    line-height: 1.15;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mail-more-filters {
+    margin-top: 8px;
+    border: 1px solid var(--c-border-soft);
+    border-radius: 8px;
+    background: var(--c-bg-surface);
+}
+
+.mail-more-filters__summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--c-text-secondary);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+}
+
+.mail-more-filters__summary::-webkit-details-marker {
+    display: none;
+}
+
+.mail-more-filters__summary::after {
+    content: "▾";
+    margin-left: 2px;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--c-text-secondary);
+}
+
+.mail-more-filters:not([open]) > .mail-more-filters__summary::after {
+    content: "▸";
+}
+
+.mail-more-filters__summary:hover,
+.mail-more-filters__summary:focus-visible {
+    color: var(--c-text-primary);
+}
+
+.mail-more-filters__caption {
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--c-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mail-more-filters__fields {
+    --bs-gutter-y: 0.35rem;
+    padding: 6px 10px 10px;
+    border-top: 1px dashed var(--c-border-default);
+}
+
+.mail-active-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 6px;
+    margin: 0 0 10px;
+    padding: 6px 8px;
+    background: var(--c-bg-surface);
+    border: 1px solid var(--c-border-soft);
+    border-radius: 8px;
+}
+
+.mail-active-filters__hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-right: 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--c-accent-on-subtle);
+}
+
+.mail-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border: 1px solid var(--c-accent);
+    border-radius: 999px;
+    background: var(--c-bg-surface);
+    color: var(--c-text-primary);
+    font-size: 12px;
+    line-height: 1.4;
+    text-decoration: none;
+}
+
+.mail-filter-chip:hover,
+.mail-filter-chip:focus-visible {
+    background: var(--c-accent-subtle);
+    color: var(--c-text-primary);
+    text-decoration: none;
+}
+
+.mail-filter-chip__name {
+    color: var(--c-text-secondary);
+}
+
+.mail-filter-chip__value {
+    font-weight: 600;
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mail-filter-chip__x {
+    font-size: 14px;
+    line-height: 1;
+    color: var(--c-text-secondary);
+}
+
+.mail-filter-chip:hover .mail-filter-chip__x,
+.mail-filter-chip:focus-visible .mail-filter-chip__x {
+    color: var(--s-attention-on);
+}
+
+.mail-active-filters__reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--c-text-secondary);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.mail-active-filters__reset:hover,
+.mail-active-filters__reset:focus-visible {
+    color: var(--s-attention-on);
+    text-decoration: underline;
+}
+
+@media (max-width: 575.98px) {
+    .mail-active-filters__reset {
+        margin-left: 0;
+    }
+
+    .mail-more-filters__caption {
+        display: none;
+    }
+
+    .mail-filter-chip {
+        font-size: 11.5px;
+    }
+}
+
 /* На узком экране фильтры по-прежнему переносятся (Bootstrap col-6 →
    два столбца), зона остаётся sticky; высота топбара задана переменной,
    поэтому панель не заезжает под шапку. На самых узких экранах (≤339px)

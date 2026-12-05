@@ -6,6 +6,14 @@ P-5: письмо с подсказкой LLM без подтверждения 
 в реестре признаком «Подтвердить» (очередь «Подтвердить», фильтр
 «Подтверждение»).
 {% endcomment %}
+{% if request.htmx %}
+  {% comment %}
+    М-4-UI-2а: счётчик секции «Ещё фильтры» лежит вне #mail-list, поэтому
+    при HTMX-свопе списка обновляем его innerHTML out-of-band.
+  {% endcomment %}
+  <span id="mailExtraFiltersCount" hx-swap-oob="innerHTML">Ещё фильтры{% include 'mail/_extra_filter_count.html' %}</span>
+{% endif %}
+{% include 'mail/_active_filters.html' %}
 <div id="mail-list" data-role="mail-list">
   <div class="table-responsive">
     <table class="table table-hover table-sm align-middle">

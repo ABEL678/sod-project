@@ -74,82 +74,103 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
     </div>
 
     {% comment %}
-      P-5c: на телефоне фильтры сворачиваются в кнопку, чтобы sticky-зона
-      не занимала пол-экрана; на планшете/десктопе (≥768px) форма видна
-      всегда (d-md-block). Bootstrap collapse — уже подключённый bundle.
+      P-5c: на телефоне фильтры можно свернуть кнопкой, чтобы sticky-зона
+      не занимала пол-экрана; по умолчанию панель раскрыта (show) —
+      основные условия видны сразу.
+      М-4-UI-2а: компактный фильтр-бар. Всегда видимы поиск/отправитель,
+      категория, статус и сортировка; проект/объект, исполнитель, срок,
+      подтверждение и период получения — в секции «Ещё фильтры» (details).
+      Активные фильтры выше реестра — чипами; счётчик секции и чипы
+      рендерятся вместе с фрагментом _inbox_table.html (HTMX-своп).
     {% endcomment %}
     <button type="button"
             class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
             data-bs-toggle="collapse" data-bs-target="#mailFiltersCollapse"
-            aria-expanded="{% if request.GET %}true{% else %}false{% endif %}"
+            aria-expanded="true"
             aria-controls="mailFiltersCollapse"
             data-role="mail-filters-toggle">
       <i class="bi bi-funnel me-1" aria-hidden="true"></i>Фильтры
     </button>
-    <div class="collapse d-md-block{% if request.GET %} show{% endif %}" id="mailFiltersCollapse">
-      <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mail-filters"
+    <div class="collapse d-md-block show" id="mailFiltersCollapse">
+      <form method="get" id="mailFiltersForm" class="mail-filters"
             hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
             hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
             hx-push-url="true"
             data-role="mail-filters">
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
-          {{ filter.form.status }}
+        <div class="row g-2 align-items-end mail-filters__primary">
+          <div class="col-12 col-sm-6 col-lg-4">
+            <label class="form-label small mb-1" for="mailSenderFilter">От кого</label>
+            {{ filter.form.sender }}
+            <datalist id="mailSenderOptions">
+              {% for option in sender_options %}
+                <option value="{{ option.value }}">{% if option.label %}{{ option.label }}{% endif %}</option>
+              {% endfor %}
+            </datalist>
+          </div>
+          <div class="col-6 col-sm-6 col-lg-3">
+            <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
+            {{ filter.form.category }}
+            <div class="form-text mail-filters__note"
+                 title="Письма без подтверждённой категории видны только при пустом фильтре">
+              Только подтверждённые
+            </div>
+          </div>
+          <div class="col-6 col-sm-6 col-lg-2">
+            <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
+            {{ filter.form.status }}
+          </div>
+          <div class="col-12 col-sm-6 col-lg-3">
+            <label class="form-label small mb-1" for="mailSortFilter">Сортировка</label>
+            <select id="mailSortFilter" name="sort" class="form-select form-select-sm"
+                    form="mailFiltersForm"
+                    hx-get="" hx-target="#mail-list" hx-trigger="change"
+                    hx-include="closest form"
+                    aria-label="Сортировка реестра по дате получения">
+              {% for code, title in sort_choices %}
+                <option value="{{ code }}" {% if sort == code %}selected{% endif %}>{{ title }}</option>
+              {% endfor %}
+            </select>
+          </div>
         </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
-          {{ filter.form.category }}
-          <div class="form-text">Только подтверждённые; без подтверждения — при пустом фильтре.</div>
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailProjectFilter">Проект / объект</label>
-          {{ filter.form.project }}
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
-          {{ filter.form.assigned_to }}
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
-          {{ filter.form.due }}
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
-          {{ filter.form.pending }}
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label small mb-1" for="mailSenderFilter">От кого</label>
-          {{ filter.form.sender }}
-          <datalist id="mailSenderOptions">
-            {% for option in sender_options %}
-              <option value="{{ option.value }}">{% if option.label %}{{ option.label }}{% endif %}</option>
-            {% endfor %}
-          </datalist>
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailReceivedFromFilter">Получено с</label>
-          {{ filter.form.received_from }}
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailReceivedToFilter">Получено по</label>
-          {{ filter.form.received_to }}
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label small mb-1" for="mailSortFilter">Сортировка</label>
-          <select id="mailSortFilter" name="sort" class="form-select form-select-sm"
-                  form="mailFiltersForm"
-                  hx-get="" hx-target="#mail-list" hx-trigger="change"
-                  hx-include="closest form"
-                  aria-label="Сортировка реестра по дате получения">
-            {% for code, title in sort_choices %}
-              <option value="{{ code }}" {% if sort == code %}selected{% endif %}>{{ title }}</option>
-            {% endfor %}
-          </select>
-        </div>
-        <div class="col-12 text-end">
-          <button type="reset" class="btn btn-sm btn-outline-secondary"
-                  onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
-        </div>
+
+        {% comment %}
+          М-4-UI-2а: свёрнутые условия. Счётчик в summary показывает,
+          сколько условий задано, чтобы фильтр не терялся в закрытой
+          секции; значение обновляется OOB-свопом из _inbox_table.html.
+        {% endcomment %}
+        <details class="mail-more-filters" id="mailMoreFilters" data-role="mail-more-filters">
+          <summary class="mail-more-filters__summary" data-role="mail-more-filters-toggle">
+            <i class="bi bi-sliders2" aria-hidden="true"></i>
+            <span id="mailExtraFiltersCount">Ещё фильтры{% include 'mail/_extra_filter_count.html' %}</span>
+            <span class="mail-more-filters__caption">проект, исполнитель, срок, подтверждение, период</span>
+          </summary>
+          <div class="row g-2 align-items-end mail-more-filters__fields">
+            <div class="col-6 col-md-4 col-lg-2">
+              <label class="form-label small mb-1" for="mailProjectFilter">Проект / объект</label>
+              {{ filter.form.project }}
+            </div>
+            <div class="col-6 col-md-4 col-lg-2">
+              <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
+              {{ filter.form.assigned_to }}
+            </div>
+            <div class="col-6 col-md-4 col-lg-2">
+              <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
+              {{ filter.form.due }}
+            </div>
+            <div class="col-6 col-md-4 col-lg-2">
+              <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
+              {{ filter.form.pending }}
+            </div>
+            <div class="col-6 col-md-4 col-lg-2">
+              <label class="form-label small mb-1" for="mailReceivedFromFilter">Получено с</label>
+              {{ filter.form.received_from }}
+            </div>
+            <div class="col-6 col-md-4 col-lg-2">
+              <label class="form-label small mb-1" for="mailReceivedToFilter">Получено по</label>
+              {{ filter.form.received_to }}
+            </div>
+          </div>
+        </details>
       </form>
     </div>
   </div>
