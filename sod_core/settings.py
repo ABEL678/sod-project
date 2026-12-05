@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 import logging
 import os
+import sys
 from dotenv import load_dotenv
 load_dotenv()
 from pathlib import Path
@@ -210,6 +211,16 @@ CELERY_BROKER_URL = os.environ.get(
 CELERY_TASK_ALWAYS_EAGER = env_bool('CELERY_TASK_ALWAYS_EAGER', True)
 CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_TASK_IGNORE_RESULT = True
+
+# P-7б-fix: пул воркера платформенно-зависимый. На Windows prefork
+# (billiard SpawnPoolWorker) несовместим со spawn-моделью: воркер падает
+# в цикле OSError(9, 'Неверный дескриптор') / PermissionError [WinError 5],
+# тики Beat не доходят до задач. CELERY_POOL задаёт пул явно (например,
+# threads); если переменная не задана — Windows получает solo, остальные
+# платформы (Linux/прод) остаются на prefork по умолчанию.
+CELERY_WORKER_POOL = os.environ.get('CELERY_POOL', 'prefork')
+if sys.platform == 'win32' and not os.environ.get('CELERY_POOL'):
+    CELERY_WORKER_POOL = 'solo'
 
 # Расписание напоминаний (CELERY_BEAT_SCHEDULE) — ниже, после TIME_ZONE:
 # crontab-часы должны считаться в часовом поясе проекта, поэтому блок
