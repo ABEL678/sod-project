@@ -714,10 +714,13 @@ def _register_fetch_success(
     account.alert_sent_at = None
     # Watermark обновляется только реальными значениями адаптера:
     # тестовые транспорты без атрибутов watermark не затирают позицию.
+    # P-2-fix: '0' — валидный watermark после сброса UIDVALIDITY (пустая
+    # выдача), поэтому пустая строка — единственный признак «адаптер
+    # watermark не сообщил».
     last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
     uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
-    if last_seen_uid:
-        account.last_uid = last_seen_uid
+    if last_seen_uid and str(last_seen_uid).isdigit():
+        account.last_uid = str(last_seen_uid)
     if uidvalidity:
         account.uidvalidity = uidvalidity
     account.save(update_fields=[
@@ -2202,23 +2205,35 @@ def _daily_classification_limit() -> int:
         return 0
 
 
-def mail_daily_classification_count(company: Company) -> int:
-    """Сколько писем компании уже получило LLM-классификацию за сутки.
+def _daily_classification_count(company_id: int) -> int:
+    """Письма компании, у которых текущий ``llm_run`` — mail_classify за сутки.
 
-    Счётчик — записи журнала LLMCallLog (purpose ``mail_classify``),
-    связанные с письмами компании, за текущие календарные сутки зоны
-    проекта. Считаются и успешные, и ошибочные вызовы (письмо связано с
-    журналом и при ошибке — P-5h); несостоявшийся вызов без провайдера
-    в журнал не пишется и лимит не расходует.
+    Общий счётчик для ``mail_daily_classification_count`` и
+    ``classification_remaining`` (P-2-fix: один запрос вместо дублирования).
     """
     from ai_checks.domain.models import LLMCallLog
 
     return IncomingEmail.objects.filter(
-        company=company,
+        company_id=company_id,
         llm_run__isnull=False,
         llm_run__purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
         llm_run__created_at__date=timezone.localdate(),
     ).count()
+
+
+def mail_daily_classification_count(company) -> int:
+    """Сколько писем компании уже получило LLM-классификацию за сутки.
+
+    ``company`` — объект ``Company`` или его pk (второй вариант —
+    ``classification_remaining``). Счётчик — записи журнала LLMCallLog
+    (purpose ``mail_classify``), связанные с письмами компании, за
+    текущие календарные сутки зоны проекта. Считаются и успешные, и
+    ошибочные вызовы (письмо связано с журналом и при ошибке — P-5h);
+    несостоявшийся вызов без провайдера в журнал не пишется и лимит не
+    расходует.
+    """
+    company_id = company.pk if isinstance(company, Company) else int(company)
+    return _daily_classification_count(company_id)
 
 
 def classification_remaining(company_id: int) -> int | None:
@@ -2234,19 +2249,7 @@ def classification_remaining(company_id: int) -> int | None:
     limit = _daily_classification_limit()
     if not limit:
         return None
-    from ai_checks.domain.models import LLMCallLog
-
-    count = (
-        IncomingEmail.objects
-        .filter(
-            company_id=company_id,
-            llm_run__isnull=False,
-            llm_run__purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
-            llm_run__created_at__date=timezone.localdate(),
-        )
-        .count()
-    )
-    return max(limit - count, 0)
+    return max(limit - mail_daily_classification_count(company_id), 0)
 
 
 def mailbox_is_configured(mailbox: Mailbox) -> bool:
@@ -2409,10 +2412,12 @@ def poll_mailbox(
       ``process_classification_queue``, который уважает
       ``MAIL_CLASSIFY_DAILY_LIMIT``. Ручной ``import_eml`` по-прежнему
       классифицирует синхронно (пользователь у экрана);
-    - В11 (P-7б-fix №4): перед созданием письма проверяется суточный
-      лимит принятых писем компании; при исчерпании цикл останавливается
-      БЕЗ сдвига watermark и без disabled — продолжение на следующем
-      цикле;
+    - В11 (P-7б-fix №4, P-2-fix N2): суточный лимит принятых писем
+      компании проверяется ДО ``fetch_new`` — при исчерпании цикл
+      возвращает ``limit_reached`` без сетевой активности; лимит,
+      исчерпанный по ходу цикла, останавливает создание на текущем
+      письме. В обоих случаях watermark и ``last_fetch_at`` не двигаются,
+      ящик остаётся активным — продолжение следующим циклом;
     - сетевой сбой/аутентификация/ключ и любые неожиданные исключения —
       ``failed`` без исключения, счётчик ошибок и (по порогу) отключение
       ящика.
@@ -2438,11 +2443,29 @@ def poll_mailbox(
         )
     transport = transport or default_mailbox_transport()
     try:
-        messages = transport.fetch_new(mailbox)
         limit = _daily_incoming_limit()
         accepted_today = (
             mail_daily_incoming_count(mailbox.company) if limit else 0
         )
+        if limit and accepted_today >= limit:
+            # P-2-fix (N2): лимит уже исчерпан — не открываем сеть вовсе.
+            # Watermark и last_fetch_at не двигаются, ящик остаётся
+            # активным; письма дождутся восстановления лимита.
+            return _register_poll_success(
+                mailbox,
+                transport,
+                fetched=0,
+                created=0,
+                duplicates=0,
+                parse_errors=0,
+                queued=0,
+                limit_reached=True,
+                limit=limit,
+                accepted_today=accepted_today,
+                advance_watermark=False,
+                touch_fetch_at=False,
+            )
+        messages = transport.fetch_new(mailbox)
         created = duplicates = parse_errors = queued = 0
         limit_reached = False
         for message in messages:

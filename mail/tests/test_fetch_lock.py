@@ -17,8 +17,13 @@ from unittest import mock
 from django.test import override_settings
 
 from mail.adapters.local_lock import LocalFetchLock
+from mail.adapters.mailbox_lock import (
+    LocalMailboxLock,
+    RedisMailboxLock,
+    mailbox_lock_ttl,
+)
 from mail.adapters.redis_lock import RedisFetchLock
-from mail.ports.mail_lock import FetchLock, lock_key, lock_ttl
+from mail.ports.mail_lock import FetchLock, lock_key, lock_ttl, mailbox_lock_key
 
 from mail.tests.base import MailTestBase
 
@@ -155,3 +160,29 @@ class RedisFetchLockTests(MailTestBase):
             from_url.return_value.set.return_value = True
             self.assertTrue(lock.acquire())
             from_url.assert_called_once_with('redis://test-host:6379/0')
+
+
+class MailboxLockTtlTests(MailTestBase):
+    """P-2-fix (N1): TTL лока поллера выше worst-case IMAP-цикла."""
+
+    @override_settings(MAILBOX_CYCLE_TIME_BUDGET=240, MAIL_IMAP_TIMEOUT=60)
+    def test_ttl_covers_cycle_budget(self):
+        # Бюджет 240 + таймаут 60 + запас на разбор 600 = 900 с.
+        self.assertEqual(mailbox_lock_ttl(300), 900)
+        # Для маленького poll_interval TTL не 2×60=120, а выше цикла.
+        self.assertEqual(mailbox_lock_ttl(60), 900)
+        self.assertEqual(mailbox_lock_ttl(0), 900)
+        self.assertEqual(LocalMailboxLock(1, 60)._ttl, 900)
+
+        client = InMemoryRedis()
+        lock = RedisMailboxLock(1, 60, client=client)
+        self.assertEqual(lock._ttl, 900)
+        self.assertTrue(lock.acquire())
+        self.assertEqual(client.ttl(mailbox_lock_key(1)), 900)
+        lock.release()
+
+    @override_settings(MAILBOX_CYCLE_TIME_BUDGET=120, MAIL_IMAP_TIMEOUT=30)
+    def test_ttl_uses_settings(self):
+        # 120 + 30 + 600 = 750; прежнее правило (2×300) не больше.
+        self.assertEqual(mailbox_lock_ttl(300), 750)
+        self.assertEqual(mailbox_lock_ttl(60), 750)

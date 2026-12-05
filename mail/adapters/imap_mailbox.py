@@ -12,7 +12,11 @@ last — фильтруется). Смена UIDVALIDITY — полная све
 новые письма с UID ниже старого watermark не собрались бы). Дубли
 отсекает уникальный индекс (company, message_id) WHERE mailbox IS NOT
 NULL (P-7а-fix). Лимит цикла — 100 писем (как у сборщика P-2), остаток
-добирается следующим циклом.
+добирается следующим циклом. P-2-fix (N1): цикл дополнительно ограничен
+бюджетом времени ``MAILBOX_CYCLE_TIME_BUDGET`` — при его исчерпании
+выборка останавливается, watermark остаётся по последнему выбранному
+письму (без потерь). P-2-fix (BODY.PEEK): тело забирается
+``BODY.PEEK[]`` — флаг ``\\Seen`` в ящике сотрудника не ставится.
 
 Разбор письма здесь НЕ выполняется: адаптер отдаёт сырые RFC822-байты,
 домен разбирает их ``mail.domain.eml.parse_eml`` (требование P-7б —
@@ -31,6 +35,7 @@ from __future__ import annotations
 
 import imaplib
 import logging
+import time
 from typing import Callable
 
 from django.conf import settings
@@ -52,6 +57,25 @@ def _imap_timeout() -> int:
         return max(int(getattr(settings, 'MAIL_IMAP_TIMEOUT', 60) or 60), 1)
     except (TypeError, ValueError):
         return 60
+
+
+def _cycle_budget() -> float:
+    """Бюджет времени цикла поллера (с), MAILBOX_CYCLE_TIME_BUDGET.
+
+    P-2-fix (N1): цикл останавливает выборку новых писем по достижении
+    бюджета, остаток добирается следующим циклом (watermark — по
+    последнему выбранному письму, без потерь). Это ограничивает
+    worst-case цикла и позволяет держать TTL лока выше него
+    (mail/adapters/mailbox_lock.py::mailbox_lock_ttl). Минимум 30 с —
+    защита от нулевого/отрицательного значения.
+    """
+    try:
+        return max(
+            float(getattr(settings, 'MAILBOX_CYCLE_TIME_BUDGET', 240) or 240),
+            30.0,
+        )
+    except (TypeError, ValueError):
+        return 240.0
 
 
 def _default_imap_factory(mailbox):
@@ -96,6 +120,7 @@ class MailboxImapAdapter:
         secret = decrypt_secret(getattr(mailbox, 'secret', '') or '')
         stored_uid = int(getattr(mailbox, 'last_seen_uid', 0) or 0)
         stored_uidvalidity = getattr(mailbox, 'uidvalidity', '') or ''
+        deadline = time.monotonic() + _cycle_budget()
         connection = None
         messages: list[MailboxMessage] = []
         max_uid = stored_uid
@@ -123,6 +148,16 @@ class MailboxImapAdapter:
             max_uid = stored_uid
             uids = self._search_uids(connection, stored_uid)
             for uid in uids[:MAILBOX_FETCH_CYCLE_LIMIT]:
+                if time.monotonic() >= deadline:
+                    # P-2-fix (N1): цикл ограничен бюджетом времени —
+                    # остаток писем доберётся следующим циклом; watermark
+                    # остаётся по последнему выбранному письму (без потерь).
+                    logger.info(
+                        'IMAP %s: бюджет времени цикла %.0f с исчерпан, '
+                        'остаток доберётся следующим циклом (ящик %s)',
+                        mailbox.host, _cycle_budget(), mailbox.pk,
+                    )
+                    break
                 messages.append(MailboxMessage(
                     uid=uid,
                     raw_bytes=self._fetch_raw(connection, uid),
@@ -236,8 +271,15 @@ class MailboxImapAdapter:
 
     @staticmethod
     def _fetch_raw(connection, uid: int) -> bytes:
-        """RFC822-байты письма по UID; ошибка — MailConnectionError."""
-        status, fetch_data = connection.uid('FETCH', str(uid), '(RFC822)')
+        """RFC822-байты письма по UID; ошибка — MailConnectionError.
+
+        P-2-fix: ``BODY.PEEK[]`` вместо ``RFC822`` — письма в ящиках
+        сотрудников не помечаются прочитанными (флаг ``\\Seen`` не
+        ставится); содержимое при этом идентично ``RFC822``.
+        """
+        status, fetch_data = connection.uid(
+            'FETCH', str(uid), '(BODY.PEEK[])',
+        )
         if status != 'OK' or not fetch_data or not isinstance(fetch_data[0], tuple):
             raise MailConnectionError(f'IMAP: письмо UID {uid} не получено')
         return fetch_data[0][1] or b''

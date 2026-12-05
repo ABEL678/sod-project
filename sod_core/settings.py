@@ -164,6 +164,14 @@ MAIL_MAILBOX_FAILURE_THRESHOLD = int(
 MAIL_IMAP_TIMEOUT = int(
     os.environ.get('MAIL_IMAP_TIMEOUT', '60') or 60,
 )
+# P-2-fix (N1): бюджет времени цикла IMAP-поллера рабочего ящика, секунды.
+# При исчерпании выборка новых писем останавливается (остаток — следующим
+# циклом, watermark по последнему выбранному письму, без потерь). Ограничивает
+# worst-case цикла; TTL лока поллера = бюджет + MAIL_IMAP_TIMEOUT + запас на
+# разбор/сохранение (mail/adapters/mailbox_lock.py). Минимум 30 с.
+MAILBOX_CYCLE_TIME_BUDGET = int(
+    os.environ.get('MAILBOX_CYCLE_TIME_BUDGET', '240') or 240,
+)
 
 # ─── Почтовый контур К10, этап P-5: локальная LLM-сортировка ───
 # Спека P5 (решение владельца, ПП № 614): классификация писем — ТОЛЬКО

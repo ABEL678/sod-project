@@ -6,10 +6,16 @@
   (одна семантика «рабочая переписка» с ручным завозом);
 - дедуп по Message-ID при повторном сборе (и при смене UIDVALIDITY);
 - инкремент ``last_seen_uid`` и сохранение UIDVALIDITY;
-- суточный лимит классификаций: сверх лимита письмо собирается без
-  LLM-подсказки, категория пуста;
-- классификация при завозе: только подсказка (В12), журнал LLMCallLog,
-  запись при ошибке модели;
+- отложенная классификация: поллер только ставит письмо в очередь P-5
+  (``schedule_email_classify``), LLM в цикле не вызывается; разбор —
+  ``process_classification_queue``, который уважает суточный лимит
+  ``MAIL_CLASSIFY_DAILY_LIMIT`` (сверх лимита письмо остаётся в очереди,
+  а не теряется);
+- В11: суточный лимит принятых писем — пред-проверка ДО ``fetch_new``
+  (без сети) и остановка по ходу цикла, watermark/``last_fetch_at`` не
+  двигаются, ящик не отключается;
+- классификация при завозе (ручной ``import_eml``) — синхронная, только
+  подсказка (В12), журнал LLMCallLog, запись при ошибке модели;
 - СПАМ-подсказка не попадает в очередь подтверждения;
 - отказоустойчивость: ошибка подключения не роняет задачу, счётчик
   ошибок, отключение ящика по порогу, сброс при успехе;
@@ -88,7 +94,9 @@ class FakeMailboxTransport:
         max_uid = int(getattr(mailbox, 'last_seen_uid', 0) or 0)
         for message in batch:
             max_uid = max(max_uid, message.uid)
-        self.last_seen_uid = str(max_uid) if max_uid else ''
+        # P-2-fix (N6): как боевой адаптер — явный '0' при пустой выдаче,
+        # а не '' (иначе сервис не сохранит сброс watermark).
+        self.last_seen_uid = str(max_uid)
         return batch
 
     def check_connection(self, mailbox):
@@ -262,6 +270,59 @@ class PollerImportTests(PollerBase):
         self.mailbox.refresh_from_db()
         self.assertEqual(self.mailbox.last_seen_uid, 2)
         self.assertIsNotNone(self.mailbox.last_fetch_at)
+
+    @override_settings(MAIL_DAILY_INCOMING_LIMIT=1)
+    def test_limit_precheck_skips_network_and_resumes(self):
+        """P-2-fix (N2): исчерпанный лимит — return до fetch_new."""
+        # Одно письмо компании уже принято сегодня — лимит исчерпан.
+        self._create_email('p7b-limit-pre@example.ru')
+        transport = FakeMailboxTransport([
+            self._messages((1, '<p7b-pre1@example.ru>')),
+        ])
+        report = poll_mailbox(self.mailbox.pk, transport=transport)
+        self.assertTrue(report['limit_reached'])
+        self.assertEqual(report['created'], 0)
+        self.assertEqual(transport.fetch_calls, 0)  # сети не было
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 0)
+        self.assertEqual(self.mailbox.uidvalidity, '')
+        self.assertIsNone(self.mailbox.last_fetch_at)
+        self.assertEqual(self.mailbox.status, Mailbox.Status.ACTIVE)
+        self.assertEqual(self.mailbox.failure_count, 0)
+
+        # Лимит восстановлен — сбор идёт с прежнего watermark.
+        with override_settings(MAIL_DAILY_INCOMING_LIMIT=10):
+            report = poll_mailbox(self.mailbox.pk, transport=transport)
+        self.assertFalse(report['limit_reached'])
+        self.assertEqual(report['created'], 1)
+        self.assertEqual(transport.fetch_calls, 1)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 1)
+        self.assertIsNotNone(self.mailbox.last_fetch_at)
+
+    @override_settings(MAIL_DAILY_INCOMING_LIMIT=1)
+    def test_limit_mid_cycle_stops_after_created(self):
+        """Лимит, исчерпанный по ходу цикла: созданное не откатывается."""
+        messages = self._messages(
+            (1, '<p7b-mid1@example.ru>'),
+            (2, '<p7b-mid2@example.ru>'),
+        )
+        transport = FakeMailboxTransport([messages, messages])
+        report = poll_mailbox(self.mailbox.pk, transport=transport)
+        self.assertTrue(report['limit_reached'])
+        self.assertEqual(report['created'], 1)
+        self.assertEqual(transport.fetch_calls, 1)
+        self.mailbox.refresh_from_db()
+        # Watermark не сдвинут: письма будут получены следующим циклом.
+        self.assertEqual(self.mailbox.last_seen_uid, 0)
+        self.assertIsNone(self.mailbox.last_fetch_at)
+
+        with override_settings(MAIL_DAILY_INCOMING_LIMIT=10):
+            report = poll_mailbox(self.mailbox.pk, transport=transport)
+        self.assertEqual(report['created'], 1)   # второе письмо
+        self.assertEqual(report['duplicates'], 1)  # первое уже в реестре
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 2)
 
 
 class PollerClassificationTests(PollerBase):

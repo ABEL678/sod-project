@@ -204,7 +204,12 @@ class ImapSmtpAdapter:
                     connection.logout()
                 except Exception:  # noqa: BLE001 — закрытие не должно маскировать ошибку
                     pass
-        self.last_seen_uid = str(max_uid) if max_uid else ''
+        # P-2-fix: после смены UIDVALIDITY и пустой первой выдачи отдаём
+        # явный '0', а не '' — иначе сервис сохранит новый uidvalidity,
+        # но оставит старый last_uid, и письма с UID ниже старого
+        # watermark больше не соберутся (пустая строка — единственный
+        # признак «адаптер watermark не сообщил»).
+        self.last_seen_uid = str(max_uid)
         self.last_uidvalidity = uidvalidity
         if len(raws) >= FETCH_CYCLE_LIMIT:
             logger.info(

@@ -7,6 +7,10 @@ FakeImap из test_imap_smtp. Разбор письма в адаптер не �
 
 from __future__ import annotations
 
+from unittest import mock
+
+from django.test import override_settings
+
 from mail.adapters.imap_mailbox import MailboxImapAdapter
 from mail.domain.models import IncomingEmail, Mailbox
 from mail.domain.services import poll_mailbox
@@ -105,6 +109,42 @@ class MailboxImapAdapterTests(MailTestBase):
             message_id='<p7b-after-reset@example.ru>',
         )
         self.assertEqual(email.mailbox_id, self.mailbox.pk)
+
+    def test_fetch_uses_body_peek_and_does_not_mark_seen(self):
+        """P-2-fix: BODY.PEEK[] не ставит \\Seen в ящике сотрудника."""
+        raw = build_eml(message_id='<p7b-peek@example.ru>')
+        fake = FakeImap(store={'INBOX': {1: raw}}, uidvalidity='42')
+        adapter = MailboxImapAdapter(imap_factory=lambda mailbox: fake)
+
+        messages = adapter.fetch_new(self.mailbox)
+        self.assertEqual([message.uid for message in messages], [1])
+        self.assertEqual(messages[0].raw_bytes, raw)
+        self.assertEqual(adapter.last_seen_uid, '1')
+        # Серверная заглушка: RFC822 поставил бы \Seen, BODY.PEEK[] — нет.
+        self.assertEqual(fake.fetch_specs, ['(BODY.PEEK[])'])
+        self.assertEqual(fake.seen, set())
+
+    @override_settings(MAILBOX_CYCLE_TIME_BUDGET=30)
+    def test_cycle_time_budget_stops_fetching(self):
+        """P-2-fix (N1): по бюджету цикл останавливает выборку, watermark — по факту."""
+        fake = FakeImap(
+            store={'INBOX': {
+                uid: build_eml(message_id=f'<p7b-budget-{uid}@example.ru>')
+                for uid in (1, 2, 3)
+            }},
+            uidvalidity='42',
+        )
+        adapter = MailboxImapAdapter(imap_factory=lambda mailbox: fake)
+        # monotonic: старт 0.0 → дедлайн 30; первое письмо 0.5; второе — 31.
+        with mock.patch(
+            'mail.adapters.imap_mailbox.time.monotonic',
+            side_effect=[0.0, 0.5, 31.0],
+        ):
+            messages = adapter.fetch_new(self.mailbox)
+
+        self.assertEqual([message.uid for message in messages], [1])
+        self.assertEqual(adapter.last_seen_uid, '1')
+        self.assertEqual(len(fake.fetch_specs), 1)
 
     def test_check_connection_auth_error_has_no_secret(self):
         fake = FakeImap(fail_login=True)

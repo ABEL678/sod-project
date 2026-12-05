@@ -16,7 +16,11 @@ from django.test import override_settings
 
 from mail.adapters.imap_smtp import ImapSmtpAdapter, _parse_message
 from mail.ports.mail_transport import MailConnectionError, MailTransport
-from mail.domain.services import create_outgoing_email, send_outgoing_email
+from mail.domain.services import (
+    create_outgoing_email,
+    fetch_mail_account,
+    send_outgoing_email,
+)
 
 from mail.tests.base import MailTestBase
 
@@ -64,6 +68,10 @@ class FakeImap:
         self.selected = None
         self.searches: list[str] = []
         self.logout_called = False
+        # P-2-fix: серверная модель флага \Seen — RFC822 ставит его,
+        # BODY.PEEK[] — нет (тест «письма не помечаются прочитанными»).
+        self.seen: set[int] = set()
+        self.fetch_specs: list[str] = []
 
     def login(self, login_name, secret):
         if self.fail_login:
@@ -92,8 +100,14 @@ class FakeImap:
             return ('OK', [' '.join(str(u) for u in matching).encode('ascii')])
         if command == 'FETCH':
             uid = int(args[0])
+            spec = args[1] if len(args) > 1 else ''
             raw = self.store[self.selected][uid]
-            header = f'{uid} (RFC822 {{{len(raw)}}}'.encode('ascii')
+            self.fetch_specs.append(spec)
+            if 'PEEK' not in str(spec).upper():
+                # RFC822 (и BODY[]) помечают письмо прочитанным; BODY.PEEK[] — нет.
+                self.seen.add(uid)
+            item = 'BODY[]' if 'PEEK' in str(spec).upper() else 'RFC822'
+            header = f'{uid} ({item} {{{len(raw)}}}'.encode('ascii')
             return ('OK', [(header, raw), b')'])
         raise AssertionError(f'неподдерживаемая команда {command}')
 
@@ -255,6 +269,37 @@ class ImapFetchTests(MailTestBase):
         self.assertEqual(imap_fake.searches[0], 'UID 1:*')
         self.assertEqual([int(raw.uid) for raw in raws], [5, 6, 7])
         self.assertEqual(adapter.last_uidvalidity, '43')
+
+    def test_empty_after_uidvalidity_change_resets_watermark(self):
+        """P-2-fix: пустая выдача после смены UIDVALIDITY даёт last_uid='0'.
+
+        Интеграция «адаптер → сервис → БД»: ящик с watermark 500 и
+        UIDVALIDITY 42, сервер отдаёт UIDVALIDITY=99 и пустой INBOX —
+        в БД должно остаться 99/0; следующий цикл собирает UID 1 (< 500).
+        """
+        fake = FakeImap(store={'INBOX': {}}, uidvalidity='99')
+        self.account.last_uid = '500'
+        self.account.uidvalidity = '42'
+        self.account.save(update_fields=['last_uid', 'uidvalidity'])
+        adapter = self._adapter(fake)
+
+        report = fetch_mail_account(self.account.pk, transport=adapter)
+        self.assertFalse(report['failed'])
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.uidvalidity, '99')
+        self.assertEqual(self.account.last_uid, '0')
+        self.assertEqual(adapter.last_seen_uid, '0')
+
+        # В пересозданном ящике появилось письмо с UID 1 (< старого 500).
+        fake.store['INBOX'][1] = build_rfc822(
+            subject='После смены UIDVALIDITY',
+            message_id='<p2-after-reset@example.ru>',
+        )
+        report = fetch_mail_account(self.account.pk, transport=adapter)
+        self.assertEqual(report['created'], 1)
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.last_uid, '1')
+        self.assertEqual(fake.searches[-1], 'UID 1:*')
 
     def test_folder_filters_respected(self):
         store = {
