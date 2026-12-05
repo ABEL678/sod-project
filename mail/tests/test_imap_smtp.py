@@ -301,6 +301,24 @@ class ImapFetchTests(MailTestBase):
         self.assertEqual(self.account.last_uid, '1')
         self.assertEqual(fake.searches[-1], 'UID 1:*')
 
+    def test_p2_adapter_uses_rfc822_and_marks_seen(self):
+        """F-6/P-2-fix-2: legacy P-2 остаётся на RFC822 и ставит \\Seen.
+
+        Осознанное различие с Mailbox-поллером (там BODY.PEEK[]): тест
+        фиксирует контракт, чтобы правка PEEK не «утекла» в P-2.
+        """
+        raw = build_rfc822(
+            subject='P-2 RFC822', message_id='<p2-rfc822@example.ru>',
+        )
+        fake = FakeImap(store={'INBOX': {5: raw}}, uidvalidity='42')
+        adapter = self._adapter(fake)
+
+        raws = adapter.fetch_new(self.account)
+        self.assertEqual([raw.uid for raw in raws], ['5'])
+        self.assertEqual(fake.fetch_specs, ['(RFC822)'])
+        # RFC822 ставит \Seen (PEEK — нет; см. test_p7b_adapter).
+        self.assertEqual(fake.seen, {5})
+
     def test_folder_filters_respected(self):
         store = {
             'INBOX': {1: build_rfc822(message_id='<mid-inbox@example.ru>')},

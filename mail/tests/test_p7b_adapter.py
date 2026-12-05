@@ -146,6 +146,47 @@ class MailboxImapAdapterTests(MailTestBase):
         self.assertEqual(adapter.last_seen_uid, '1')
         self.assertEqual(len(fake.fetch_specs), 1)
 
+    @override_settings(MAILBOX_CYCLE_TIME_BUDGET=30)
+    def test_cycle_budget_service_persists_and_next_cycle_catches_up(self):
+        """F-6: бюджет → сервис → watermark → остаток следующим циклом.
+
+        Интеграция: остановка выборки по бюджету не теряет письма —
+        сервис сохраняет watermark последнего выбранного письма, а
+        следующий цикл добирает остаток.
+        """
+        fake = FakeImap(
+            store={'INBOX': {
+                uid: build_eml(message_id=f'<p7b-cap-{uid}@example.ru>')
+                for uid in (1, 2, 3)
+            }},
+            uidvalidity='42',
+        )
+        adapter = MailboxImapAdapter(imap_factory=lambda mailbox: fake)
+        with mock.patch(
+            'mail.adapters.imap_mailbox.time.monotonic',
+            side_effect=[0.0, 0.5, 31.0],
+        ):
+            first = poll_mailbox(
+                self.mailbox.pk, transport=adapter, classify=False,
+            )
+        self.assertFalse(first.get('failed'))
+        self.assertEqual(first['created'], 1)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 1)
+        self.assertIsNotNone(self.mailbox.last_fetch_at)
+
+        # Второй цикл без подмены времени: остаток 2, 3 — без потерь.
+        second = poll_mailbox(self.mailbox.pk, transport=adapter, classify=False)
+        self.assertFalse(second.get('failed'))
+        self.assertEqual(second['created'], 2)
+        self.assertEqual(second['duplicates'], 0)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 3)
+        self.assertEqual(
+            IncomingEmail.objects.filter(mailbox=self.mailbox).count(), 3,
+        )
+        self.assertEqual(fake.searches, ['UID 1:*', 'UID 2:*'])
+
     def test_check_connection_auth_error_has_no_secret(self):
         fake = FakeImap(fail_login=True)
         adapter = MailboxImapAdapter(imap_factory=lambda mailbox: fake)

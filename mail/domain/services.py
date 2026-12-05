@@ -719,9 +719,14 @@ def _register_fetch_success(
     # watermark не сообщил».
     last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
     uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
+    # P-2-fix-2 (F-6): UIDVALIDITY сохраняется только вместе с watermark —
+    # пара не расщепляется. Иначе возможен старый last_uid при новом
+    # uidvalidity (ровно дефект N3, но со стороны сервиса).
+    watermark_saved = False
     if last_seen_uid and str(last_seen_uid).isdigit():
         account.last_uid = str(last_seen_uid)
-    if uidvalidity:
+        watermark_saved = True
+    if watermark_saved and uidvalidity:
         account.uidvalidity = uidvalidity
     account.save(update_fields=[
         'last_fetch_at', 'failure_count', 'last_error', 'alert_sent_at',
@@ -2295,6 +2300,7 @@ def _register_poll_success(
     accepted_today: int = 0,
     advance_watermark: bool = True,
     touch_fetch_at: bool = True,
+    keep_state: bool = False,
 ) -> dict:
     """Успешный цикл: статус последнего сбора, watermark, сброс ошибок.
 
@@ -2302,16 +2308,22 @@ def _register_poll_success(
     ``last_fetch_at`` НЕ двигаются (``advance_watermark=False``,
     ``touch_fetch_at=False``) — продолжение на следующем цикле; ящик
     остаётся активным, счётчик ошибок сбрасывается.
+
+    P-2-fix-2 (F-4): ``keep_state=True`` — пред-проверка В11 до
+    ``fetch_new``: сетевой попытки не было, поэтому состояние инцидента
+    (``failure_count``/``last_error``) сохраняется, как в P-2
+    (``keep_error``). Иначе минутные пропуски по лимиту стирали бы
+    серию неудач и текст последней ошибки.
     """
     mailbox = Mailbox.objects.get(pk=mailbox.pk)
     last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
     uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
     mailbox.last_fetch_created = created
-    mailbox.failure_count = 0
-    mailbox.last_error = ''
-    update_fields = [
-        'last_fetch_created', 'failure_count', 'last_error', 'updated_at',
-    ]
+    update_fields = ['last_fetch_created', 'updated_at']
+    if not keep_state:
+        mailbox.failure_count = 0
+        mailbox.last_error = ''
+        update_fields.extend(['failure_count', 'last_error'])
     if touch_fetch_at:
         mailbox.last_fetch_at = timezone.now()
         update_fields.append('last_fetch_at')
@@ -2319,10 +2331,15 @@ def _register_poll_success(
         # P-7б-fix: '0' — валидный watermark после сброса UIDVALIDITY
         # (пустая выдача), поэтому пустая строка — единственный признак
         # «адаптер watermark не сообщил».
+        # P-2-fix-2 (F-6): UIDVALIDITY сохраняется только вместе с
+        # watermark — пара не расщепляется (иначе возможен старый
+        # last_seen_uid при новом uidvalidity).
+        watermark_saved = False
         if last_seen_uid and str(last_seen_uid).isdigit():
             mailbox.last_seen_uid = int(last_seen_uid)
             update_fields.append('last_seen_uid')
-        if uidvalidity:
+            watermark_saved = True
+        if watermark_saved and uidvalidity:
             mailbox.uidvalidity = uidvalidity
             update_fields.append('uidvalidity')
     mailbox.save(update_fields=update_fields)
@@ -2464,6 +2481,7 @@ def poll_mailbox(
                 accepted_today=accepted_today,
                 advance_watermark=False,
                 touch_fetch_at=False,
+                keep_state=True,
             )
         messages = transport.fetch_new(mailbox)
         created = duplicates = parse_errors = queued = 0

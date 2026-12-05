@@ -83,6 +83,33 @@ class EmailAccountAdminForm(forms.ModelForm):
             'poll_interval',
         )
 
+    def clean_folder_filters(self):
+        """P-2-fix-2 (F-7): не более одной папки на ящик.
+
+        Legacy-сборщик P-2 хранит ОДИН watermark ``last_uid``/``uidvalidity``
+        на ящик, а UIDVALIDITY у IMAP — на папку: при двух и более папках
+        пары не сходятся, и часть писем не собирается. Per-folder
+        watermark не реализуется (решение этапа); ограничение — одна
+        папка, пустой список означает INBOX по умолчанию.
+        """
+        value = self.cleaned_data.get('folder_filters')
+        if value in (None, ''):
+            return []
+        if not isinstance(value, (list, tuple)):
+            raise forms.ValidationError(
+                'Правила папок должны быть списком имён папок (JSON-массив), '
+                'например ["INBOX"].',
+            )
+        folders = [str(item).strip() for item in value if str(item).strip()]
+        if len(folders) > 1:
+            raise forms.ValidationError(
+                'P-2 поддерживает не более одной папки: watermark '
+                'last_uid/uidvalidity у ящика один, а UIDVALIDITY у IMAP — '
+                'на папку. Укажите одну папку (например, INBOX) или пустой '
+                'список.',
+            )
+        return folders
+
 
 @admin.register(EmailAccount)
 class EmailAccountAdmin(admin.ModelAdmin):

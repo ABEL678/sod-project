@@ -163,26 +163,36 @@ class RedisFetchLockTests(MailTestBase):
 
 
 class MailboxLockTtlTests(MailTestBase):
-    """P-2-fix (N1): TTL лока поллера выше worst-case IMAP-цикла."""
+    """P-2-fix-2 (F-3/F-8): TTL лока поллера выше worst-case IMAP-цикла."""
 
     @override_settings(MAILBOX_CYCLE_TIME_BUDGET=240, MAIL_IMAP_TIMEOUT=60)
     def test_ttl_covers_cycle_budget(self):
-        # Бюджет 240 + таймаут 60 + запас на разбор 600 = 900 с.
-        self.assertEqual(mailbox_lock_ttl(300), 900)
+        # max(4×60, 240 + 2×60) + 600 = 960 с.
+        self.assertEqual(mailbox_lock_ttl(300), 960)
         # Для маленького poll_interval TTL не 2×60=120, а выше цикла.
-        self.assertEqual(mailbox_lock_ttl(60), 900)
-        self.assertEqual(mailbox_lock_ttl(0), 900)
-        self.assertEqual(LocalMailboxLock(1, 60)._ttl, 900)
+        self.assertEqual(mailbox_lock_ttl(60), 960)
+        self.assertEqual(mailbox_lock_ttl(0), 960)
+        self.assertEqual(LocalMailboxLock(1, 60)._ttl, 960)
 
         client = InMemoryRedis()
         lock = RedisMailboxLock(1, 60, client=client)
-        self.assertEqual(lock._ttl, 900)
+        self.assertEqual(lock._ttl, 960)
         self.assertTrue(lock.acquire())
-        self.assertEqual(client.ttl(mailbox_lock_key(1)), 900)
+        self.assertEqual(client.ttl(mailbox_lock_key(1)), 960)
         lock.release()
 
     @override_settings(MAILBOX_CYCLE_TIME_BUDGET=120, MAIL_IMAP_TIMEOUT=30)
     def test_ttl_uses_settings(self):
-        # 120 + 30 + 600 = 750; прежнее правило (2×300) не больше.
-        self.assertEqual(mailbox_lock_ttl(300), 750)
-        self.assertEqual(mailbox_lock_ttl(60), 750)
+        # max(4×30, 120 + 2×30) + 600 = 780; прежнее правило (2×300) не больше.
+        self.assertEqual(mailbox_lock_ttl(300), 780)
+        self.assertEqual(mailbox_lock_ttl(60), 780)
+
+    @override_settings(MAILBOX_CYCLE_TIME_BUDGET=240, MAIL_IMAP_TIMEOUT=300)
+    def test_ttl_covers_large_imap_timeout(self):
+        """F-3: при большом таймауте TTL покрывает строгую оценку 5×T."""
+        # max(4×300, 240 + 2×300) + 600 = 1800; 5×T = 1500.
+        ttl = mailbox_lock_ttl(300)
+        self.assertEqual(ttl, 1800)
+        self.assertGreaterEqual(ttl, 5 * 300)
+        self.assertGreaterEqual(ttl, 240 + 2 * 300)
+        self.assertEqual(LocalMailboxLock(1, 300)._ttl, 1800)

@@ -38,8 +38,7 @@ import logging
 import time
 from typing import Callable
 
-from django.conf import settings
-
+from mail.adapters.imap_limits import cycle_budget, imap_timeout
 from mail.domain.crypto import MailSecretKeyError, decrypt_secret
 from mail.ports.mail_transport import MailConnectionError
 from mail.ports.mailbox_mail import MailboxMessage
@@ -51,38 +50,11 @@ logger = logging.getLogger(__name__)
 MAILBOX_FETCH_CYCLE_LIMIT = 100
 
 
-def _imap_timeout() -> int:
-    """Таймаут сети (с), настройка MAIL_IMAP_TIMEOUT (по умолчанию 60)."""
-    try:
-        return max(int(getattr(settings, 'MAIL_IMAP_TIMEOUT', 60) or 60), 1)
-    except (TypeError, ValueError):
-        return 60
-
-
-def _cycle_budget() -> float:
-    """Бюджет времени цикла поллера (с), MAILBOX_CYCLE_TIME_BUDGET.
-
-    P-2-fix (N1): цикл останавливает выборку новых писем по достижении
-    бюджета, остаток добирается следующим циклом (watermark — по
-    последнему выбранному письму, без потерь). Это ограничивает
-    worst-case цикла и позволяет держать TTL лока выше него
-    (mail/adapters/mailbox_lock.py::mailbox_lock_ttl). Минимум 30 с —
-    защита от нулевого/отрицательного значения.
-    """
-    try:
-        return max(
-            float(getattr(settings, 'MAILBOX_CYCLE_TIME_BUDGET', 240) or 240),
-            30.0,
-        )
-    except (TypeError, ValueError):
-        return 240.0
-
-
 def _default_imap_factory(mailbox):
     """Соединение по режиму ящика: IMAP4_SSL либо IMAP4 + STARTTLS."""
     host = mailbox.host
     port = int(mailbox.port or 993)
-    timeout = _imap_timeout()
+    timeout = imap_timeout()
     if getattr(mailbox, 'encryption', 'ssl') == 'starttls':
         connection = imaplib.IMAP4(host, port, timeout=timeout)
         try:
@@ -120,7 +92,7 @@ class MailboxImapAdapter:
         secret = decrypt_secret(getattr(mailbox, 'secret', '') or '')
         stored_uid = int(getattr(mailbox, 'last_seen_uid', 0) or 0)
         stored_uidvalidity = getattr(mailbox, 'uidvalidity', '') or ''
-        deadline = time.monotonic() + _cycle_budget()
+        deadline = time.monotonic() + cycle_budget()
         connection = None
         messages: list[MailboxMessage] = []
         max_uid = stored_uid
@@ -155,7 +127,7 @@ class MailboxImapAdapter:
                     logger.info(
                         'IMAP %s: бюджет времени цикла %.0f с исчерпан, '
                         'остаток доберётся следующим циклом (ящик %s)',
-                        mailbox.host, _cycle_budget(), mailbox.pk,
+                        mailbox.host, cycle_budget(), mailbox.pk,
                     )
                     break
                 messages.append(MailboxMessage(

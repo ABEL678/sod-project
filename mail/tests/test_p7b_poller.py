@@ -325,6 +325,60 @@ class PollerImportTests(PollerBase):
         self.assertEqual(self.mailbox.last_seen_uid, 2)
 
 
+    @override_settings(MAIL_DAILY_INCOMING_LIMIT=1)
+    def test_limit_precheck_preserves_incident_state(self):
+        """F-4: пред-проверка В11 не затирает failure_count/last_error."""
+        # Одно письмо компании уже принято сегодня — лимит исчерпан.
+        self._create_email('p7b-state-existing@example.ru')
+        self.mailbox.failure_count = 2
+        self.mailbox.last_error = 'MailConnectionError: down'
+        self.mailbox.save(update_fields=['failure_count', 'last_error'])
+        transport = FakeMailboxTransport([
+            self._messages((1, '<p7b-state@example.ru>')),
+        ])
+        report = poll_mailbox(
+            self.mailbox.pk, transport=transport, classify=False,
+        )
+        self.assertTrue(report['limit_reached'])
+        self.assertEqual(transport.fetch_calls, 0)
+        self.mailbox.refresh_from_db()
+        # Сетевой попытки не было — состояние инцидента сохранено.
+        self.assertEqual(self.mailbox.failure_count, 2)
+        self.assertEqual(self.mailbox.last_error, 'MailConnectionError: down')
+
+        # Лимит восстановлен — сбор работает; успех сбрасывает инцидент.
+        with override_settings(MAIL_DAILY_INCOMING_LIMIT=10):
+            report = poll_mailbox(
+                self.mailbox.pk, transport=transport, classify=False,
+            )
+        self.assertFalse(report['limit_reached'])
+        self.assertEqual(report['created'], 1)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.failure_count, 0)
+        self.assertEqual(self.mailbox.last_error, '')
+
+    def test_uidvalidity_saved_only_with_watermark(self):
+        """F-6: uidvalidity не сохраняется без watermark (пара не рвётся)."""
+        class UidvalidityOnlyTransport(FakeMailboxTransport):
+            def fetch_new(self, mailbox):
+                self.fetch_calls += 1
+                self.last_seen_uid = ''
+                self.last_uidvalidity = '999'
+                return []
+
+        self.mailbox.uidvalidity = '42'
+        self.mailbox.save(update_fields=['uidvalidity'])
+        report = poll_mailbox(
+            self.mailbox.pk,
+            transport=UidvalidityOnlyTransport(),
+            classify=False,
+        )
+        self.assertFalse(report.get('failed'))
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.uidvalidity, '42')
+        self.assertEqual(self.mailbox.last_seen_uid, 0)
+
+
 class PollerClassificationTests(PollerBase):
     """P-7б-fix: поллер только ставит в очередь P-5, разбор — очередь."""
 

@@ -54,6 +54,16 @@ class FetchMailAccountTests(MailTestBase):
         self.account.refresh_from_db()
         self.assertEqual(self.account.last_uid, '')
 
+    def test_uidvalidity_ignored_without_watermark(self):
+        """F-6: uidvalidity не пишется без watermark — пара не расщепляется."""
+        fetch_mail_account(
+            self.account.pk,
+            transport=WatermarkTransport(last_seen_uid='', uidvalidity='99'),
+        )
+        self.account.refresh_from_db()
+        self.assertEqual(self.account.uidvalidity, '')
+        self.assertEqual(self.account.last_uid, '')
+
     def test_connection_failure_increments_counter_without_exception(self):
         with mock.patch.object(NullTransport, 'fetch_new', side_effect=MailConnectionError('IMAP down')):
             report = fetch_mail_account(self.account.pk, transport=NullTransport())

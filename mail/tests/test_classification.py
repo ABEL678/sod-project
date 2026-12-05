@@ -48,6 +48,7 @@ from mail.domain.models import EmailCategory, IncomingEmail
 from mail.domain.services import (
     active_category_codes,
     fetch_new_emails,
+    mail_daily_classification_count,
     set_email_category,
 )
 from mail.tasks import classify_queued_emails
@@ -454,3 +455,27 @@ class ClassificationRetryTests(MailTestBase):
         # P-5h: связь письма с журналом есть и при падении вызова.
         self.assertEqual(email.llm_run_id, runs[1].pk)
         self.assertEqual(email.llm_run.status, LLMCallLog.Status.ERROR)
+
+class DailyClassificationCountTests(MailTestBase):
+    """F-6/P-2-fix-2: публичный счётчик принимает и Company, и pk (N5)."""
+
+    def test_count_accepts_company_object_and_pk(self):
+        email, _ = self._create_email('mid-count@example.ru')
+        run = LLMCallLog.objects.create(
+            provider='test',
+            model='test-1',
+            purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
+        )
+        IncomingEmail.objects.filter(pk=email.pk).update(llm_run=run)
+
+        self.assertEqual(
+            mail_daily_classification_count(self.company), 1,
+        )
+        self.assertEqual(
+            mail_daily_classification_count(self.company.pk), 1,
+        )
+        # Письмо без журнала классификации лимит не расходует.
+        self._create_email('mid-count-2@example.ru')
+        self.assertEqual(
+            mail_daily_classification_count(self.company), 1,
+        )
