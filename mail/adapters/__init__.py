@@ -24,3 +24,21 @@ def default_fetch_lock(account):
     from mail.adapters.redis_lock import RedisFetchLock
 
     return RedisFetchLock(account.pk, account.poll_interval)
+
+
+def default_mailbox_transport():
+    """Боевой IMAP-транспорт рабочих ящиков (P-7б): MailboxImapAdapter.
+
+    Домен вызывает фабрику как fallback ``transport=None``; тесты
+    подставляют подделку явно (правило 7 Спеки).
+    """
+    from mail.adapters.imap_mailbox import MailboxImapAdapter
+
+    return MailboxImapAdapter()
+
+
+def default_mailbox_lock(mailbox):
+    """Боевой лок цикла поллера Mailbox (P-7б): Redis, ключ mail:poll:<id>."""
+    from mail.adapters.mailbox_lock import RedisMailboxLock
+
+    return RedisMailboxLock(mailbox.pk, mailbox.poll_interval)

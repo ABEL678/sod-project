@@ -24,6 +24,19 @@ urlpatterns = [
         views.MailObjectDossierView.as_view(),
         name='object_dossier',
     ),
+    # P-7б: карточка рабочего ящика Mailbox — реквизиты IMAP, статус
+    # последнего сбора и синхронная проверка подключения.
+    path('mailboxes/', views.MailboxListView.as_view(), name='mailboxes'),
+    path(
+        'mailboxes/<int:mailbox_id>/',
+        views.MailboxCardView.as_view(),
+        name='mailbox_card',
+    ),
+    path(
+        'mailboxes/<int:mailbox_id>/check/',
+        views.MailboxCheckView.as_view(),
+        name='mailbox_check',
+    ),
     path(
         '<int:email_id>/confirm-binding/',
         views.MailConfirmBindingView.as_view(),

@@ -60,6 +60,53 @@ def fetch_mail_all() -> int:
     return sum(1 for report in reports if not report.get('failed') and not report.get('skipped'))
 
 
+@shared_task(name='mail.tasks.poll_mailboxes')
+def poll_mailboxes() -> int:
+    """IMAP-поллер рабочих ящиков Mailbox (P-7б, Celery Beat).
+
+    Beat тикает раз в минуту; фактический интервал ящика —
+    ``Mailbox.poll_interval`` (по умолчанию 300 с, как у сборщика P-2).
+    Собираются только активные и настроенные ящики; ошибка одного ящика
+    не валит задачу (сервис считает счётчик и по порогу отключает
+    ящик). Тела писем/вложения/секреты не логируются.
+
+    Возвращает число ящиков с состоявшимся циклом (без failed/skipped).
+    """
+    from mail.domain.services import poll_all_mailboxes
+
+    try:
+        reports = poll_all_mailboxes()
+    except Exception as error:  # noqa: BLE001 — Beat-задача не должна умирать
+        logger.error(
+            'poll_mailboxes: цикл не выполнен: %s: %s',
+            type(error).__name__, error,
+        )
+        return 0
+    for report in reports:
+        if report.get('failed'):
+            logger.error(
+                'poll_mailboxes: %s — сбой: %s',
+                report.get('mailbox'), report.get('error'),
+            )
+        elif report.get('skipped'):
+            logger.info(
+                'poll_mailboxes: %s — пропуск (%s)',
+                report.get('mailbox'), report.get('reason'),
+            )
+        else:
+            logger.info(
+                'poll_mailboxes: %s — fetched=%s created=%s duplicates=%s '
+                'hinted=%s over_limit=%s',
+                report.get('mailbox'), report.get('fetched'),
+                report.get('created'), report.get('duplicates'),
+                report.get('hinted'), report.get('over_limit'),
+            )
+    return sum(
+        1 for report in reports
+        if not report.get('failed') and not report.get('skipped')
+    )
+
+
 @shared_task(name='mail.tasks.classify_queued_emails')
 def classify_queued_emails() -> dict:
     """Разбор очереди LLM-сортировки (P-5, Спека P5).

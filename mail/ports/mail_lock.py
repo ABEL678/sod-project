@@ -18,9 +18,17 @@ from typing import Protocol, runtime_checkable
 # Префикс ключа лока (Спека P2 псевдокод: "mail:fetch:{account.id}").
 LOCK_KEY_TEMPLATE = 'mail:fetch:{account_id}'
 
+# P-7б: лок поллера рабочего ящика Mailbox — отдельное пространство
+# ключей, чтобы id EmailAccount и Mailbox не пересекались.
+MAILBOX_LOCK_KEY_TEMPLATE = 'mail:poll:{mailbox_id}'
+
 
 def lock_key(account_id: int) -> str:
     return LOCK_KEY_TEMPLATE.format(account_id=account_id)
+
+
+def mailbox_lock_key(mailbox_id: int) -> str:
+    return MAILBOX_LOCK_KEY_TEMPLATE.format(mailbox_id=mailbox_id)
 
 
 def lock_ttl(poll_interval: int) -> int:

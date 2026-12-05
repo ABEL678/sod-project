@@ -236,14 +236,96 @@ class EmailNumberRegistryAdmin(admin.ModelAdmin):
     search_fields = ('company__name',)
 
 
+MAILBOX_READONLY_FIELDS = (
+    'last_seen_uid',
+    'uidvalidity',
+    'last_fetch_at',
+    'last_fetch_created',
+    'last_error',
+    'failure_count',
+)
+
+
+class MailboxAdminForm(forms.ModelForm):
+    """Форма ящика сотрудника: секрет — только запись, без вывода значения.
+
+    P-7б: тот же контракт, что у EmailAccountAdminForm — открытый пароль
+    попадает в Mailbox.save() и шифруется Fernet-токеном
+    (MAIL_SECRET_KEY); в БД и в HTML админки токен не показывается.
+    """
+
+    secret_raw = forms.CharField(
+        label='Пароль / секрет (IMAP)',
+        required=False,
+        widget=forms.PasswordInput(
+            render_value=False,
+            attrs={'autocomplete': 'new-password'},
+        ),
+        help_text=(
+            'Только для записи. Хранится Fernet-токеном (MAIL_SECRET_KEY); '
+            'пусто — секрет не меняется.'
+        ),
+    )
+
+    class Meta:
+        model = Mailbox
+        exclude = ('secret',)
+        fields = (
+            'company',
+            'user',
+            'email',
+            'display_name',
+            'status',
+            'host',
+            'port',
+            'encryption',
+            'login',
+            'poll_interval',
+        )
+
+
 @admin.register(Mailbox)
 class MailboxAdmin(admin.ModelAdmin):
-    """Рабочие ящики сотрудников (P-6a): без креденшелов по определению."""
+    """Рабочие ящики сотрудников (P-7а/б): подключение, секрет скрыт."""
 
-    list_display = ('email', 'user', 'display_name', 'status', 'company')
+    form = MailboxAdminForm
+    list_display = (
+        'email', 'user', 'status', 'host', 'last_fetch_at', 'company',
+    )
     list_filter = ('status', 'company')
-    search_fields = ('email', 'display_name', 'user__username')
+    search_fields = ('email', 'display_name', 'login', 'user__username')
     ordering = ('company__name', 'email')
+    # Watermark и счётчики сбора пишет только поллер.
+    readonly_fields = MAILBOX_READONLY_FIELDS
+    fieldsets = (
+        (
+            'Ящик',
+            {'fields': ('company', 'user', 'email', 'display_name', 'status')},
+        ),
+        (
+            'IMAP-подключение',
+            {
+                'fields': (
+                    'host', 'port', 'encryption', 'login', 'secret_raw',
+                    'poll_interval',
+                ),
+            },
+        ),
+        (
+            'Состояние сбора',
+            {
+                'classes': ('collapse',),
+                'fields': MAILBOX_READONLY_FIELDS,
+            },
+        ),
+    )
+
+    def save_model(self, request, obj, form, change):
+        """Записанный пароль уходит в save() — там шифруется Fernet."""
+        raw_secret = form.cleaned_data.get('secret_raw') or ''
+        if raw_secret:
+            obj.secret = raw_secret
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(MailTask)

@@ -1,0 +1,98 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-7б: «Мои ящики» — рабочие ящики Mailbox и состояние IMAP-сбора.
+Креденшелы на страницу не выводятся: только сервер, логин и признак
+«секрет задан»; редактирование — в карточке ящика.
+{% endcomment %}
+{% block title %}Мои ящики — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-mailboxes">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-1 mt-1">Мои ящики</h1>
+      <div class="text-secondary small">
+        Рабочие ящики сотрудников: автоматический сбор рабочей переписки
+        (IMAP). Секрет ящика хранится только в зашифрованном виде.
+      </div>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-owner-queue-link"
+         href="{% url 'mail:owner_queue' %}">
+        <i class="bi bi-inbox me-1" aria-hidden="true"></i>Моя очередь
+      </a>
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-import-link"
+         href="{% url 'mail:import_eml' %}">
+        <i class="bi bi-envelope-plus me-1" aria-hidden="true"></i>Завезти .eml
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% elif message.tags == 'info' %}info{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  {% if not mailboxes %}
+    <div class="alert alert-info py-2" data-role="mail-no-mailboxes">
+      Рабочих ящиков пока нет. Ящик создаётся автоматически при первом
+      <a href="{% url 'mail:import_eml' %}">ручном завозе письма</a>.
+    </div>
+  {% else %}
+    <div class="table-responsive" data-role="mail-mailboxes-table">
+      <table class="table table-hover table-sm align-middle">
+        <thead>
+          <tr>
+            <th scope="col">Ящик</th>
+            <th scope="col">Владелец</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Сервер IMAP</th>
+            <th scope="col">Последний сбор</th>
+            <th scope="col">Новых</th>
+            <th scope="col">Ошибка</th>
+            <th scope="col"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in mailboxes %}
+            <tr data-role="mail-mailbox-row" data-mailbox-id="{{ item.pk }}">
+              <td>
+                <div class="fw-semibold">{{ item.email }}</div>
+                {% if item.display_name %}<div class="text-secondary small">{{ item.display_name }}</div>{% endif %}
+              </td>
+              <td class="small">{{ item.user.username }}</td>
+              <td>
+                {% if item.status == 'active' %}
+                  <span class="badge text-bg-success">Активен</span>
+                {% else %}
+                  <span class="badge text-bg-secondary">Отключён</span>
+                {% endif %}
+              </td>
+              <td class="small">
+                {% if item.host %}{{ item.host }}:{{ item.port }}
+                  {% if item.encryption == 'starttls' %}<span class="text-secondary">(STARTTLS)</span>{% endif %}
+                {% else %}<span class="text-secondary">не настроен</span>{% endif %}
+              </td>
+              <td class="small">
+                {% if item.last_fetch_at %}{{ item.last_fetch_at|date:"d.m.Y H:i" }}
+                {% else %}<span class="text-secondary">—</span>{% endif %}
+              </td>
+              <td class="small">{{ item.last_fetch_created }}</td>
+              <td class="small text-danger">
+                {% if item.last_error %}{{ item.last_error|truncatechars:80 }}{% endif %}
+              </td>
+              <td class="text-end">
+                <a class="btn btn-sm btn-outline-primary"
+                   data-role="mail-mailbox-open"
+                   href="{% url 'mail:mailbox_card' item.pk %}">Открыть</a>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

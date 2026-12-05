@@ -190,28 +190,44 @@ class EmailAccount(models.Model):
 
 
 class Mailbox(models.Model):
-    """Рабочий ящик сотрудника — владелец корреспонденции (P-6a).
+    """Рабочий ящик сотрудника — владелец корреспонденции (P-7а/б).
 
-    Постановка P-6a: письма сотрудников (переписка ГИПа/сотрудников с
-    заказчиком, субподрядчиками и внутри компании) завозятся в систему
-    вручную (файл ``.eml``); источник письма — ящик владельца, который
-    его завозит. Владелец подтверждает привязку письма к объекту.
+    P-7а: письма сотрудников (переписка ГИПа/сотрудников с заказчиком,
+    субподрядчиками и внутри компании) завозятся в систему вручную
+    (файл ``.eml``); источник письма — ящик владельца, который его
+    завозит. Владелец подтверждает привязку письма к объекту.
 
-    КРЕДЕНШЕЛОВ ЗДЕСЬ НЕТ И НЕ ДОЛЖНО БЫТЬ (требование этапа): пароль
-    ящика, сервер IMAP/SMTP, порты и любые секреты появятся в P-6б
-    вместе с IMAP-поллером (там же шифрование по образцу P-2). Поэтому
-    в модели только идентификация и статус; подключение к серверу
-    почты в P-6a не выполняется.
+    P-7б: у ящика появилось IMAP-подключение — хост, порт, режим
+    шифрования, логин и секрет (пароль/app-password). Секрет хранится
+    ТОЛЬКО как Fernet-токен по образцу P-2
+    (``EmailAccount.save``/``mail.domain.crypto``): ``save()`` шифрует
+    изменённый открытый секрет, ключ — ``MAIL_SECRET_KEY`` из
+    окружения, без ключа запись открытого секрета останавливается
+    (fail-closed). Открытое значение не выводится в UI, формах и
+    админке; для соединения — ``decrypt_secret``.
+
+    Watermark поллера: ``last_seen_uid``/``uidvalidity`` — продолжение
+    с последнего обработанного UID (смена UIDVALIDITY — полная сверка,
+    дубли отсекает уникальный индекс (company, message_id) WHERE
+    mailbox IS NOT NULL); ``last_fetch_at``/``last_fetch_created`` —
+    статус последнего сбора, ``last_error``/``failure_count`` —
+    счётчик подряд неудачных циклов (по порогу ящик отключается).
 
     Уникальность — адрес ящика в рамках компании (``company``, ``email``);
     адрес нормализуется (trim + lower) в ``save()``. Пользователь может
-    иметь несколько ящиков (рабочий, личный рабочий адрес и т. п.);
-    в P-6a завоз идёт в ящик владельца, по умолчанию — первый активный.
+    иметь несколько ящиков (рабочий, личный рабочий адрес и т. п.).
     """
 
     class Status(models.TextChoices):
         ACTIVE = 'active', 'Активен'
         DISABLED = 'disabled', 'Отключён'
+
+    class Encryption(models.TextChoices):
+        # Режимы без открытого текста: SSL/TLS сразу (993) или
+        # STARTTLS (143/993). Отката на незашифрованный IMAP нет —
+        # fail-closed, как у SMTP-отправки P-2.
+        SSL = 'ssl', 'SSL/TLS (IMAP4_SSL)'
+        STARTTLS = 'starttls', 'STARTTLS'
 
     company = models.ForeignKey(
         Company,
@@ -239,6 +255,73 @@ class Mailbox(models.Model):
         db_index=True,
         verbose_name='Статус',
     )
+
+    # ── P-7б: IMAP-подключение (креденшелы; секрет — только Fernet) ──
+    host = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Сервер (IMAP)',
+    )
+    port = models.PositiveIntegerField(
+        default=993,
+        verbose_name='Порт IMAP',
+    )
+    encryption = models.CharField(
+        max_length=10,
+        choices=Encryption.choices,
+        default=Encryption.SSL,
+        verbose_name='Шифрование',
+    )
+    login = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Логин',
+    )
+    secret = models.CharField(
+        max_length=512,
+        blank=True,
+        default='',
+        # P-7б: в БД — только Fernet-токен («gAAAAA…»); шифрование при
+        # сохранении (save()), ключ — MAIL_SECRET_KEY (окружение).
+        verbose_name='Секрет (Fernet-токен)',
+    )
+    poll_interval = models.PositiveIntegerField(
+        default=300,
+        verbose_name='Интервал опроса, с',
+    )
+
+    # ── P-7б: watermark и статус последнего сбора ──
+    last_seen_uid = models.PositiveBigIntegerField(
+        default=0,
+        verbose_name='Последний обработанный UID',
+    )
+    uidvalidity = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name='UIDVALIDITY ящика',
+    )
+    last_fetch_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Последний сбор',
+    )
+    last_fetch_created = models.PositiveIntegerField(
+        default=0,
+        verbose_name='Новых писем за последний сбор',
+    )
+    last_error = models.TextField(
+        blank=True,
+        default='',
+        verbose_name='Последняя ошибка сбора',
+    )
+    failure_count = models.PositiveIntegerField(
+        default=0,
+        verbose_name='Неудачных циклов подряд',
+    )
+
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
 
@@ -260,9 +343,34 @@ class Mailbox(models.Model):
     def is_active(self) -> bool:
         return self.status == self.Status.ACTIVE
 
+    @property
+    def has_connection_settings(self) -> bool:
+        """Заполнены ли хост, логин и секрет для IMAP-подключения."""
+        return bool(self.host and self.login and self.secret)
+
     def save(self, *args, **kwargs):
-        """Нормализация адреса: без пробелов и в нижнем регистре."""
+        """Нормализация адреса и шифрование секрета (P-7б, fail-closed).
+
+        Изменённый открытый секрет превращается в Fernet-токен до
+        попадания в БД (тот же механизм, что у ``EmailAccount`` P-2,
+        ``mail.domain.crypto``). Без ключа MAIL_SECRET_KEY запись
+        открытого секрета поднимает MailSecretKeyError — «тихого
+        „сохраню как есть“» нет. Готовый Fernet-токен повторно не
+        перешифровывается.
+        """
+        from mail.domain.crypto import encrypt_secret, is_fernet_token
+
         self.email = (self.email or '').strip().lower()
+        changed = True
+        if self.pk is not None:
+            previous = (
+                Mailbox.objects.filter(pk=self.pk)
+                .values_list('secret', flat=True)
+                .first()
+            ) or ''
+            changed = self.secret != previous
+        if changed and self.secret and not is_fernet_token(self.secret):
+            self.secret = encrypt_secret(self.secret)
         super().save(*args, **kwargs)
 
 

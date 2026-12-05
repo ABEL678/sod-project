@@ -138,6 +138,26 @@ MAIL_ALERT_EMAIL = os.environ.get('MAIL_ALERT_EMAIL', '')
 MAIL_DAILY_INCOMING_LIMIT = int(
     os.environ.get('MAIL_DAILY_INCOMING_LIMIT', '10000') or 0,
 )
+# P-7б (IMAP-поллер рабочих ящиков Mailbox): суточный лимит LLM-
+# классификаций на организацию. Поллер собирает письма всегда, но сверх
+# лимита модель не вызывает — письмо остаётся без подсказки и ждёт
+# владельца в очереди подтверждения. 0 — лимит не применяется.
+# Значение по умолчанию 1000: при бюджете локальной модели ≤ 30 с на
+# письмо это верхняя граница суточной пропускной способности одного
+# воркера; переопределяется env под мощность GPU.
+MAIL_CLASSIFY_DAILY_LIMIT = int(
+    os.environ.get('MAIL_CLASSIFY_DAILY_LIMIT', '1000') or 0,
+)
+# P-7б: порог подряд неудачных циклов поллера — ящик отключается
+# (status=disabled) с записью ошибки в last_error; владелец включает
+# вручную. По умолчанию 3 — как порог алерта останова сборщика P-2.
+MAIL_MAILBOX_FAILURE_THRESHOLD = int(
+    os.environ.get('MAIL_MAILBOX_FAILURE_THRESHOLD', '3') or 3,
+)
+# P-7б: таймаут сетевых операций IMAP (соединение/логин/FETCH), секунды.
+MAIL_IMAP_TIMEOUT = int(
+    os.environ.get('MAIL_IMAP_TIMEOUT', '60') or 60,
+)
 
 # ─── Почтовый контур К10, этап P-5: локальная LLM-сортировка ───
 # Спека P5 (решение владельца, ПП № 614): классификация писем — ТОЛЬКО
@@ -413,6 +433,14 @@ CELERY_BEAT_SCHEDULE = {
     # сбора. Без локальной модели письма остаются в очереди и new.
     'mail-classify-queue': {
         'task': 'mail.tasks.classify_queued_emails',
+        'schedule': crontab(minute='*/1'),
+    },
+    # P-7б: IMAP-поллер рабочих ящиков Mailbox. Beat тикает раз в минуту;
+    # фактический интервал ящика — Mailbox.poll_interval (по умолчанию
+    # 300 с, как у сборщика P-2), проверяется в сервисе. Папка — INBOX;
+    # неактивные и не настроенные ящики не опрашиваются.
+    'mail-poll-mailboxes': {
+        'task': 'mail.tasks.poll_mailboxes',
         'schedule': crontab(minute='*/1'),
     },
 }

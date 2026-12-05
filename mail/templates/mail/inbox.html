@@ -51,6 +51,11 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
            href="{% url 'mail:import_eml' %}">
           <i class="bi bi-envelope-plus me-1" aria-hidden="true"></i>Завезти .eml
         </a>
+        <a class="btn btn-sm btn-outline-secondary" data-role="mail-mailboxes-link"
+           href="{% url 'mail:mailboxes' %}"
+           title="Подключение рабочих ящиков и состояние IMAP-сбора">
+          <i class="bi bi-envelope-at me-1" aria-hidden="true"></i>Мои ящики
+        </a>
         {% if can_fetch_mail %}
           <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
             {% csrf_token %}

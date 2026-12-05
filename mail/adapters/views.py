@@ -23,7 +23,13 @@ from django.views.generic import TemplateView
 
 from mail.adapters.filters import IncomingEmailFilter
 from mail.domain.eml import EmlParseError
-from mail.domain.models import EmailAttachment, IncomingEmail, MailTask, OutgoingEmail
+from mail.domain.models import (
+    EmailAttachment,
+    IncomingEmail,
+    Mailbox,
+    MailTask,
+    OutgoingEmail,
+)
 from mail.domain.services import (
     MAIL_DASHBOARD_DEFAULT_PERIOD,
     MAIL_IMPORT_MAX_BYTES,
@@ -40,6 +46,7 @@ from mail.domain.services import (
     can_view_pdo_dashboard,
     category_choices,
     category_titles,
+    check_mailbox_connection,
     confirm_email_binding,
     create_task_from_email,
     default_assignee_for_email,
@@ -48,6 +55,8 @@ from mail.domain.services import (
     get_mail_company,
     import_eml,
     mail_dashboard_metrics,
+    manageable_mailbox,
+    managed_mailboxes,
     mark_email_as_spam,
     my_mail_tasks,
     object_dossier,
@@ -60,6 +69,7 @@ from mail.domain.services import (
     register_email_document,
     reply_to_task,
     restore_email_from_spam,
+    save_mailbox_connection,
     send_outgoing_email,
     set_email_category,
     set_mail_task_status,
@@ -907,6 +917,98 @@ class MailImportEmlView(MailAccessMixin, TemplateView):
             'Подтвердите привязку к объекту.',
         )
         return redirect(reverse('mail:confirm_binding', args=[email.pk]))
+
+
+class MailboxListView(MailAccessMixin, TemplateView):
+    """«Мои ящики» (P-7б): рабочие ящики и состояние последнего сбора.
+
+    Владелец видит свои ящики, администратор компании — ящики компании,
+    суперюзер — все. Креденшелы на страницу не попадают: только статус
+    «секрет задан/не задан».
+    """
+
+    template_name = 'mail/mailboxes.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context.update({
+            'mailboxes': list(managed_mailboxes(self.request.user)),
+            **_mail_context_flags(self.request.user),
+        })
+        return context
+
+
+class MailboxCardView(MailAccessMixin, View):
+    """Карточка Mailbox (P-7б): реквизиты IMAP и статус сбора.
+
+    GET — форма подключения (секрет только на запись) и состояние
+    последнего сбора; POST — сохранение через сервис (валидация и
+    шифрование секрета в домене). Кнопка «Проверить подключение» —
+    отдельный POST (MailboxCheckView), синхронный IMAP-логин.
+    """
+
+    template_name = 'mail/mailbox_card.html'
+
+    def _mailbox(self, request, mailbox_id: int):
+        try:
+            return manageable_mailbox(request.user, mailbox_id)
+        except LookupError:
+            raise Http404('Рабочий ящик не найден')
+
+    def _context(self, mailbox) -> dict:
+        return {
+            'mailbox': mailbox,
+            'status_choices': Mailbox.Status.choices,
+            'encryption_choices': Mailbox.Encryption.choices,
+            'has_secret': bool(mailbox.secret),
+            'can_check': bool(
+                mailbox.host and mailbox.login and mailbox.secret,
+            ),
+            **_mail_context_flags(self.request.user),
+        }
+
+    def get(self, request, mailbox_id: int):
+        mailbox = self._mailbox(request, mailbox_id)
+        return render(request, self.template_name, self._context(mailbox))
+
+    def post(self, request, mailbox_id: int):
+        self._mailbox(request, mailbox_id)
+        try:
+            mailbox = save_mailbox_connection(
+                request.user,
+                mailbox_id,
+                host=request.POST.get('host', ''),
+                port=request.POST.get('port', ''),
+                encryption=request.POST.get('encryption', ''),
+                login=request.POST.get('login', ''),
+                secret=request.POST.get('secret', ''),
+                poll_interval=request.POST.get('poll_interval', ''),
+                status=request.POST.get('status') or None,
+            )
+        except ValueError as error:
+            messages.error(request, str(error))
+            return redirect(reverse('mail:mailbox_card', args=[mailbox_id]))
+        messages.success(
+            request,
+            'Реквизиты подключения сохранены. '
+            'Проверьте подключение перед включением сбора.',
+        )
+        return redirect(reverse('mail:mailbox_card', args=[mailbox.pk]))
+
+
+class MailboxCheckView(MailAccessMixin, View):
+    """«Проверить подключение» (P-7б): IMAP-логин без сбора писем."""
+
+    def post(self, request, mailbox_id: int):
+        try:
+            ok, message = check_mailbox_connection(request.user, mailbox_id)
+        except LookupError:
+            raise Http404('Рабочий ящик не найден')
+        if ok:
+            messages.success(request, message)
+        else:
+            messages.error(request, message)
+        return redirect(reverse('mail:mailbox_card', args=[mailbox_id]))
 
 
 class MailOwnerQueueView(MailAccessMixin, TemplateView):

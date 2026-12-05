@@ -18,6 +18,10 @@
 
 Отложено в P-2 (Спека P2): ImapSmtpAdapter, Celery-задача fetch_mail_all,
 redis-лок от параллельных запусков, шифрование секрета, лимиты цикла.
+Реализовано в P-2; P-7б добавляет параллельный контур — IMAP-поллер
+рабочих ящиков ``Mailbox`` (шифрование секрета тем же механизмом,
+дедуп общий с ручным завозом, суточный лимит классификаций,
+отказоустойчивость с отключением ящика).
 """
 
 from __future__ import annotations
@@ -36,10 +40,15 @@ from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
-from mail.adapters import default_fetch_lock, default_transport
+from mail.adapters import (
+    default_fetch_lock,
+    default_mailbox_lock,
+    default_mailbox_transport,
+    default_transport,
+)
 from mail.adapters.null_transport import NullTransport
 from mail.domain.crypto import MailSecretKeyError
-from mail.domain.eml import parse_eml
+from mail.domain.eml import EmlParseError, parse_eml
 from mail.domain.models import (
     EmailAccount,
     EmailAttachment,
@@ -1986,6 +1995,83 @@ def default_assignee_for_email(email: IncomingEmail) -> User | None:
     return None
 
 
+def _find_email_by_message_id(company: Company, message_id: str):
+    """Письмо компании с тем же Message-ID (любой источник) или None.
+
+    Дедуп общий: ручной завоз, поллер Mailbox и legacy-сборщик P-2
+    (``email_account``) не создают второе письмо с тем же Message-ID в
+    компании. Уникальный индекс БД — частичный (company, message_id)
+    WHERE mailbox IS NOT NULL (P-7а-fix): для писем без ящика гарантию
+    даёт только этот предварительный поиск.
+    """
+    return (
+        IncomingEmail.objects
+        .select_related('mailbox')
+        .filter(company=company, message_id=message_id)
+        .order_by('pk')
+        .first()
+    )
+
+
+def _create_mailbox_email(
+    company: Company,
+    mailbox: Mailbox,
+    parsed,
+    *,
+    object_hint: Project | None = None,
+):
+    """Создаёт письмо рабочего ящика с дедупом по Message-ID (P-7а/б).
+
+    Общий путь ручного завоза ``.eml`` и IMAP-поллера: одна семантика
+    «рабочая переписка» — ``mailbox`` = ящик, ``email_account`` = NULL.
+    Возвращает ``(email, created)``; при дубле (в т.ч. гонке по
+    уникальному индексу) — существующее письмо и ``created=False``.
+    """
+    existing = _find_email_by_message_id(company, parsed.message_id)
+    if existing is not None:
+        return existing, False
+    try:
+        with transaction.atomic():
+            email = IncomingEmail(
+                company=company,
+                # Серверного EmailAccount у рабочего ящика нет: источник —
+                # Mailbox (ручной завоз и поллер — одна семантика).
+                email_account=None,
+                mailbox=mailbox,
+                message_id=parsed.message_id,
+                subject=parsed.subject,
+                sender_name=parsed.sender_name,
+                sender_email=parsed.sender_email,
+                to_addresses=list(parsed.to_addresses),
+                received_at=parsed.received_at,
+                registered_no=_next_incoming_no(company),
+                status=IncomingEmail.Status.NEW,
+                body_text=parsed.body_text,
+                body_html=parsed.body_html,
+                suggested_object=object_hint or guess_object(
+                    company, parsed.subject, parsed.body_text,
+                ),
+            )
+            email.raw_file.save(
+                f'{_sanitize_message_id(parsed.message_id)}.eml',
+                ContentFile(parsed.raw_bytes),
+                save=False,
+            )
+            email.save()
+            return email, True
+    except IntegrityError:
+        # Гонка параллельного завоза/сбора того же Message-ID: частичный
+        # уникальный индекс (company, message_id) WHERE mailbox IS NOT NULL
+        # уже отсекает дубль; возвращаем найденное письмо.
+        existing = _find_email_by_message_id(company, parsed.message_id)
+        if existing is not None:
+            return existing, False
+        raise ValueError(
+            'Письмо с таким Message-ID уже зарегистрировано — '
+            'повторный завоз невозможен',
+        ) from None
+
+
 def import_eml(
     data: bytes,
     *,
@@ -2031,12 +2117,7 @@ def import_eml(
         if mailbox.user_id != user.pk and not user.is_superuser:
             raise ValueError('Ящик принадлежит другому сотруднику компании')
 
-    existing = (
-        IncomingEmail.objects
-        .select_related('mailbox')
-        .filter(company=company, message_id=parsed.message_id)
-        .first()
-    )
+    existing = _find_email_by_message_id(company, parsed.message_id)
     if existing is not None:
         logger.info(
             'import_eml: дубль по Message-ID %s — письмо %s уже в реестре',
@@ -2051,55 +2132,15 @@ def import_eml(
     if mailbox.company_id != company.pk:
         raise ValueError('Ящик не принадлежит компании пользователя')
 
-    try:
-        with transaction.atomic():
-            email = IncomingEmail(
-                company=company,
-                # У ручного завоза нет серверного EmailAccount (P-6б добавит
-                # IMAP-подключение и креденшелы); источник — рабочий ящик.
-                email_account=None,
-                mailbox=mailbox,
-                message_id=parsed.message_id,
-                subject=parsed.subject,
-                sender_name=parsed.sender_name,
-                sender_email=parsed.sender_email,
-                to_addresses=list(parsed.to_addresses),
-                received_at=parsed.received_at,
-                registered_no=_next_incoming_no(company),
-                status=IncomingEmail.Status.NEW,
-                body_text=parsed.body_text,
-                body_html=parsed.body_html,
-                suggested_object=object_hint or guess_object(
-                    company, parsed.subject, parsed.body_text,
-                ),
-            )
-            email.raw_file.save(
-                f'{_sanitize_message_id(parsed.message_id)}.eml',
-                ContentFile(parsed.raw_bytes),
-                save=False,
-            )
-            email.save()
-    except IntegrityError:
-        # P-7а-fix (аудит В-2): параллельный завоз того же Message-ID.
-        # Частичный уникальный индекс (company, message_id) WHERE
-        # mailbox IS NOT NULL уже отсекает дубль; возвращаем найденное
-        # письмо с тем же нейтральным контрактом, что и обычный дедуп.
-        existing = (
-            IncomingEmail.objects
-            .select_related('mailbox')
-            .filter(company=company, message_id=parsed.message_id)
-            .first()
+    email, created = _create_mailbox_email(
+        company, mailbox, parsed, object_hint=object_hint,
+    )
+    if not created:
+        logger.info(
+            'import_eml: гонка по Message-ID %s — возвращено письмо %s',
+            parsed.message_id, email.pk,
         )
-        if existing is not None:
-            logger.info(
-                'import_eml: гонка по Message-ID %s — возвращено письмо %s',
-                parsed.message_id, existing.pk,
-            )
-            return _duplicate_import_result(user, existing)
-        raise ValueError(
-            'Письмо с таким Message-ID уже зарегистрировано — '
-            'повторный завоз невозможен',
-        ) from None
+        return _duplicate_import_result(user, email)
 
     outcome = None
     if classify:
@@ -2110,6 +2151,523 @@ def import_eml(
         getattr(outcome, 'category', None),
     )
     return EmlImportResult(email=email, created=True, outcome=outcome)
+
+
+# ---------------------------------------------------------------------------
+# P-7б: IMAP-поллер рабочих ящиков Mailbox
+# (шифрование секрета — тот же механизм P-2, дедуп — общий с ручным
+# завозом, отказоустойчивость — счётчик ошибок и отключение ящика)
+# ---------------------------------------------------------------------------
+
+
+def _mailbox_failure_threshold() -> int:
+    """Порог подряд неудачных циклов до отключения ящика (settings, P-7б).
+
+    ``MAIL_MAILBOX_FAILURE_THRESHOLD`` (по умолчанию 3 — как порог алерта
+    останова P-2). После порога ящик переводится в ``disabled`` с
+    сообщением в ``last_error``; владелец включает его вручную после
+    устранения причины.
+    """
+    from django.conf import settings as django_settings
+
+    try:
+        return max(
+            int(getattr(django_settings, 'MAIL_MAILBOX_FAILURE_THRESHOLD', 3) or 3),
+            1,
+        )
+    except (TypeError, ValueError):
+        return 3
+
+
+def _daily_classification_limit() -> int:
+    """Суточный лимит LLM-классификаций на организацию (settings, P-7б).
+
+    ``MAIL_CLASSIFY_DAILY_LIMIT`` (проект-level; 0 — без лимита).
+    Поллер собирает письма всегда, но сверх лимита не вызывает модель:
+    письмо остаётся без подсказки и ждёт владельца в очереди
+    подтверждения (категорию выбирает человек).
+    """
+    from django.conf import settings as django_settings
+
+    try:
+        return max(
+            int(getattr(django_settings, 'MAIL_CLASSIFY_DAILY_LIMIT', 0) or 0),
+            0,
+        )
+    except (TypeError, ValueError):
+        logger.error(
+            'MAIL_CLASSIFY_DAILY_LIMIT=%r не является числом — лимит отключён',
+            getattr(django_settings, 'MAIL_CLASSIFY_DAILY_LIMIT', None),
+        )
+        return 0
+
+
+def mail_daily_classification_count(company: Company) -> int:
+    """Сколько писем компании уже получило LLM-классификацию за сутки.
+
+    Счётчик — записи журнала LLMCallLog (purpose ``mail_classify``),
+    связанные с письмами компании, за текущие календарные сутки зоны
+    проекта. Считаются и успешные, и ошибочные вызовы (письмо связано с
+    журналом и при ошибке — P-5h); несостоявшийся вызов без провайдера
+    в журнал не пишется и лимит не расходует.
+    """
+    from ai_checks.domain.models import LLMCallLog
+
+    return IncomingEmail.objects.filter(
+        company=company,
+        llm_run__isnull=False,
+        llm_run__purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
+        llm_run__created_at__date=timezone.localdate(),
+    ).count()
+
+
+def _classification_remaining(company: Company) -> int | None:
+    """Остаток суточного лимита классификаций; None — лимит не задан."""
+    limit = _daily_classification_limit()
+    if not limit:
+        return None
+    return max(limit - mail_daily_classification_count(company), 0)
+
+
+def mailbox_is_configured(mailbox: Mailbox) -> bool:
+    """Заполнены ли реквизиты IMAP: хост, логин и секрет (P-7б)."""
+    return bool(mailbox.host and mailbox.login and mailbox.secret)
+
+
+def _mailbox_poll_due(mailbox: Mailbox) -> bool:
+    """Пора ли опрашивать ящик: прошло ≥ poll_interval с последнего сбора."""
+    if mailbox.last_fetch_at is None:
+        return True
+    elapsed = (timezone.now() - mailbox.last_fetch_at).total_seconds()
+    return elapsed >= max(int(mailbox.poll_interval or 0), 0)
+
+
+def _poll_report(mailbox: Mailbox, **extra) -> dict:
+    """Отчёт цикла поллера по одному ящику (без секретов)."""
+    report = {
+        'mailbox': mailbox.email,
+        'mailbox_id': mailbox.pk,
+        'fetched': 0,
+        'created': 0,
+        'duplicates': 0,
+        'parse_errors': 0,
+        'classified': 0,
+        'hinted': 0,
+        'over_limit': 0,
+    }
+    report.update(extra)
+    return report
+
+
+def _register_poll_success(
+    mailbox: Mailbox,
+    transport,
+    *,
+    fetched: int,
+    created: int,
+    duplicates: int,
+    parse_errors: int,
+    classified: int,
+    hinted: int,
+    over_limit: int,
+) -> dict:
+    """Успешный цикл: статус последнего сбора и watermark, сброс ошибок."""
+    mailbox = Mailbox.objects.get(pk=mailbox.pk)
+    last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
+    uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
+    mailbox.last_fetch_at = timezone.now()
+    mailbox.last_fetch_created = created
+    mailbox.failure_count = 0
+    mailbox.last_error = ''
+    if last_seen_uid and str(last_seen_uid).isdigit():
+        mailbox.last_seen_uid = int(last_seen_uid)
+    if uidvalidity:
+        mailbox.uidvalidity = uidvalidity
+    mailbox.save(update_fields=[
+        'last_fetch_at', 'last_fetch_created', 'failure_count', 'last_error',
+        'last_seen_uid', 'uidvalidity', 'updated_at',
+    ])
+    if created or duplicates or parse_errors:
+        logger.info(
+            'Поллер почты: ящик %s — получено=%s новых=%s дублей=%s '
+            'ошибок разбора=%s подсказок=%s сверх лимита=%s',
+            mailbox.email, fetched, created, duplicates, parse_errors,
+            hinted, over_limit,
+        )
+    return _poll_report(
+        mailbox,
+        failed=False,
+        fetched=fetched,
+        created=created,
+        duplicates=duplicates,
+        parse_errors=parse_errors,
+        classified=classified,
+        hinted=hinted,
+        over_limit=over_limit,
+        last_seen_uid=mailbox.last_seen_uid,
+    )
+
+
+def _register_poll_failure(mailbox: Mailbox, error: Exception) -> dict:
+    """Неудачный цикл: счётчик +1; по порогу — ящик отключается (P-7б).
+
+    Ошибка подключения/аутентификации не роняет задачу: в отчёт идёт
+    ``failed=True``, сообщение (без секрета — его формирует адаптер)
+    пишется в ``last_error`` и в журнал ERROR. Тела писем и вложения
+    не логируются (правила журнала P-5).
+    """
+    mailbox = Mailbox.objects.get(pk=mailbox.pk)
+    mailbox.failure_count = (mailbox.failure_count or 0) + 1
+    mailbox.last_error = f'{type(error).__name__}: {error}'[:2000]
+    threshold = _mailbox_failure_threshold()
+    disabled = False
+    if mailbox.failure_count >= threshold and mailbox.status == Mailbox.Status.ACTIVE:
+        mailbox.status = Mailbox.Status.DISABLED
+        disabled = True
+        logger.error(
+            'Поллер почты: ящик %s (%s) отключён после %d подряд ошибок: %s',
+            mailbox.pk, mailbox.email, mailbox.failure_count,
+            mailbox.last_error,
+        )
+    else:
+        logger.error(
+            'Поллер почты: сбой ящика %s (%s), подряд %d из %d: %s',
+            mailbox.pk, mailbox.email, mailbox.failure_count, threshold,
+            mailbox.last_error,
+        )
+    mailbox.save(update_fields=[
+        'failure_count', 'last_error', 'status', 'updated_at',
+    ])
+    return _poll_report(
+        mailbox,
+        failed=True,
+        error=mailbox.last_error,
+        failure_count=mailbox.failure_count,
+        disabled=disabled,
+    )
+
+
+def poll_mailbox(
+    mailbox_id: int,
+    *,
+    transport=None,
+    provider=None,
+    classify: bool = True,
+) -> dict:
+    """Один цикл IMAP-поллера рабочего ящика Mailbox (P-7б).
+
+    - обход только активных ящиков: неактивный/несуществующий — ValueError;
+    - ящик без реквизитов подключения (P-7а-ящики или черновик) —
+      ``skipped`` с причиной ``not-configured``, без счётчика ошибок;
+    - новое письмо: скачивание → ``parse_eml`` → ``_create_mailbox_email``
+      (mailbox = ящик, email_account = NULL), дедуп по Message-ID
+      (IntegrityError — дубль, не падение);
+    - классификация — как в ручном завозе (``classify_email``,
+      get_mail_classify_provider, порог 0.6, В12, LLMCallLog и при
+      ошибке), но с суточным лимитом компании: сверх лимита письмо
+      собирается без LLM-подсказки (категория пуста, ждёт владельца);
+    - сетевой сбой/аутентификация/ключ — ``failed`` без исключения,
+      счётчик ошибок и (по порогу) отключение ящика.
+    """
+    from mail.domain.classify import classify_email
+
+    mailbox = (
+        Mailbox.objects
+        .select_related('company')
+        .filter(pk=mailbox_id, status=Mailbox.Status.ACTIVE)
+        .first()
+    )
+    if mailbox is None:
+        raise ValueError('Активный рабочий ящик не найден')
+    if not mailbox_is_configured(mailbox):
+        logger.info(
+            'Поллер почты: ящик %s (%s) пропущен — не заданы реквизиты '
+            'подключения (хост/логин/секрет)',
+            mailbox.pk, mailbox.email,
+        )
+        return _poll_report(
+            mailbox, skipped=True, reason='not-configured',
+        )
+    transport = transport or default_mailbox_transport()
+    try:
+        messages = transport.fetch_new(mailbox)
+    except MailSecretKeyError as error:
+        return _register_poll_failure(mailbox, error)
+    except MailConnectionError as error:
+        return _register_poll_failure(mailbox, error)
+
+    created = duplicates = parse_errors = 0
+    classified = hinted = over_limit = 0
+    remaining = _classification_remaining(mailbox.company) if classify else None
+    for message in messages:
+        try:
+            parsed = parse_eml(message.raw_bytes)
+        except EmlParseError:
+            # Тело письма не логируется: только UID и ящик.
+            parse_errors += 1
+            logger.warning(
+                'Поллер почты: письмо UID %s ящика %s не разобрано — '
+                'пропущено (исходное письмо остаётся в ящике)',
+                message.uid, mailbox.pk,
+            )
+            continue
+        email, is_new = _create_mailbox_email(
+            mailbox.company, mailbox, parsed,
+        )
+        if not is_new:
+            duplicates += 1
+            continue
+        created += 1
+        if not classify:
+            continue
+        if remaining is not None and remaining <= 0:
+            # Суточный лимит классификаций исчерпан: письмо собрано, но
+            # без LLM-подсказки — решение за владельцем в очереди.
+            over_limit += 1
+            continue
+        outcome = classify_email(email.pk, provider=provider)
+        if outcome.status not in ('no_provider', 'missing'):
+            classified += 1
+            if remaining is not None:
+                remaining = max(remaining - 1, 0)
+        if outcome.status == 'hinted':
+            hinted += 1
+    return _register_poll_success(
+        mailbox,
+        transport,
+        fetched=len(messages),
+        created=created,
+        duplicates=duplicates,
+        parse_errors=parse_errors,
+        classified=classified,
+        hinted=hinted,
+        over_limit=over_limit,
+    )
+
+
+def poll_all_mailboxes(
+    company: Company | None = None,
+    force: bool = False,
+    *,
+    transport=None,
+    provider=None,
+    lock_factory=None,
+    classify: bool = True,
+) -> list[dict]:
+    """Цикл Celery Beat: все активные рабочие ящики (P-7б).
+
+    - обход только ``status=active``; ящик без реквизитов — ``skipped``;
+    - без force ящик опрашивается, только если прошло ≥ poll_interval с
+      последнего сбора (``_mailbox_poll_due``);
+    - лок (порт FetchLock, ключ ``mail:poll:<id>``) отсекает
+      параллельные запуски одного ящика; занято/Redis недоступен —
+      ``skipped`` (fail-safe, как в P-2);
+    - неожиданный сбой одного ящика не валит цикл: остальные
+      продолжают, по упавшему — ``failed`` с классом ошибки.
+    """
+    mailboxes = (
+        Mailbox.objects
+        .filter(status=Mailbox.Status.ACTIVE)
+        .select_related('company')
+        .order_by('pk')
+    )
+    if company is not None:
+        mailboxes = mailboxes.filter(company=company)
+    lock_factory = lock_factory or default_mailbox_lock
+    reports: list[dict] = []
+    for mailbox in mailboxes:
+        try:
+            if not mailbox_is_configured(mailbox):
+                reports.append(_poll_report(
+                    mailbox, skipped=True, reason='not-configured',
+                ))
+                continue
+            if not force and not _mailbox_poll_due(mailbox):
+                reports.append(_poll_report(
+                    mailbox, skipped=True, reason='not-due',
+                ))
+                continue
+            lock = lock_factory(mailbox)
+            if not lock.acquire():
+                reports.append(_poll_report(
+                    mailbox, skipped=True, reason='locked',
+                ))
+                continue
+            try:
+                reports.append(poll_mailbox(
+                    mailbox.pk,
+                    transport=transport,
+                    provider=provider,
+                    classify=classify,
+                ))
+            finally:
+                lock.release()
+        except Exception as error:  # noqa: BLE001 — один ящик не валит цикл
+            # Сообщение ошибки может быть небезопасным — в отчёт только
+            # имя класса (тела писем/секреты не попадают).
+            logger.error(
+                'Поллер почты: неожиданный сбой ящика %s (%s): %s',
+                mailbox.pk, mailbox.email, type(error).__name__,
+            )
+            reports.append(_poll_report(
+                mailbox,
+                failed=True,
+                error=type(error).__name__,
+                fetched=0,
+                created=0,
+            ))
+    return reports
+
+
+# ─── P-7б: карточка ящика — права, сохранение подключения, проверка ───
+
+
+def can_manage_mailbox(user: User, mailbox: Mailbox) -> bool:
+    """Управление ящиком: владелец, админ компании или суперюзер."""
+    if user.is_superuser:
+        return True
+    if mailbox.user_id == user.pk:
+        return True
+    if _profile_role(user) != 'admin':
+        return False
+    company = get_mail_company(user)
+    return bool(company is not None and mailbox.company_id == company.pk)
+
+
+def managed_mailboxes(user: User):
+    """Ящики для страницы «Мои ящики»: свои, админу — ящики компании."""
+    queryset = Mailbox.objects.select_related('company', 'user')
+    if user.is_superuser:
+        return queryset.order_by('company__name', 'email')
+    company = get_mail_company(user)
+    if company is not None and _profile_role(user) == 'admin':
+        return queryset.filter(company=company).order_by('email')
+    return queryset.filter(user=user).order_by('email')
+
+
+def manageable_mailbox(user: User, mailbox_id: int) -> Mailbox:
+    """Ящик для карточки/проверки с проверкой прав (P-7б).
+
+    LookupError — ящика нет (вьюха отдаёт 404), PermissionDenied — чужой
+    ящик. Открытые креденшелы никогда не возвращаются: только модель.
+    """
+    mailbox = (
+        Mailbox.objects
+        .select_related('company', 'user')
+        .filter(pk=mailbox_id)
+        .first()
+    )
+    if mailbox is None:
+        raise LookupError('Рабочий ящик не найден')
+    if not can_manage_mailbox(user, mailbox):
+        raise PermissionDenied('Ящик принадлежит другому сотруднику компании')
+    return mailbox
+
+
+def save_mailbox_connection(
+    user: User,
+    mailbox_id: int,
+    *,
+    host: str = '',
+    port=993,
+    encryption: str = Mailbox.Encryption.SSL,
+    login: str = '',
+    secret: str = '',
+    poll_interval=300,
+    status: str | None = None,
+) -> Mailbox:
+    """Сохраняет реквизиты подключения ящика (P-7б, карточка Mailbox).
+
+    Секрет — только на запись: пустое значение означает «не менять»
+    (текущий Fernet-токен остаётся); открытое значение шифруется в
+    ``Mailbox.save()`` (fail-closed без MAIL_SECRET_KEY). Активный ящик
+    без хоста/логина/секрета сохранить нельзя. При включении ранее
+    отключённого ящика счётчик ошибок и ``last_error`` сбрасываются.
+    """
+    mailbox = manageable_mailbox(user, mailbox_id)
+    host = (host or '').strip()[:255]
+    login = (login or '').strip()[:255]
+    try:
+        port_number = int(port)
+    except (TypeError, ValueError):
+        raise ValueError('Порт должен быть числом') from None
+    if not 1 <= port_number <= 65535:
+        raise ValueError('Порт — от 1 до 65535')
+    if encryption not in Mailbox.Encryption.values:
+        raise ValueError('Неизвестный режим шифрования IMAP')
+    try:
+        interval = int(poll_interval)
+    except (TypeError, ValueError):
+        raise ValueError('Интервал опроса должен быть числом') from None
+    if interval < 60:
+        raise ValueError('Интервал опроса — не менее 60 секунд')
+    target_status = status or mailbox.status
+    if target_status not in Mailbox.Status.values:
+        raise ValueError('Неизвестный статус ящика')
+    secret = (secret or '').strip()
+    if target_status == Mailbox.Status.ACTIVE:
+        if not host or not login:
+            raise ValueError(
+                'Для активного ящика укажите сервер IMAP и логин',
+            )
+        if not secret and not mailbox.secret:
+            raise ValueError(
+                'Для активного ящика укажите секрет (пароль/app-password)',
+            )
+    was_disabled = mailbox.status != Mailbox.Status.ACTIVE
+    mailbox.host = host
+    mailbox.port = port_number
+    mailbox.encryption = encryption
+    mailbox.login = login
+    mailbox.poll_interval = interval
+    mailbox.status = target_status
+    if secret:
+        # Модель зашифрует открытое значение в save() (Fernet, P-2).
+        mailbox.secret = secret
+    if target_status == Mailbox.Status.ACTIVE and was_disabled:
+        mailbox.failure_count = 0
+        mailbox.last_error = ''
+    mailbox.save()
+    logger.info(
+        'Карточка ящика: %s сохранил реквизиты %s@%s (статус %s)',
+        user.pk, mailbox.login, mailbox.host, mailbox.status,
+    )
+    return mailbox
+
+
+def check_mailbox_connection(
+    user: User,
+    mailbox_id: int,
+    *,
+    transport=None,
+) -> tuple[bool, str]:
+    """Синхронная проверка IMAP-логина без сбора (P-7б).
+
+    Возвращает ``(ok, сообщение)``; сообщение безопасно для UI и логов
+    (без секрета и ключа). Счётчик ошибок сбора проверка не меняет:
+    это явное действие человека, а не цикл поллера.
+    """
+    mailbox = manageable_mailbox(user, mailbox_id)
+    if not mailbox_is_configured(mailbox):
+        return False, (
+            'Укажите сервер IMAP, логин и секрет — без них проверка '
+            'подключения невозможна.'
+        )
+    transport = transport or default_mailbox_transport()
+    try:
+        transport.check_connection(mailbox)
+    except MailSecretKeyError as error:
+        return False, str(error)
+    except MailConnectionError as error:
+        return False, str(error)
+    logger.info(
+        'Проверка подключения ящика %s (%s) — успешно',
+        mailbox.pk, mailbox.email,
+    )
+    return True, (
+        f'Подключение к {mailbox.host}:{mailbox.port} установлено, '
+        'логин принят.'
+    )
 
 
 def owner_inbox_emails(user: User, mailbox: Mailbox | None = None):
