@@ -1,0 +1,189 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-6a: досье объекта — подтверждённые входящие письма и задания из них.
+Права: владелец ящика (письма объекта из его ящика), ответственный
+задания по объекту, ПДО/администратор. Просроченные задания подсвечены
+(срок в прошлом и не готово). Сортировка: письма — по дате получения,
+задания — по сроку (без срока в конце).
+{% endcomment %}
+{% block title %}Досье объекта {{ object.code }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-object-dossier">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-1 mt-1">Досье объекта: {{ object.code }} — {{ object.name }}</h1>
+      <div class="text-secondary small">
+        {% if object.customer_org %}Заказчик: {{ object.customer_org.name }} · {% endif %}
+        Подтверждённые письма и задания по объекту.
+      </div>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'mail:owner_queue' %}">
+        <i class="bi bi-inbox me-1" aria-hidden="true"></i>Моя очередь
+      </a>
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'mail:my_tasks' %}">
+        <i class="bi bi-list-check me-1" aria-hidden="true"></i>Мои задания
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="row g-2 mb-3">
+    <div class="col-6 col-md-3">
+      <div class="card shadow-sm h-100">
+        <div class="card-body py-2">
+          <div class="text-secondary small">Подтверждённых писем</div>
+          <div class="h5 mb-0" data-role="dossier-emails-count">{{ emails|length }}</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="card shadow-sm h-100">
+        <div class="card-body py-2">
+          <div class="text-secondary small">Заданий</div>
+          <div class="h5 mb-0" data-role="dossier-tasks-count">{{ tasks|length }}</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="card shadow-sm h-100">
+        <div class="card-body py-2">
+          <div class="text-secondary small">Просрочено</div>
+          <div class="h5 mb-0 {% if overdue_count %}text-danger{% endif %}"
+               data-role="dossier-overdue-count">{{ overdue_count }}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-header small text-secondary">Подтверждённые письма</div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead>
+            <tr>
+              <th scope="col">Получено</th>
+              <th scope="col">Рег. №</th>
+              <th scope="col">Тема</th>
+              <th scope="col">Отправитель</th>
+              <th scope="col">Ящик</th>
+              <th scope="col">Категория</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for email in emails %}
+              <tr data-role="dossier-email-row" data-email-id="{{ email.pk }}">
+                <td class="text-nowrap small">{{ email.received_at|date:"d.m.Y H:i" }}</td>
+                <td class="text-nowrap">
+                  <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no|default:"—" }}</a>
+                </td>
+                <td>
+                  <a class="link-body-emphasis text-decoration-none"
+                     href="{% url 'mail:email_card' email.pk %}">{{ email.subject|default:"(без темы)"|truncatechars:80 }}</a>
+                </td>
+                <td class="small">
+                  {{ email.sender_name|default:"—" }}
+                  {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
+                </td>
+                <td class="small">{{ email.mailbox.email|default:"—" }}</td>
+                <td class="small">
+                  {% if email.category_title %}
+                    {{ email.category_title }}
+                    <span class="text-secondary">· {{ email.category }}</span>
+                  {% else %}
+                    {{ email.category|default:"—" }}
+                  {% endif %}
+                </td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="6" class="text-center text-secondary py-4">
+                Подтверждённых писем по объекту пока нет.
+              </td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm">
+    <div class="card-header small text-secondary">Задания по объекту</div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th scope="col">Задание</th>
+              <th scope="col">Ответственный</th>
+              <th scope="col">Срок</th>
+              <th scope="col">Статус</th>
+              <th scope="col">Письмо</th>
+              <th scope="col"></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for task in tasks %}
+              <tr data-role="dossier-task-row" data-task-id="{{ task.pk }}"
+                  data-overdue="{% if task.is_overdue %}1{% else %}0{% endif %}"
+                  {% if task.is_overdue %}class="table-danger"{% endif %}>
+                <td>
+                  <div class="fw-semibold">{{ task.title|truncatechars:100 }}</div>
+                  <div class="text-secondary small">создано {{ task.created_at|date:"d.m.Y H:i" }}</div>
+                </td>
+                <td class="small">{{ task.assignee.get_full_name|default:task.assignee.username|default:"—" }}</td>
+                <td class="text-nowrap small">
+                  {% if task.due_date %}
+                    {{ task.due_date|date:"d.m.Y" }}
+                    {% if task.is_overdue %}
+                      <span class="badge text-bg-danger ms-1" data-role="task-overdue-badge">Просрочено</span>
+                    {% endif %}
+                  {% else %}—{% endif %}
+                </td>
+                <td>
+                  <span class="badge
+                    {% if task.status == 'new' %}text-bg-primary
+                    {% elif task.status == 'in_progress' %}text-bg-warning
+                    {% else %}text-bg-success{% endif %}">{{ task.get_status_display }}</span>
+                </td>
+                <td class="small">
+                  <a href="{% url 'mail:email_card' task.email_id %}">{{ task.email.registered_no|default:"—" }}</a>
+                </td>
+                <td class="text-end">
+                  {% if task.can_change_status %}
+                    <form method="post" action="{% url 'mail:task_status' task.pk %}"
+                          class="d-flex gap-1 justify-content-end"
+                          data-role="task-status-form">
+                      {% csrf_token %}
+                      <input type="hidden" name="next" value="{{ request.path }}">
+                      <select name="status" class="form-select form-select-sm w-auto"
+                              aria-label="Статус задания">
+                        {% for code, title in task_statuses %}
+                          <option value="{{ code }}" {% if task.status == code %}selected{% endif %}>{{ title }}</option>
+                        {% endfor %}
+                      </select>
+                      <button type="submit" class="btn btn-sm btn-outline-secondary">OK</button>
+                    </form>
+                  {% endif %}
+                </td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="6" class="text-center text-secondary py-4">
+                Заданий по объекту пока нет — они создаются при подтверждении
+                письма с категорией TASK_REQUEST.
+              </td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

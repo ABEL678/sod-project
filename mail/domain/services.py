@@ -25,7 +25,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Iterable
 
 from django.contrib.auth.models import User  # type: ignore[attr-defined]
@@ -38,6 +39,7 @@ from django.utils import timezone
 from mail.adapters import default_fetch_lock, default_transport
 from mail.adapters.null_transport import NullTransport
 from mail.domain.crypto import MailSecretKeyError
+from mail.domain.eml import parse_eml
 from mail.domain.models import (
     EmailAccount,
     EmailAttachment,
@@ -46,6 +48,8 @@ from mail.domain.models import (
     EmailNumberRegistry,
     EmailTaskLink,
     IncomingEmail,
+    Mailbox,
+    MailTask,
     OutgoingEmail,
 )
 from mail.ports.mail_transport import MailConnectionError, RawEmail
@@ -286,6 +290,14 @@ def visible_emails(user: User):
 
     «Спам» виден только тем, кто вправе его помечать (восстановление),
     и только при явном фильтре статуса.
+
+    P-6a (гибридная привязка): письмо, заведённое через ящик сотрудника
+    (``mailbox`` заполнен), до подтверждения привязки владельцем видно
+    ТОЛЬКО владельцу ящика. После подтверждения — владельцу,
+    ответственным заданий по объекту и операционным ролям почты
+    (MAIL_PDO_ROLES). Старые письма сборщика (``mailbox`` пуст, P-1/P-2)
+    сохраняют прежнюю видимость реестра компании — правило этапа не
+    ломает их историю.
     """
     company = get_mail_company(user)
     if company is None:
@@ -293,9 +305,34 @@ def visible_emails(user: User):
     queryset = (
         IncomingEmail.objects
         .filter(company=company)
-        .select_related('project', 'assigned_to', 'email_account')
+        .select_related(
+            'project', 'assigned_to', 'email_account', 'mailbox',
+            'suggested_object',
+        )
         .prefetch_related('attachments')
     )
+    if not user.is_superuser:
+        if _profile_role(user) in MAIL_PDO_ROLES:
+            visible = (
+                Q(mailbox__isnull=True)
+                | Q(mailbox__user=user)
+                | Q(binding_confirmed_at__isnull=False)
+            )
+        else:
+            # Ответственный задания видит подтверждённые письма объекта,
+            # по которому у него есть задание (досье объекта).
+            assigned_objects = MailTask.objects.filter(
+                assignee=user,
+            ).values('object_id')
+            visible = (
+                Q(mailbox__isnull=True)
+                | Q(mailbox__user=user)
+                | (
+                    Q(binding_confirmed_at__isnull=False)
+                    & Q(project__in=assigned_objects)
+                )
+            )
+        queryset = queryset.filter(visible)
     if not can_mark_spam(user):
         queryset = queryset.exclude(status=IncomingEmail.Status.SPAM)
     return queryset
@@ -1661,3 +1698,679 @@ def reply_to_task(user: User, task_id: int, body_text: str = '') -> OutgoingEmai
         user.pk, task.pk, draft.pk,
     )
     return draft
+
+
+# ---------------------------------------------------------------------------
+# P-6a: рабочий почтовый поток сотрудников — ящики, ручной завоз .eml,
+# гибридная привязка к объекту, задания по письму, досье объекта.
+#
+# Продукт этапа: письма сотрудников (переписка ГИПа/сотрудников с
+# заказчиком, субподрядчиками, внутри компании) завозятся в систему
+# вручную, классифицируются существующим провайдером (промпт
+# mail_classify_v4, В12: только подсказка), владелец ящика подтверждает
+# привязку к объекту; из подтверждённых TASK_REQUEST рождаются задания с
+# ответственным и сроком, по объекту живёт досье. IMAP-поллера и
+# SMTP-отправки здесь НЕТ (P-6б/в). Объект — существующая карточка
+# storage.Project (код, название, компания); отдельная сущность не
+# вводится.
+# ---------------------------------------------------------------------------
+
+# Лимит файла .eml при ручном завозе (как у вложения P-2): больше — отказ
+# с понятным сообщением (в БД такой файл не пишется).
+MAIL_IMPORT_MAX_BYTES = 25 * 1024 * 1024
+
+# Писатель задачи по умолчанию — адресат письма, если он сотрудник
+# системы (В-правило P-6a: «по умолчанию — адресат письма»).
+MAIL_TASK_MANAGE_ROLES = MAIL_PDO_ROLES
+
+
+@dataclass
+class EmlImportResult:
+    """Результат ручного завоза письма (вьюха/команда/тесты)."""
+
+    email: IncomingEmail
+    created: bool
+    outcome: object | None = None
+    duplicate: bool = False
+
+
+@dataclass
+class BindingConfirmationResult:
+    """Результат подтверждения привязки: письмо и задание (если создано)."""
+
+    email: IncomingEmail
+    task: MailTask | None = None
+
+
+def owner_mailboxes(user: User):
+    """Активные рабочие ящики пользователя (P-6a)."""
+    return Mailbox.objects.filter(
+        user=user, status=Mailbox.Status.ACTIVE,
+    ).select_related('company')
+
+
+def owner_mailbox(user: User, mailbox_id: int | None = None) -> Mailbox | None:
+    """Ящик владельца для завоза/очереди; None — ящиков ещё нет.
+
+    На чтении (страницы) ящик НЕ создаётся: побочных записей в GET нет.
+    Создание — только явным действием завоза (ensure_mailbox) или
+    администратором.
+    """
+    queryset = owner_mailboxes(user)
+    if mailbox_id is not None:
+        return queryset.filter(pk=mailbox_id).first()
+    return queryset.order_by('pk').first()
+
+
+def ensure_mailbox(
+    user: User,
+    *,
+    email_address: str = '',
+    display_name: str = '',
+) -> Mailbox:
+    """Возвращает рабочий ящик владельца, создавая его при первом завозе.
+
+    Адрес — явный аргумент, иначе e-mail пользователя. Ящик чужого
+    сотрудника с тем же адресом не присваивается (ValueError): источник
+    письма должен быть настоящим владельцем. Креденшелы не создаются и
+    не запрашиваются (P-6б).
+    """
+    if not can_view_mail_registry(user):
+        raise PermissionDenied('Рабочий ящик — только для штатных сотрудников компании')
+    company = get_mail_company(user)
+    if company is None:
+        raise ValueError('У пользователя не задана компания — ящик создать нельзя')
+    address = (email_address or user.email or '').strip().lower()
+    if not address or '@' not in address:
+        raise ValueError(
+            'Укажите адрес рабочего ящика: у пользователя не заполнен e-mail',
+        )
+    mailbox = Mailbox.objects.select_related('company').filter(
+        company=company, email=address,
+    ).first()
+    if mailbox is None:
+        mailbox = Mailbox.objects.create(
+            company=company,
+            user=user,
+            email=address,
+            display_name=(display_name or user.get_full_name() or user.username)[:255],
+        )
+    elif mailbox.user_id != user.pk:
+        raise ValueError(
+            f'Ящик {address} уже закреплён за другим сотрудником компании',
+        )
+    if mailbox.status != Mailbox.Status.ACTIVE:
+        raise ValueError(
+            f'Ящик {address} отключён — завоз писем в него невозможен',
+        )
+    return mailbox
+
+
+def _normalize_match_text(text: str) -> str:
+    """Нормализация текста для эвристики объекта (регистр/кавычки/пробелы)."""
+    text = (text or '').lower().replace('ё', 'е')
+    text = re.sub(r'[«»"\u201c\u201d\u2018\u2019]', ' ', text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def _project_labels(project: Project) -> list[str]:
+    """Метки объекта для поиска в письме: код, название, часть в кавычках.
+
+    «ЖК «Северный»» даёт метки «жк северный» и «северный» — письмо
+    «поручение по объекту «Северный»» находит объект, даже если полное
+    название в письме не написано (требование P-6a: код/название объекта
+    из БД в теме или теле).
+    """
+    labels = {project.code or '', project.name or ''}
+    for quoted in re.findall(r'[«"]([^»"]+)[»"]', project.name or ''):
+        labels.add(quoted)
+    return [label for label in labels if (label or '').strip()]
+
+
+def guess_object(company: Company, *texts: str) -> Project | None:
+    """Подсказка объекта: код/название объекта из БД в тексте письма.
+
+    Регистронезависимо, с нормализацией кавычек и пробелов; из совпадений
+    выбирается самая длинная метка (менее случайное совпадение короче не
+    перебивает). Слишком короткие метки (< 3 знаков) не участвуют, чтобы
+    код вида «СП» не срабатывал на любом тексте.
+    """
+    haystack = _normalize_match_text(' '.join(text for text in texts if text))
+    if not haystack:
+        return None
+    best: Project | None = None
+    best_length = 0
+    projects = Project.objects.filter(
+        company=company, is_deleted=False,
+    ).order_by('pk')
+    for project in projects:
+        for label in _project_labels(project):
+            normalized = _normalize_match_text(label)
+            if len(normalized) < 3:
+                continue
+            if normalized in haystack and len(normalized) > best_length:
+                best, best_length = project, len(normalized)
+    return best
+
+
+_RU_MONTHS = {
+    'января': 1, 'январь': 1,
+    'февраля': 2, 'февраль': 2,
+    'марта': 3, 'март': 3,
+    'апреля': 4, 'апрель': 4,
+    'мая': 5, 'май': 5,
+    'июня': 6, 'июнь': 6,
+    'июля': 7, 'июль': 7,
+    'августа': 8, 'август': 8,
+    'сентября': 9, 'сентябрь': 9,
+    'октября': 10, 'октябрь': 10,
+    'ноября': 11, 'ноябрь': 11,
+    'декабря': 12, 'декабрь': 12,
+}
+
+# «срок до 20.12.2026», «к 20.12.2026», «не позднее 20.12.2026»,
+# «срок — 20.12.2026»: ключевое слово срока перед датой.
+_DUE_KEYWORD_DATE_RE = re.compile(
+    r'(?:(?<![а-яё])до(?![а-яё])|(?<![а-яё])к(?![а-яё])'
+    r'|не\s+позднее|не\s+позже|срок[а-яё]*)'
+    r'\s*[:\-–—]?\s*(\d{1,2})[./](\d{1,2})[./](\d{2,4})',
+    re.IGNORECASE,
+)
+# Любая дата «DD.MM.YYYY» / «DD.MM.YY» / «DD/MM/YYYY».
+_DUE_NUMERIC_RE = re.compile(
+    r'(?<!\d)(\d{1,2})[./](\d{1,2})[./](\d{2,4})(?!\d)',
+)
+# «20 декабря 2026» / «до 20 декабря 2026».
+_DUE_TEXT_RE = re.compile(
+    r'(?<!\d)(\d{1,2})\s+([а-яё]+)\s+(\d{4})(?!\d)',
+    re.IGNORECASE,
+)
+
+
+def _build_due_date(day, month, year) -> date | None:
+    """Собирает дату из компонентов; невалидная дата — None (не падаем)."""
+    try:
+        day, month, year = int(day), int(month), int(year)
+    except (TypeError, ValueError):
+        return None
+    if year < 100:
+        year += 2000
+    if not 2000 <= year <= 2100:
+        return None
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def parse_due_date(*texts: str) -> date | None:
+    """Эвристический разбор срока из темы/тела письма (P-6a).
+
+    Формы: «срок до DD.MM.YYYY», «до/к/не позднее/не позже DD.MM.YYYY»,
+    «срок — DD.MM.YYYY», «DD.MM.YY», «DD месяца YYYY». Первым ищется
+    дата с ключевым словом срока (менее случайная), затем любая дата,
+    затем текстовая форма. Невалидные даты (32.13.2026) пропускаются;
+    нет срока — None (владелец впишет вручную).
+    """
+    haystack = ' '.join(text for text in texts if text)
+    if not haystack:
+        return None
+    for match in _DUE_KEYWORD_DATE_RE.finditer(haystack):
+        parsed = _build_due_date(*match.groups())
+        if parsed is not None:
+            return parsed
+    for match in _DUE_NUMERIC_RE.finditer(haystack):
+        parsed = _build_due_date(*match.groups())
+        if parsed is not None:
+            return parsed
+    for match in _DUE_TEXT_RE.finditer(haystack):
+        day, month_name, year = match.groups()
+        month = _RU_MONTHS.get((month_name or '').lower())
+        if month is None:
+            continue
+        parsed = _build_due_date(day, month, year)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def default_assignee_for_email(email: IncomingEmail) -> User | None:
+    """Ответственный по умолчанию — адресат письма из сотрудников системы.
+
+    Смотрим адресатов To (нижний регистр, P-6a парсер .eml) и ищем
+    пользователя компании с таким e-mail; внешние роли
+    (customer/contractor) не назначаются — они не штатные.
+    """
+    addresses = [address.lower() for address in (email.to_addresses or []) if address]
+    if not addresses:
+        return None
+    for address in addresses:
+        profile = (
+            UserProfile.objects
+            .select_related('user')
+            .filter(company=email.company, user__email__iexact=address)
+            .exclude(role__in=('customer', 'contractor'))
+            .first()
+        )
+        if profile is not None:
+            return profile.user
+    return None
+
+
+def import_eml(
+    data: bytes,
+    *,
+    user: User,
+    mailbox: Mailbox | None = None,
+    provider=None,
+    classify: bool = True,
+    object_hint: Project | None = None,
+) -> EmlImportResult:
+    """Ручной завоз письма .eml: парсинг, дедуп, классификация (P-6a).
+
+    - файл разбирается stdlib-парсером (``mail.domain.eml``); битый файл
+      поднимает ``EmlParseError`` (подкласс ValueError) — вьюха показывает
+      сообщение, 500 не возникает;
+    - дедуп: письмо с тем же Message-ID в компании не создаётся повторно
+      (возвращается существующее, ``duplicate=True``);
+    - источник письма — ящик владельца, который его завозит
+      (``ensure_mailbox`` при первом завозе);
+    - подсказка объекта — эвристика по коду/названию объекта из БД;
+    - классификация — СИНХРОННО существующим провайдером
+      (``get_mail_classify_provider``) через ``classify_email``: пишется
+      только ``suggested_category`` (порог 0.6, В12), категория и статус
+      письма не меняются; при сбое модели письмо остаётся без подсказки,
+      связь с журналом LLMCallLog сохраняется (P-5h).
+    """
+    from mail.domain.classify import classify_email
+
+    if not can_view_mail_registry(user):
+        raise PermissionDenied('Завоз писем — только для штатных сотрудников компании')
+    raw = bytes(data or b'')
+    if len(raw) > MAIL_IMPORT_MAX_BYTES:
+        raise ValueError(
+            'Файл больше '
+            f'{MAIL_IMPORT_MAX_BYTES // (1024 * 1024)} МБ — завоз невозможен',
+        )
+    parsed = parse_eml(raw)
+    company = get_mail_company(user)
+    if company is None:
+        raise ValueError('У пользователя не задана компания — завоз невозможен')
+    if mailbox is not None:
+        if mailbox.company_id != company.pk:
+            raise ValueError('Ящик не принадлежит компании пользователя')
+        if mailbox.user_id != user.pk and not user.is_superuser:
+            raise ValueError('Ящик принадлежит другому сотруднику компании')
+
+    existing = (
+        IncomingEmail.objects
+        .filter(company=company, message_id=parsed.message_id)
+        .first()
+    )
+    if existing is not None:
+        logger.info(
+            'import_eml: дубль по Message-ID %s — письмо %s уже в реестре',
+            parsed.message_id, existing.pk,
+        )
+        return EmlImportResult(
+            email=existing, created=False, duplicate=True,
+        )
+
+    # Ящик создаётся только когда завоз действительно новый: дубль не
+    # оставляет побочных записей (владелец без ящика не получает его за
+    # повторно загруженное письмо).
+    mailbox = mailbox or owner_mailbox(user) or ensure_mailbox(user)
+    if mailbox.company_id != company.pk:
+        raise ValueError('Ящик не принадлежит компании пользователя')
+
+    with transaction.atomic():
+        email = IncomingEmail(
+            company=company,
+            # У ручного завоза нет серверного EmailAccount (P-6б добавит
+            # IMAP-подключение и креденшелы); источник — рабочий ящик.
+            email_account=None,
+            mailbox=mailbox,
+            message_id=parsed.message_id,
+            subject=parsed.subject,
+            sender_name=parsed.sender_name,
+            sender_email=parsed.sender_email,
+            to_addresses=list(parsed.to_addresses),
+            received_at=parsed.received_at,
+            registered_no=_next_incoming_no(company),
+            status=IncomingEmail.Status.NEW,
+            body_text=parsed.body_text,
+            body_html=parsed.body_html,
+            suggested_object=object_hint or guess_object(
+                company, parsed.subject, parsed.body_text,
+            ),
+        )
+        email.raw_file.save(
+            f'{_sanitize_message_id(parsed.message_id)}.eml',
+            ContentFile(parsed.raw_bytes),
+            save=False,
+        )
+        email.save()
+
+    outcome = None
+    if classify:
+        outcome = classify_email(email.pk, provider=provider, user=user)
+    logger.info(
+        'import_eml: user=%s mailbox=%s email=%s message_id=%s hint=%s',
+        user.pk, mailbox.pk, email.pk, parsed.message_id,
+        getattr(outcome, 'category', None),
+    )
+    return EmlImportResult(email=email, created=True, outcome=outcome)
+
+
+def owner_inbox_emails(user: User, mailbox: Mailbox | None = None):
+    """«Мои входящие» владельца ящика (включая письма с подсказкой SPAM)."""
+    mailboxes = owner_mailboxes(user)
+    if mailbox is not None:
+        mailboxes = mailboxes.filter(pk=mailbox.pk)
+    if not mailboxes.exists():
+        return IncomingEmail.objects.none()
+    return (
+        IncomingEmail.objects
+        .filter(mailbox__in=mailboxes)
+        .select_related('mailbox', 'suggested_object', 'project', 'assigned_to')
+        .order_by('-received_at', '-pk')
+    )
+
+
+def owner_confirmation_queue(user: User, mailbox: Mailbox | None = None):
+    """Очередь подтверждения привязки владельца ящика (P-6a, п. 4.2).
+
+    В очередь входят все письма ящика без подтверждённой привязки, кроме:
+
+    - спама по уверенной подсказке модели (п. 4.1): письмо остаётся во
+      «входящих» владельца, но очередь привязки не засоряет;
+    - архивных/скрытых (spam) писем и контрольного набора P-5.
+
+    Письма без подсказки категории тоже в очереди: категорию выбирает
+    владелец (модель — только подсказка).
+    """
+    mailboxes = owner_mailboxes(user)
+    if mailbox is not None:
+        mailboxes = mailboxes.filter(pk=mailbox.pk)
+    if not mailboxes.exists():
+        return IncomingEmail.objects.none()
+    return (
+        IncomingEmail.objects
+        .filter(
+            mailbox__in=mailboxes,
+            binding_confirmed_at__isnull=True,
+            is_control_set=False,
+        )
+        .exclude(status__in=(
+            IncomingEmail.Status.ARCHIVED,
+            IncomingEmail.Status.SPAM,
+        ))
+        .exclude(suggested_category='SPAM')
+        .select_related('mailbox', 'suggested_object', 'project')
+        .order_by('-received_at', '-pk')
+    )
+
+
+def owner_queue_count(user: User) -> int:
+    """Счётчик «моей очереди подтверждения» (один COUNT, страница «Почта»)."""
+    return owner_confirmation_queue(user).count()
+
+
+def can_confirm_binding(user: User, email: IncomingEmail) -> bool:
+    """Привязку подтверждает владелец ящика (или суперюзер)."""
+    if user.is_superuser:
+        return True
+    return bool(email.mailbox_id and email.mailbox.user_id == user.pk)
+
+
+def confirm_email_binding(
+    user: User,
+    email_id: int,
+    *,
+    category: str,
+    object_id: int | None = None,
+    assignee_id: int | None = None,
+    due_date: date | None = None,
+) -> BindingConfirmationResult:
+    """Подтверждение владельцем: объект + категория (+ ответственный, срок).
+
+    Одно действие (п. 4.2 задания) фиксирует категорию (человеком — не
+    моделью, В12), привязку письма к объекту и — для TASK_REQUEST —
+    создаёт задание почтового потока:
+
+    - объект — существующая карточка storage.Project компании письма;
+    - ответственный — выбранный в форме, иначе адресат письма, если он
+      сотрудник системы; иначе пусто (владелец впишет позже);
+    - срок — из формы, иначе эвристика ``parse_due_date`` по теме/телу;
+      не найден — пусто;
+    - подтверждение письма с другой категорией задания НЕ создаёт;
+      категория SPAM скрывает письмо (статус spam, восстановимо) и
+      объект не требует.
+
+    Право — владелец ящика (``can_confirm_binding``); повторное
+    подтверждение уже привязанного письма — ValueError.
+    """
+    email = _get_company_email(user, email_id)
+    if not can_confirm_binding(user, email):
+        raise PermissionDenied('Привязку письма подтверждает владелец ящика')
+    if email.binding_confirmed_at is not None:
+        raise ValueError('Письмо уже привязано к объекту')
+    category = (category or '').strip()
+    if not category_is_active(category):
+        raise ValueError(f'Неизвестная категория: {category or "—"}')
+
+    project = None
+    if category != 'SPAM':
+        if object_id is None:
+            raise ValueError('Выберите объект привязки письма')
+        project = (
+            Project.objects
+            .filter(pk=object_id, company=email.company, is_deleted=False)
+            .first()
+        )
+        if project is None:
+            raise ValueError('Объект не найден в компании письма')
+
+    assignee = None
+    if assignee_id is not None:
+        profile = (
+            UserProfile.objects
+            .select_related('user')
+            .filter(user_id=assignee_id, company=email.company)
+            .exclude(role__in=('customer', 'contractor'))
+            .first()
+        )
+        if profile is None:
+            raise ValueError('Ответственный не найден в компании письма')
+        assignee = profile.user
+
+    now = timezone.now()
+    task: MailTask | None = None
+    with transaction.atomic():
+        email.category = category
+        # Уверенность — только когда человек подтвердил подсказку как есть;
+        # ручной выбор другой категории уверенностью модели не является.
+        email.category_confidence = (
+            email.suggested_confidence
+            if category == email.suggested_category else None
+        )
+        email.category_confirmed_by = user
+        email.category_confirmed_at = now
+        if category == 'SPAM':
+            email.status = IncomingEmail.Status.SPAM
+            email.save(update_fields=[
+                'category', 'category_confidence', 'status',
+                'category_confirmed_by', 'category_confirmed_at', 'updated_at',
+            ])
+            logger.info(
+                'confirm_email_binding: user=%s email=%s — SPAM (скрыто)',
+                user.pk, email.pk,
+            )
+            return BindingConfirmationResult(email=email, task=None)
+
+        email.project = project
+        email.binding_confirmed_by = user
+        email.binding_confirmed_at = now
+        if email.status == IncomingEmail.Status.NEW:
+            email.status = IncomingEmail.Status.CLASSIFIED
+        if category == 'TASK_REQUEST':
+            if assignee is None:
+                assignee = default_assignee_for_email(email)
+            if due_date is None:
+                due_date = parse_due_date(email.subject, email.body_text)
+            task = MailTask.objects.create(
+                company=email.company,
+                object=project,
+                email=email,
+                title=(email.subject or f'Задание по письму {email.registered_no}')[:255],
+                description=(email.body_text or '')[:5000],
+                assignee=assignee,
+                due_date=due_date,
+                status=MailTask.Status.NEW,
+                created_by=user,
+            )
+            email.status = IncomingEmail.Status.IN_TASK
+            email.assigned_to = assignee
+            email.due_date = due_date
+        email.save(update_fields=[
+            'category', 'category_confidence', 'category_confirmed_by',
+            'category_confirmed_at', 'project', 'binding_confirmed_by',
+            'binding_confirmed_at', 'status', 'assigned_to', 'due_date',
+            'updated_at',
+        ])
+    logger.info(
+        'confirm_email_binding: user=%s email=%s object=%s category=%s task=%s',
+        user.pk, email.pk, project.pk, category,
+        task.pk if task is not None else '—',
+    )
+    return BindingConfirmationResult(email=email, task=task)
+
+
+def can_manage_mail_task(user: User, task: MailTask) -> bool:
+    """Смена статуса задания: ответственный, автор или операционная роль."""
+    if user.is_superuser:
+        return True
+    if task.assignee_id == user.pk or task.created_by_id == user.pk:
+        return True
+    return _profile_role(user) in MAIL_TASK_MANAGE_ROLES
+
+
+def my_mail_tasks(user: User):
+    """«Мои задания» — задания, где пользователь ответственный (P-6a)."""
+    company = get_mail_company(user)
+    queryset = (
+        MailTask.objects
+        .select_related('object', 'email', 'assignee')
+        .filter(assignee=user)
+    )
+    if not user.is_superuser:
+        if company is None:
+            return MailTask.objects.none()
+        queryset = queryset.filter(company=company)
+    return queryset.order_by(F('due_date').asc(nulls_last=True), '-created_at')
+
+
+def set_mail_task_status(user: User, task_id: int, status: str) -> MailTask:
+    """Статус задания: новое / в работе / готово (P-6a)."""
+    task = (
+        MailTask.objects
+        .select_related('company', 'object', 'email')
+        .filter(pk=task_id)
+        .first()
+    )
+    if task is None:
+        raise ValueError('Задание не найдено')
+    company = get_mail_company(user)
+    if not user.is_superuser and (
+        company is None or task.company_id != company.pk
+    ):
+        # Чужие задания не видны вовсе (мультитенантность).
+        raise ValueError('Задание не найдено')
+    if not can_manage_mail_task(user, task):
+        raise PermissionDenied(
+            'Смена статуса задания — ответственный, автор задания '
+            'или операционная роль почты',
+        )
+    if status not in MailTask.Status.values:
+        raise ValueError(f'Неизвестный статус задания: {status}')
+    task.status = status
+    task.completed_at = (
+        timezone.now() if status == MailTask.Status.DONE else None
+    )
+    task.save(update_fields=['status', 'completed_at', 'updated_at'])
+    return task
+
+
+def can_view_object_dossier(user: User, project: Project) -> bool:
+    """Досье объекта: владелец ящика, ответственный задания, ПДО/админ.
+
+    Роли не придумываются: используются существующие pdo и admin (третья
+    группа — ответственные заданий по объекту); суперюзер — по конвенции
+    ядра. Чужой объект/компания — отказ.
+    """
+    if user.is_superuser:
+        return True
+    company = get_mail_company(user)
+    if company is None or project.company_id != company.pk:
+        return False
+    if _profile_role(user) in ('pdo', 'admin'):
+        return True
+    # Владелец ящика — если из его ящика есть подтверждённое письмо объекта.
+    if IncomingEmail.objects.filter(
+        project_id=project.pk,
+        binding_confirmed_at__isnull=False,
+        mailbox__user=user,
+    ).exists():
+        return True
+    return MailTask.objects.filter(
+        object=project, assignee=user,
+    ).exists()
+
+
+def object_dossier_emails(project: Project):
+    """Подтверждённые письма досье объекта (входящие), новые сверху."""
+    return (
+        IncomingEmail.objects
+        .filter(
+            company=project.company,
+            project=project,
+            binding_confirmed_at__isnull=False,
+        )
+        .exclude(status=IncomingEmail.Status.SPAM)
+        .select_related('mailbox', 'mailbox__user', 'assigned_to', 'email_account')
+        .order_by('-received_at', '-pk')
+    )
+
+
+def object_dossier_tasks(project: Project):
+    """Задания досье объекта: по сроку (без срока — в конце), потом новые."""
+    return (
+        MailTask.objects
+        .filter(company=project.company, object=project)
+        .select_related('assignee', 'email', 'created_by')
+        .order_by(F('due_date').asc(nulls_last=True), '-created_at')
+    )
+
+
+def object_dossier(user: User, project_id: int) -> dict:
+    """Досье объекта: подтверждённые письма + задания (P-6a, п. 6).
+
+    Права — ``can_view_object_dossier``; посторонний пользователь
+    получает PermissionDenied (вьюха отвечает 403). Сортировка писем и
+    заданий — по дате/сроку.
+    """
+    project = (
+        Project.objects
+        .select_related('company', 'customer_org')
+        .filter(pk=project_id, is_deleted=False)
+        .first()
+    )
+    if project is None:
+        raise ValueError('Объект не найден')
+    if not can_view_object_dossier(user, project):
+        raise PermissionDenied('Досье объекта доступно владельцу ящика, ответственным заданий и ПДО/администратору')
+    return {
+        'object': project,
+        'emails': list(object_dossier_emails(project)),
+        'tasks': list(object_dossier_tasks(project)),
+    }

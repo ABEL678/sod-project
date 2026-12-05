@@ -1,0 +1,149 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-6a: форма подтверждения привязки письма владельцем ящика. Поля:
+объект (существующая карточка проекта), категория (подсказка LLM
+предзаполнена, можно поправить), ответственный (по умолчанию — адресат
+письма, если он сотрудник системы), срок (эвристика из письма, можно
+вписать вручную). Для категории TASK_REQUEST создаётся задание.
+{% endcomment %}
+{% block title %}Подтверждение привязки — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-confirm-binding">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:owner_queue' %}" class="text-decoration-none small">&larr; Моя очередь</a>
+      <h1 class="h4 mb-1 mt-1">Подтверждение привязки письма</h1>
+      <div class="text-secondary small">{{ email.registered_no }} · {{ email.subject|default:"(без темы)" }}</div>
+    </div>
+  </div>
+
+  {% if errors %}
+    <div class="alert alert-danger py-2" data-role="mail-confirm-errors">
+      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="row g-3">
+    <div class="col-lg-7">
+      <div class="card shadow-sm mb-3">
+        <div class="card-header small text-secondary">Письмо</div>
+        <div class="card-body">
+          <dl class="row mb-0 small">
+            <dt class="col-sm-3 text-secondary">Отправитель</dt>
+            <dd class="col-sm-9">
+              {{ email.sender_name|default:"—" }}
+              {% if email.sender_email %}<span class="text-secondary">&lt;{{ email.sender_email }}&gt;</span>{% endif %}
+            </dd>
+            <dt class="col-sm-3 text-secondary">Адресаты</dt>
+            <dd class="col-sm-9">
+              {% for address in email.to_addresses %}{{ address }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}
+            </dd>
+            <dt class="col-sm-3 text-secondary">Получено</dt>
+            <dd class="col-sm-9">{{ email.received_at|date:"d.m.Y H:i" }}</dd>
+            <dt class="col-sm-3 text-secondary">Ящик-источник</dt>
+            <dd class="col-sm-9">{{ email.mailbox.email|default:"—" }}</dd>
+            <dt class="col-sm-3 text-secondary">Подсказка LLM</dt>
+            <dd class="col-sm-9">
+              {% if email.suggested_category %}
+                <strong data-role="mail-suggested-category">{{ email.suggested_category }}</strong>
+                {% if email.suggested_confidence %}({{ email.suggested_confidence|floatformat:2 }}){% endif %}
+              {% else %}
+                <span class="text-secondary">подсказки нет — категорию выберите сами</span>
+              {% endif %}
+            </dd>
+            <dt class="col-sm-3 text-secondary">Подсказка объекта</dt>
+            <dd class="col-sm-9">
+              {% if suggested_object %}
+                <span data-role="mail-suggested-object">{{ suggested_object.code }} — {{ suggested_object.name }}</span>
+              {% else %}
+                <span class="text-secondary">не распознан — выберите объект вручную</span>
+              {% endif %}
+            </dd>
+          </dl>
+        </div>
+      </div>
+
+      <div class="card shadow-sm">
+        <div class="card-header small text-secondary">Текст письма</div>
+        <div class="card-body">
+          <div class="small" style="white-space: pre-wrap; max-height: 320px; overflow: auto;"
+               data-role="mail-body">{{ email.body_text|default:"(пусто)" }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-5">
+      <div class="card shadow-sm">
+        <div class="card-header small text-secondary">Привязка к объекту</div>
+        <div class="card-body">
+          <form method="post" action="{% url 'mail:confirm_binding' email.pk %}"
+                data-role="mail-confirm-binding-form">
+            {% csrf_token %}
+            <label class="form-label small mb-1" for="mailBindingObject">Объект</label>
+            <select id="mailBindingObject" name="object_id" class="form-select form-select-sm mb-2">
+              <option value="">— выберите объект —</option>
+              {% for project in projects %}
+                <option value="{{ project.pk }}"
+                        {% if form_data.object_id == project.pk|stringformat:"s" %}selected{% endif %}>
+                  {{ project.code }} — {{ project.name }}
+                </option>
+              {% endfor %}
+            </select>
+
+            <label class="form-label small mb-1" for="mailBindingCategory">Категория</label>
+            <select id="mailBindingCategory" name="category" class="form-select form-select-sm mb-2" required>
+              <option value="">— выберите категорию —</option>
+              {% for option in category_options %}
+                <option value="{{ option.code }}"
+                        {% if form_data.category == option.code %}selected{% endif %}>
+                  {{ option.code }} — {{ option.title }}
+                </option>
+              {% endfor %}
+            </select>
+            <div class="form-text mb-2">
+              Подсказка LLM предзаполнена; человек может выбрать другое
+              (категория SPAM скрывает письмо, модель его не скрывает — В12).
+            </div>
+
+            <label class="form-label small mb-1" for="mailBindingAssignee">Ответственный</label>
+            <select id="mailBindingAssignee" name="assignee_id" class="form-select form-select-sm mb-2">
+              <option value="">— не выбран —</option>
+              {% for profile in staff_choices %}
+                <option value="{{ profile.user_id }}"
+                        {% if form_data.assignee_id == profile.user_id|stringformat:"s" %}selected{% endif %}>
+                  {{ profile.user.get_full_name|default:profile.user.username }} ({{ profile.get_role_display }})
+                </option>
+              {% endfor %}
+            </select>
+            {% if default_assignee %}
+              <div class="form-text mb-2">
+                По умолчанию — адресат письма:
+                {{ default_assignee.get_full_name|default:default_assignee.username }}.
+              </div>
+            {% endif %}
+
+            <label class="form-label small mb-1" for="mailBindingDue">Срок задания</label>
+            <input id="mailBindingDue" name="due_date" type="date"
+                   class="form-control form-control-sm mb-2"
+                   value="{{ form_data.due_date }}"
+                   aria-label="Срок задания">
+            <div class="form-text mb-2">
+              Срок подставлен эвристикой из темы/тела письма
+              («срок до ДД.ММ.ГГГГ» и близкие формы). Не найден — впишите вручную.
+            </div>
+
+            <button type="submit" class="btn btn-sm btn-success w-100"
+                    data-role="mail-confirm-binding-submit">
+              <i class="bi bi-check2-square me-1" aria-hidden="true"></i>Подтвердить привязку
+            </button>
+          </form>
+          <div class="form-text mt-2">
+            Для категории TASK_REQUEST из письма создаётся задание с
+            ответственным и сроком; для остальных категорий задание не создаётся.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

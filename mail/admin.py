@@ -32,6 +32,8 @@ from mail.domain.models import (
     EmailNumberRegistry,
     EmailTaskLink,
     IncomingEmail,
+    Mailbox,
+    MailTask,
     OutgoingEmail,
 )
 
@@ -232,3 +234,26 @@ class EmailDocumentLinkAdmin(admin.ModelAdmin):
 class EmailNumberRegistryAdmin(admin.ModelAdmin):
     list_display = ('company', 'last_incoming', 'last_outgoing', 'updated_at')
     search_fields = ('company__name',)
+
+
+@admin.register(Mailbox)
+class MailboxAdmin(admin.ModelAdmin):
+    """Рабочие ящики сотрудников (P-6a): без креденшелов по определению."""
+
+    list_display = ('email', 'user', 'display_name', 'status', 'company')
+    list_filter = ('status', 'company')
+    search_fields = ('email', 'display_name', 'user__username')
+    ordering = ('company__name', 'email')
+
+
+@admin.register(MailTask)
+class MailTaskAdmin(admin.ModelAdmin):
+    """Задания почтового потока (P-6a): объект, ответственный, срок."""
+
+    list_display = (
+        'title', 'object', 'assignee', 'due_date', 'status', 'created_at',
+    )
+    list_filter = ('status', 'company')
+    search_fields = ('title', 'object__code', 'object__name')
+    raw_id_fields = ('email', 'object', 'assignee')
+    ordering = ('-created_at',)

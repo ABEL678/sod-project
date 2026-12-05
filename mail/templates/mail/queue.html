@@ -1,0 +1,118 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-6a: «Моя очередь подтверждения» — письма рабочего ящика владельца,
+которым ещё не подтверждена привязка к объекту. Письмо с уверенной
+подсказкой SPAM в очередь не попадает (п. 4.1): оно остаётся во
+«входящих» владельца. Здесь видны ТОЛЬКО письма своего ящика.
+{% endcomment %}
+{% block title %}Моя очередь подтверждения — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-owner-queue">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-1 mt-1">Моя очередь подтверждения</h1>
+      <div class="text-secondary small">
+        Письмо, категория (подсказка предзаполнена) и объект — одно действие владельца ящика.
+      </div>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      <a class="btn btn-sm btn-outline-primary" data-role="mail-import-link"
+         href="{% url 'mail:import_eml' %}">
+        <i class="bi bi-envelope-plus me-1" aria-hidden="true"></i>Завезти письмо (.eml)
+      </a>
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-my-tasks-link"
+         href="{% url 'mail:my_tasks' %}">
+        <i class="bi bi-list-check me-1" aria-hidden="true"></i>Мои задания
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% elif message.tags == 'info' %}info{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  {% if not mailbox %}
+    <div class="alert alert-info py-2" data-role="mail-no-mailbox">
+      У вас ещё нет рабочего ящика. Он создастся автоматически при первом
+      завозе письма — по e-mail из профиля (сейчас:
+      {% if user_email %}<strong>{{ user_email }}</strong>{% else %}<strong>не заполнен</strong>{% endif %}).
+      <a href="{% url 'mail:import_eml' %}">Завезти письмо</a>.
+    </div>
+  {% endif %}
+
+  <div class="table-responsive" data-role="mail-queue-table">
+    <table class="table table-hover table-sm align-middle">
+      <thead>
+        <tr>
+          <th scope="col">Рег. №</th>
+          <th scope="col">Тема</th>
+          <th scope="col">Отправитель</th>
+          <th scope="col">Получено</th>
+          <th scope="col">Подсказка категории</th>
+          <th scope="col">Подсказка объекта</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for email in emails %}
+          <tr data-role="mail-queue-row" data-email-id="{{ email.pk }}">
+            <td class="text-nowrap">
+              <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no|default:"—" }}</a>
+            </td>
+            <td>
+              <a class="link-body-emphasis text-decoration-none"
+                 href="{% url 'mail:email_card' email.pk %}">{{ email.subject|default:"(без темы)"|truncatechars:80 }}</a>
+            </td>
+            <td class="small">
+              {{ email.sender_name|default:"—" }}
+              {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
+            </td>
+            <td class="text-nowrap small">{{ email.received_at|date:"d.m.Y H:i" }}</td>
+            <td class="small">
+              {% if email.suggested_category %}
+                {% if email.suggested_category_title %}
+                  <span data-role="mail-suggested-title">{{ email.suggested_category_title }}</span>
+                  <span class="text-secondary">· {{ email.suggested_category }}</span>
+                {% else %}
+                  {{ email.suggested_category }}
+                {% endif %}
+                {% if email.suggested_confidence %}
+                  <span class="text-secondary">({{ email.suggested_confidence|floatformat:2 }})</span>
+                {% endif %}
+              {% else %}
+                <span class="text-secondary">подсказки нет</span>
+              {% endif %}
+            </td>
+            <td class="small">
+              {% if email.suggested_object %}
+                <span data-role="mail-suggested-object">{{ email.suggested_object.code }}</span>
+                <span class="text-secondary">— {{ email.suggested_object.name|truncatechars:40 }}</span>
+              {% else %}
+                <span class="text-secondary">не распознан</span>
+              {% endif %}
+            </td>
+            <td class="text-end">
+              <a class="btn btn-sm btn-success text-nowrap"
+                 data-role="mail-confirm-binding-link"
+                 href="{% url 'mail:confirm_binding' email.pk %}">
+                <i class="bi bi-check2-square me-1" aria-hidden="true"></i>Подтвердить привязку
+              </a>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="7" class="text-center text-secondary py-4">
+              Очередь пуста — все письма вашего ящика подтверждены или их ещё нет.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="text-secondary small">Писем в очереди: {{ emails|length }}</div>
+</div>
+{% endblock %}

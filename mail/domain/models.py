@@ -34,6 +34,7 @@ from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils import timezone
 
 from storage.domain.models import Company
 
@@ -188,6 +189,83 @@ class EmailAccount(models.Model):
         super().save(*args, **kwargs)
 
 
+class Mailbox(models.Model):
+    """Рабочий ящик сотрудника — владелец корреспонденции (P-6a).
+
+    Постановка P-6a: письма сотрудников (переписка ГИПа/сотрудников с
+    заказчиком, субподрядчиками и внутри компании) завозятся в систему
+    вручную (файл ``.eml``); источник письма — ящик владельца, который
+    его завозит. Владелец подтверждает привязку письма к объекту.
+
+    КРЕДЕНШЕЛОВ ЗДЕСЬ НЕТ И НЕ ДОЛЖНО БЫТЬ (требование этапа): пароль
+    ящика, сервер IMAP/SMTP, порты и любые секреты появятся в P-6б
+    вместе с IMAP-поллером (там же шифрование по образцу P-2). Поэтому
+    в модели только идентификация и статус; подключение к серверу
+    почты в P-6a не выполняется.
+
+    Уникальность — адрес ящика в рамках компании (``company``, ``email``);
+    адрес нормализуется (trim + lower) в ``save()``. Пользователь может
+    иметь несколько ящиков (рабочий, личный рабочий адрес и т. п.);
+    в P-6a завоз идёт в ящик владельца, по умолчанию — первый активный.
+    """
+
+    class Status(models.TextChoices):
+        ACTIVE = 'active', 'Активен'
+        DISABLED = 'disabled', 'Отключён'
+
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name='mailboxes',
+        verbose_name='Компания',
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='mailboxes',
+        verbose_name='Владелец',
+    )
+    email = models.EmailField(verbose_name='Адрес ящика')
+    display_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Отображаемое имя',
+    )
+    status = models.CharField(
+        max_length=10,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+        db_index=True,
+        verbose_name='Статус',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
+
+    class Meta:
+        verbose_name = 'Рабочий ящик сотрудника'
+        verbose_name_plural = 'Рабочие ящики сотрудников'
+        ordering = ['company__name', 'email']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company', 'email'],
+                name='mail_mailbox_uniq_company_email',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.email} ({self.user.username})'
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == self.Status.ACTIVE
+
+    def save(self, *args, **kwargs):
+        """Нормализация адреса: без пробелов и в нижнем регистре."""
+        self.email = (self.email or '').strip().lower()
+        super().save(*args, **kwargs)
+
+
 class IncomingEmail(models.Model):
     """Входящее письмо реестра (Спека P1).
 
@@ -218,6 +296,18 @@ class IncomingEmail(models.Model):
 
     ``search_vector`` — tsvector-колонка по body_text (GIN-индекс ниже);
     заполнение — конвейер RAG-индексации P6, в P-1 колонка пустая.
+
+    P-6a (рабочий почтовый поток): ``mailbox`` — источник/владелец письма
+    (ящик сотрудника, который завёл письмо вручную); ``to_addresses`` —
+    адресаты из заголовка To (адресат — кандидат в ответственные задания);
+    ``suggested_object`` — подсказка объекта эвристикой (код/название
+    объекта из БД в теме/теле); ``binding_confirmed_by/at`` — подтверждение
+    привязки владельцем ящика. Привязка хранится в существующем поле
+    ``project`` (объект = карточка storage.Project, отдельной сущности
+    «объект» в системе нет). Письма, заведённые через ящик, до
+    подтверждения видны только владельцу ящика (services.visible_emails).
+    Старые письма сборщика (``mailbox`` пуст) сохраняют прежние правила
+    видимости реестра.
     """
 
     class Status(models.TextChoices):
@@ -240,11 +330,26 @@ class IncomingEmail(models.Model):
         verbose_name='Компания',
     )
     # PROTECT: удаление ящика не должно молча уносить реестр писем.
+    # P-6a: у письма, заведённого вручную через ящик сотрудника (Mailbox),
+    # серверного EmailAccount нет — поле допускает NULL. Сборщик P-2
+    # по-прежнему всегда проставляет EmailAccount.
     email_account = models.ForeignKey(
         EmailAccount,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name='incoming_emails',
         verbose_name='Ящик',
+    )
+    # P-6a: источник письма — рабочий ящик сотрудника, который его завёл.
+    # SET_NULL: удаление ящика не уносит реестр писем (история остаётся).
+    mailbox = models.ForeignKey(
+        'Mailbox',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='incoming_emails',
+        verbose_name='Ящик сотрудника (источник)',
     )
     message_id = models.CharField(
         max_length=255,
@@ -254,6 +359,14 @@ class IncomingEmail(models.Model):
     subject = models.CharField(max_length=500, blank=True, default='', verbose_name='Тема')
     sender_name = models.CharField(max_length=255, blank=True, default='', verbose_name='Отправитель (имя)')
     sender_email = models.CharField(max_length=254, blank=True, default='', verbose_name='Отправитель (адрес)')
+    # P-6a: адресаты из заголовка To (список адресов, нижний регистр).
+    # Адресат — кандидат в ответственные задания по умолчанию, если он
+    # зарегистрирован в системе (services.default_assignee_for_email).
+    to_addresses = models.JSONField(
+        default=list,
+        blank=True,
+        verbose_name='Адресаты (To)',
+    )
     received_at = models.DateTimeField(verbose_name='Получено')
     registered_no = models.CharField(
         max_length=20,
@@ -329,6 +442,31 @@ class IncomingEmail(models.Model):
         null=True,
         blank=True,
         verbose_name='Подсказка LLM: когда получена',
+    )
+    # ── P-6a: подсказка объекта и подтверждение привязки ──
+    # Объект в системе — существующая карточка storage.Project (код,
+    # название, компания); отдельная сущность «объект» не вводится.
+    suggested_object = models.ForeignKey(
+        'storage.Project',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='mail_suggested_emails',
+        verbose_name='Подсказка объекта (эвристика)',
+    )
+    binding_confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='mail_binding_confirmations',
+        verbose_name='Привязку подтвердил',
+    )
+    binding_confirmed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name='Когда подтверждена привязка к объекту',
     )
     # Очередь LLM-сортировки (P-5, Спека P5 «schedule_email_classify»):
     # конвейер сбора только ставит отметку (один UPDATE, без вызова
@@ -421,6 +559,14 @@ class IncomingEmail(models.Model):
             models.Index(
                 fields=['company', 'created_at'],
                 name='mail_incoming_comp_created_idx',
+            ),
+            # P-6a: дедуп ручного завоза — поиск письма по Message-ID в
+            # компании (без уникального ограничения: старые письма одного
+            # Message-ID из разных ящиков могли попасть в реестр, ломать
+            # их уникальностью нельзя).
+            models.Index(
+                fields=['company', 'message_id'],
+                name='mail_incoming_comp_mid_idx',
             ),
         ]
 
@@ -629,6 +775,108 @@ class EmailTaskLink(models.Model):
 
     def __str__(self):
         return f'{self.incoming_email.registered_no} ↔ {self.task.title}'
+
+
+class MailTask(models.Model):
+    """Задание из подтверждённого письма — рабочий поток P-6a.
+
+    Почему отдельная модель, а не ``storage.DesignTask``: задание ядра —
+    это задание между разделами проекта (обязательные source_section/
+    target_section, матрица статусов волны 2 и права разделов). Задание
+    почтового потока — лёгкая рабочая единица по объекту: «что нужно
+    сделать по письму», ответственный и срок. Оно создаётся владельцем
+    ящика одним действием подтверждения письма с категорией
+    TASK_REQUEST и живёт в досье объекта. Интеграция с DesignTask —
+    отдельный шаг (в P-6a не заявлена).
+
+    Статусы: новое / в работе / готово. Просрочка вычисляется
+    (``is_overdue``): срок в прошлом и задание не готово. Ссылка на
+    письмо-источник обязательна (PROTECT: удаление письма не должно
+    молча уносить задание).
+    """
+
+    class Status(models.TextChoices):
+        NEW = 'new', 'Новое'
+        IN_PROGRESS = 'in_progress', 'В работе'
+        DONE = 'done', 'Готово'
+
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name='mail_tasks',
+        verbose_name='Компания',
+    )
+    # Объект — существующая карточка проекта (код, название, компания).
+    object = models.ForeignKey(
+        'storage.Project',
+        on_delete=models.PROTECT,
+        related_name='mail_tasks',
+        verbose_name='Объект',
+    )
+    email = models.ForeignKey(
+        IncomingEmail,
+        on_delete=models.PROTECT,
+        related_name='mail_tasks',
+        verbose_name='Письмо-источник',
+    )
+    title = models.CharField(max_length=255, verbose_name='Краткое название')
+    description = models.TextField(blank=True, default='', verbose_name='Суть задания')
+    assignee = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='mail_tasks',
+        verbose_name='Ответственный',
+    )
+    due_date = models.DateField(null=True, blank=True, verbose_name='Срок')
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.NEW,
+        db_index=True,
+        verbose_name='Статус',
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_mail_tasks',
+        verbose_name='Кто создал',
+    )
+    completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Когда закрыто',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлено')
+
+    class Meta:
+        verbose_name = 'Задание из письма'
+        verbose_name_plural = 'Задания из писем'
+        ordering = ['-created_at', '-pk']
+        indexes = [
+            models.Index(
+                fields=['object', 'status', 'due_date'],
+                name='mail_task_obj_status_due_idx',
+            ),
+            models.Index(
+                fields=['assignee', 'status'],
+                name='mail_task_assignee_status_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.title} ({self.get_status_display()})'
+
+    @property
+    def is_overdue(self) -> bool:
+        """Срок в прошлом и задание не готово (просрочка вычисляется)."""
+        if self.status == self.Status.DONE or self.due_date is None:
+            return False
+        return self.due_date < timezone.localdate()
 
 
 class EmailDocumentLink(models.Model):

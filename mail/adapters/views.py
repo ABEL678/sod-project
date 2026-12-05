@@ -22,32 +22,47 @@ from django.views import View
 from django.views.generic import TemplateView
 
 from mail.adapters.filters import IncomingEmailFilter
-from mail.domain.models import EmailAttachment, IncomingEmail, OutgoingEmail
+from mail.domain.eml import EmlParseError
+from mail.domain.models import EmailAttachment, IncomingEmail, MailTask, OutgoingEmail
 from mail.domain.services import (
     MAIL_DASHBOARD_DEFAULT_PERIOD,
+    MAIL_IMPORT_MAX_BYTES,
     active_category_codes,
     assign_email,
     can_assign_email,
     can_change_category,
+    can_confirm_binding,
     can_convert_email,
     can_fetch_mail,
     can_mark_spam,
+    can_manage_mail_task,
     can_view_mail_registry,
     can_view_pdo_dashboard,
     category_choices,
     category_titles,
+    confirm_email_binding,
     create_task_from_email,
+    default_assignee_for_email,
     fetch_mail_all,
     forward_email,
     get_mail_company,
+    import_eml,
     mail_dashboard_metrics,
     mark_email_as_spam,
+    my_mail_tasks,
+    object_dossier,
+    owner_confirmation_queue,
+    owner_mailbox,
+    owner_mailboxes,
+    owner_queue_count,
     parse_category_confidence,
+    parse_due_date,
     register_email_document,
     reply_to_task,
     restore_email_from_spam,
     send_outgoing_email,
     set_email_category,
+    set_mail_task_status,
     stalled_accounts,
     visible_emails,
 )
@@ -154,6 +169,11 @@ class MailInboxView(MailAccessMixin, TemplateView):
             # ящики компании с достижением порога неудач; реестр при
             # этом открывается (не 500).
             'stalled_accounts': stalled_accounts(company),
+            # P-6a: «моя очередь подтверждения» — счётчик для ссылки в
+            # шапке (владелец ящика видит только свои неподтверждённые
+            # письма).
+            'owner_queue_count': owner_queue_count(self.request.user),
+            'has_mailbox': owner_mailbox(self.request.user) is not None,
             **_mail_context_flags(self.request.user),
         })
         return context
@@ -275,6 +295,15 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
             'attachments': email.attachments.all(),
             'task_links': email.task_links.select_related('task'),
             'document_links': email.document_links.select_related('document'),
+            # P-6a: задания почтового потока, созданные из письма, и
+            # возможность подтвердить привязку (только владелец ящика).
+            'mail_tasks': email.mail_tasks.select_related(
+                'assignee', 'object',
+            ).order_by('-created_at'),
+            'can_confirm_binding': can_confirm_binding(
+                self.request.user, email,
+            ),
+            'binding_pending': email.binding_confirmed_at is None,
             # P5: коды — активный справочник EmailCategory (БД).
             'category_choices': active_category_codes(),
             # P-5: подсказка LLM — code + title из БД на момент запроса.
@@ -751,3 +780,339 @@ class MailAttachmentDownloadView(MailAccessMixin, View):
             as_attachment=True,
             filename=attachment.filename,
         )
+
+
+# ---------------------------------------------------------------------------
+# P-6a: рабочий почтовый поток — импорт .eml, очередь владельца,
+# подтверждение привязки, досье объекта, «мои задания».
+# ---------------------------------------------------------------------------
+
+
+def _safe_next(request, fallback: str) -> str:
+    """Безопасный редирект «next»: только внутренний путь сайта."""
+    candidate = (request.POST.get('next') or '').strip()
+    if candidate.startswith('/') and not candidate.startswith('//'):
+        return candidate
+    return fallback
+
+
+def _iso_date(raw: str):
+    """Срок из формы: ISO-дата или None (пусто); ошибка — ValueError."""
+    raw = (raw or '').strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError('Некорректный формат срока (ожидается ДД.ММ.ГГГГ)') from None
+
+
+class MailImportEmlView(MailAccessMixin, TemplateView):
+    """Ручной завоз письма .eml (P-6a, п. 2).
+
+    Владелец выбирает файл (и при нескольких ящиках — ящик-источник);
+    сервис `import_eml` разбирает письмо stdlib-парсером, дедупит по
+    Message-ID в компании, ставит источник — ящик владельца, пишет
+    подсказку объекта и синхронно классифицирует письмо существующим
+    провайдером (В12: только подсказка). Битый файл — сообщение на
+    странице (400), не 500.
+    """
+
+    template_name = 'mail/import_eml.html'
+
+    def _context(self, errors=None, form_data=None):
+        return {
+            'mailboxes': list(owner_mailboxes(self.request.user)),
+            'mailbox': owner_mailbox(self.request.user),
+            'user_email': self.request.user.email,
+            'max_megabytes': MAIL_IMPORT_MAX_BYTES // (1024 * 1024),
+            'errors': errors or [],
+            'form_data': form_data or {},
+            **_mail_context_flags(self.request.user),
+        }
+
+    def get(self, request, *args, **kwargs):
+        return render(request, self.template_name, self._context())
+
+    def post(self, request, *args, **kwargs):
+        uploaded = request.FILES.get('eml')
+        mailbox_raw = (request.POST.get('mailbox_id') or '').strip()
+        form_data = {'mailbox_id': mailbox_raw}
+        errors: list[str] = []
+        if uploaded is None:
+            errors.append('Выберите файл письма (.eml).')
+        elif uploaded.size > MAIL_IMPORT_MAX_BYTES:
+            errors.append(
+                'Файл больше '
+                f'{MAIL_IMPORT_MAX_BYTES // (1024 * 1024)} МБ — завоз невозможен.',
+            )
+        if errors:
+            return render(
+                request, self.template_name,
+                self._context(errors=errors, form_data=form_data),
+                status=400,
+            )
+        mailbox = (
+            owner_mailbox(request.user, int(mailbox_raw))
+            if mailbox_raw.isdigit() else owner_mailbox(request.user)
+        )
+        try:
+            result = import_eml(
+                uploaded.read(), user=request.user, mailbox=mailbox,
+            )
+        except PermissionDenied:
+            raise
+        except EmlParseError as error:
+            return render(
+                request, self.template_name,
+                self._context(errors=[str(error)], form_data=form_data),
+                status=400,
+            )
+        except ValueError as error:
+            return render(
+                request, self.template_name,
+                self._context(errors=[str(error)], form_data=form_data),
+                status=400,
+            )
+        email = result.email
+        if result.duplicate:
+            messages.info(
+                request,
+                f'Письмо с этим Message-ID уже есть в компании — '
+                f'{email.registered_no}. Дубль не создан.',
+            )
+            return redirect(reverse('mail:email_card', args=[email.pk]))
+        hint = getattr(result.outcome, 'category', None) if result.outcome else ''
+        object_hint = email.suggested_object.code if email.suggested_object else ''
+        messages.success(
+            request,
+            f'Письмо завезено: {email.registered_no}. '
+            f'Подсказка категории: {hint or "нет"}; '
+            f'подсказка объекта: {object_hint or "нет"}. '
+            'Подтвердите привязку к объекту.',
+        )
+        return redirect(reverse('mail:confirm_binding', args=[email.pk]))
+
+
+class MailOwnerQueueView(MailAccessMixin, TemplateView):
+    """«Моя очередь подтверждения» — письма ящика владельца (P-6a, п. 4.2).
+
+    Письма с уверенной подсказкой SPAM в очередь не попадают (п. 4.1):
+    они остаются во «входящих» владельца. Неподтверждённые письма чужих
+    ящиков сюда не видны — очередь строится по ящику пользователя.
+    """
+
+    template_name = 'mail/queue.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        emails = list(owner_confirmation_queue(self.request.user))
+        titles = category_titles(include_inactive=True)
+        for email in emails:
+            email.suggested_category_title = titles.get(
+                email.suggested_category or '', '',
+            )
+        context.update({
+            'emails': emails,
+            'mailbox': owner_mailbox(self.request.user),
+            'mailboxes': list(owner_mailboxes(self.request.user)),
+            'category_options': _category_options(),
+            **_mail_context_flags(self.request.user),
+        })
+        return context
+
+
+class MailConfirmBindingView(MailAccessMixin, View):
+    """Форма подтверждения: объект, категория, ответственный, срок (P-6a).
+
+    Предзаполнение: подсказка категории модели, подсказка объекта
+    эвристикой, ответственный — адресат письма (если он сотрудник),
+    срок — эвристический парсер по теме/телу. Одно действие подтверждает
+    привязку; для TASK_REQUEST создаётся задание (сервис
+    `confirm_email_binding`).
+    """
+
+    template_name = 'mail/confirm_binding.html'
+
+    def _email(self, request, email_id: int):
+        email = _get_visible_email(request.user, email_id)
+        if not can_confirm_binding(request.user, email):
+            raise PermissionDenied('Привязку письма подтверждает владелец ящика')
+        return email
+
+    def _context(self, email, errors=None, form_data=None):
+        suggested_object = email.suggested_object
+        default_assignee = default_assignee_for_email(email)
+        default_due = parse_due_date(email.subject, email.body_text)
+        default_data = {
+            'object_id': str(suggested_object.pk) if suggested_object else '',
+            'category': email.suggested_category or '',
+            'assignee_id': (
+                str(default_assignee.pk) if default_assignee else ''
+            ),
+            'due_date': default_due.isoformat() if default_due else '',
+        }
+        return {
+            'email': email,
+            'projects': Project.objects.filter(
+                company=email.company, is_deleted=False,
+            ).order_by('code'),
+            'category_options': _category_options(),
+            'staff_choices': (
+                UserProfile.objects
+                .filter(company=email.company)
+                .exclude(role__in=('customer', 'contractor'))
+                .select_related('user')
+            ),
+            'errors': errors or [],
+            'form_data': form_data or default_data,
+            'suggested_object': suggested_object,
+            'default_assignee': default_assignee,
+            **_mail_context_flags(self.request.user),
+        }
+
+    def get(self, request, email_id: int):
+        email = self._email(request, email_id)
+        if email.binding_confirmed_at is not None:
+            messages.info(request, 'Письмо уже привязано к объекту.')
+            return redirect(reverse('mail:email_card', args=[email.pk]))
+        return render(request, self.template_name, self._context(email))
+
+    def post(self, request, email_id: int):
+        email = self._email(request, email_id)
+        data = {
+            key: (request.POST.get(key) or '').strip()
+            for key in ('object_id', 'category', 'assignee_id', 'due_date')
+        }
+        errors: list[str] = []
+        if data['object_id'] and not data['object_id'].isdigit():
+            errors.append('Выберите объект привязки.')
+        if data['assignee_id'] and not data['assignee_id'].isdigit():
+            errors.append('Ответственный выбран некорректно.')
+        try:
+            due_date = _iso_date(data['due_date'])
+        except ValueError as error:
+            errors.append(str(error))
+            due_date = None
+        if errors:
+            return render(
+                request, self.template_name,
+                self._context(email, errors=errors, form_data=data),
+                status=400,
+            )
+        try:
+            result = confirm_email_binding(
+                request.user,
+                email_id,
+                category=data['category'],
+                object_id=(
+                    int(data['object_id']) if data['object_id'] else None
+                ),
+                assignee_id=(
+                    int(data['assignee_id'])
+                    if data['assignee_id'] else None
+                ),
+                due_date=due_date,
+            )
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            return render(
+                request, self.template_name,
+                self._context(email, errors=[str(error)], form_data=data),
+                status=400,
+            )
+        confirmed = result.email
+        if confirmed.status == IncomingEmail.Status.SPAM:
+            messages.success(
+                request,
+                'Письмо подтверждено как спам и скрыто (восстановимо).',
+            )
+            return redirect(reverse('mail:owner_queue'))
+        if result.task is not None:
+            messages.success(
+                request,
+                f'Письмо привязано к объекту «{confirmed.project.name}»; '
+                f'создано задание #{result.task.pk} '
+                f'(ответственный: {result.task.assignee or "не выбран"}, '
+                f'срок: {result.task.due_date or "не задан"}).',
+            )
+        else:
+            messages.success(
+                request,
+                f'Письмо привязано к объекту «{confirmed.project.name}» '
+                'и добавлено в досье.',
+            )
+        return redirect(
+            reverse('mail:object_dossier', args=[confirmed.project_id]),
+        )
+
+
+class MailObjectDossierView(MailAccessMixin, TemplateView):
+    """Досье объекта (P-6a, п. 6): подтверждённые письма и задания.
+
+    Права — существующие роли: владелец ящика (письма объекта из его
+    ящика), ответственный задания по объекту, pdo/admin; посторонний
+    получает 403 (PermissionDenied).
+    """
+
+    template_name = 'mail/object_dossier.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        try:
+            data = object_dossier(self.request.user, kwargs['project_id'])
+        except ValueError:
+            raise Http404('Объект не найден') from None
+        titles = category_titles(include_inactive=True)
+        for email in data['emails']:
+            email.category_title = titles.get(email.category or '', '')
+        for task in data['tasks']:
+            task.can_change_status = can_manage_mail_task(
+                self.request.user, task,
+            )
+        context.update({
+            'object': data['object'],
+            'emails': data['emails'],
+            'tasks': data['tasks'],
+            'task_statuses': MailTask.Status.choices,
+            'overdue_count': sum(
+                1 for task in data['tasks'] if task.is_overdue
+            ),
+            **_mail_context_flags(self.request.user),
+        })
+        return context
+
+
+class MailMyTasksView(MailAccessMixin, TemplateView):
+    """«Мои задания» — задания, где пользователь ответственный (P-6a)."""
+
+    template_name = 'mail/my_tasks.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        tasks = list(my_mail_tasks(self.request.user))
+        context.update({
+            'tasks': tasks,
+            'task_statuses': MailTask.Status.choices,
+            'overdue_count': sum(1 for task in tasks if task.is_overdue),
+            **_mail_context_flags(self.request.user),
+        })
+        return context
+
+
+class MailTaskStatusActionView(MailAccessMixin, View):
+    """Смена статуса задания: новое / в работе / готово (P-6a)."""
+
+    def post(self, request, task_id: int):
+        status = (request.POST.get('status') or '').strip()
+        fallback = _safe_next(request, reverse('mail:my_tasks'))
+        try:
+            set_mail_task_status(request.user, task_id, status)
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            messages.error(request, str(error))
+        else:
+            messages.success(request, 'Статус задания обновлён.')
+        return redirect(fallback)

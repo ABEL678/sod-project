@@ -9,6 +9,8 @@ from mail.domain.models import (
     EmailNumberRegistry,
     EmailTaskLink,
     IncomingEmail,
+    Mailbox,
+    MailTask,
     OutgoingEmail,
 )
 
@@ -20,4 +22,6 @@ __all__ = [
     'EmailTaskLink',
     'EmailDocumentLink',
     'EmailNumberRegistry',
+    'Mailbox',
+    'MailTask',
 ]

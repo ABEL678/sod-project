@@ -14,6 +14,26 @@ urlpatterns = [
     path('dashboard/', views.MailDashboardView.as_view(), name='dashboard'),
     # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
     path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
+    # P-6a: рабочий почтовый поток — завоз .eml, очередь владельца,
+    # досье объекта, «мои задания».
+    path('import/', views.MailImportEmlView.as_view(), name='import_eml'),
+    path('queue/', views.MailOwnerQueueView.as_view(), name='owner_queue'),
+    path('my-tasks/', views.MailMyTasksView.as_view(), name='my_tasks'),
+    path(
+        'objects/<int:project_id>/dossier/',
+        views.MailObjectDossierView.as_view(),
+        name='object_dossier',
+    ),
+    path(
+        '<int:email_id>/confirm-binding/',
+        views.MailConfirmBindingView.as_view(),
+        name='confirm_binding',
+    ),
+    path(
+        'tasks/<int:task_id>/status/',
+        views.MailTaskStatusActionView.as_view(),
+        name='task_status',
+    ),
     path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
     # Действия P-1 (реальные, с проверкой прав в сервисах).
     path(
