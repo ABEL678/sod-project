@@ -179,7 +179,7 @@ P-6a: «Моя очередь подтверждения» — письма ра
     </table>
   </div>
     <div class="mail-bulk-panel" data-role="mail-bulk-panel" hidden>
-      <span class="mail-bulk-panel__count">
+      <span class="mail-bulk-panel__count" aria-live="polite">
         Выбрано: <strong data-role="mail-bulk-count">0</strong>
       </span>
       <div class="mail-bulk-panel__actions">
@@ -210,7 +210,10 @@ P-6a: «Моя очередь подтверждения» — письма ра
   </form>
   <div class="text-secondary small">Показано писем: {{ emails|length }}</div>
 </div>
-{% endblock %}
-{% block extra_js %}
-  <script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3" defer></script>
+{% comment %}
+  М-4-UI-3-fix: скрипт подключается здесь, в content, а не в extra_js —
+  чтобы подключение не зависело от рендера блока базового шаблона.
+  Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
+{% endcomment %}
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix" defer></script>
 {% endblock %}

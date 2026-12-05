@@ -86,7 +86,8 @@ class FilterBarLayoutTests(MailTestBase):
         self.assertIn('flex: 1 1 100%', self.content)
 
     def test_css_version_bumped(self):
-        self.assertIn('redesign.css?v=20261206-m4ui3', self.content)
+        # М-4-UI-3-fix: версия поднята под правки sticky-слоёв и панели.
+        self.assertIn('redesign.css?v=20261206-m4ui3-fix', self.content)
 
 
 class FilterBarCssSourceTests(TestCase):

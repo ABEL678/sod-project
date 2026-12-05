@@ -1,35 +1,51 @@
 /* M-4-UI-3: массовые действия реестра и очереди почты.
    Выделение действует только на текущую страницу: после HTMX-свопа
    таблицы (фильтры/страница) панель скрывается и счётчик обнуляется.
-   Скрипт — static/js/mail_bulk.js; здесь только вид панели. */
+   Скрипт — static/js/mail_bulk.js; здесь только вид панели.
+
+   М-4-UI-3-fix: все элементы ищутся внутри формы с
+   data-role="mail-bulk-form" (у реестра и очереди разные id формы, и это
+   не важно). Скрипт не хардкодит ни один id формы: смена id или второй
+   экран ничего не ломают. Панель в разметке изначально hidden,
+   показывает её только этот скрипт. */
 (function () {
     'use strict';
 
+    var FORM_SELECTOR = '[data-role="mail-bulk-form"]';
+
+    function root() {
+        return document.querySelector(FORM_SELECTOR) || document;
+    }
+
     function rowChecks() {
         return Array.prototype.slice.call(
-            document.querySelectorAll('input[data-role="mail-row-check"]')
+            root().querySelectorAll('input[data-role="mail-row-check"]')
         );
     }
 
     function sync() {
+        var scope = root();
         var boxes = rowChecks();
-        var checked = boxes.filter(function (box) {
-            return box.checked;
+        var count = 0;
+        boxes.forEach(function (box) {
+            if (box.checked) {
+                count += 1;
+            }
         });
-        var count = checked.length;
-        var panel = document.querySelector('[data-role="mail-bulk-panel"]');
+        var panel = scope.querySelector('[data-role="mail-bulk-panel"]');
         if (panel) {
             panel.hidden = count === 0;
         }
-        var counter = document.querySelector('[data-role="mail-bulk-count"]');
+        var counter = scope.querySelector('[data-role="mail-bulk-count"]');
         if (counter) {
             counter.textContent = String(count);
         }
-        var master = document.querySelector('[data-role="mail-select-all"]');
+        var master = scope.querySelector('[data-role="mail-select-all"]');
         if (master) {
             master.checked = count > 0 && count === boxes.length;
             master.indeterminate = count > 0 && count < boxes.length;
         }
+        return count;
     }
 
     document.addEventListener('change', function (event) {
@@ -49,15 +65,30 @@
         }
     });
 
+    /* HTMX-своп списка реестра (#mail-list): в новой разметке чекбоксы
+       не отмечены, поэтому панель и счётчик сбрасываются. */
     document.addEventListener('htmx:afterSwap', function (event) {
-        if (event.target && event.target.id === 'mail-list') {
+        var target = event.target;
+        if (!target) {
+            return;
+        }
+        if (target.id === 'mail-list'
+            || (target.matches && target.matches('[data-role="mail-list"]'))) {
             sync();
         }
     });
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', sync);
-    } else {
+    function init() {
         sync();
     }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+
+    /* Диагностический признак для проверки в Chrome DevTools:
+       mail_bulk.js действительно выполнился на странице. */
+    window.__mailBulkReady = true;
 })();

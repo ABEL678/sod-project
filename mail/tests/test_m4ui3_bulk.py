@@ -14,8 +14,11 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from unittest import mock
 
+from django.conf import settings
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -383,3 +386,121 @@ class BulkSecurityTests(BulkBase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse('mail:inbox'))
+
+
+class BulkPanelWiringTests(BulkBase):
+    """М-4-UI-3-fix: подключение mail_bulk.js и sticky-слои панели.
+
+    Проверяется контракт подключения (скрипт есть на обоих экранах, не
+    зависит от блока extra_js, форма ищется по data-role) и шкала
+    z-index/sticky в исходном redesign.css. Поведение в браузере —
+    отдельная ручная проверка, здесь только регрессия разметки/стилей.
+    """
+
+    @staticmethod
+    def _read(relative: str) -> str:
+        return (
+            Path(settings.BASE_DIR) / relative
+        ).read_text(encoding='utf-8')
+
+    def _registry(self) -> str:
+        return self.client.get(reverse('mail:inbox')).content.decode()
+
+    def _queue(self) -> str:
+        return self.client.get(
+            reverse('mail:owner_queue'),
+        ).content.decode()
+
+    def test_mail_bulk_script_is_connected_on_both_pages(self):
+        for content in (self._registry(), self._queue()):
+            self.assertEqual(content.count('js/mail_bulk.js'), 1)
+            self.assertIn('?v=20261206-m4ui3-fix', content)
+            self.assertIn('defer', content)
+
+    def test_script_tag_is_not_tied_to_extra_js_block(self):
+        for template in (
+            'mail/templates/mail/inbox.html',
+            'mail/templates/mail/queue.html',
+        ):
+            source = self._read(template)
+            self.assertIn('js/mail_bulk.js', source)
+            self.assertNotIn('{% block extra_js %}', source)
+
+    def test_both_forms_have_data_role_instead_of_hardcoded_id(self):
+        self.assertIn(
+            'id="mailBulkForm" data-role="mail-bulk-form"',
+            self._registry(),
+        )
+        self.assertIn(
+            'id="mailQueueBulkForm" data-role="mail-bulk-form"',
+            self._queue(),
+        )
+
+    def test_panel_is_initially_hidden(self):
+        for content in (self._registry(), self._queue()):
+            self.assertRegex(
+                content,
+                r'data-role="mail-bulk-panel"[^>]*\shidden(\s|>)',
+            )
+
+    def test_js_scopes_by_data_role_and_exposes_ready_flag(self):
+        source = self._read('static/js/mail_bulk.js')
+        self.assertIn('[data-role="mail-bulk-form"]', source)
+        self.assertIn('[data-role="mail-bulk-panel"]', source)
+        self.assertIn('[data-role="mail-bulk-count"]', source)
+        self.assertIn('[data-role="mail-select-all"]', source)
+        # Ни один id формы не захардкожен: реестр и очередь дают свои id.
+        self.assertNotIn('mailBulkForm', source)
+        self.assertNotIn('mailQueueBulkForm', source)
+        self.assertIn('__mailBulkReady', source)
+
+    def test_css_layer_tokens_are_ordered(self):
+        css = self._read('static/css/redesign.css')
+        values = {}
+        for token in (
+            '--z-topbar',
+            '--z-mail-sticky-head',
+            '--z-mail-bulk-panel',
+            '--z-mail-thead',
+        ):
+            match = re.search(rf'{re.escape(token)}:\s*(\d+)', css)
+            self.assertIsNotNone(match, token)
+            values[token] = int(match.group(1))
+        self.assertGreater(
+            values['--z-topbar'], values['--z-mail-sticky-head'],
+        )
+        self.assertGreater(
+            values['--z-mail-sticky-head'], values['--z-mail-bulk-panel'],
+        )
+        self.assertGreater(
+            values['--z-mail-bulk-panel'], values['--z-mail-thead'],
+        )
+
+    def test_bulk_panel_is_sticky_at_viewport_bottom(self):
+        css = self._read('static/css/redesign.css')
+        block = re.search(r'\.mail-bulk-panel\s*\{([^}]*)\}', css)
+        self.assertIsNotNone(block)
+        body = block.group(1)
+        self.assertIn('position: sticky', body)
+        self.assertIn('bottom: 12px', body)
+        self.assertIn('z-index: var(--z-mail-bulk-panel)', body)
+
+    def test_queue_thead_sticks_under_topbar(self):
+        css = self._read('static/css/redesign.css')
+        block = re.search(
+            r'\[data-role="mail-queue-table"\] thead th\s*\{([^}]*)\}',
+            css,
+        )
+        self.assertIsNotNone(block)
+        body = block.group(1)
+        self.assertIn('position: sticky', body)
+        self.assertIn('top: var(--topbar-h)', body)
+        self.assertIn('z-index: var(--z-mail-thead)', body)
+
+    def test_sticky_filter_head_uses_topbar_offset(self):
+        css = self._read('static/css/redesign.css')
+        block = re.search(r'\.mail-sticky-head\s*\{([^}]*)\}', css)
+        self.assertIsNotNone(block)
+        body = block.group(1)
+        self.assertIn('top: var(--topbar-h)', body)
+        self.assertIn('z-index: var(--z-mail-sticky-head)', body)
