@@ -7,12 +7,21 @@
   списка чипы обновляются вместе с ним.
 {% endcomment %}
 {% with q=request.GET %}
-{% if q.status or q.category or q.project or q.assigned_to or q.due or q.pending or q.sender or q.received_from or q.received_to %}
+{% if q.q or q.status or q.category or q.project or q.assigned_to or q.due or q.pending or q.sender or q.received_from or q.received_to %}
   <div class="mail-active-filters" data-role="mail-active-filters"
        role="status" aria-label="Активные фильтры">
     <span class="mail-active-filters__hint">
       <i class="bi bi-funnel-fill" aria-hidden="true"></i> Активные фильтры:
     </span>
+
+    {% if q.q %}
+      <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="q"
+         href="{% querystring q=None %}" title="Убрать поиск по теме/тексту">
+        <span class="mail-filter-chip__name">Поиск:</span>
+        <span class="mail-filter-chip__value">{{ q.q }}</span>
+        <span class="mail-filter-chip__x" aria-hidden="true">×</span>
+      </a>
+    {% endif %}
 
     {% if q.sender %}
       <a class="mail-filter-chip" data-role="mail-filter-chip" data-filter="sender"

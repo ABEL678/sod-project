@@ -115,7 +115,44 @@ P-5: письмо с подсказкой LLM без подтверждения 
       </tbody>
     </table>
   </div>
-  <div class="text-secondary small">
-    Всего писем: {{ emails|length }}
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <div class="text-secondary small">
+      Всего писем: {{ page_obj.paginator.count }}
+      {% if page_obj.paginator.num_pages > 1 %}
+        · страница {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}
+        ({{ page_size }} на странице)
+      {% endif %}
+    </div>
+    {% if page_obj.paginator.num_pages > 1 %}
+      {% comment %}
+        М-4-UI-2: пагинация 50 писем/страница. Ссылки строятся
+        {% querystring %}: все активные фильтры и сортировка сохраняются,
+        меняется только page.
+      {% endcomment %}
+      <nav class="ms-auto" data-role="mail-pagination"
+           aria-label="Страницы реестра писем">
+        <ul class="pagination pagination-sm mb-0">
+          <li class="page-item {% if not page_obj.has_previous %}disabled{% endif %}">
+            {% if page_obj.has_previous %}
+              <a class="page-link" rel="prev"
+                 href="{% querystring page=page_obj.previous_page_number %}">‹ Назад</a>
+            {% else %}
+              <span class="page-link">‹ Назад</span>
+            {% endif %}
+          </li>
+          <li class="page-item disabled">
+            <span class="page-link">{{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span>
+          </li>
+          <li class="page-item {% if not page_obj.has_next %}disabled{% endif %}">
+            {% if page_obj.has_next %}
+              <a class="page-link" rel="next"
+                 href="{% querystring page=page_obj.next_page_number %}">Вперёд ›</a>
+            {% else %}
+              <span class="page-link">Вперёд ›</span>
+            {% endif %}
+          </li>
+        </ul>
+      </nav>
+    {% endif %}
   </div>
 </div>

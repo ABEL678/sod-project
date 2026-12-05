@@ -48,6 +48,14 @@ urlpatterns = [
         name='task_status',
     ),
     path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
+    # М-4-UI-2: «Скачать оригинал .eml» — исходное RFC 822 из карточки,
+    # права — как у карточки (своя компания), имя файла — нормализованный
+    # Reg. №.
+    path(
+        '<int:email_id>/original/',
+        views.MailOriginalEmlView.as_view(),
+        name='email_original',
+    ),
     # Действия P-1 (реальные, с проверкой прав в сервисах).
     path(
         '<int:email_id>/assign/',

@@ -9,19 +9,21 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.models import User  # type: ignore[attr-defined]
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import Paginator
 from django.http import FileResponse, HttpResponse, Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views import View
 from django.views.generic import TemplateView
 
-from mail.adapters.filters import IncomingEmailFilter
+from mail.adapters.filters import IncomingEmailFilter, OwnerQueueFilter
 from mail.domain.eml import EmlParseError
 from mail.domain.models import (
     EmailAttachment,
@@ -118,6 +120,30 @@ MAIL_SORT_CHOICES = (
     ('date_asc', 'Сначала старые'),
 )
 
+# М-4-UI-2: пагинация реестра — 50 писем на страницу (Спека/инвентаризация).
+MAIL_REGISTRY_PAGE_SIZE = 50
+
+# Символы, недопустимые в имени файла (в т.ч. разделители пути и служебные
+# знаки Content-Disposition), заменяются дефисом.
+_EML_FILENAME_UNSAFE = re.compile(r'[^0-9A-Za-zА-Яа-яЁё._-]+')
+
+
+def _eml_filename(email: IncomingEmail) -> str:
+    """Имя файла для «Скачать оригинал .eml» — нормализованный Reg. №.
+
+    Reg. № «П-YY-N» может содержать пробелы/разделители (исторические
+    записи), поэтому недопустимые для имени файла символы заменяются
+    дефисом; пустое значение вырождается в Message-ID. Расширение —
+    ``.eml`` (исходник RFC 822).
+    """
+    base = (email.registered_no or '').strip()
+    base = _EML_FILENAME_UNSAFE.sub('-', base).strip('-._')
+    if not base:
+        base = _EML_FILENAME_UNSAFE.sub(
+            '-', (email.message_id or '').strip(),
+        ).strip('-._') or 'email'
+    return f'{base[:100]}.eml'
+
 
 def _sender_options(company) -> list[dict]:
     """Фактические отправители писем компании для datalist фильтра «От кого».
@@ -204,7 +230,12 @@ class MailInboxView(MailAccessMixin, TemplateView):
             filtered = filtered.order_by('received_at', 'pk')
         else:
             filtered = filtered.order_by('-received_at', '-pk')
-        emails = list(filtered)
+        # М-4-UI-2: пагинация 50 писем на страницу. Paginator получает
+        # QuerySet (COUNT + LIMIT/OFFSET), поэтому названия категорий
+        # подставляются только строкам текущей страницы.
+        paginator = Paginator(filtered, MAIL_REGISTRY_PAGE_SIZE)
+        page_obj = paginator.get_page(self.request.GET.get('page'))
+        emails = list(page_obj.object_list)
         # P-5b: человекочитаемые названия категорий из справочника БД —
         # одним запросом на страницу (не N+1). Код остаётся вторичной
         # меткой/тултипом; для старой (отключённой) категории название
@@ -219,6 +250,9 @@ class MailInboxView(MailAccessMixin, TemplateView):
         context.update({
             'filter': filter_set,
             'emails': emails,
+            'page_obj': page_obj,
+            'paginator': paginator,
+            'page_size': MAIL_REGISTRY_PAGE_SIZE,
             'status_choices': IncomingEmail.Status.choices,
             # P5: коды — активный справочник EmailCategory (правка
             # администратором без релиза, ТЗ 5.2/8.3).
@@ -849,6 +883,31 @@ class MailAttachmentDownloadView(MailAccessMixin, View):
         )
 
 
+class MailOriginalEmlView(MailAccessMixin, View):
+    """«Скачать оригинал .eml» — исходное письмо RFC 822 из карточки.
+
+    Права — те же, что у карточки: письмо берётся из ``visible_emails``
+    пользователя (своя компания и правила видимости P-6a/P-7a), чужое
+    письмо неотличимо от несуществующего (404). Имя файла — нормализованный
+    Reg. № «П-YY-N.eml»; содержимое не меняется (архивная копия).
+    """
+
+    def get(self, request, email_id: int):
+        email = _get_visible_email(request.user, email_id)
+        if not email.raw_file:
+            raise Http404('Оригинал письма не сохранён')
+        try:
+            stream = email.raw_file.open('rb')
+        except (FileNotFoundError, OSError):
+            raise Http404('Файл оригинала недоступен') from None
+        return FileResponse(
+            stream,
+            as_attachment=True,
+            filename=_eml_filename(email),
+            content_type='message/rfc822',
+        )
+
+
 # ---------------------------------------------------------------------------
 # P-6a: рабочий почтовый поток — импорт .eml, очередь владельца,
 # подтверждение привязки, досье объекта, «мои задания».
@@ -1051,7 +1110,12 @@ class MailboxCardView(MailAccessMixin, View):
 
 
 class MailboxCheckView(MailAccessMixin, View):
-    """«Проверить подключение» (P-7б): IMAP-логин без сбора писем."""
+    """«Проверить подключение» (P-7б): IMAP-логин без сбора писем.
+
+    Одно действие и для карточки ящика, и для строки списка «Мои ящики»
+    (М-4-UI-2): куда вернуть пользователя, задаёт безопасный ``next``
+    (по умолчанию — карточка).
+    """
 
     def post(self, request, mailbox_id: int):
         try:
@@ -1062,7 +1126,8 @@ class MailboxCheckView(MailAccessMixin, View):
             messages.success(request, message)
         else:
             messages.error(request, message)
-        return redirect(reverse('mail:mailbox_card', args=[mailbox_id]))
+        fallback = reverse('mail:mailbox_card', args=[mailbox_id])
+        return redirect(_safe_next(request, fallback))
 
 
 class MailOwnerQueueView(MailAccessMixin, TemplateView):
@@ -1077,7 +1142,13 @@ class MailOwnerQueueView(MailAccessMixin, TemplateView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        emails = list(owner_confirmation_queue(self.request.user))
+        # М-4-UI-2: фильтры очереди (статус / категория / отправитель) —
+        # GET-форма, база — письма своего ящика без подтверждённой привязки.
+        queue_filter = OwnerQueueFilter(
+            self.request.GET or None,
+            queryset=owner_confirmation_queue(self.request.user),
+        )
+        emails = list(queue_filter.qs)
         titles = category_titles(include_inactive=True)
         for email in emails:
             email.suggested_category_title = titles.get(
@@ -1085,6 +1156,7 @@ class MailOwnerQueueView(MailAccessMixin, TemplateView):
             )
         context.update({
             'emails': emails,
+            'queue_filter': queue_filter,
             'mailbox': owner_mailbox(self.request.user),
             'mailboxes': list(owner_mailboxes(self.request.user)),
             'category_options': _category_options(),

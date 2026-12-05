@@ -82,6 +82,8 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       подтверждение и период получения — в секции «Ещё фильтры» (details).
       Активные фильтры выше реестра — чипами; счётчик секции и чипы
       рендерятся вместе с фрагментом _inbox_table.html (HTMX-своп).
+      М-4-UI-2: поиск по теме/тексту — первое поле бара; реестр — по
+      50 писем на страницу (ссылки страниц сохраняют фильтры).
     {% endcomment %}
     <button type="button"
             class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
@@ -98,7 +100,15 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
             hx-push-url="true"
             data-role="mail-filters">
         <div class="row g-2 align-items-end mail-filters__primary">
-          <div class="col-12 col-sm-6 col-lg-4">
+          <div class="col-12 col-sm-6 col-lg-3">
+            <label class="form-label small mb-1" for="mailSearchFilter">Поиск</label>
+            {{ filter.form.q }}
+            <div class="form-text mail-filters__note"
+                 title="Подстрока без учёта регистра: тема или текст письма">
+              Тема или текст
+            </div>
+          </div>
+          <div class="col-12 col-sm-6 col-lg-3">
             <label class="form-label small mb-1" for="mailSenderFilter">От кого</label>
             {{ filter.form.sender }}
             <datalist id="mailSenderOptions">
@@ -107,7 +117,7 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
               {% endfor %}
             </datalist>
           </div>
-          <div class="col-6 col-sm-6 col-lg-3">
+          <div class="col-6 col-sm-6 col-lg-2">
             <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
             {{ filter.form.category }}
             <div class="form-text mail-filters__note"
@@ -119,7 +129,7 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
             <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
             {{ filter.form.status }}
           </div>
-          <div class="col-12 col-sm-6 col-lg-3">
+          <div class="col-12 col-sm-6 col-lg-2">
             <label class="form-label small mb-1" for="mailSortFilter">Сортировка</label>
             <select id="mailSortFilter" name="sort" class="form-select form-select-sm"
                     form="mailFiltersForm"

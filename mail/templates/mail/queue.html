@@ -48,6 +48,37 @@ P-6a: «Моя очередь подтверждения» — письма ра
     </div>
   {% endif %}
 
+  {% comment %}
+    М-4-UI-2: фильтры очереди — статус, категория (подтверждённая или
+    подсказка LLM), отправитель. Обычная GET-форма: параметры остаются
+    в URL, «Сбросить» возвращает полную очередь.
+  {% endcomment %}
+  <form method="get" id="mailQueueFiltersForm"
+        action="{% url 'mail:owner_queue' %}"
+        class="row g-2 align-items-end mb-3" data-role="mail-queue-filters">
+    <div class="col-6 col-md-3">
+      <label class="form-label small mb-1" for="mailQueueStatusFilter">Статус</label>
+      {{ queue_filter.form.status }}
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label small mb-1" for="mailQueueCategoryFilter">Категория</label>
+      {{ queue_filter.form.category }}
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label small mb-1" for="mailQueueSenderFilter">От кого</label>
+      {{ queue_filter.form.sender }}
+    </div>
+    <div class="col-6 col-md-3 d-flex gap-2">
+      <button type="submit" class="btn btn-sm btn-primary"
+              data-role="mail-queue-filter-submit">
+        <i class="bi bi-funnel me-1" aria-hidden="true"></i>Применить
+      </button>
+      <a class="btn btn-sm btn-outline-secondary"
+         data-role="mail-queue-filter-reset"
+         href="{% url 'mail:owner_queue' %}">Сбросить</a>
+    </div>
+  </form>
+
   <div class="table-responsive" data-role="mail-queue-table">
     <table class="table table-hover table-sm align-middle">
       <thead>
@@ -88,7 +119,11 @@ P-6a: «Моя очередь подтверждения» — письма ра
                   <span class="text-secondary">({{ email.suggested_confidence|floatformat:2 }})</span>
                 {% endif %}
               {% else %}
-                <span class="text-secondary">подсказки нет</span>
+                <span class="badge text-bg-light border text-secondary"
+                      data-role="mail-no-hint-badge"
+                      title="Модель не предложила категорию — выберите её вручную">
+                  без подсказки
+                </span>
               {% endif %}
             </td>
             <td class="small">
@@ -96,7 +131,11 @@ P-6a: «Моя очередь подтверждения» — письма ра
                 <span data-role="mail-suggested-object">{{ email.suggested_object.code }}</span>
                 <span class="text-secondary">— {{ email.suggested_object.name|truncatechars:40 }}</span>
               {% else %}
-                <span class="text-secondary">не распознан</span>
+                <span class="badge text-bg-light border text-secondary"
+                      data-role="mail-no-object-badge"
+                      title="Объект не распознан — укажите его при подтверждении привязки">
+                  без объекта
+                </span>
               {% endif %}
             </td>
             <td class="text-end">
@@ -117,6 +156,6 @@ P-6a: «Моя очередь подтверждения» — письма ра
       </tbody>
     </table>
   </div>
-  <div class="text-secondary small">Писем в очереди: {{ emails|length }}</div>
+  <div class="text-secondary small">Показано писем: {{ emails|length }}</div>
 </div>
 {% endblock %}

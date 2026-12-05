@@ -167,6 +167,25 @@ class IncomingEmailFilter(django_filters.FilterSet):
         }),
     )
 
+    # М-4-UI-2: поиск по теме ИЛИ текстовому телу письма (icontains,
+    # без учёта регистра). Регистр. № и адреса не входят — это отдельные
+    # фильтры; поиск намеренно широкий, но только по двум полям задания.
+    q = django_filters.CharFilter(
+        method='filter_search',
+        label='Поиск',
+        widget=forms.TextInput(attrs={
+            'form': FILTER_FORM_ID,
+            'class': 'form-control form-control-sm',
+            'type': 'search',
+            'placeholder': 'тема или текст письма',
+            'id': 'mailSearchFilter',
+            'hx-get': '',
+            'hx-target': '#mail-list',
+            'hx-trigger': 'change, keyup changed delay:500ms',
+            'hx-include': 'closest form',
+            'aria-label': 'Поиск по теме или тексту письма',
+        }),
+    )
     sender = django_filters.CharFilter(
         method='filter_sender',
         label='От кого',
@@ -219,8 +238,8 @@ class IncomingEmailFilter(django_filters.FilterSet):
     class Meta:
         model = IncomingEmail
         fields = [
-            'status', 'category', 'project', 'assigned_to', 'due', 'pending',
-            'sender', 'received_from', 'received_to',
+            'q', 'status', 'category', 'project', 'assigned_to', 'due',
+            'pending', 'sender', 'received_from', 'received_to',
         ]
 
     def __init__(self, *args, **kwargs):
@@ -243,6 +262,19 @@ class IncomingEmailFilter(django_filters.FilterSet):
         if not value:
             return queryset
         return queryset.filter(category=value)
+
+    def filter_search(self, queryset, name, value):
+        """М-4-UI-2: подстрока темы ИЛИ текстового тела (icontains).
+
+        Поиск без учёта регистра; HTML-тело не индексируется — ищем по
+        ``body_text`` (текстовая часть уже разобрана адаптером).
+        """
+        value = (value or '').strip()
+        if not value:
+            return queryset
+        return queryset.filter(
+            Q(subject__icontains=value) | Q(body_text__icontains=value),
+        )
 
     def filter_sender(self, queryset, name, value):
         """М-4-UI: подстрока адреса ИЛИ имени отправителя."""
@@ -272,3 +304,79 @@ class IncomingEmailFilter(django_filters.FilterSet):
         if value == '1':
             return pending_confirmation_filter(queryset)
         return queryset
+
+
+# М-4-UI-2: фильтры «Моей очереди подтверждения» (владелец ящика).
+QUEUE_FILTER_FORM_ID = 'mailQueueFiltersForm'
+
+
+class OwnerQueueFilter(django_filters.FilterSet):
+    """Статус / категория / отправитель в очереди подтверждения (P-6a).
+
+    Очередь — письма своего ящика без подтверждённой привязки; фильтры
+    лишь сужают её. Категория ищется и по подтверждённой, и по подсказке:
+    в очереди у письма чаще заполнена подсказка LLM, а подтверждённая
+    категория появляется только после действия владельца.
+    """
+
+    status = django_filters.ChoiceFilter(
+        field_name='status',
+        choices=IncomingEmail.Status.choices,
+        label='Статус',
+        empty_label='Все статусы',
+        widget=forms.Select(attrs={
+            'form': QUEUE_FILTER_FORM_ID,
+            'class': 'form-select form-select-sm',
+            'id': 'mailQueueStatusFilter',
+            'aria-label': 'Фильтр очереди по статусу письма',
+        }),
+    )
+    category = django_filters.ChoiceFilter(
+        method='filter_category',
+        choices=[],
+        label='Категория',
+        empty_label='Все категории',
+        widget=forms.Select(attrs={
+            'form': QUEUE_FILTER_FORM_ID,
+            'class': 'form-select form-select-sm',
+            'id': 'mailQueueCategoryFilter',
+            'aria-label': 'Фильтр очереди по категории',
+        }),
+    )
+    sender = django_filters.CharFilter(
+        method='filter_sender',
+        label='От кого',
+        widget=forms.TextInput(attrs={
+            'form': QUEUE_FILTER_FORM_ID,
+            'class': 'form-control form-control-sm',
+            'placeholder': 'адрес или имя',
+            'id': 'mailQueueSenderFilter',
+            'aria-label': 'Фильтр очереди по отправителю',
+        }),
+    )
+
+    class Meta:
+        model = IncomingEmail
+        fields = ['status', 'category', 'sender']
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.filters['category'].extra['choices'] = category_choices()
+
+    def filter_category(self, queryset, name, value):
+        """Подтверждённая категория ИЛИ подсказка LLM — один код."""
+        value = (value or '').strip()
+        if not value:
+            return queryset
+        return queryset.filter(
+            Q(category=value) | Q(suggested_category=value),
+        )
+
+    def filter_sender(self, queryset, name, value):
+        """Подстрока адреса ИЛИ имени отправителя (как в реестре)."""
+        value = (value or '').strip()
+        if not value:
+            return queryset
+        return queryset.filter(
+            Q(sender_email__icontains=value) | Q(sender_name__icontains=value),
+        )

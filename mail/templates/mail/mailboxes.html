@@ -84,9 +84,26 @@ P-7б: «Мои ящики» — рабочие ящики Mailbox и состо
                 {% if item.last_error %}{{ item.last_error|truncatechars:80 }}{% endif %}
               </td>
               <td class="text-end">
-                <a class="btn btn-sm btn-outline-primary"
-                   data-role="mail-mailbox-open"
-                   href="{% url 'mail:mailbox_card' item.pk %}">Открыть</a>
+                <div class="d-flex gap-1 justify-content-end flex-wrap">
+                  {% comment %}
+                    М-4-UI-2: то же действие, что в карточке ящика
+                    (MailboxCheckView), но из строки списка; next
+                    возвращает на список. Без реквизитов — disabled.
+                  {% endcomment %}
+                  <form method="post" action="{% url 'mail:mailbox_check' item.pk %}"
+                        data-role="mail-mailbox-check-list-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{% url 'mail:mailboxes' %}">
+                    <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap"
+                            data-role="mail-mailbox-check-list"
+                            {% if not item.has_connection_settings %}disabled title="Сначала укажите сервер, логин и секрет в карточке ящика"{% endif %}>
+                      <i class="bi bi-plug me-1" aria-hidden="true"></i>Проверить подключение
+                    </button>
+                  </form>
+                  <a class="btn btn-sm btn-outline-secondary"
+                     data-role="mail-mailbox-open"
+                     href="{% url 'mail:mailbox_card' item.pk %}">Открыть</a>
+                </div>
               </td>
             </tr>
           {% endfor %}

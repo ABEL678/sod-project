@@ -19,6 +19,14 @@ set_email_category; модель категорию не применяет (п�
       </h1>
     </div>
     <div class="ms-auto d-flex gap-2 flex-wrap">
+      {% if email.raw_file %}
+        <a class="btn btn-sm btn-outline-secondary"
+           data-role="mail-original-download"
+           href="{% url 'mail:email_original' email.pk %}"
+           title="Исходное письмо RFC 822 без изменений; имя файла — Reg. №">
+          <i class="bi bi-file-earmark-arrow-down me-1" aria-hidden="true"></i>Скачать оригинал .eml
+        </a>
+      {% endif %}
       {% if can_mark_spam and email.status != 'spam' %}
         <form method="post" action="{% url 'mail:email_spam' email.pk %}">
           {% csrf_token %}
