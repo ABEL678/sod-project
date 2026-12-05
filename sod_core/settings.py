@@ -173,6 +173,15 @@ MAIL_IMAP_TIMEOUT = int(
 MAILBOX_CYCLE_TIME_BUDGET = int(
     os.environ.get('MAILBOX_CYCLE_TIME_BUDGET', '240') or 240,
 )
+# P-7в-fix (первый сбор без старины): при пустом watermark поллер ищет
+# письма IMAP SEARCH SINCE <порог>, а не перебирает весь ящик. Порог по
+# умолчанию — дата подключения ящика (Mailbox.created_at); если переменная
+# задана положительным числом N — «сегодня минус N дней». 0/пусто —
+# порог по created_at. Значение читается адаптером
+# mail/adapters/imap_mailbox.py (mailbox_first_poll_since).
+MAIL_FIRST_POLL_DAYS = int(
+    os.environ.get('MAIL_FIRST_POLL_DAYS', '0') or 0,
+)
 
 # ─── Почтовый контур К10, этап P-5: локальная LLM-сортировка ───
 # Спека P5 (решение владельца, ПП № 614): классификация писем — ТОЛЬКО
@@ -196,6 +205,16 @@ MAIL_CLASSIFY_LLM_TIMEOUT = int(
 # значение по умолчанию 0.
 MAIL_CLASSIFY_LLM_TEMPERATURE = float(
     os.environ.get('MAIL_CLASSIFY_LLM_TEMPERATURE', '0') or 0,
+)
+# P-7в-fix: ретраи отложенной задачи классификации при ошибке LLM
+# (нет ключа/сервис недоступен). Каждая попытка пишется в журнал;
+# письмо остаётся в очереди БД (classification_queued_at) и без
+# подсказки, пока задача не отработает или её не подберёт Beat.
+MAIL_CLASSIFY_TASK_MAX_RETRIES = int(
+    os.environ.get('MAIL_CLASSIFY_TASK_MAX_RETRIES', '3') or 3,
+)
+MAIL_CLASSIFY_TASK_RETRY_DELAY = int(
+    os.environ.get('MAIL_CLASSIFY_TASK_RETRY_DELAY', '120') or 120,
 )
 
 # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False

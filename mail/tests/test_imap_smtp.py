@@ -5,6 +5,7 @@ SMTP/TLS (587 STARTTLS и 465 SSL), fail-closed и отсечение адрес
 подделки (FakeImap/FakeSmtp); MIME-разбор — на реальных RFC822-байтах.
 """
 
+from datetime import date
 from email.message import EmailMessage
 from email.utils import formataddr
 from unittest import mock
@@ -59,12 +60,19 @@ def build_rfc822(
 
 
 class FakeImap:
-    """Подделка imaplib-соединения: папки → {uid: bytes}."""
+    """Подделка imaplib-соединения: папки → {uid: bytes}.
 
-    def __init__(self, store=None, uidvalidity='42', fail_login=False):
+    ``dates`` — необязательная карта uid → datetime/date внутренней даты
+    письма (P-7в-fix: IMAP SEARCH SINCE). Если карта не задана, SINCE
+    считает все письма подходящими (старые тесты P-2/P-7б).
+    """
+
+    def __init__(self, store=None, uidvalidity='42', fail_login=False,
+                 dates=None):
         self.store = store or {'INBOX': {}}
         self.uidvalidity = uidvalidity
         self.fail_login = fail_login
+        self.dates = dict(dates or {})
         self.selected = None
         self.searches: list[str] = []
         self.logout_called = False
@@ -89,15 +97,38 @@ class FakeImap:
 
     def uid(self, command, *args):
         if command == 'SEARCH':
+            criterion = args[1]
+            # P-7в-fix: первый сбор — «SINCE dd-Mon-yyyy», обычный —
             # «UID n:*» (квирк RFC 3501: при пустом ответе — наибольший UID).
-            tokens = args[1].split()
-            floor_plus = int(tokens[1].rstrip(':*'))
-            uids = sorted(self.store[self.selected])
-            matching = [uid for uid in uids if uid >= floor_plus] or (
-                [uids[-1]] if uids else []
-            )
-            self.searches.append(args[1])
-            return ('OK', [' '.join(str(u) for u in matching).encode('ascii')])
+            if criterion.upper().startswith('SINCE '):
+                # Формат dd-Mon-yyyy; месяц разбираем вручную, чтобы
+                # тест не зависел от локали (strptime('%b') локален).
+                day, month_name, year = criterion.split(None, 1)[1].split('-')
+                months = {
+                    name: index
+                    for index, name in enumerate(
+                        ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                         'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'),
+                        start=1,
+                    )
+                }
+                since = date(
+                    int(year), months[month_name], int(day),
+                )
+                uids = sorted(
+                    uid for uid in self.store[self.selected]
+                    if uid not in self.dates
+                    or self.dates[uid].date() >= since
+                )
+            else:
+                tokens = criterion.split()
+                floor_plus = int(tokens[1].rstrip(':*'))
+                uids = sorted(self.store[self.selected])
+                uids = [uid for uid in uids if uid >= floor_plus] or (
+                    [uids[-1]] if uids else []
+                )
+            self.searches.append(criterion)
+            return ('OK', [' '.join(str(u) for u in uids).encode('ascii')])
         if command == 'FETCH':
             uid = int(args[0])
             spec = args[1] if len(args) > 1 else ''
@@ -265,8 +296,8 @@ class ImapFetchTests(MailTestBase):
         imap_fake = FakeImap(store, uidvalidity='43')  # ящик пересоздан
         adapter = self._adapter(imap_fake)
         raws = adapter.fetch_new(self.account)
-        # Поиск с UID 1:* — водяной знак сброшен (полная сверка).
-        self.assertEqual(imap_fake.searches[0], 'UID 1:*')
+        # P-7в-fix: после сброса watermark — «SINCE <порог>», не UID 1:*.
+        self.assertTrue(imap_fake.searches[0].startswith('SINCE '))
         self.assertEqual([int(raw.uid) for raw in raws], [5, 6, 7])
         self.assertEqual(adapter.last_uidvalidity, '43')
 
@@ -299,7 +330,8 @@ class ImapFetchTests(MailTestBase):
         self.assertEqual(report['created'], 1)
         self.account.refresh_from_db()
         self.assertEqual(self.account.last_uid, '1')
-        self.assertEqual(fake.searches[-1], 'UID 1:*')
+        # P-7в-fix: пустой watermark → SEARCH SINCE (без полного перебора).
+        self.assertTrue(fake.searches[-1].startswith('SINCE '))
 
     def test_p2_adapter_uses_rfc822_and_marks_seen(self):
         """F-6/P-2-fix-2: legacy P-2 остаётся на RFC822 и ставит \\Seen.

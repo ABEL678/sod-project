@@ -33,10 +33,14 @@ from mail.domain.models import (
     OutgoingEmail,
 )
 from mail.domain.services import (
+    MAIL_BULK_MAX_IDS,
     MAIL_DASHBOARD_DEFAULT_PERIOD,
     MAIL_IMPORT_MAX_BYTES,
     active_category_codes,
     assign_email,
+    bulk_archive,
+    bulk_confirm_binding,
+    bulk_mark_spam,
     can_assign_email,
     can_change_category,
     can_confirm_binding,
@@ -538,6 +542,98 @@ class MailSpamRestoreActionView(MailEmailActionMixin, View):
     def run_action(self, request, email):
         restore_email_from_spam(request.user, email.pk)
         return None
+
+
+class MailBulkActionBaseView(MailAccessMixin, View):
+    """Общая механика массовых действий (M-4-UI-3): только POST.
+
+    - id берутся из POST ``ids`` (повторяющиеся схлопываются);
+    - лимит ``MAIL_BULK_MAX_IDS`` (200) проверяется до любых изменений;
+      превышение — сообщение и редирект назад без выполнения;
+    - права и видимость проверяются построчно в сервисе через
+      ``visible_emails``; чужие/несуществующие id неотличимы;
+    - результат — флеш «Обработано: N, пропущено: M (причина)»;
+    - редирект назад с сохранением фильтров/страницы (``_safe_next``);
+      HTMX-обновление таблицы не требуется.
+    """
+
+    action_label = 'Массовое действие'
+    fallback_url_name = 'mail:inbox'
+
+    def post(self, request):
+        destination = _safe_next(
+            request, reverse(self.fallback_url_name),
+        )
+        raw_ids = request.POST.getlist('ids')
+        unique_ids: list[str] = []
+        seen: set[str] = set()
+        for raw in raw_ids:
+            value = (raw or '').strip()
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            unique_ids.append(value)
+        if not unique_ids:
+            messages.error(request, 'Не выбрано ни одного письма.')
+            return redirect(destination)
+        if len(unique_ids) > MAIL_BULK_MAX_IDS:
+            messages.error(
+                request,
+                f'За одно действие можно обработать не более '
+                f'{MAIL_BULK_MAX_IDS} писем — выборка из '
+                f'{len(unique_ids)} не выполнена.',
+            )
+            return redirect(destination)
+        try:
+            result = self.run_action(request, unique_ids)
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            messages.error(request, str(error))
+            return redirect(destination)
+        flash = result.message()
+        if result.skipped_total:
+            messages.warning(request, flash)
+        else:
+            messages.success(request, flash)
+        return redirect(destination)
+
+    def run_action(self, request, email_ids):
+        raise NotImplementedError
+
+
+class MailBulkSpamView(MailBulkActionBaseView):
+    """«Разметить спамом» — реестр и очередь (POST, CSRF)."""
+
+    action_label = 'Пометка «Спам»'
+
+    def run_action(self, request, email_ids):
+        return bulk_mark_spam(request.user, email_ids)
+
+
+class MailBulkArchiveView(MailBulkActionBaseView):
+    """«В архив» — реестр и очередь (POST, CSRF)."""
+
+    action_label = 'Архивирование'
+    fallback_url_name = 'mail:inbox'
+
+    def run_action(self, request, email_ids):
+        return bulk_archive(request.user, email_ids)
+
+
+class MailBulkConfirmBindingView(MailBulkActionBaseView):
+    """«Подтвердить привязку» — только очередь (POST, CSRF).
+
+    Единичный сценарий подтверждения не меняется: сервис вызывает тот
+    же ``confirm_email_binding``. Письма без категории/объекта
+    пропускаются и попадают в счётчик причин.
+    """
+
+    action_label = 'Подтверждение привязки'
+    fallback_url_name = 'mail:owner_queue'
+
+    def run_action(self, request, email_ids):
+        return bulk_confirm_binding(request.user, email_ids)
 
 
 class _MailConversionContextMixin(MailAccessMixin):

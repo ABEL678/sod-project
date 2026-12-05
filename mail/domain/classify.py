@@ -66,6 +66,14 @@ MAIL_CLASSIFY_MAX_BODY_CHARS = 6000
 # Сколько писем разбирает один тик очереди (Celery Beat, раз в минуту).
 MAIL_CLASSIFY_QUEUE_BATCH = 20
 
+# P-7в-fix (устойчивая классификация): ретраи отложенной задачи при
+# ошибке LLM. Письмо не теряется: отметка classification_queued_at
+# остаётся в БД (очередь переживает недоступный worker/брокер), а
+# задача, ушедшая в Redis, ждёт свободного воркера. Значения по
+# умолчанию дублируют settings (тесты/команды могут переопределять).
+MAIL_CLASSIFY_TASK_MAX_RETRIES = 3
+MAIL_CLASSIFY_TASK_RETRY_DELAY = 120
+
 # Бюджет времени на один тик разбора очереди: локальная модель может
 # отвечать до 30 с на письмо (критерий P5), поэтому тик ограничен ~90 с,
 # чтобы Beat не накапливал перекрывающиеся задачи при недоступной модели;
@@ -564,13 +572,20 @@ def classify_email(
 # ---------------------------------------------------------------------------
 
 
-def schedule_email_classify(email_id: int) -> bool:
+def schedule_email_classify(email_id: int, *, enqueue: bool = True) -> bool:
     """Ставит письмо в очередь LLM-сортировки (без вызова модели).
 
     Конвейер сбора вызывает это после создания нового письма: один
     UPDATE отметки ``classification_queued_at``, LLM не вызывается
     (Спека P5: синхронный вызов в момент сбора — нет). Идемпотентно:
     уже стоящее в очереди письмо отметку не переписывает.
+
+    P-7в-fix (устойчивая классификация): дополнительно отправляется
+    Celery-задача ``mail.tasks.classify_queued_email``. Задача ждёт в
+    Redis, пока worker недоступен, и отрабатывает позже; если брокер
+    недоступен — отметка в БД остаётся, и письмо подберёт Beat
+    (``process_classification_queue``). Отправка не дублируется для
+    письма, уже стоящего в очереди.
 
     Возвращает True, если письмо оказалось в очереди (поставлено сейчас
     или стояло раньше).
@@ -580,9 +595,161 @@ def schedule_email_classify(email_id: int) -> bool:
         .filter(pk=email_id, classification_queued_at__isnull=True)
         .update(classification_queued_at=timezone.now())
     )
-    return bool(updated) or IncomingEmail.objects.filter(
+    if updated:
+        if enqueue:
+            enqueue_classification_task(email_id)
+        return True
+    return IncomingEmail.objects.filter(
         pk=email_id, classification_queued_at__isnull=False,
     ).exists()
+
+
+def classification_task_retry_policy() -> tuple[int, int]:
+    """Политика ретраев задачи классификации: (попытки, пауза, с).
+
+    Значения — из settings (``MAIL_CLASSIFY_TASK_MAX_RETRIES``,
+    ``MAIL_CLASSIFY_TASK_RETRY_DELAY``), с защитой от отрицательных и
+    нечисловых значений.
+    """
+    from django.conf import settings as django_settings
+
+    try:
+        max_retries = max(
+            int(getattr(
+                django_settings, 'MAIL_CLASSIFY_TASK_MAX_RETRIES',
+                MAIL_CLASSIFY_TASK_MAX_RETRIES,
+            ) or 0),
+            0,
+        )
+    except (TypeError, ValueError):
+        max_retries = MAIL_CLASSIFY_TASK_MAX_RETRIES
+    try:
+        delay = max(
+            int(getattr(
+                django_settings, 'MAIL_CLASSIFY_TASK_RETRY_DELAY',
+                MAIL_CLASSIFY_TASK_RETRY_DELAY,
+            ) or 0),
+            0,
+        )
+    except (TypeError, ValueError):
+        delay = MAIL_CLASSIFY_TASK_RETRY_DELAY
+    return max_retries, delay
+
+
+def enqueue_classification_task(email_id: int) -> bool:
+    """Отправляет задачу классификации в Celery/Redis (P-7в-fix).
+
+    True — задача поставлена в брокер (даже если worker сейчас
+    недоступен: сообщение ждёт в Redis). False — отправка не выполнена
+    (eager-режим без брокера или брокер недоступен); письмо при этом
+    остаётся в очереди БД, его разберёт Beat позже. Ошибка брокера
+    логируется без тел писем.
+    """
+    from django.conf import settings as django_settings
+
+    if getattr(django_settings, 'CELERY_TASK_ALWAYS_EAGER', False):
+        # dev/тесты без брокера: задача выполнилась бы синхронно внутри
+        # сбора, что запрещено Специей P5. Очередь БД + Beat достаточно.
+        logger.debug(
+            'LLM-сортировка письма %s: eager-режим, задача не отправлена '
+            '(письмо в очереди БД)',
+            email_id,
+        )
+        return False
+    try:
+        from mail.tasks import classify_queued_email
+
+        classify_queued_email.delay(email_id)
+        return True
+    except Exception as error:  # noqa: BLE001 — брокер не должен ронять сбор
+        logger.warning(
+            'LLM-сортировка письма %s: задача не отправлена в Celery '
+            '(%s) — письмо остаётся в очереди БД и будет разобрано Beat',
+            email_id, type(error).__name__,
+        )
+        return False
+
+
+def requeue_classification(email_id: int) -> None:
+    """Возвращает письмо в конец очереди классификации (P-7в-fix).
+
+    Ошибка LLM (нет ключа/сервис недоступен) не снимает подсказку-очередь:
+    письмо остаётся «без подсказки» и получает новую отметку времени,
+    чтобы повторная попытка не застряла в голове FIFO и не блокировала
+    более новые письма. Идемпотентно: письмо, уже снятое с очереди
+    (классифицировано параллельно), не возвращается.
+    """
+    IncomingEmail.objects.filter(
+        pk=email_id, classification_queued_at__isnull=False,
+    ).update(classification_queued_at=timezone.now())
+
+
+def classify_queued_email_now(email_id: int, *, provider=None) -> dict:
+    """Одна попытка классификации письма из очереди (P-7в-fix).
+
+    Возвращает словарь статусов:
+
+    - ``missing`` — письма нет;
+    - ``not_queued`` — письмо уже не в очереди (идемпотентный повтор);
+    - ``deferred`` — суточный лимит классификаций исчерпан, письмо
+      остаётся в очереди до следующих суток;
+    - ``hinted``/``low_confidence``/``unknown_code``/``no_category`` —
+      модель ответила, отметка очереди снята (письмо может остаться без
+      подсказки — это штатный результат);
+    - ``error``/``no_provider`` — модель недоступна/ошибка: письмо
+      остаётся без подсказки и возвращается в очередь (``requeue``).
+
+    LLM-вызов не выполняется синхронно в сборе: функция вызывается
+    Celery-задачей/командой/тестом.
+    """
+    from mail.domain.services import classification_remaining
+
+    email = (
+        IncomingEmail.objects
+        .only('pk', 'company_id', 'classification_queued_at')
+        .filter(pk=email_id)
+        .first()
+    )
+    if email is None:
+        logger.warning('LLM-сортировка: письмо %s не найдено', email_id)
+        return {'email_id': email_id, 'status': 'missing', 'retry': False}
+    if email.classification_queued_at is None:
+        # Письмо уже обработано другим тиком/задачей — повтор не нужен.
+        return {'email_id': email_id, 'status': 'not_queued', 'retry': False}
+    remaining = classification_remaining(email.company_id)
+    if remaining == 0:
+        logger.info(
+            'LLM-сортировка письма %s: суточный лимит исчерпан — '
+            'письмо остаётся в очереди',
+            email_id,
+        )
+        return {'email_id': email_id, 'status': 'deferred', 'retry': False}
+
+    outcome = classify_email(email_id, provider=provider)
+    if outcome.status in ('no_provider', 'error'):
+        logger.warning(
+            'LLM-сортировка письма %s: модель недоступна (%s) — '
+            'письмо остаётся без подсказки и возвращено в очередь',
+            email_id, outcome.status,
+        )
+        requeue_classification(email_id)
+        return {
+            'email_id': email_id,
+            'status': outcome.status,
+            'retry': True,
+            'error': outcome.error,
+        }
+    IncomingEmail.objects.filter(
+        pk=email_id, classification_queued_at__isnull=False,
+    ).update(classification_queued_at=None)
+    return {
+        'email_id': email_id,
+        'status': outcome.status,
+        'retry': False,
+        'category': outcome.category,
+        'confidence': outcome.confidence,
+    }
+
 
 
 def queued_for_classification(limit: int | None = None, *, exclude_company_ids=()):
@@ -689,9 +856,17 @@ def process_classification_queue(
         elif outcome.status == 'error':
             counts['errors'] += 1
         if outcome.status in ('no_provider', 'error'):
-            # Модель недоступна — оставляем в очереди (копится). Ошибка
+            # Модель недоступна — оставляем в очереди (копится) и
+            # возвращаем в конец, чтобы сбойные письма не застревали
+            # в голове FIFO (P-7в-fix: повторная очередь). Ошибка
             # вызова пишется в LLMCallLog и расходует суточный лимит.
             counts['skipped'] += 1
+            requeue_classification(email.pk)
+            logger.warning(
+                'Очередь LLM-сортировки: письмо %s осталось без подсказки '
+                '(%s), возвращено в очередь',
+                email.pk, outcome.status,
+            )
             if outcome.status == 'error' and remaining is not None:
                 remaining_cache[company_id] = max(remaining - 1, 0)
         else:

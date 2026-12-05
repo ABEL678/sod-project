@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load static %}
 {% comment %}
 P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
 писем с фильтрами. HTMX: форма фильтров перегружает только список
@@ -7,6 +8,55 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
 контекст-процессор mail.context_processors.mail_menu).
 {% endcomment %}
 {% block title %}Почта — Stream-CAD{% endblock %}
+{% block extra_css %}
+  {% comment %}
+    М-4-UI-2а-fix-2: критический слой вёрстки фильтр-бара прямо в шаблоне.
+    Причина, по которой прежняя правка не доходила до браузера: на стенде
+    собранный `staticfiles/css/redesign.css` (и прод-статика) отставал от
+    шаблона, поэтому правила `.mail-filters__row`/`.mail-field--*` в
+    браузер не попадали — оставался только Bootstrap (`width:100%`), и
+    поля растягивались на всю ширину. Инлайн-правила применяются всегда,
+    независимо от collectstatic/кэша; источник истины — redesign.css.
+  {% endcomment %}
+  <style>
+    .mail-filters__row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      align-items: flex-end;
+      gap: 8px 10px;
+    }
+    .mail-field {
+      min-width: 0;
+      flex-grow: 0;
+      flex-shrink: 0;
+    }
+    .mail-field .form-control,
+    .mail-field .form-select {
+      width: 100%;
+    }
+    .mail-field--q { flex: 0 0 220px; }
+    .mail-field--sender { flex: 0 0 260px; }
+    .mail-field--category { flex: 0 0 240px; }
+    .mail-field--status { flex: 0 0 200px; }
+    .mail-field--sort { flex: 0 0 200px; }
+    .mail-field--project { flex: 0 0 220px; }
+    .mail-field--assignee { flex: 0 0 220px; }
+    .mail-field--due { flex: 0 0 200px; }
+    .mail-field--pending { flex: 0 0 200px; }
+    .mail-field--date { flex: 0 0 140px; }
+    @media (max-width: 767.98px) {
+      .mail-filters__row { gap: 8px; }
+      .mail-field { flex: 1 1 calc(50% - 4px); }
+      .mail-field--q,
+      .mail-field--sender,
+      .mail-field--date { flex: 1 1 100%; }
+    }
+    @media (max-width: 575.98px) {
+      .mail-field { flex: 1 1 100%; }
+    }
+  </style>
+{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-inbox">
   {% comment %}
@@ -23,7 +73,8 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
         </div>
       </div>
       {# М-4-UI-2а-fix: кнопки действий — плотный ряд без лишних отступов. #}
-      <div class="ms-auto d-flex align-items-center flex-wrap mail-actions">
+      {# М-4-UI-2а-fix-2: ряд кнопок по левому краю (ms-auto убран). #}
+      <div class="d-flex align-items-center flex-wrap mail-actions">
         {% if can_view_pdo_dashboard %}
           <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
              href="{% url 'mail:dashboard' %}">
@@ -212,6 +263,44 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
     </div>
   {% endif %}
 
-  {% include 'mail/_inbox_table.html' %}
+  {% comment %}
+    М-4-UI-3: массовые действия. Форма охватывает таблицу; панель
+    показывается JS при наличии выделения (без перезагрузки). Выделение
+    действует только на текущую страницу — между страницами не
+    переносится (сознательное упрощение). Только POST + CSRF; кнопки
+    используют formaction, сервер проверяет права построчно.
+  {% endcomment %}
+  <form method="post" id="mailBulkForm" data-role="mail-bulk-form">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    {% include 'mail/_inbox_table.html' %}
+    <div class="mail-bulk-panel" data-role="mail-bulk-panel" hidden>
+      <span class="mail-bulk-panel__count">
+        Выбрано: <strong data-role="mail-bulk-count">0</strong>
+      </span>
+      <div class="mail-bulk-panel__actions">
+        {% if can_mark_spam %}
+          <button type="submit" class="btn btn-sm btn-outline-danger"
+                  formaction="{% url 'mail:bulk_spam' %}"
+                  data-role="mail-bulk-spam">
+            <i class="bi bi-slash-circle me-1" aria-hidden="true"></i>Разметить спамом
+          </button>
+        {% endif %}
+        {% if can_assign_email %}
+          <button type="submit" class="btn btn-sm btn-outline-secondary"
+                  formaction="{% url 'mail:bulk_archive' %}"
+                  data-role="mail-bulk-archive">
+            <i class="bi bi-archive me-1" aria-hidden="true"></i>В архив
+          </button>
+        {% endif %}
+      </div>
+      <span class="mail-bulk-panel__hint">
+        до 200 писем; выделение — в пределах текущей страницы
+      </span>
+    </div>
+  </form>
 </div>
+{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3" defer></script>
 {% endblock %}

@@ -288,16 +288,23 @@ tr[data-href],
    М-4-UI-2а-fix: вместо Bootstrap-сетки на всю ширину — плотный flex-ряд;
    ширина каждого поля фиксирована по содержимому и не растягивается на
    колонку. Перенос строк — только при нехватке ширины.
+   М-4-UI-2а-fix-2: ряд прижат к левому краю (justify-content:flex-start),
+   поля НЕ растягиваются и НЕ сжимаются — flex: 0 0 <ширина>px. Раньше
+   стояло flex: 0 1 <ширина>px: при нехватке места поля сжимались, а на
+   мобильном брейкпоинте flex:1 1 100% растягивал их на всю строку.
    ========================================================================== */
 .mail-filters__row {
     display: flex;
     flex-wrap: wrap;
+    justify-content: flex-start;
     align-items: flex-end;
     gap: 8px 10px;
 }
 
 .mail-field {
     min-width: 0;
+    flex-grow: 0;
+    flex-shrink: 0;
 }
 
 .mail-field .form-control,
@@ -305,18 +312,19 @@ tr[data-href],
     width: 100%;
 }
 
-/* Ширины полей (flex-basis, без роста): селекты 200–240px,
+/* Ширины полей (flex-basis, без роста и сжатия): селекты 200–240px,
    «От кого» 260px, даты 140px. */
-.mail-field--q { flex: 0 1 220px; }
-.mail-field--sender { flex: 0 1 260px; }
-.mail-field--category { flex: 0 1 240px; }
-.mail-field--status { flex: 0 1 200px; }
-.mail-field--sort { flex: 0 1 200px; }
-.mail-field--project { flex: 0 1 220px; }
-.mail-field--assignee { flex: 0 1 220px; }
-.mail-field--due { flex: 0 1 200px; }
-.mail-field--pending { flex: 0 1 200px; }
-.mail-field--date { flex: 0 1 140px; }
+.mail-field--q { flex: 0 0 220px; }
+.mail-field--sender { flex: 0 0 260px; }
+.mail-field--category { flex: 0 0 240px; }
+.mail-field--status { flex: 0 0 200px; }
+.mail-field--sort { flex: 0 0 200px; }
+.mail-field--project { flex: 0 0 220px; }
+.mail-field--assignee { flex: 0 0 220px; }
+.mail-field--due { flex: 0 0 200px; }
+.mail-field--pending { flex: 0 0 200px; }
+.mail-field--date { flex: 0 0 140px; }
+
 
 .mail-filters .form-label {
     display: block;
@@ -363,6 +371,75 @@ tr[data-href],
 
 .mail-actions .btn {
     white-space: nowrap;
+}
+
+/* ==========================================================================
+   M-4-UI-3: панель массовых действий над таблицей реестра/очереди.
+   Показывается JS только при наличии выделения (атрибут hidden снимается
+   в static/js/mail_bulk.js). Панель прижата к таблице, не перекрывает
+   sticky-шапку и не растягивает страницу на всю ширину.
+   ========================================================================== */
+.mail-col-check {
+    width: 34px;
+    text-align: center;
+    vertical-align: middle;
+}
+
+.mail-col-check .form-check-input {
+    margin: 0;
+    vertical-align: middle;
+}
+
+.mail-bulk-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 8px 0 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--c-border-default);
+    border-radius: 8px;
+    background: var(--c-bg-surface);
+    box-shadow: 0 8px 18px -16px rgba(15, 23, 42, 0.55);
+}
+
+.mail-bulk-panel[hidden] {
+    display: none !important;
+}
+
+.mail-bulk-panel__count {
+    font-size: 13px;
+    color: var(--c-text-primary);
+    white-space: nowrap;
+}
+
+.mail-bulk-panel__count strong {
+    font-weight: 600;
+}
+
+.mail-bulk-panel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.mail-bulk-panel__actions .btn {
+    white-space: nowrap;
+}
+
+.mail-bulk-panel__hint {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--c-text-secondary);
+    white-space: nowrap;
+}
+
+@media (max-width: 575.98px) {
+    .mail-bulk-panel__hint {
+        margin-left: 0;
+        white-space: normal;
+    }
 }
 
 .mail-more-filters {

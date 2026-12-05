@@ -14,6 +14,19 @@ urlpatterns = [
     path('dashboard/', views.MailDashboardView.as_view(), name='dashboard'),
     # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
     path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
+    # M-4-UI-3: массовые действия над таблицей реестра/очереди — только
+    # POST + CSRF, построчная проверка visible_emails, лимит 200 id.
+    path('bulk/spam/', views.MailBulkSpamView.as_view(), name='bulk_spam'),
+    path(
+        'bulk/archive/',
+        views.MailBulkArchiveView.as_view(),
+        name='bulk_archive',
+    ),
+    path(
+        'bulk/confirm-binding/',
+        views.MailBulkConfirmBindingView.as_view(),
+        name='bulk_confirm_binding',
+    ),
     # P-6a: рабочий почтовый поток — завоз .eml, очередь владельца,
     # досье объекта, «мои задания».
     path('import/', views.MailImportEmlView.as_view(), name='import_eml'),

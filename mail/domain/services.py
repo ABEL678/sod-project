@@ -101,6 +101,12 @@ MAIL_ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024  # 25 МБ — сверх — за
 # §3.5), один на инцидент; восстановление закрывает инцидент.
 MAIL_FETCH_FAILURE_THRESHOLD = 3
 
+# M-4-UI-3: предел POST-выборки массового действия — 200 id. Превышение
+# отклоняется целиком (ни одно письмо не меняется), сообщение без
+# выполнения; защита от случайной «выделить всё» на большой выборке и
+# от тяжёлых транзакций.
+MAIL_BULK_MAX_IDS = 200
+
 # Стартовый набор категорий P5 — ИСТОЧНИК СИДОВ И ТЕСТОВ (fallback).
 # Боевой путь читает справочник из БД: mail/domain/models.py::EmailCategory
 # (ТЗ 5.2/8.3 — конфигурируемые данные, правка без релиза; аудит п. 5).
@@ -1319,6 +1325,227 @@ def restore_email_from_spam(user: User, email_id: int) -> IncomingEmail:
     )
     email.save(update_fields=['status', 'updated_at'])
     return email
+
+
+# ---------------------------------------------------------------------------
+# M-4-UI-3: массовые действия реестра и очереди
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class BulkMailResult:
+    """Итог массового действия: обработано + причины пропусков.
+
+    ``requested`` — сколько уникальных id пришло в POST (для честного
+    счётчика «не в вашей области»); ``skipped`` — причины → количество.
+    ``message()`` формирует флеш «Обработано: N, пропущено: M (причина)».
+    """
+
+    action: str
+    processed: int = 0
+    requested: int = 0
+    skipped: dict[str, int] = None  # type: ignore[assignment]
+
+    def __post_init__(self):
+        if self.skipped is None:
+            self.skipped = {}
+
+    @property
+    def skipped_total(self) -> int:
+        return sum(self.skipped.values())
+
+    def skip(self, reason: str, count: int = 1) -> None:
+        """Учитывает пропуск по причине (причина — короткая строка)."""
+        if count <= 0:
+            return
+        self.skipped[reason] = self.skipped.get(reason, 0) + count
+
+    def message(self) -> str:
+        """Текст флеша: «Обработано: N, пропущено: M (причина; ...)»."""
+        text = f'Обработано: {self.processed}'
+        if self.skipped_total:
+            reasons = '; '.join(
+                f'{reason}: {count}'
+                for reason, count in self.skipped.items()
+                if count
+            )
+            text += f', пропущено: {self.skipped_total} ({reasons})'
+        return text
+
+
+def _normalize_bulk_ids(raw_ids) -> list[int]:
+    """Уникальные положительные id из POST (порядок сохраняется).
+
+    Нечисловые токены игнорируются: они не могут соответствовать письму
+    и не должны превращаться в «чужое id» с отдельной причиной.
+    """
+    unique: list[int] = []
+    seen: set[int] = set()
+    for raw in raw_ids or ():
+        try:
+            pk = int(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+        if pk <= 0 or pk in seen:
+            continue
+        seen.add(pk)
+        unique.append(pk)
+    return unique
+
+
+def _bulk_visible_emails(user: User, email_ids) -> tuple[dict[int, IncomingEmail], int]:
+    """Письма выборки, видимые пользователю; и число невидимых id.
+
+    Построчная проверка — только ``visible_emails(user)``. Чужое и
+    несуществующее письмо неотличимы: оба попадают в «не в вашей
+    области», ни карточка, ни название не раскрываются.
+    """
+    normalized = _normalize_bulk_ids(email_ids)
+    if len(normalized) > MAIL_BULK_MAX_IDS:
+        raise ValueError(
+            f'За одно действие можно обработать не более '
+            f'{MAIL_BULK_MAX_IDS} писем — выборка из {len(normalized)} '
+            'не выполнена.',
+        )
+    found = {
+        email.pk: email
+        for email in visible_emails(user).filter(pk__in=normalized)
+    }
+    return found, len(normalized) - len(found)
+
+
+def bulk_mark_spam(user: User, email_ids) -> BulkMailResult:
+    """Массово «Разметить спамом» (M-4-UI-3).
+
+    Право — ``can_mark_spam`` (pdo/gip/manager/admin). Выборка
+    проверяется построчно через ``visible_emails``; чужие id молча
+    игнорируются. Одна транзакция и один UPDATE на все разрешённые
+    письма: частичный успех недопустим. Идемпотентно — уже скрытые
+    письма учитываются как пропуск «уже в спаме», состояние не ломается.
+    """
+    if not can_mark_spam(user):
+        raise PermissionDenied(
+            'Массовая пометка «Спам» — право инженера ПДО, ГИПа, РО и админа',
+        )
+    found, inaccessible = _bulk_visible_emails(user, email_ids)
+    result = BulkMailResult(
+        action='spam', requested=len(found) + inaccessible,
+    )
+    result.skip('не в вашей области', inaccessible)
+    target = [
+        pk for pk, email in found.items()
+        if email.status != IncomingEmail.Status.SPAM
+    ]
+    result.skip('уже в спаме', len(found) - len(target))
+    if target:
+        with transaction.atomic():
+            IncomingEmail.objects.filter(pk__in=target).update(
+                status=IncomingEmail.Status.SPAM,
+                updated_at=timezone.now(),
+            )
+    result.processed = len(target)
+    return result
+
+
+def bulk_archive(user: User, email_ids) -> BulkMailResult:
+    """Массово «В архив» (M-4-UI-3).
+
+    Право — как у одинарного архивирования (``can_assign_email``:
+    ГИП/РО, суперюзер). Выборка — построчно ``visible_emails``.
+    Одна транзакция/один UPDATE для всех разрешённых писем. Спам
+    пропускается (работа скрыта, восстановление — отдельное действие);
+    уже архивные — «уже в архиве» (идемпотентность). В отличие от
+    одинарного ``change_status`` массовое действие переводит в архив
+    письмо из любого рабочего статуса (new/classified/in_task/
+    registered): цель действия — убрать выборку из работы одним
+    движением, а не провести документооборот по матрице переходов
+    (отражено в отчёте).
+    """
+    if not can_assign_email(user):
+        raise PermissionDenied('Архивирование писем — право ГИПа и РО')
+    found, inaccessible = _bulk_visible_emails(user, email_ids)
+    result = BulkMailResult(
+        action='archive', requested=len(found) + inaccessible,
+    )
+    result.skip('не в вашей области', inaccessible)
+    target: list[int] = []
+    for pk, email in found.items():
+        if email.status == IncomingEmail.Status.ARCHIVED:
+            result.skip('уже в архиве')
+        elif email.status == IncomingEmail.Status.SPAM:
+            result.skip('письмо в спаме')
+        else:
+            target.append(pk)
+    if target:
+        with transaction.atomic():
+            IncomingEmail.objects.filter(pk__in=target).update(
+                status=IncomingEmail.Status.ARCHIVED,
+                updated_at=timezone.now(),
+            )
+    result.processed = len(target)
+    return result
+
+
+def bulk_confirm_binding(user: User, email_ids) -> BulkMailResult:
+    """Массово «Подтвердить привязку» (очередь, M-4-UI-3).
+
+    Применяется только к письмам, у которых есть категория
+    (подтверждённая или подсказка LLM) и объект (подтверждённый
+    ``project`` или подсказка ``suggested_object``). Письма без объекта
+    пропускаются со счётчиком «без объекта», без категории — «без
+    категории»; уже подтверждённые — «уже подтверждено» (идемпотентный
+    повтор). Для каждого разрешённого письма вызывается штатный
+    ``confirm_email_binding`` (единичный сценарий не меняется: категория
+    человека, задание для TASK_REQUEST, В12). Вся пачка — одна
+    транзакция: непредвиденная ошибка на любом разрешённом письме
+    откатывает всё, что уже подтверждено в этом действии; некорректные
+    данные строки (ValueError) учитываются пропуском «ошибка данных».
+    """
+    found, inaccessible = _bulk_visible_emails(user, email_ids)
+    result = BulkMailResult(
+        action='confirm', requested=len(found) + inaccessible,
+    )
+    result.skip('не в вашей области', inaccessible)
+
+    with transaction.atomic():
+        for pk, email in found.items():
+            if email.status in (
+                IncomingEmail.Status.ARCHIVED,
+                IncomingEmail.Status.SPAM,
+            ):
+                # В очереди таких писем нет (закрытая работа); защита от
+                # прямого POST по id из реестра.
+                result.skip('закрыто')
+                continue
+            if email.binding_confirmed_at is not None:
+                result.skip('уже подтверждено')
+                continue
+            if not can_confirm_binding(user, email):
+                result.skip('нет прав')
+                continue
+            category = (email.category or email.suggested_category or '').strip()
+            if not category:
+                result.skip('без категории')
+                continue
+            object_id = email.project_id or email.suggested_object_id
+            if object_id is None:
+                result.skip('без объекта')
+                continue
+            try:
+                confirm_email_binding(
+                    user,
+                    pk,
+                    category=category,
+                    object_id=object_id,
+                )
+            except ValueError:
+                # Некорректные данные строки (например, категория
+                # отключена в справочнике) — пропуск, остальные
+                # разрешённые письма продолжают обрабатываться.
+                result.skip('ошибка данных')
+                continue
+            result.processed += 1
+    return result
 
 
 # ---------------------------------------------------------------------------

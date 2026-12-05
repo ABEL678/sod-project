@@ -59,7 +59,8 @@ class MailboxImapAdapterTests(MailTestBase):
         self.mailbox.save(update_fields=['last_seen_uid', 'uidvalidity'])
 
         messages = adapter.fetch_new(self.mailbox)
-        self.assertEqual(fake.searches, ['UID 1:*'])
+        # P-7в-fix: после сброса UIDVALIDITY watermark пуст → SINCE-порог.
+        self.assertTrue(fake.searches[0].startswith('SINCE '))
         self.assertEqual([message.uid for message in messages], [1])
         self.assertEqual(adapter.last_uidvalidity, '99')
 
@@ -185,7 +186,8 @@ class MailboxImapAdapterTests(MailTestBase):
         self.assertEqual(
             IncomingEmail.objects.filter(mailbox=self.mailbox).count(), 3,
         )
-        self.assertEqual(fake.searches, ['UID 1:*', 'UID 2:*'])
+        self.assertTrue(fake.searches[0].startswith('SINCE '))
+        self.assertEqual(fake.searches[1:], ['UID 2:*'])
 
     def test_check_connection_auth_error_has_no_secret(self):
         fake = FakeImap(fail_login=True)

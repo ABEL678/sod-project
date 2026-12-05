@@ -19,6 +19,12 @@ P-5: письмо с подсказкой LLM без подтверждения 
     <table class="table table-hover table-sm align-middle">
       <thead>
         <tr>
+          <th scope="col" class="mail-col-check">
+            <input type="checkbox" class="form-check-input"
+                   data-role="mail-select-all"
+                   aria-label="Выделить все письма на текущей странице"
+                   title="Выделить все письма на текущей странице">
+          </th>
           <th scope="col">Рег. №</th>
           <th scope="col">Тема</th>
           <th scope="col">Отправитель</th>
@@ -33,6 +39,12 @@ P-5: письмо с подсказкой LLM без подтверждения 
       <tbody>
         {% for email in emails %}
           <tr data-role="mail-row" data-status="{{ email.status }}">
+            <td class="mail-col-check">
+              <input type="checkbox" class="form-check-input mail-row-check"
+                     name="ids" value="{{ email.pk }}"
+                     data-role="mail-row-check"
+                     aria-label="Выбрать письмо {{ email.registered_no|default:email.pk }}">
+            </td>
             <td class="text-nowrap">
               <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no }}</a>
             </td>
@@ -107,7 +119,7 @@ P-5: письмо с подсказкой LLM без подтверждения 
           </tr>
         {% empty %}
           <tr>
-            <td colspan="9" class="text-center text-secondary py-4">
+            <td colspan="10" class="text-center text-secondary py-4">
               Писем нет — измените фильтры или дождитесь сбора.
             </td>
           </tr>

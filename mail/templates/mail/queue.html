@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load static %}
 {% comment %}
 P-6a: «Моя очередь подтверждения» — письма рабочего ящика владельца,
 которым ещё не подтверждена привязка к объекту. Письмо с уверенной
@@ -79,23 +80,44 @@ P-6a: «Моя очередь подтверждения» — письма ра
     </div>
   </form>
 
-  <div class="table-responsive" data-role="mail-queue-table">
-    <table class="table table-hover table-sm align-middle">
-      <thead>
-        <tr>
-          <th scope="col">Рег. №</th>
-          <th scope="col">Тема</th>
-          <th scope="col">Отправитель</th>
-          <th scope="col">Получено</th>
-          <th scope="col">Подсказка категории</th>
-          <th scope="col">Подсказка объекта</th>
-          <th scope="col"></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for email in emails %}
-          <tr data-role="mail-queue-row" data-email-id="{{ email.pk }}">
-            <td class="text-nowrap">
+  {% comment %}
+    М-4-UI-3: массовые действия очереди. Чекбоксы — в таблице, «выделить
+    всё» — в шапке (только текущая страница/очередь, между страницами
+    не переносится). Панель появляется JS при наличии выделения; только
+    POST + CSRF, права проверяются построчно на сервере.
+  {% endcomment %}
+  <form method="post" id="mailQueueBulkForm" data-role="mail-bulk-form">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <div class="table-responsive" data-role="mail-queue-table">
+      <table class="table table-hover table-sm align-middle">
+        <thead>
+          <tr>
+            <th scope="col" class="mail-col-check">
+              <input type="checkbox" class="form-check-input"
+                     data-role="mail-select-all"
+                     aria-label="Выделить все письма очереди на странице"
+                     title="Выделить все письма на текущей странице">
+            </th>
+            <th scope="col">Рег. №</th>
+            <th scope="col">Тема</th>
+            <th scope="col">Отправитель</th>
+            <th scope="col">Получено</th>
+            <th scope="col">Подсказка категории</th>
+            <th scope="col">Подсказка объекта</th>
+            <th scope="col"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for email in emails %}
+            <tr data-role="mail-queue-row" data-email-id="{{ email.pk }}">
+              <td class="mail-col-check">
+                <input type="checkbox" class="form-check-input mail-row-check"
+                       name="ids" value="{{ email.pk }}"
+                       data-role="mail-row-check"
+                       aria-label="Выбрать письмо {{ email.registered_no|default:email.pk }}">
+              </td>
+              <td class="text-nowrap">
               <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no|default:"—" }}</a>
             </td>
             <td>
@@ -148,7 +170,7 @@ P-6a: «Моя очередь подтверждения» — письма ра
           </tr>
         {% empty %}
           <tr>
-            <td colspan="7" class="text-center text-secondary py-4">
+            <td colspan="8" class="text-center text-secondary py-4">
               Очередь пуста — все письма вашего ящика подтверждены или их ещё нет.
             </td>
           </tr>
@@ -156,6 +178,39 @@ P-6a: «Моя очередь подтверждения» — письма ра
       </tbody>
     </table>
   </div>
+    <div class="mail-bulk-panel" data-role="mail-bulk-panel" hidden>
+      <span class="mail-bulk-panel__count">
+        Выбрано: <strong data-role="mail-bulk-count">0</strong>
+      </span>
+      <div class="mail-bulk-panel__actions">
+        {% if can_mark_spam %}
+          <button type="submit" class="btn btn-sm btn-outline-danger"
+                  formaction="{% url 'mail:bulk_spam' %}"
+                  data-role="mail-bulk-spam">
+            <i class="bi bi-slash-circle me-1" aria-hidden="true"></i>Разметить спамом
+          </button>
+        {% endif %}
+        {% if can_assign_email %}
+          <button type="submit" class="btn btn-sm btn-outline-secondary"
+                  formaction="{% url 'mail:bulk_archive' %}"
+                  data-role="mail-bulk-archive">
+            <i class="bi bi-archive me-1" aria-hidden="true"></i>В архив
+          </button>
+        {% endif %}
+        <button type="submit" class="btn btn-sm btn-success"
+                formaction="{% url 'mail:bulk_confirm_binding' %}"
+                data-role="mail-bulk-confirm">
+          <i class="bi bi-check2-square me-1" aria-hidden="true"></i>Подтвердить привязку
+        </button>
+      </div>
+      <span class="mail-bulk-panel__hint">
+        до 200 писем; без объекта — пропуск со счётчиком
+      </span>
+    </div>
+  </form>
   <div class="text-secondary small">Показано писем: {{ emails|length }}</div>
 </div>
+{% endblock %}
+{% block extra_js %}
+  <script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3" defer></script>
 {% endblock %}

@@ -147,3 +147,55 @@ def classify_queued_emails() -> dict:
         )
     return counts
 
+
+@shared_task(bind=True, name='mail.tasks.classify_queued_email')
+def classify_queued_email(self, email_id: int) -> dict:
+    """Классификация одного письма из очереди (P-7в-fix).
+
+    Задача ставится в Redis сразу после сбора (``schedule_email_classify``)
+    и ждёт свободного worker'а. Если worker/брокер недоступен на момент
+    постановки, отметка ``classification_queued_at`` остаётся в БД и
+    письмо разбирает Beat. Ошибка LLM (нет ключа/сервис недоступен) —
+    письмо остаётся без подсказки, возвращается в очередь и повторяется
+    с паузой ``MAIL_CLASSIFY_TASK_RETRY_DELAY`` до
+    ``MAIL_CLASSIFY_TASK_MAX_RETRIES`` раз; каждая попытка логируется
+    без тела письма. Исключения наружу не поднимаются.
+    """
+    from mail.domain.classify import (
+        classification_task_retry_policy,
+        classify_queued_email_now,
+    )
+
+    max_retries, delay = classification_task_retry_policy()
+    try:
+        result = classify_queued_email_now(int(email_id))
+    except Exception as error:  # noqa: BLE001 — задача не должна умирать
+        logger.exception(
+            'classify_queued_email: письмо %s — сбой задачи: %s',
+            email_id, type(error).__name__,
+        )
+        if self.request.retries >= max_retries:
+            return {
+                'email_id': email_id,
+                'status': 'error',
+                'retry': False,
+                'error': type(error).__name__,
+            }
+        raise self.retry(countdown=delay, max_retries=max_retries)
+    if result.get('retry'):
+        if self.request.retries >= max_retries:
+            logger.error(
+                'classify_queued_email: письмо %s — попытки исчерпаны '
+                '(%s), остаётся в очереди БД',
+                email_id, result.get('status'),
+            )
+            result['retry'] = False
+            return result
+        logger.warning(
+            'classify_queued_email: письмо %s — повтор через %s с '
+            '(попытка %s из %s, %s)',
+            email_id, delay, self.request.retries + 1, max_retries,
+            result.get('status'),
+        )
+        raise self.retry(countdown=delay, max_retries=max_retries)
+    return result

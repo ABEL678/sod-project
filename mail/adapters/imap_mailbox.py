@@ -6,17 +6,23 @@ STARTTLS). Незашифрованного режима нет — fail-closed,
 
 Продолжение с последнего UID — watermark ``Mailbox.last_seen_uid``;
 поиск ``UID last+1:*`` (квирк RFC 3501: ответ может содержать и сам
-last — фильтруется). Смена UIDVALIDITY — полная сверка с нуля; если
-первая выдача после смены пустая, адаптер явно отдаёт
-``last_seen_uid='0'`` (P-7б-fix №1: сервис обязан сохранить сброс, иначе
-новые письма с UID ниже старого watermark не собрались бы). Дубли
-отсекает уникальный индекс (company, message_id) WHERE mailbox IS NOT
-NULL (P-7а-fix). Лимит цикла — 100 писем (как у сборщика P-2), остаток
-добирается следующим циклом. P-2-fix (N1): цикл дополнительно ограничен
-бюджетом времени ``MAILBOX_CYCLE_TIME_BUDGET`` — при его исчерпании
-выборка останавливается, watermark остаётся по последнему выбранному
-письму (без потерь). P-2-fix (BODY.PEEK): тело забирается
-``BODY.PEEK[]`` — флаг ``\\Seen`` в ящике сотрудника не ставится.
+last — фильтруется). P-7в-fix: при ПУСТОМ watermark (первый сбор или
+сброс UIDVALIDITY) полного перебора ящика нет — выполняется
+``UID SEARCH SINCE <порог>``, где порог — дата подключения ящика
+(``created_at``) или «сегодня минус N дней» при заданном
+``MAIL_FIRST_POLL_DAYS``. Собирается только папка INBOX: «All mail»/
+«Все письма» и Junk/Spam не выбираются. Смена UIDVALIDITY — сверка с
+нуля (в пределах SINCE-порога); если первая выдача пустая, адаптер
+явно отдаёт ``last_seen_uid='0'`` (P-7б-fix №1: сервис обязан сохранить
+сброс, иначе новые письма с UID ниже старого watermark не собрались
+бы). Дубли отсекает уникальный индекс (company, message_id) WHERE
+mailbox IS NOT NULL (P-7а-fix). Лимит цикла — 100 писем (как у сборщика
+P-2), остаток добирается следующим циклом. P-2-fix (N1): цикл
+дополнительно ограничен бюджетом времени ``MAILBOX_CYCLE_TIME_BUDGET`` —
+при его исчерпании выборка останавливается, watermark остаётся по
+последнему выбранному письму (без потерь). P-2-fix (BODY.PEEK): тело
+забирается ``BODY.PEEK[]`` — флаг ``\\Seen`` в ящике сотрудника не
+ставится.
 
 Разбор письма здесь НЕ выполняется: адаптер отдаёт сырые RFC822-байты,
 домен разбирает их ``mail.domain.eml.parse_eml`` (требование P-7б —
@@ -36,7 +42,11 @@ from __future__ import annotations
 import imaplib
 import logging
 import time
+from datetime import date, timedelta
 from typing import Callable
+
+from django.conf import settings
+from django.utils import timezone
 
 from mail.adapters.imap_limits import cycle_budget, imap_timeout
 from mail.domain.crypto import MailSecretKeyError, decrypt_secret
@@ -48,6 +58,54 @@ logger = logging.getLogger(__name__)
 # Лимит писем за цикл — как у сборщика P-2 (осознанно одинаковый:
 # остаток добирается следующим циклом по watermark, без потерь).
 MAILBOX_FETCH_CYCLE_LIMIT = 100
+
+# P-7в-fix №2: собираем ТОЛЬКО INBOX. «All mail»/«Все письма» и
+# Junk/Spam не выбираются ни при каком режиме: рабочая переписка
+# сотрудника — входящие, а спам-папка сервера не является реестром.
+# INBOX — системное имя IMAP (регистронезависимое), локализация не нужна.
+MAILBOX_FOLDER = 'INBOX'
+
+# Английские сокращения месяцев для IMAP SEARCH SINCE: strftime('%b')
+# зависит от локали, а протокол требует фиксированные трёхбуквенные
+# имена (RFC 3501, date-time).
+_IMAP_MONTHS = (
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+)
+
+
+def _imap_search_date(value: date) -> str:
+    """Дата для IMAP SEARCH SINCE: ``06-Dec-2026`` (без локали)."""
+    return f'{value.day:02d}-{_IMAP_MONTHS[value.month - 1]}-{value.year:04d}'
+
+
+def mailbox_first_poll_since(mailbox) -> date:
+    """Порог первого сбора «без старины» (P-7в-fix №1).
+
+    По умолчанию — дата подключения ящика (``Mailbox.created_at``,
+    локальная зона проекта). Если в окружении задан
+    ``MAIL_FIRST_POLL_DAYS`` > 0 — «сегодня минус N дней» (перекрывает
+    дату подключения, нужно для стенда/повторного подключения).
+
+    Порог применяется только при пустом watermark (первый цикл или
+    сброс UIDVALIDITY): адаптер делает ``UID SEARCH SINCE <порог>``,
+    а не полный перебор ящика.
+    """
+    try:
+        days = int(getattr(settings, 'MAIL_FIRST_POLL_DAYS', 0) or 0)
+    except (TypeError, ValueError):
+        days = 0
+    today = timezone.localdate()
+    if days > 0:
+        return today - timedelta(days=days)
+    created_at = getattr(mailbox, 'created_at', None)
+    if created_at is None:
+        return today
+    try:
+        return timezone.localtime(created_at).date()
+    except (AttributeError, ValueError, OverflowError):
+        return created_at.date()
+
 
 
 def _default_imap_factory(mailbox):
@@ -100,9 +158,13 @@ class MailboxImapAdapter:
         try:
             connection = self._imap_factory(mailbox)
             self._login(connection, mailbox, secret)
-            status, _ = connection.select('INBOX')
+            # P-7в-fix №2: только INBOX. «All mail»/«Все письма»,
+            # Junk/Spam и прочие папки не выбираются.
+            status, _ = connection.select(MAILBOX_FOLDER)
             if status != 'OK':
-                raise MailConnectionError('IMAP: папка INBOX не открылась')
+                raise MailConnectionError(
+                    f'IMAP: папка {MAILBOX_FOLDER} не открылась',
+                )
             uidvalidity = self._uidvalidity(connection) or stored_uidvalidity
             if (
                 uidvalidity
@@ -118,7 +180,21 @@ class MailboxImapAdapter:
                 )
                 stored_uid = 0
             max_uid = stored_uid
-            uids = self._search_uids(connection, stored_uid)
+            if stored_uid > 0:
+                # Обычный цикл: продолжение по UID-watermark.
+                uids = self._search_uids(connection, stored_uid)
+            else:
+                # P-7в-fix №1: пустой watermark — первый сбор (или сброс
+                # UIDVALIDITY). Вместо полного перебора ящика — SEARCH
+                # SINCE <порог>: дата подключения ящика или
+                # MAIL_FIRST_POLL_DAYS («сегодня минус N дней»).
+                since = mailbox_first_poll_since(mailbox)
+                logger.info(
+                    'IMAP %s: первый сбор без старины, SEARCH SINCE %s '
+                    '(ящик %s)',
+                    mailbox.host, _imap_search_date(since), mailbox.pk,
+                )
+                uids = self._search_uids_since(connection, since)
             for uid in uids[:MAILBOX_FETCH_CYCLE_LIMIT]:
                 if time.monotonic() >= deadline:
                     # P-2-fix (N1): цикл ограничен бюджетом времени —
@@ -222,24 +298,47 @@ class MailboxImapAdapter:
         return ''
 
     @staticmethod
-    def _search_uids(connection, floor: int) -> list[int]:
+    def _parse_search_uids(search_data) -> list[int]:
+        """UID из ответа IMAP SEARCH (нечисловые токены пропускаются)."""
+        uids: list[int] = []
+        raw_tokens = ((search_data or [''])[0] or b'').split()
+        for token in raw_tokens:
+            try:
+                uids.append(int(token))
+            except (TypeError, ValueError):
+                continue
+        return sorted(uids)
+
+    @classmethod
+    def _search_uids(cls, connection, floor: int) -> list[int]:
         """UID новых писем: «UID floor+1:*» с фильтром квирка RFC 3501."""
         status, search_data = connection.uid(
             'SEARCH', None, f'UID {floor + 1}:*',
         )
         if status != 'OK':
             raise MailConnectionError('IMAP: поиск новых писем не выполнен')
-        uids: list[int] = []
-        raw_tokens = ((search_data or [''])[0] or b'').split()
-        for token in raw_tokens:
-            try:
-                uid = int(token)
-            except (TypeError, ValueError):
-                continue
-            # «UID n:*» может вернуть и сам n — фильтруем (RFC 3501).
-            if uid > floor:
-                uids.append(uid)
-        return sorted(uids)
+        # «UID n:*» может вернуть и сам n — фильтруем (RFC 3501).
+        return [
+            uid for uid in cls._parse_search_uids(search_data)
+            if uid > floor
+        ]
+
+    @classmethod
+    def _search_uids_since(cls, connection, since: date) -> list[int]:
+        """UID писем не старше порога: ``UID SEARCH SINCE dd-Mon-yyyy``.
+
+        P-7в-fix №1: при пустом watermark вместо полного перебора ящика
+        (``UID 1:*``) запрашиваем только письма, полученные сервером не
+        раньше порога. IMAP SEARCH SINCE сравнивает внутреннюю дату
+        письма (INTERNALDATE), а не заголовок Date.
+        """
+        criterion = f'SINCE {_imap_search_date(since)}'
+        status, search_data = connection.uid('SEARCH', None, criterion)
+        if status != 'OK':
+            raise MailConnectionError(
+                f'IMAP: поиск писем с {_imap_search_date(since)} не выполнен',
+            )
+        return cls._parse_search_uids(search_data)
 
     @staticmethod
     def _fetch_raw(connection, uid: int) -> bytes:
