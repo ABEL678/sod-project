@@ -985,6 +985,8 @@ class MailboxCardView(MailAccessMixin, View):
                 poll_interval=request.POST.get('poll_interval', ''),
                 status=request.POST.get('status') or None,
             )
+        except LookupError:
+            raise Http404('Рабочий ящик не найден')
         except ValueError as error:
             messages.error(request, str(error))
             return redirect(reverse('mail:mailbox_card', args=[mailbox_id]))

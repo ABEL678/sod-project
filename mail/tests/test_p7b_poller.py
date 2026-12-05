@@ -23,6 +23,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from ai_checks.domain.models import LLMCallLog
+from mail.domain.classify import process_classification_queue
 from mail.domain.models import IncomingEmail, Mailbox
 from mail.domain.services import (
     confirm_email_binding,
@@ -227,78 +228,146 @@ class PollerImportTests(PollerBase):
         self.assertEqual(transport.fetch_calls, 0)
         self.assertEqual(reports[0].get('reason'), 'not-configured')
 
+    @override_settings(MAIL_DAILY_INCOMING_LIMIT=1)
+    def test_daily_incoming_limit_stops_without_watermark(self):
+        # Одно письмо компании уже принято сегодня — лимит исчерпан.
+        self._create_email('p7b-limit-existing@example.ru')
+        messages = self._messages(
+            (1, '<p7b-limit1@example.ru>'),
+            (2, '<p7b-limit2@example.ru>'),
+        )
+        report = poll_mailbox(
+            self.mailbox.pk,
+            transport=FakeMailboxTransport([messages]),
+            classify=False,
+        )
+        self.assertTrue(report['limit_reached'])
+        self.assertEqual(report['created'], 0)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 0)
+        self.assertEqual(self.mailbox.uidvalidity, '')
+        self.assertEqual(self.mailbox.status, Mailbox.Status.ACTIVE)
+        self.assertEqual(self.mailbox.failure_count, 0)
+        self.assertIsNone(self.mailbox.last_fetch_at)
+
+        # Лимит восстановлен — письма собираются с прежнего watermark.
+        with override_settings(MAIL_DAILY_INCOMING_LIMIT=10):
+            report = poll_mailbox(
+                self.mailbox.pk,
+                transport=FakeMailboxTransport([messages]),
+                classify=False,
+            )
+        self.assertFalse(report['limit_reached'])
+        self.assertEqual(report['created'], 2)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 2)
+        self.assertIsNotNone(self.mailbox.last_fetch_at)
+
 
 class PollerClassificationTests(PollerBase):
-    """Классификация поллера и суточный лимит (п. 4 задания)."""
+    """P-7б-fix: поллер только ставит в очередь P-5, разбор — очередь."""
 
-    def test_classification_writes_hint_and_journal(self):
-        provider = ScriptedProvider([
-            {'category': 'INFO', 'confidence': 0.93},
-        ])
+    def test_poller_enqueues_without_llm(self):
         transport = FakeMailboxTransport([
             self._messages((1, '<p7b-cls@example.ru>')),
         ])
-        report = poll_mailbox(
-            self.mailbox.pk, transport=transport, provider=provider,
-        )
+        report = poll_mailbox(self.mailbox.pk, transport=transport)
         email = IncomingEmail.objects.get(message_id='<p7b-cls@example.ru>')
+        self.assertIsNotNone(email.classification_queued_at)
+        self.assertIsNone(email.suggested_category)
+        self.assertIsNone(email.llm_run_id)
+        self.assertEqual(report['created'], 1)
+        self.assertEqual(report['queued'], 1)
+
+    def test_queue_classifies_poller_email(self):
+        transport = FakeMailboxTransport([
+            self._messages((1, '<p7b-cls2@example.ru>')),
+        ])
+        poll_mailbox(self.mailbox.pk, transport=transport)
+        provider = ScriptedProvider([
+            {'category': 'INFO', 'confidence': 0.93},
+        ])
+        counts = process_classification_queue(provider=provider)
+        email = IncomingEmail.objects.get(message_id='<p7b-cls2@example.ru>')
+        self.assertEqual(counts['hinted'], 1)
         self.assertEqual(email.suggested_category, 'INFO')
         self.assertIsNotNone(email.suggested_at)
         self.assertEqual(email.category, None)  # В12: модель не применяет
         self.assertEqual(email.status, IncomingEmail.Status.NEW)
         self.assertIsNotNone(email.llm_run_id)
         self.assertEqual(email.llm_run.purpose, LLMCallLog.Purpose.MAIL_CLASSIFY)
-        self.assertEqual(report['hinted'], 1)
+        self.assertIsNone(email.classification_queued_at)
 
-    def test_model_error_keeps_email_and_logs_error(self):
-        provider = ScriptedProvider([RuntimeError('LLM недоступна')])
+    def test_model_error_keeps_email_in_queue(self):
         transport = FakeMailboxTransport([
             self._messages((1, '<p7b-err@example.ru>')),
         ])
-        report = poll_mailbox(
-            self.mailbox.pk, transport=transport, provider=provider,
+        poll_mailbox(self.mailbox.pk, transport=transport)
+        counts = process_classification_queue(
+            provider=ScriptedProvider([RuntimeError('LLM недоступна')]),
         )
         email = IncomingEmail.objects.get(message_id='<p7b-err@example.ru>')
+        self.assertEqual(counts['errors'], 1)
         self.assertIsNone(email.suggested_category)
         self.assertIsNotNone(email.llm_run_id)
         self.assertEqual(email.llm_run.status, LLMCallLog.Status.ERROR)
-        self.assertEqual(report['created'], 1)
+        # P-5 retry-семантика: письмо осталось в очереди.
+        self.assertIsNotNone(email.classification_queued_at)
 
     @override_settings(MAIL_CLASSIFY_DAILY_LIMIT=1)
-    def test_daily_limit_collects_without_hint(self):
-        provider = ScriptedProvider([
-            {'category': 'INFO', 'confidence': 0.93},
-        ])
+    def test_limit_defers_then_next_pass_classifies(self):
         transport = FakeMailboxTransport([self._messages(
             (1, '<p7b-lim1@example.ru>'),
             (2, '<p7b-lim2@example.ru>'),
         )])
-        report = poll_mailbox(
-            self.mailbox.pk, transport=transport, provider=provider,
+        poll_mailbox(self.mailbox.pk, transport=transport)
+        counts = process_classification_queue(
+            provider=ScriptedProvider([
+                {'category': 'INFO', 'confidence': 0.93},
+            ]),
         )
-        self.assertEqual(report['created'], 2)
-        self.assertEqual(report['hinted'], 1)
-        self.assertEqual(report['over_limit'], 1)
+        self.assertEqual(counts['processed'], 1)
+        self.assertEqual(counts['hinted'], 1)
+        self.assertEqual(counts['deferred'], 1)
+        self.assertEqual(counts['remaining'], 1)
         first = IncomingEmail.objects.get(message_id='<p7b-lim1@example.ru>')
         second = IncomingEmail.objects.get(message_id='<p7b-lim2@example.ru>')
         self.assertEqual(first.suggested_category, 'INFO')
         self.assertIsNone(second.suggested_category)
         self.assertIsNone(second.llm_run_id)
-        # Вторая карточка ждёт владельца в очереди подтверждения.
-        self.assertIn(second, list(owner_confirmation_queue(self.gip)))
+        self.assertIsNotNone(second.classification_queued_at)
+
+        # Следующие сутки (лимит восстановлен): письмо классифицируется
+        # автоматически на следующем проходе очереди.
+        with override_settings(MAIL_CLASSIFY_DAILY_LIMIT=2):
+            second_counts = process_classification_queue(
+                provider=ScriptedProvider([
+                    {'category': 'TASK_REQUEST', 'confidence': 0.91},
+                ]),
+            )
+        second.refresh_from_db()
+        self.assertEqual(second_counts['hinted'], 1)
+        self.assertEqual(second.suggested_category, 'TASK_REQUEST')
+        self.assertIsNone(second.classification_queued_at)
 
     def test_spam_hint_not_in_confirmation_queue(self):
-        provider = ScriptedProvider([
-            {'category': 'SPAM', 'confidence': 0.97},
-        ])
         transport = FakeMailboxTransport([
             self._messages((1, '<p7b-spam@example.ru>')),
         ])
-        poll_mailbox(self.mailbox.pk, transport=transport, provider=provider)
+        poll_mailbox(self.mailbox.pk, transport=transport)
         email = IncomingEmail.objects.get(message_id='<p7b-spam@example.ru>')
+        # До классификации письмо в очереди (пустая категория) — допустимо.
+        self.assertIn(email, list(owner_confirmation_queue(self.gip)))
+        process_classification_queue(
+            provider=ScriptedProvider([
+                {'category': 'SPAM', 'confidence': 0.97},
+            ]),
+        )
+        email.refresh_from_db()
         self.assertEqual(email.suggested_category, 'SPAM')
         # В12: статус spam моделью не применяется.
         self.assertEqual(email.status, IncomingEmail.Status.NEW)
+        # SPAM-фильтр срабатывает по факту появления подсказки.
         self.assertNotIn(email, list(owner_confirmation_queue(self.gip)))
         self.assertIn(email, list(owner_inbox_emails(self.gip)))
 
@@ -325,6 +394,17 @@ class PollerResilienceTests(PollerBase):
         self.assertEqual(self.mailbox.failure_count, 2)
         self.assertIn('MailConnectionError', self.mailbox.last_error)
         self.assertNotIn('mail-pass', self.mailbox.last_error)
+
+    def test_unexpected_exception_counts_failure(self):
+        transport = FakeMailboxTransport(error=RuntimeError('boom-internal'))
+        report = poll_mailbox(self.mailbox.pk, transport=transport)
+        self.assertTrue(report.get('failed'))
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.failure_count, 1)
+        self.assertIn('RuntimeError', self.mailbox.last_error)
+        self.assertIn('непредвиденный сбой', self.mailbox.last_error)
+        # Текст исключения (может содержать данные) в last_error не попал.
+        self.assertNotIn('boom-internal', self.mailbox.last_error)
 
     def test_success_resets_failure_state(self):
         self.mailbox.failure_count = 2

@@ -139,7 +139,8 @@ class MailboxUiTests(P6aBase):
         response = self.client.get(
             reverse('mail:mailbox_card', args=[self.mailbox.pk]),
         )
-        self.assertEqual(response.status_code, 403)
+        # P-7б-fix №8: чужой ящик неотличим от несуществующего (404).
+        self.assertEqual(response.status_code, 404)
 
     def test_admin_page_hides_secret_field(self):
         admin_user = self.admin_user

@@ -18,6 +18,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+
 from cryptography.fernet import Fernet, InvalidToken
 from django.conf import settings
 
@@ -30,10 +33,14 @@ class MailSecretKeyError(RuntimeError):
     """
 
 
-# Префикс Fernet-токена: версия 0x80 в base64. Используется для
-# распознавания «уже зашифровано» при записи (чтобы не шифровать
-# шифротекст повторно).
+# Префикс Fernet-токена: версия 0x80 в base64. Используется как быстрый
+# предварительный фильтр при распознавании «уже зашифровано».
 _FERNET_PREFIX = 'gAAAAA'
+
+# Минимальная длина Fernet-токена в байтах: версия (1) + timestamp (8) +
+# IV (16) + минимум один блок шифротекста (16) + HMAC (32) = 73.
+_FERNET_MIN_BYTES = 73
+_FERNET_OVERHEAD = 57  # 1 + 8 + 16 + 32; остаток кратен 16
 
 
 def _fernet() -> Fernet:
@@ -54,9 +61,34 @@ def _fernet() -> Fernet:
         )
 
 
+def ensure_secret_key() -> None:
+    """Проверяет, что MAIL_SECRET_KEY задан и корректен (fail-closed)."""
+    _fernet()
+
+
 def is_fernet_token(value: str) -> bool:
-    """True, если строка выглядит готовым Fernet-токеном."""
-    return bool(value) and value.startswith(_FERNET_PREFIX)
+    """True, если строка — структурно корректный Fernet-токен.
+
+    Проверяется не только префикс «gAAAAA», но и структура токена:
+    base64-urlsafe, версия 0x80, минимальная длина и выравнивание
+    шифротекста по 16 байт. Это не даёт принять обычный пароль,
+    случайно начинающийся с «gAAAAA», за шифротекст (P-7б-fix, №10).
+    Ключ здесь не нужен: токен под другим ключом структурно остаётся
+    Fernet-токеном, а его пригодность проверяет ``decrypt_secret``.
+    """
+    if not value or not isinstance(value, str):
+        return False
+    if not value.startswith(_FERNET_PREFIX):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(value.encode('ascii'))
+    except (ValueError, binascii.Error, UnicodeEncodeError):
+        return False
+    return (
+        len(raw) >= _FERNET_MIN_BYTES
+        and raw[0] == 0x80
+        and (len(raw) - _FERNET_OVERHEAD) % 16 == 0
+    )
 
 
 def encrypt_secret(plain: str) -> str:
@@ -87,4 +119,33 @@ def decrypt_secret(token: str) -> str:
         raise MailSecretKeyError(
             'MAIL_SECRET_KEY не подходит к зашифрованному секрету '
             'ящика (InvalidToken) — сбор/отправка остановлены',
+        )
+
+
+def decrypt_secret_with_key(token: str, key: str) -> str:
+    """Расшифровка токена ЯВНО заданным ключом (ротация, P-7б-fix №3).
+
+    Используется командой ``reencrypt_mail_secrets`` при смене ключа:
+    ``MAIL_SECRET_KEY`` — новый ключ (запись), ``MAIL_SECRET_KEY_OLD`` —
+    старый (чтение). Сообщения об ошибках не содержат ни секрета, ни
+    ключа.
+    """
+    value = token or ''
+    if not value:
+        return ''
+    if not is_fernet_token(value):
+        return value
+    if not key:
+        raise MailSecretKeyError(
+            'Ключ для расшифровки старых секретов не задан — '
+            'fail-closed (ротация остановлена)',
+        )
+    try:
+        return Fernet(
+            key if isinstance(key, bytes) else key.encode('ascii'),
+        ).decrypt(value.encode('ascii')).decode('utf-8')
+    except (InvalidToken, ValueError, TypeError):
+        raise MailSecretKeyError(
+            'Ключ MAIL_SECRET_KEY_OLD не подходит к зашифрованному '
+            'секрету (InvalidToken) — ротация остановлена',
         )

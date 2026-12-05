@@ -93,13 +93,20 @@ def poll_mailboxes() -> int:
                 'poll_mailboxes: %s — пропуск (%s)',
                 report.get('mailbox'), report.get('reason'),
             )
+        elif report.get('limit_reached'):
+            logger.info(
+                'poll_mailboxes: %s — остановлен по суточному лимиту В11 '
+                '(%s из %s), watermark не сдвинут',
+                report.get('mailbox'), report.get('accepted_today'),
+                report.get('limit'),
+            )
         else:
             logger.info(
                 'poll_mailboxes: %s — fetched=%s created=%s duplicates=%s '
-                'hinted=%s over_limit=%s',
+                'queued=%s',
                 report.get('mailbox'), report.get('fetched'),
                 report.get('created'), report.get('duplicates'),
-                report.get('hinted'), report.get('over_limit'),
+                report.get('queued'),
             )
     return sum(
         1 for report in reports

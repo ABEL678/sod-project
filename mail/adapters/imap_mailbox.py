@@ -6,7 +6,10 @@ STARTTLS). Незашифрованного режима нет — fail-closed,
 
 Продолжение с последнего UID — watermark ``Mailbox.last_seen_uid``;
 поиск ``UID last+1:*`` (квирк RFC 3501: ответ может содержать и сам
-last — фильтруется). Смена UIDVALIDITY — полная сверка с нуля; дубли
+last — фильтруется). Смена UIDVALIDITY — полная сверка с нуля; если
+первая выдача после смены пустая, адаптер явно отдаёт
+``last_seen_uid='0'`` (P-7б-fix №1: сервис обязан сохранить сброс, иначе
+новые письма с UID ниже старого watermark не собрались бы). Дубли
 отсекает уникальный индекс (company, message_id) WHERE mailbox IS NOT
 NULL (P-7а-fix). Лимит цикла — 100 писем (как у сборщика P-2), остаток
 добирается следующим циклом.
@@ -140,7 +143,7 @@ class MailboxImapAdapter:
                     connection.logout()
                 except Exception:  # noqa: BLE001 — закрытие не маскирует ошибку
                     pass
-        self.last_seen_uid = str(max_uid) if max_uid else ''
+        self.last_seen_uid = str(max_uid)
         self.last_uidvalidity = uidvalidity
         if len(messages) >= MAILBOX_FETCH_CYCLE_LIMIT:
             logger.info(

@@ -2221,12 +2221,32 @@ def mail_daily_classification_count(company: Company) -> int:
     ).count()
 
 
-def _classification_remaining(company: Company) -> int | None:
-    """Остаток суточного лимита классификаций; None — лимит не задан."""
+def classification_remaining(company_id: int) -> int | None:
+    """Остаток суточного лимита классификаций компании (P-7б-fix).
+
+    None — лимит не задан (0/пусто). Счётчик приблизительный (P-7б-fix,
+    п. 6): считаются письма, у которых текущий ``llm_run`` создан сегодня;
+    повторная классификация отвязывает прежний лог, retry-логи не связаны
+    с письмом, параллельные тики могут кратковременно превысить лимит.
+    Для защиты локальной модели этого достаточно; очередь P-5 использует
+    остаток, чтобы не обходить лимит.
+    """
     limit = _daily_classification_limit()
     if not limit:
         return None
-    return max(limit - mail_daily_classification_count(company), 0)
+    from ai_checks.domain.models import LLMCallLog
+
+    count = (
+        IncomingEmail.objects
+        .filter(
+            company_id=company_id,
+            llm_run__isnull=False,
+            llm_run__purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
+            llm_run__created_at__date=timezone.localdate(),
+        )
+        .count()
+    )
+    return max(limit - count, 0)
 
 
 def mailbox_is_configured(mailbox: Mailbox) -> bool:
@@ -2251,9 +2271,8 @@ def _poll_report(mailbox: Mailbox, **extra) -> dict:
         'created': 0,
         'duplicates': 0,
         'parse_errors': 0,
-        'classified': 0,
-        'hinted': 0,
-        'over_limit': 0,
+        'queued': 0,
+        'limit_reached': False,
     }
     report.update(extra)
     return report
@@ -2267,32 +2286,55 @@ def _register_poll_success(
     created: int,
     duplicates: int,
     parse_errors: int,
-    classified: int,
-    hinted: int,
-    over_limit: int,
+    queued: int,
+    limit_reached: bool = False,
+    limit: int = 0,
+    accepted_today: int = 0,
+    advance_watermark: bool = True,
+    touch_fetch_at: bool = True,
 ) -> dict:
-    """Успешный цикл: статус последнего сбора и watermark, сброс ошибок."""
+    """Успешный цикл: статус последнего сбора, watermark, сброс ошибок.
+
+    P-7б-fix: при остановке по суточному лимиту В11 watermark и
+    ``last_fetch_at`` НЕ двигаются (``advance_watermark=False``,
+    ``touch_fetch_at=False``) — продолжение на следующем цикле; ящик
+    остаётся активным, счётчик ошибок сбрасывается.
+    """
     mailbox = Mailbox.objects.get(pk=mailbox.pk)
     last_seen_uid = getattr(transport, 'last_seen_uid', '') or ''
     uidvalidity = getattr(transport, 'last_uidvalidity', '') or ''
-    mailbox.last_fetch_at = timezone.now()
     mailbox.last_fetch_created = created
     mailbox.failure_count = 0
     mailbox.last_error = ''
-    if last_seen_uid and str(last_seen_uid).isdigit():
-        mailbox.last_seen_uid = int(last_seen_uid)
-    if uidvalidity:
-        mailbox.uidvalidity = uidvalidity
-    mailbox.save(update_fields=[
-        'last_fetch_at', 'last_fetch_created', 'failure_count', 'last_error',
-        'last_seen_uid', 'uidvalidity', 'updated_at',
-    ])
-    if created or duplicates or parse_errors:
+    update_fields = [
+        'last_fetch_created', 'failure_count', 'last_error', 'updated_at',
+    ]
+    if touch_fetch_at:
+        mailbox.last_fetch_at = timezone.now()
+        update_fields.append('last_fetch_at')
+    if advance_watermark:
+        # P-7б-fix: '0' — валидный watermark после сброса UIDVALIDITY
+        # (пустая выдача), поэтому пустая строка — единственный признак
+        # «адаптер watermark не сообщил».
+        if last_seen_uid and str(last_seen_uid).isdigit():
+            mailbox.last_seen_uid = int(last_seen_uid)
+            update_fields.append('last_seen_uid')
+        if uidvalidity:
+            mailbox.uidvalidity = uidvalidity
+            update_fields.append('uidvalidity')
+    mailbox.save(update_fields=update_fields)
+    if limit_reached:
+        logger.info(
+            'Поллер почты: ящик %s — суточный лимит принятых писем В11 '
+            'исчерпан (%s из %s), цикл остановлен без сдвига watermark',
+            mailbox.email, accepted_today, limit,
+        )
+    elif created or duplicates or parse_errors or queued:
         logger.info(
             'Поллер почты: ящик %s — получено=%s новых=%s дублей=%s '
-            'ошибок разбора=%s подсказок=%s сверх лимита=%s',
+            'ошибок разбора=%s в очередь классификации=%s',
             mailbox.email, fetched, created, duplicates, parse_errors,
-            hinted, over_limit,
+            queued,
         )
     return _poll_report(
         mailbox,
@@ -2301,9 +2343,10 @@ def _register_poll_success(
         created=created,
         duplicates=duplicates,
         parse_errors=parse_errors,
-        classified=classified,
-        hinted=hinted,
-        over_limit=over_limit,
+        queued=queued,
+        limit_reached=limit_reached,
+        limit=limit,
+        accepted_today=accepted_today,
         last_seen_uid=mailbox.last_seen_uid,
     )
 
@@ -2351,10 +2394,9 @@ def poll_mailbox(
     mailbox_id: int,
     *,
     transport=None,
-    provider=None,
     classify: bool = True,
 ) -> dict:
-    """Один цикл IMAP-поллера рабочего ящика Mailbox (P-7б).
+    """Один цикл IMAP-поллера рабочего ящика Mailbox (P-7б/б-fix).
 
     - обход только активных ящиков: неактивный/несуществующий — ValueError;
     - ящик без реквизитов подключения (P-7а-ящики или черновик) —
@@ -2362,14 +2404,20 @@ def poll_mailbox(
     - новое письмо: скачивание → ``parse_eml`` → ``_create_mailbox_email``
       (mailbox = ящик, email_account = NULL), дедуп по Message-ID
       (IntegrityError — дубль, не падение);
-    - классификация — как в ручном завозе (``classify_email``,
-      get_mail_classify_provider, порог 0.6, В12, LLMCallLog и при
-      ошибке), но с суточным лимитом компании: сверх лимита письмо
-      собирается без LLM-подсказки (категория пуста, ждёт владельца);
-    - сетевой сбой/аутентификация/ключ — ``failed`` без исключения,
-      счётчик ошибок и (по порогу) отключение ящика.
+    - классификация НЕ синхронная (P-7б-fix №2): письмо ставится в
+      очередь P-5 (``classification_queued_at``); разбор —
+      ``process_classification_queue``, который уважает
+      ``MAIL_CLASSIFY_DAILY_LIMIT``. Ручной ``import_eml`` по-прежнему
+      классифицирует синхронно (пользователь у экрана);
+    - В11 (P-7б-fix №4): перед созданием письма проверяется суточный
+      лимит принятых писем компании; при исчерпании цикл останавливается
+      БЕЗ сдвига watermark и без disabled — продолжение на следующем
+      цикле;
+    - сетевой сбой/аутентификация/ключ и любые неожиданные исключения —
+      ``failed`` без исключения, счётчик ошибок и (по порогу) отключение
+      ящика.
     """
-    from mail.domain.classify import classify_email
+    from mail.domain.classify import schedule_email_classify
 
     mailbox = (
         Mailbox.objects
@@ -2391,58 +2439,69 @@ def poll_mailbox(
     transport = transport or default_mailbox_transport()
     try:
         messages = transport.fetch_new(mailbox)
+        limit = _daily_incoming_limit()
+        accepted_today = (
+            mail_daily_incoming_count(mailbox.company) if limit else 0
+        )
+        created = duplicates = parse_errors = queued = 0
+        limit_reached = False
+        for message in messages:
+            if limit and accepted_today >= limit:
+                # В11: цикл остановлен, watermark не двигаем — письма
+                # будут получены следующим циклом.
+                limit_reached = True
+                break
+            try:
+                parsed = parse_eml(message.raw_bytes)
+            except EmlParseError:
+                # Тело письма не логируется: только UID и ящик.
+                parse_errors += 1
+                logger.warning(
+                    'Поллер почты: письмо UID %s ящика %s не разобрано — '
+                    'пропущено (исходное письмо остаётся в ящике)',
+                    message.uid, mailbox.pk,
+                )
+                continue
+            email, is_new = _create_mailbox_email(
+                mailbox.company, mailbox, parsed,
+            )
+            if not is_new:
+                duplicates += 1
+                continue
+            created += 1
+            accepted_today += 1
+            if classify and schedule_email_classify(email.pk):
+                queued += 1
+        return _register_poll_success(
+            mailbox,
+            transport,
+            fetched=len(messages),
+            created=created,
+            duplicates=duplicates,
+            parse_errors=parse_errors,
+            queued=queued,
+            limit_reached=limit_reached,
+            limit=limit,
+            accepted_today=accepted_today,
+            advance_watermark=not limit_reached,
+            touch_fetch_at=not limit_reached,
+        )
     except MailSecretKeyError as error:
         return _register_poll_failure(mailbox, error)
     except MailConnectionError as error:
         return _register_poll_failure(mailbox, error)
-
-    created = duplicates = parse_errors = 0
-    classified = hinted = over_limit = 0
-    remaining = _classification_remaining(mailbox.company) if classify else None
-    for message in messages:
-        try:
-            parsed = parse_eml(message.raw_bytes)
-        except EmlParseError:
-            # Тело письма не логируется: только UID и ящик.
-            parse_errors += 1
-            logger.warning(
-                'Поллер почты: письмо UID %s ящика %s не разобрано — '
-                'пропущено (исходное письмо остаётся в ящике)',
-                message.uid, mailbox.pk,
-            )
-            continue
-        email, is_new = _create_mailbox_email(
-            mailbox.company, mailbox, parsed,
+    except Exception as error:  # noqa: BLE001 — P-7б-fix №7
+        # Неожиданный сбой (не сеть/ключ): счётчик ошибок и отключение по
+        # порогу. В last_error — только класс, без текста исключения
+        # (там теоретически могут оказаться данные письма).
+        logger.error(
+            'Поллер почты: ящик %s (%s) — неожиданный сбой: %s',
+            mailbox.pk, mailbox.email, type(error).__name__,
         )
-        if not is_new:
-            duplicates += 1
-            continue
-        created += 1
-        if not classify:
-            continue
-        if remaining is not None and remaining <= 0:
-            # Суточный лимит классификаций исчерпан: письмо собрано, но
-            # без LLM-подсказки — решение за владельцем в очереди.
-            over_limit += 1
-            continue
-        outcome = classify_email(email.pk, provider=provider)
-        if outcome.status not in ('no_provider', 'missing'):
-            classified += 1
-            if remaining is not None:
-                remaining = max(remaining - 1, 0)
-        if outcome.status == 'hinted':
-            hinted += 1
-    return _register_poll_success(
-        mailbox,
-        transport,
-        fetched=len(messages),
-        created=created,
-        duplicates=duplicates,
-        parse_errors=parse_errors,
-        classified=classified,
-        hinted=hinted,
-        over_limit=over_limit,
-    )
+        return _register_poll_failure(
+            mailbox,
+            RuntimeError(f'непредвиденный сбой: {type(error).__name__}'),
+        )
 
 
 def poll_all_mailboxes(
@@ -2450,7 +2509,6 @@ def poll_all_mailboxes(
     force: bool = False,
     *,
     transport=None,
-    provider=None,
     lock_factory=None,
     classify: bool = True,
 ) -> list[dict]:
@@ -2463,7 +2521,8 @@ def poll_all_mailboxes(
       параллельные запуски одного ящика; занято/Redis недоступен —
       ``skipped`` (fail-safe, как в P-2);
     - неожиданный сбой одного ящика не валит цикл: остальные
-      продолжают, по упавшему — ``failed`` с классом ошибки.
+      продолжают, по упавшему — ``failed`` и инкремент ``failure_count``
+      (P-7б-fix №7).
     """
     mailboxes = (
         Mailbox.objects
@@ -2497,24 +2556,20 @@ def poll_all_mailboxes(
                 reports.append(poll_mailbox(
                     mailbox.pk,
                     transport=transport,
-                    provider=provider,
                     classify=classify,
                 ))
             finally:
                 lock.release()
         except Exception as error:  # noqa: BLE001 — один ящик не валит цикл
-            # Сообщение ошибки может быть небезопасным — в отчёт только
-            # имя класса (тела писем/секреты не попадают).
+            # Сообщение ошибки может быть небезопасным — в last_error и
+            # отчёт идёт только класс (тела писем/секреты не попадают).
             logger.error(
                 'Поллер почты: неожиданный сбой ящика %s (%s): %s',
                 mailbox.pk, mailbox.email, type(error).__name__,
             )
-            reports.append(_poll_report(
+            reports.append(_register_poll_failure(
                 mailbox,
-                failed=True,
-                error=type(error).__name__,
-                fetched=0,
-                created=0,
+                RuntimeError(f'непредвиденный сбой: {type(error).__name__}'),
             ))
     return reports
 
@@ -2548,8 +2603,9 @@ def managed_mailboxes(user: User):
 def manageable_mailbox(user: User, mailbox_id: int) -> Mailbox:
     """Ящик для карточки/проверки с проверкой прав (P-7б).
 
-    LookupError — ящика нет (вьюха отдаёт 404), PermissionDenied — чужой
-    ящик. Открытые креденшелы никогда не возвращаются: только модель.
+    LookupError — ящика нет ИЛИ он чужой (вьюха отдаёт 404 в обоих
+    случаях, P-7б-fix №8: без оракула существования). Открытые
+    креденшелы никогда не возвращаются: только модель.
     """
     mailbox = (
         Mailbox.objects
@@ -2560,7 +2616,9 @@ def manageable_mailbox(user: User, mailbox_id: int) -> Mailbox:
     if mailbox is None:
         raise LookupError('Рабочий ящик не найден')
     if not can_manage_mailbox(user, mailbox):
-        raise PermissionDenied('Ящик принадлежит другому сотруднику компании')
+        # P-7б-fix №8: чужой ящик неотличим от несуществующего (404,
+        # не 403) — без оракула существования по перебору id.
+        raise LookupError('Рабочий ящик не найден')
     return mailbox
 
 

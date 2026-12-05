@@ -126,6 +126,12 @@ HELP_CONTENT_DIR = BASE_DIR / 'docs' / 'help'
 # без ключа сбор/отправка не стартуют, открытый секрет в БД не пишется
 # (mail.domain.services / mail.domain.crypto).
 MAIL_SECRET_KEY = os.environ.get('MAIL_SECRET_KEY', '')
+# P-7б-fix: старый ключ ТОЛЬКО на время ротации. Порядок: поставить новый
+# ключ в MAIL_SECRET_KEY, старый — в MAIL_SECRET_KEY_OLD, выполнить
+# `manage.py reencrypt_mail_secrets` (читает старым, пишет новым), затем
+# удалить MAIL_SECRET_KEY_OLD и перезапустить worker/beat. В обычной
+# работе переменная пуста.
+MAIL_SECRET_KEY_OLD = os.environ.get('MAIL_SECRET_KEY_OLD', '')
 # Адрес алертов останова сбора; пусто → DEFAULT_FROM_EMAIL. Канал —
 # существующий SMTP-контур уведомлений (storage.tasks.send_notification_email)
 # + запись ERROR в лог; вебхук отложен (решение владельца 02.12.2026).

@@ -8,7 +8,8 @@ FakeImap из test_imap_smtp. Разбор письма в адаптер не �
 from __future__ import annotations
 
 from mail.adapters.imap_mailbox import MailboxImapAdapter
-from mail.domain.models import Mailbox
+from mail.domain.models import IncomingEmail, Mailbox
+from mail.domain.services import poll_mailbox
 from mail.ports.mail_transport import MailConnectionError
 from mail.tests.base import MailTestBase
 from mail.tests.test_imap_smtp import FakeImap
@@ -57,6 +58,53 @@ class MailboxImapAdapterTests(MailTestBase):
         self.assertEqual(fake.searches, ['UID 1:*'])
         self.assertEqual([message.uid for message in messages], [1])
         self.assertEqual(adapter.last_uidvalidity, '99')
+
+    def test_empty_after_uidvalidity_change_reports_zero(self):
+        fake = FakeImap(store={'INBOX': {}}, uidvalidity='99')
+        adapter = MailboxImapAdapter(imap_factory=lambda mailbox: fake)
+        self.mailbox.last_seen_uid = 500
+        self.mailbox.uidvalidity = '42'
+        self.mailbox.save(update_fields=['last_seen_uid', 'uidvalidity'])
+
+        messages = adapter.fetch_new(self.mailbox)
+        self.assertEqual(messages, [])
+        # P-7б-fix №1: явный '0', а не пустая строка — сброс состоялся.
+        self.assertEqual(adapter.last_seen_uid, '0')
+        self.assertEqual(adapter.last_uidvalidity, '99')
+
+    def test_service_persists_zero_and_next_cycle_collects_old_uids(self):
+        """Интеграция адаптер → сервис → БД (P-7б-fix №1)."""
+        fake = FakeImap(store={'INBOX': {}}, uidvalidity='99')
+        self.mailbox.last_seen_uid = 500
+        self.mailbox.uidvalidity = '42'
+        self.mailbox.save(update_fields=['last_seen_uid', 'uidvalidity'])
+
+        report = poll_mailbox(
+            self.mailbox.pk,
+            transport=MailboxImapAdapter(imap_factory=lambda mailbox: fake),
+            classify=False,
+        )
+        self.assertFalse(report.get('failed'))
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.uidvalidity, '99')
+        self.assertEqual(self.mailbox.last_seen_uid, 0)
+
+        # Новое письмо в пересозданном ящике получило UID 1 (< старых 500).
+        fake.store['INBOX'][1] = build_eml(
+            message_id='<p7b-after-reset@example.ru>',
+        )
+        report = poll_mailbox(
+            self.mailbox.pk,
+            transport=MailboxImapAdapter(imap_factory=lambda mailbox: fake),
+            classify=False,
+        )
+        self.assertEqual(report['created'], 1)
+        self.mailbox.refresh_from_db()
+        self.assertEqual(self.mailbox.last_seen_uid, 1)
+        email = IncomingEmail.objects.get(
+            message_id='<p7b-after-reset@example.ru>',
+        )
+        self.assertEqual(email.mailbox_id, self.mailbox.pk)
 
     def test_check_connection_auth_error_has_no_secret(self):
         fake = FakeImap(fail_login=True)

@@ -21,6 +21,10 @@
   ``process_classification_queue`` из Celery Beat. Неизвестный код,
   низкая уверенность, сбой модели — письмо остаётся без подсказки
   (не падает), очередь при недоступной модели копится.
+- **Суточный лимит (P-7б-fix).** Очередь уважает
+  ``MAIL_CLASSIFY_DAILY_LIMIT``: письма компаний с исчерпанным лимитом
+  остаются в очереди и разбираются на следующих тиках/сутках; это не
+  даёт поллеру обойти лимит и не теряет письма из классификации.
 - **Промпт версионирован в коде:** активен ``mail_classify_v4`` (P-5g:
   якорь «реклама и рассылки → SPAM» и граница с INFO); ``mail_classify_v1``,
   ``v2`` и ``v3`` сохранены для воспроизводимости/регресса.
@@ -581,13 +585,21 @@ def schedule_email_classify(email_id: int) -> bool:
     ).exists()
 
 
-def queued_for_classification(limit: int | None = None):
-    """Письма в очереди классификации (FIFO по постановке)."""
+def queued_for_classification(limit: int | None = None, *, exclude_company_ids=()):
+    """Письма в очереди классификации (FIFO по постановке).
+
+    ``exclude_company_ids`` — компании, у которых исчерпан суточный лимит
+    классификаций (P-7б-fix): их письма остаются в очереди, но не
+    блокируют разбор писем других компаний.
+    """
     queryset = (
         IncomingEmail.objects
         .filter(classification_queued_at__isnull=False)
         .order_by('classification_queued_at', 'pk')
     )
+    ids = [int(company_id) for company_id in (exclude_company_ids or ())]
+    if ids:
+        queryset = queryset.exclude(company_id__in=ids)
     if limit is not None:
         queryset = queryset[:max(int(limit), 0)]
     return queryset
@@ -601,6 +613,13 @@ def process_classification_queue(
 ) -> dict:
     """Разбирает очередь: классифицирует до ``limit`` писем за тик.
 
+    P-7б-fix №2: очередь уважает ``MAIL_CLASSIFY_DAILY_LIMIT``. Письма
+    компаний, у которых суточный лимит исчерпан, остаются в очереди
+    (``deferred``) и автоматически разбираются на следующих тиках/сутках,
+    когда лимит восстановится. Компании с исчерпанным лимитом
+    исключаются из выборки тика, чтобы не блокировать письма других
+    компаний.
+
     Отметка очереди снимается после успешной попытки (в т.ч. при
     неизвестном коде/низкой уверенности — модель ответила). Если модель
     не настроена/недоступна, письмо остаётся в очереди: она копится,
@@ -608,9 +627,12 @@ def process_classification_queue(
     ``MAIL_CLASSIFY_QUEUE_TIME_BUDGET`` (90 с), чтобы воркер Beat не
     накапливал задачи при медленной/недоступной модели.
 
-    Возвращает счётчики: processed, hinted, skipped, errors, remaining.
+    Возвращает счётчики: processed, hinted, skipped, errors, deferred,
+    remaining.
     """
-    limit = MAIL_CLASSIFY_QUEUE_BATCH if limit is None else limit
+    from mail.domain.services import classification_remaining
+
+    limit = MAIL_CLASSIFY_QUEUE_BATCH if limit is None else int(limit)
     budget = (
         MAIL_CLASSIFY_QUEUE_TIME_BUDGET
         if time_budget is None else float(time_budget)
@@ -618,15 +640,48 @@ def process_classification_queue(
     deadline = time.monotonic() + max(budget, 0.0)
     counts = {
         'processed': 0, 'hinted': 0, 'skipped': 0, 'errors': 0,
-        'remaining': 0,
+        'deferred': 0, 'remaining': 0,
     }
-    for email in list(queued_for_classification(limit)):
+    # Компании, у которых лимит уже исчерпан до тика: их письма не берём
+    # в выборку и считаем отложенными (остаются в очереди).
+    queued_company_ids = list(
+        IncomingEmail.objects
+        .filter(classification_queued_at__isnull=False)
+        .values_list('company_id', flat=True)
+        .distinct()
+    )
+    exhausted = {
+        company_id for company_id in queued_company_ids
+        if classification_remaining(company_id) == 0
+    }
+    if exhausted:
+        counts['deferred'] = IncomingEmail.objects.filter(
+            classification_queued_at__isnull=False,
+            company_id__in=exhausted,
+        ).count()
+    # Запас выборки: отложенные письма не должны съедать весь батч тика.
+    candidate_limit = max(limit * 5, limit)
+    remaining_cache: dict[int, int | None] = {}
+    for email in list(queued_for_classification(
+        candidate_limit, exclude_company_ids=exhausted,
+    )):
+        if counts['processed'] >= limit:
+            break
         if time.monotonic() >= deadline:
             logger.info(
                 'Очередь LLM-сортировки: бюджет времени тика исчерпан — '
                 'остаток разберётся следующим тиком',
             )
             break
+        company_id = email.company_id
+        if company_id not in remaining_cache:
+            remaining_cache[company_id] = classification_remaining(company_id)
+        remaining = remaining_cache[company_id]
+        if remaining is not None and remaining <= 0:
+            # Лимит исчерпан в ходе тика: письмо остаётся в очереди.
+            exhausted.add(company_id)
+            counts['deferred'] += 1
+            continue
         outcome = classify_email(email.pk, provider=provider)
         counts['processed'] += 1
         if outcome.status == 'hinted':
@@ -634,17 +689,27 @@ def process_classification_queue(
         elif outcome.status == 'error':
             counts['errors'] += 1
         if outcome.status in ('no_provider', 'error'):
-            # Модель недоступна — оставляем в очереди (копится).
+            # Модель недоступна — оставляем в очереди (копится). Ошибка
+            # вызова пишется в LLMCallLog и расходует суточный лимит.
             counts['skipped'] += 1
+            if outcome.status == 'error' and remaining is not None:
+                remaining_cache[company_id] = max(remaining - 1, 0)
         else:
             IncomingEmail.objects.filter(pk=email.pk).update(
                 classification_queued_at=None,
             )
+            if remaining is not None:
+                remaining_cache[company_id] = max(remaining - 1, 0)
     counts['remaining'] = (
         IncomingEmail.objects
         .filter(classification_queued_at__isnull=False)
         .count()
     )
+    if counts['deferred']:
+        logger.info(
+            'Очередь LLM-сортировки: отложено по суточному лимиту: %s',
+            counts['deferred'],
+        )
     return counts
 
 
