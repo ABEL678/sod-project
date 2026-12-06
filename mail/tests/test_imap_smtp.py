@@ -296,8 +296,11 @@ class ImapFetchTests(MailTestBase):
         imap_fake = FakeImap(store, uidvalidity='43')  # ящик пересоздан
         adapter = self._adapter(imap_fake)
         raws = adapter.fetch_new(self.account)
-        # P-7в-fix: после сброса watermark — «SINCE <порог>», не UID 1:*.
-        self.assertTrue(imap_fake.searches[0].startswith('SINCE '))
+        # После сброса watermark — legacy-сверка «UID 1:*».
+        # P-2 остаётся на legacy-семантике по решению владельца (А1);
+        # контракт SINCE — только для поллера P-7в (docs/PROGRESS.md,
+        # запись «решение владельца А1: P-2 остаётся на legacy-семантике»).
+        self.assertEqual(imap_fake.searches[0], 'UID 1:*')
         self.assertEqual([int(raw.uid) for raw in raws], [5, 6, 7])
         self.assertEqual(adapter.last_uidvalidity, '43')
 
@@ -330,8 +333,11 @@ class ImapFetchTests(MailTestBase):
         self.assertEqual(report['created'], 1)
         self.account.refresh_from_db()
         self.assertEqual(self.account.last_uid, '1')
-        # P-7в-fix: пустой watermark → SEARCH SINCE (без полного перебора).
-        self.assertTrue(fake.searches[-1].startswith('SINCE '))
+        # Пустой watermark → legacy-поиск «UID 1:*» (водяной знак сброшен в '0').
+        # P-2 остаётся на legacy-семантике по решению владельца (А1);
+        # контракт SINCE — только для поллера P-7в (docs/PROGRESS.md,
+        # запись «решение владельца А1: P-2 остаётся на legacy-семантике»).
+        self.assertEqual(fake.searches[-1], 'UID 1:*')
 
     def test_p2_adapter_uses_rfc822_and_marks_seen(self):
         """F-6/P-2-fix-2: legacy P-2 остаётся на RFC822 и ставит \\Seen.
