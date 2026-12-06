@@ -16,8 +16,22 @@
        sticky-элемент берёт z-index из этой шкалы, а не «на глаз». */
     --z-topbar: 1045;
     --z-mail-sticky-head: 1040;
+    /* М-4-UI-3-fix-3: липкий фильтр-бар — между sticky-head и панелью. */
+    --z-mail-filter-bar: 1038;
     --z-mail-bulk-panel: 1035;
     --z-mail-thead: 1030;
+    /* М-4-UI-3-fix-3: высота прилипшего фильтр-бара. Нужна sticky-thead
+       очереди: top = --topbar-h + высота бара. Значение — фолбэк (JS
+       mail_bulk.js перемеряет фактическую высоту и переопределяет
+       переменную на :root). Десктоп — один ряд полей, мобильный —
+       две колонки/два ряда, поэтому фолбэк выше. */
+    --mail-filter-bar-h: 64px;
+}
+
+@media (max-width: 767.98px) {
+    :root {
+        --mail-filter-bar-h: 140px;
+    }
 }
 
 .topbar { position: sticky; top: 0; z-index: var(--z-topbar); height: var(--topbar-h); background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
@@ -291,6 +305,29 @@ tr[data-href],
     margin-bottom: 0;
 }
 
+/* ==========================================================================
+   М-4-UI-3-fix-3: липкий фильтр-бар реестра и очереди.
+   Бар закрепляется прямо под шапкой сайта (top = --topbar-h) на обоих
+   экранах: на реестре это первичный ряд .mail-filters__row внутри
+   sticky-head (P-5c), на очереди — GET-форма фильтров. Фон непрозрачный
+   (--c-bg-app), иначе под баром просвечивают строки таблицы.
+   z-index — из шкалы: ниже sticky-head (1040) и topbar (1045), выше
+   панели массовых действий (1035) и thead (1030).
+   ========================================================================== */
+.mail-filter-bar {
+    position: -webkit-sticky;
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: var(--z-mail-filter-bar);
+    background: var(--c-bg-app);
+}
+
+/* Очередь: у формы-бара собственный нижний край, чтобы граница таблицы
+   не сливалась с полями при прокрутке (inset-тень не меняет высоту). */
+[data-role="mail-queue-filters"].mail-filter-bar {
+    box-shadow: inset 0 -1px 0 var(--c-border-soft);
+}
+
 .mail-filters-toggle {
     margin-bottom: 8px;
 }
@@ -480,10 +517,39 @@ tr[data-href],
 }
 
 /* ==========================================================================
+   М-4-UI-3-fix-3: строка пагинации реестра и очереди.
+   «Страница X из Y» + Пред/След + номера страниц (номера — только при
+   разумном количестве страниц, ≤ 7; шаблон mail/_pagination.html).
+   На узком экране номера скрываются: остаются Пред/След и счётчик,
+   вёрстка не разъезжается.
+   ========================================================================== */
+.mail-pagination {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.mail-pagination__summary {
+    white-space: nowrap;
+}
+
+@media (max-width: 575.98px) {
+    .mail-pagination {
+        gap: 6px;
+    }
+
+    .mail-pagination__number {
+        display: none;
+    }
+}
+
+/* ==========================================================================
    M-4-UI-3-fix: липкая шапка таблицы очереди подтверждения.
-   В очереди нет sticky-зоны фильтров, поэтому thead закрепляется ровно
-   под шапкой сайта: top = --topbar-h, z-index = --z-mail-thead (ниже
-   шапки 1045 и панели массовых действий 1035, выше строк таблицы).
+   В очереди фильтр-бар теперь тоже липкий (fix-3), поэтому thead
+   закрепляется НИЖЕ него: top = --topbar-h + --mail-filter-bar-h;
+   z-index = --z-mail-thead (ниже шапки 1045, бара 1038 и панели 1035,
+   выше строк таблицы).
    На десктопе снимаем overflow с .table-responsive: иначе он становится
    scroll-контейнером, и sticky-thead прилипает к контейнеру, а не к
    вьюпорту (визуально «уезжает под хедер» вместе с таблицей). На
@@ -503,7 +569,7 @@ tr[data-href],
 
     [data-role="mail-queue-table"] thead th {
         position: sticky;
-        top: var(--topbar-h);
+        top: calc(var(--topbar-h) + var(--mail-filter-bar-h));
         z-index: var(--z-mail-thead);
         background: var(--c-bg-surface);
         box-shadow: inset 0 -1px 0 var(--c-border-soft);

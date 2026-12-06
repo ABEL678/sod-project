@@ -1,0 +1,48 @@
+{% comment %}
+М-4-UI-3-fix-3: единая строка пагинации реестра и очереди.
+
+«Страница X из Y» + Пред/След; номера страниц выводятся только при
+разумном количестве страниц (≤ 7), иначе — только счётчик и Пред/След.
+Ссылки строятся {% querystring %}: сохраняются ВСЕ активные GET-фильтры
+и сортировка, меняется только page. На узком экране номера скрываются
+(стили .mail-pagination__number в redesign.css), Пред/След остаются.
+
+Контекст: page_obj (обязателен), pagination_label (необязателен).
+{% endcomment %}
+<nav class="mail-pagination ms-auto" data-role="mail-pagination"
+     aria-label="{{ pagination_label|default:'Страницы писем' }}">
+  <span class="mail-pagination__summary text-secondary small">
+    Страница {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}
+  </span>
+  <ul class="pagination pagination-sm mb-0">
+    <li class="page-item {% if not page_obj.has_previous %}disabled{% endif %}">
+      {% if page_obj.has_previous %}
+        <a class="page-link" rel="prev"
+           href="{% querystring page=page_obj.previous_page_number %}">‹ Пред</a>
+      {% else %}
+        <span class="page-link">‹ Пред</span>
+      {% endif %}
+    </li>
+    {% if page_obj.paginator.num_pages <= 7 %}
+      {% for number in page_obj.paginator.page_range %}
+        <li class="page-item mail-pagination__number
+                   {% if number == page_obj.number %}active{% endif %}">
+          {% if number == page_obj.number %}
+            <span class="page-link" aria-current="page">{{ number }}</span>
+          {% else %}
+            <a class="page-link"
+               href="{% querystring page=number %}">{{ number }}</a>
+          {% endif %}
+        </li>
+      {% endfor %}
+    {% endif %}
+    <li class="page-item {% if not page_obj.has_next %}disabled{% endif %}">
+      {% if page_obj.has_next %}
+        <a class="page-link" rel="next"
+           href="{% querystring page=page_obj.next_page_number %}">След ›</a>
+      {% else %}
+        <span class="page-link">След ›</span>
+      {% endif %}
+    </li>
+  </ul>
+</nav>

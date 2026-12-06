@@ -415,7 +415,7 @@ class BulkPanelWiringTests(BulkBase):
     def test_mail_bulk_script_is_connected_on_both_pages(self):
         for content in (self._registry(), self._queue()):
             self.assertEqual(content.count('js/mail_bulk.js'), 1)
-            self.assertIn('?v=20261206-m4ui3-fix2', content)
+            self.assertIn('?v=20261206-m4ui3-fix3', content)
             self.assertIn('defer', content)
 
     def test_script_tag_is_not_tied_to_extra_js_block(self):
@@ -495,7 +495,10 @@ class BulkPanelWiringTests(BulkBase):
         self.assertIsNotNone(block)
         body = block.group(1)
         self.assertIn('position: sticky', body)
-        self.assertIn('top: var(--topbar-h)', body)
+        # М-4-UI-3-fix-3: thead встаёт ниже липкого фильтр-бара.
+        self.assertIn(
+            'top: calc(var(--topbar-h) + var(--mail-filter-bar-h))', body,
+        )
         self.assertIn('z-index: var(--z-mail-thead)', body)
 
     def test_sticky_filter_head_uses_topbar_offset(self):
@@ -670,5 +673,5 @@ class BulkPanelStickyScopeTests(BulkBase):
         ):
             with self.subTest(template=relative):
                 source = self._read(relative)
-                self.assertIn('20261206-m4ui3-fix2', source)
+                self.assertIn('20261206-m4ui3-fix3', source)
                 self.assertNotIn('?v=20261206-m4ui3-fix"', source)

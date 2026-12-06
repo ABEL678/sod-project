@@ -341,9 +341,9 @@ class OriginalEmlDownloadTests(MailTestBase):
 
 
 class RegistryPaginationTests(MailTestBase):
-    """М-4-UI-2, п. 3: 50 писем/страница, фильтры в ссылках страниц."""
+    """М-4-UI-3-fix-3: 100 писем/страница, фильтры в ссылках страниц."""
 
-    PAGE_SIZE = 50
+    PAGE_SIZE = 100
 
     def setUp(self):
         super().setUp()
@@ -391,10 +391,19 @@ class RegistryPaginationTests(MailTestBase):
     def test_pagination_markup_present(self):
         content = self.client.get(reverse('mail:inbox')).content.decode()
         self.assertIn('data-role="mail-pagination"', content)
-        self.assertIn('Всего писем: 51', content)
+        self.assertIn('Страница 1 из 2', content)
+        self.assertIn('Всего писем: 101', content)
 
-    def test_out_of_range_page_returns_last_page(self):
+    def test_out_of_range_page_redirects_to_last_page(self):
+        # М-4-UI-3-fix-3: страница за пределами выборки (в т.ч. опустевшая
+        # после массового действия) — редирект на последнюю доступную.
         response = self.client.get(reverse('mail:inbox'), {'page': 99})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('page=2', response['Location'])
+
+        response = self.client.get(
+            reverse('mail:inbox'), {'page': 99}, follow=True,
+        )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context['page_obj'].number, 2)
         self.assertEqual(len(response.context['emails']), 1)
@@ -406,7 +415,7 @@ class RegistryPaginationTests(MailTestBase):
 
 
 class SmallRegistryPaginationTests(MailTestBase):
-    """До 50 писем пагинация не выводится (один полный список)."""
+    """Меньше страницы (100) — пагинация не выводится (один полный список)."""
 
     def test_no_pagination_below_page_size(self):
         self._create_email('m4ui2-small-1@example.ru')

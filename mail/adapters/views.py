@@ -124,8 +124,10 @@ MAIL_SORT_CHOICES = (
     ('date_asc', 'Сначала старые'),
 )
 
-# М-4-UI-2: пагинация реестра — 50 писем на страницу (Спека/инвентаризация).
-MAIL_REGISTRY_PAGE_SIZE = 50
+# М-4-UI-3-fix-3: пагинация реестра и очереди — 100 писем на страницу.
+# 100 < MAIL_BULK_MAX_IDS (200): «выделить всё» на странице гарантированно
+# не упирается в лимит массового действия.
+MAIL_PAGE_SIZE = 100
 
 # Символы, недопустимые в имени файла (в т.ч. разделители пути и служебные
 # знаки Content-Disposition), заменяются дефисом.
@@ -198,6 +200,29 @@ def _get_visible_email(user, email_id: int) -> IncomingEmail:
     return email
 
 
+def _clamped_page_redirect(request, context):
+    """Канонический редирект на последнюю доступную страницу (fix-3).
+
+    Если запрошена страница за пределами ``num_pages`` (например, после
+    массового действия опустела последняя страница), возвращаем
+    HttpResponseRedirect на ту же выборку с ``page=num_pages``.
+    Нечисловой ``page`` не трогаем (``Paginator.get_page`` даёт первую).
+    HTMX-фрагменты не редиректим: их меняет hx-swap, а не навигация.
+    """
+    raw_page = (request.GET.get('page') or '').strip()
+    page_obj = context.get('page_obj')
+    paginator = context.get('paginator')
+    if not raw_page.isdigit() or page_obj is None or paginator is None:
+        return None
+    if getattr(request, 'htmx', False):
+        return None
+    if int(raw_page) <= paginator.num_pages:
+        return None
+    params = request.GET.copy()
+    params['page'] = str(paginator.num_pages)
+    return redirect(f'{request.path}?{params.urlencode()}')
+
+
 class MailInboxView(MailAccessMixin, TemplateView):
     """Страница «Почта»: реестр с фильтрами (HTMX-перегрузка списка)."""
 
@@ -234,10 +259,10 @@ class MailInboxView(MailAccessMixin, TemplateView):
             filtered = filtered.order_by('received_at', 'pk')
         else:
             filtered = filtered.order_by('-received_at', '-pk')
-        # М-4-UI-2: пагинация 50 писем на страницу. Paginator получает
-        # QuerySet (COUNT + LIMIT/OFFSET), поэтому названия категорий
-        # подставляются только строкам текущей страницы.
-        paginator = Paginator(filtered, MAIL_REGISTRY_PAGE_SIZE)
+        # М-4-UI-3-fix-3: пагинация 100 писем на страницу. Paginator
+        # получает QuerySet (COUNT + LIMIT/OFFSET), поэтому названия
+        # категорий подставляются только строкам текущей страницы.
+        paginator = Paginator(filtered, MAIL_PAGE_SIZE)
         page_obj = paginator.get_page(self.request.GET.get('page'))
         emails = list(page_obj.object_list)
         # P-5b: человекочитаемые названия категорий из справочника БД —
@@ -256,7 +281,7 @@ class MailInboxView(MailAccessMixin, TemplateView):
             'emails': emails,
             'page_obj': page_obj,
             'paginator': paginator,
-            'page_size': MAIL_REGISTRY_PAGE_SIZE,
+            'page_size': MAIL_PAGE_SIZE,
             'status_choices': IncomingEmail.Status.choices,
             # P5: коды — активный справочник EmailCategory (правка
             # администратором без релиза, ТЗ 5.2/8.3).
@@ -280,6 +305,11 @@ class MailInboxView(MailAccessMixin, TemplateView):
         return context
 
     def render_to_response(self, context, **response_kwargs):
+        # М-4-UI-3-fix-3: страница за пределами выборки (в т.ч. опустевшая
+        # после массового действия) — редирект на последнюю доступную.
+        clamped = _clamped_page_redirect(self.request, context)
+        if clamped is not None:
+            return clamped
         # HTMX: отдаём только фрагмент списка (_inbox_table.html).
         template_names = (
             [self.partial_template_name] if self.request.htmx else [self.template_name]
@@ -1244,7 +1274,12 @@ class MailOwnerQueueView(MailAccessMixin, TemplateView):
             self.request.GET or None,
             queryset=owner_confirmation_queue(self.request.user),
         )
-        emails = list(queue_filter.qs)
+        # М-4-UI-3-fix-3: пагинация очереди — 100 писем на страницу, как
+        # в реестре. До этого очередь отдавала все ~1000 строк одной
+        # страницей, «выделить всё» упиралось в лимит 200.
+        paginator = Paginator(queue_filter.qs, MAIL_PAGE_SIZE)
+        page_obj = paginator.get_page(self.request.GET.get('page'))
+        emails = list(page_obj.object_list)
         titles = category_titles(include_inactive=True)
         for email in emails:
             email.suggested_category_title = titles.get(
@@ -1252,6 +1287,9 @@ class MailOwnerQueueView(MailAccessMixin, TemplateView):
             )
         context.update({
             'emails': emails,
+            'page_obj': page_obj,
+            'paginator': paginator,
+            'page_size': MAIL_PAGE_SIZE,
             'queue_filter': queue_filter,
             'mailbox': owner_mailbox(self.request.user),
             'mailboxes': list(owner_mailboxes(self.request.user)),
@@ -1259,6 +1297,14 @@ class MailOwnerQueueView(MailAccessMixin, TemplateView):
             **_mail_context_flags(self.request.user),
         })
         return context
+
+    def render_to_response(self, context, **response_kwargs):
+        # М-4-UI-3-fix-3: опустевшая/недоступная страница очереди —
+        # на последнюю доступную (после массового действия).
+        clamped = _clamped_page_redirect(self.request, context)
+        if clamped is not None:
+            return clamped
+        return super().render_to_response(context, **response_kwargs)
 
 
 class MailConfirmBindingView(MailAccessMixin, View):

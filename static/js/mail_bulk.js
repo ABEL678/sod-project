@@ -80,6 +80,42 @@
 
     function init() {
         sync();
+        syncFilterBarHeight();
+    }
+
+    /* М-4-UI-3-fix-3: высота прилипшего фильтр-бара.
+       Sticky-thead очереди встаёт ниже бара: top = --topbar-h +
+       --mail-filter-bar-h (см. redesign.css). CSS-фолбэк может разойтись
+       с фактической высотой из-за переноса полей/шрифтов, поэтому
+       измеряем бар и переопределяем переменную на :root. Пересчёт — на
+       загрузке, resize и после HTMX-свопа (фильтры реестра меняют бар). */
+    function filterBar() {
+        return document.querySelector('.mail-filter-bar')
+            || document.querySelector('[data-role="mail-queue-filters"]');
+    }
+
+    function syncFilterBarHeight() {
+        var bar = filterBar();
+        if (!bar) {
+            return;
+        }
+        var height = Math.ceil(bar.getBoundingClientRect().height);
+        if (height > 0) {
+            document.documentElement.style.setProperty(
+                '--mail-filter-bar-h', height + 'px'
+            );
+        }
+    }
+
+    window.__mailFilterBarSync = syncFilterBarHeight;
+    window.addEventListener('resize', syncFilterBarHeight);
+    window.addEventListener('load', syncFilterBarHeight);
+    document.addEventListener('htmx:afterSwap', syncFilterBarHeight);
+    if (typeof ResizeObserver !== 'undefined') {
+        var bar = filterBar();
+        if (bar) {
+            new ResizeObserver(syncFilterBarHeight).observe(bar);
+        }
     }
 
     if (document.readyState === 'loading') {

@@ -21,6 +21,40 @@ P-6a: «Моя очередь подтверждения» — письма ра
       bottom: 12px;
       z-index: 1035;
     }
+    {% comment %}
+      М-4-UI-3-fix-3: критический контракт липкого фильтр-бара и thead
+      очереди. Инлайн — на случай устаревшей/закэшированной собранной
+      staticfiles-копии; источник истины — static/css/redesign.css.
+      thead встаёт ниже бара: top = topbar + --mail-filter-bar-h.
+      На мобильном (< 1260px) thead сознательно не липкий.
+    {% endcomment %}
+    :root {
+      --mail-filter-bar-h: 64px;
+      --z-mail-filter-bar: 1038;
+    }
+    @media (max-width: 767.98px) {
+      :root { --mail-filter-bar-h: 140px; }
+    }
+    [data-role="mail-queue-filters"] {
+      position: -webkit-sticky;
+      position: sticky;
+      top: var(--topbar-h, 56px);
+      z-index: 1038;
+      background: var(--c-bg-app);
+    }
+    @media (min-width: 1260px) {
+      [data-role="mail-queue-table"] {
+        overflow: visible;
+      }
+      [data-role="mail-queue-table"] thead th {
+        position: -webkit-sticky;
+        position: sticky;
+        top: calc(var(--topbar-h, 56px) + var(--mail-filter-bar-h));
+        z-index: 1030;
+        background: var(--c-bg-surface);
+        box-shadow: inset 0 -1px 0 var(--c-border-soft);
+      }
+    }
   </style>
 {% endblock %}
 {% block content %}
@@ -72,7 +106,8 @@ P-6a: «Моя очередь подтверждения» — письма ра
   {% endcomment %}
   <form method="get" id="mailQueueFiltersForm"
         action="{% url 'mail:owner_queue' %}"
-        class="row g-2 align-items-end mb-3" data-role="mail-queue-filters">
+        class="row g-2 align-items-end mb-3 mail-filter-bar"
+        data-role="mail-queue-filters">
     <div class="col-6 col-md-3">
       <label class="form-label small mb-1" for="mailQueueStatusFilter">Статус</label>
       {{ queue_filter.form.status }}
@@ -220,16 +255,28 @@ P-6a: «Моя очередь подтверждения» — письма ра
         </button>
       </div>
       <span class="mail-bulk-panel__hint">
-        до 200 писем; без объекта — пропуск со счётчиком
+        до 100 писем на странице; лимит действия — 200
       </span>
     </div>
   </form>
-  <div class="text-secondary small">Показано писем: {{ emails|length }}</div>
+  <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+    <div class="text-secondary small" data-role="mail-queue-total">
+      Всего писем: {{ page_obj.paginator.count }} · {{ page_size }} на странице
+    </div>
+    {% if page_obj.paginator.num_pages > 1 %}
+      {% include 'mail/_pagination.html' with pagination_label='Страницы очереди подтверждения' %}
+    {% endif %}
+  </div>
 </div>
+{% comment %}
+  М-4-UI-3-fix-3: пагинация очереди по 100 писем (как в реестре).
+  Выборка «выделить всё» ограничена текущей страницей и не упирается
+  в лимит массового действия 200.
+{% endcomment %}
 {% comment %}
   М-4-UI-3-fix: скрипт подключается здесь, в content, а не в extra_js —
   чтобы подключение не зависело от рендера блока базового шаблона.
   Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
 {% endcomment %}
-<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix2" defer></script>
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix3" defer></script>
 {% endblock %}

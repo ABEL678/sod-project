@@ -68,6 +68,27 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       bottom: 12px;
       z-index: 1035;
     }
+    {% comment %}
+      М-4-UI-3-fix-3: критический контракт липкого фильтр-бара. Дублируется
+      инлайном по той же причине, что и правила выше: собранная
+      staticfiles-копия может отставать/кэшироваться. Источник истины —
+      static/css/redesign.css (там же --mail-filter-bar-h для thead).
+    {% endcomment %}
+    :root {
+      --mail-filter-bar-h: 64px;
+      --z-mail-filter-bar: 1038;
+    }
+    @media (max-width: 767.98px) {
+      :root { --mail-filter-bar-h: 140px; }
+    }
+    .mail-filter-bar,
+    .mail-filters__row.mail-filters__primary {
+      position: -webkit-sticky;
+      position: sticky;
+      top: var(--topbar-h, 56px);
+      z-index: 1038;
+      background: var(--c-bg-app);
+    }
   </style>
 {% endblock %}
 {% block content %}
@@ -148,7 +169,7 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       Активные фильтры выше реестра — чипами; счётчик секции и чипы
       рендерятся вместе с фрагментом _inbox_table.html (HTMX-своп).
       М-4-UI-2: поиск по теме/тексту — первое поле бара; реестр — по
-      50 писем на страницу (ссылки страниц сохраняют фильтры).
+      100 писем на страницу (ссылки страниц сохраняют фильтры).
     {% endcomment %}
     <button type="button"
             class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
@@ -169,7 +190,8 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
           каждое поле шириной по содержимому (см. static/css/redesign.css,
           .mail-field--*). Перенос — только при нехватке ширины.
         {% endcomment %}
-        <div class="mail-filters__row mail-filters__primary">
+        <div class="mail-filters__row mail-filters__primary mail-filter-bar"
+             data-role="mail-filter-bar">
           <div class="mail-field mail-field--q">
             <label class="form-label" for="mailSearchFilter">Поиск</label>
             {{ filter.form.q }}
@@ -285,7 +307,7 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
   {% endcomment %}
   <form method="post" id="mailBulkForm" data-role="mail-bulk-form">
     {% csrf_token %}
-    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <input type="hidden" id="mailBulkNext" name="next" value="{{ request.get_full_path }}">
     {% include 'mail/_inbox_table.html' %}
     <div class="mail-bulk-panel" data-role="mail-bulk-panel" hidden>
       <span class="mail-bulk-panel__count" aria-live="polite">
@@ -318,5 +340,5 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
   чтобы подключение не зависело от рендера блока базового шаблона.
   Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
 {% endcomment %}
-<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix2" defer></script>
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix3" defer></script>
 {% endblock %}
