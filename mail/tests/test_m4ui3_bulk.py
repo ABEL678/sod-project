@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
@@ -414,7 +415,7 @@ class BulkPanelWiringTests(BulkBase):
     def test_mail_bulk_script_is_connected_on_both_pages(self):
         for content in (self._registry(), self._queue()):
             self.assertEqual(content.count('js/mail_bulk.js'), 1)
-            self.assertIn('?v=20261206-m4ui3-fix', content)
+            self.assertIn('?v=20261206-m4ui3-fix2', content)
             self.assertIn('defer', content)
 
     def test_script_tag_is_not_tied_to_extra_js_block(self):
@@ -504,3 +505,170 @@ class BulkPanelWiringTests(BulkBase):
         body = block.group(1)
         self.assertIn('top: var(--topbar-h)', body)
         self.assertIn('z-index: var(--z-mail-sticky-head)', body)
+
+
+# ---------------------------------------------------------------------------
+# М-4-UI-3-fix-2: панель прилипает к низу окна на любой высоте таблицы.
+# ---------------------------------------------------------------------------
+
+_VOID_TAGS = frozenset({
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+    'link', 'meta', 'param', 'source', 'track', 'wbr',
+})
+
+
+class _PanelAncestorParser(HTMLParser):
+    """Собирает цепочку предков `[data-role="mail-bulk-panel"]`.
+
+    Заодно фиксирует, что внутри `form[data-role="mail-bulk-form"]`
+    действительно есть `<table>` — то есть containing block панели
+    охватывает таблицу целиком, а не обёртку, заканчивающуюся раньше.
+    """
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[tuple[str, dict]] = []
+        self.ancestors: list[tuple[str, dict]] | None = None
+        self.saw_table_in_form = False
+
+    def _in_bulk_form(self) -> bool:
+        return any(
+            tag == 'form' and attrs.get('data-role') == 'mail-bulk-form'
+            for tag, attrs in self.stack
+        )
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == 'table' and self._in_bulk_form():
+            self.saw_table_in_form = True
+        if (
+            tag == 'div'
+            and attributes.get('data-role') == 'mail-bulk-panel'
+            and self.ancestors is None
+        ):
+            self.ancestors = list(self.stack)
+        if tag not in _VOID_TAGS:
+            self.stack.append((tag, attributes))
+
+    def handle_endtag(self, tag):
+        if tag in _VOID_TAGS:
+            return
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+
+class BulkPanelStickyScopeTests(BulkBase):
+    """М-4-UI-3-fix-2: разметка и CSS-контракт работающего sticky-bottom.
+
+    Проверяется то, что ломает `position: sticky` (диагностика задания):
+
+    1. цепочка предков панели — без overflow/transform/filter/perspective
+       и без `display: contents`; единственный overflow-предок — body,
+       и у него `overflow-x: clip` (не `hidden`);
+    2. панель — прямой ребёнок формы, а форма охватывает всю таблицу;
+    3. критический контракт панели продублирован инлайном в шаблоне —
+       применяется даже при устаревшей собранной staticfiles-копии;
+    4. z-шкала шапка > sticky-head > панель > thead не изменилась.
+    """
+
+    @staticmethod
+    def _read(relative: str) -> str:
+        return (
+            Path(settings.BASE_DIR) / relative
+        ).read_text(encoding='utf-8')
+
+    def _parse(self, url_name: str) -> _PanelAncestorParser:
+        parser = _PanelAncestorParser()
+        parser.feed(self.client.get(reverse(url_name)).content.decode())
+        return parser
+
+    def test_panel_is_direct_child_of_form_covering_the_table(self):
+        for url_name in ('mail:inbox', 'mail:owner_queue'):
+            with self.subTest(url_name=url_name):
+                parser = self._parse(url_name)
+                self.assertIsNotNone(
+                    parser.ancestors, 'панель массовых действий не найдена',
+                )
+                # Прямой родитель — форма массовых действий.
+                direct_parent_tag, direct_parent_attrs = parser.ancestors[-1]
+                self.assertEqual(direct_parent_tag, 'form')
+                self.assertEqual(
+                    direct_parent_attrs.get('data-role'), 'mail-bulk-form',
+                )
+                # Внутри этой формы есть таблица — containing block панели
+                # охватывает её целиком (а не обёртку до конца таблицы).
+                self.assertTrue(
+                    parser.saw_table_in_form,
+                    'таблица не входит в форму — sticky оборвётся',
+                )
+
+    def test_panel_ancestors_create_no_overflow_or_transform_context(self):
+        for url_name in ('mail:inbox', 'mail:owner_queue'):
+            with self.subTest(url_name=url_name):
+                parser = self._parse(url_name)
+                self.assertIsNotNone(parser.ancestors)
+                for tag, attrs in parser.ancestors:
+                    classes = (attrs.get('class') or '').split()
+                    self.assertNotIn('table-responsive', classes)
+                    inline_style = (attrs.get('style') or '').lower()
+                    for forbidden in (
+                        'overflow', 'transform', 'filter', 'perspective',
+                        'display: contents', 'display:contents',
+                    ):
+                        self.assertNotIn(
+                            forbidden, inline_style,
+                            f'<{tag}> с {forbidden} рвёт position: sticky',
+                        )
+                # Цепочка доходит вплоть до body/html.
+                tags = [tag for tag, _ in parser.ancestors]
+                self.assertIn('body', tags)
+                self.assertIn('html', tags)
+
+    def test_body_overflow_uses_clip_not_hidden(self):
+        css = self._read('static/css/redesign.css')
+        # Именно тело страницы (первое правило `body {`): overflow-x
+        # обязан быть clip. hidden делает body scroll-контейнером и
+        # «убивает» sticky панели.
+        match = re.search(r'(?m)^body\s*\{([^}]*)\}', css)
+        self.assertIsNotNone(match)
+        body_rule = match.group(1)
+        self.assertIn('overflow-x: clip', body_rule)
+        self.assertIn('overflow-x: hidden; overflow-x: clip', body_rule)
+
+    def test_sticky_scope_form_has_no_overflow(self):
+        css = self._read('static/css/redesign.css')
+        block = re.search(
+            r'\[data-role="mail-bulk-form"\]\s*\{([^}]*)\}', css,
+        )
+        self.assertIsNotNone(block)
+        self.assertIn('overflow: visible', block.group(1))
+
+    def test_critical_sticky_contract_is_inlined_on_both_pages(self):
+        for url_name in ('mail:inbox', 'mail:owner_queue'):
+            with self.subTest(url_name=url_name):
+                content = self.client.get(reverse(url_name)).content.decode()
+                self.assertIn('.mail-bulk-panel', content)
+                self.assertIn('position: sticky', content)
+                self.assertIn('bottom: 12px', content)
+                self.assertIn('z-index: 1035', content)
+
+    def test_queue_thead_breakpoint_covers_1280_window(self):
+        css = self._read('static/css/redesign.css')
+        # Окно 1280px минус вертикальный скроллбар ~15px — это < 1280px
+        # CSS-ширины; при пороге 1280 sticky-thead не включался вообще.
+        self.assertIn('@media (min-width: 1260px)', css)
+        self.assertNotIn('@media (min-width: 1280px)', css)
+
+    def test_css_and_js_versions_are_aligned(self):
+        for relative in (
+            'storage/adapters/templates/storage/base.html',
+            'storage/adapters/templates/registration/login.html',
+            'mail/templates/mail/inbox.html',
+            'mail/templates/mail/queue.html',
+        ):
+            with self.subTest(template=relative):
+                source = self._read(relative)
+                self.assertIn('20261206-m4ui3-fix2', source)
+                self.assertNotIn('?v=20261206-m4ui3-fix"', source)

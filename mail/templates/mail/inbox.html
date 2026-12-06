@@ -55,6 +55,19 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
     @media (max-width: 575.98px) {
       .mail-field { flex: 1 1 100%; }
     }
+    {% comment %}
+      М-4-UI-3-fix-2: критический контракт sticky-панели массовых действий.
+      Дублируется инлайном по той же причине, что и фильтр-бар выше:
+      собранная staticfiles-копия может отставать/кэшироваться, а
+      inline-правило применяется всегда. Источник истины —
+      static/css/redesign.css (там же предел containing block и z-шкала).
+    {% endcomment %}
+    .mail-bulk-panel {
+      position: -webkit-sticky;
+      position: sticky;
+      bottom: 12px;
+      z-index: 1035;
+    }
   </style>
 {% endblock %}
 {% block content %}
@@ -305,5 +318,5 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
   чтобы подключение не зависело от рендера блока базового шаблона.
   Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
 {% endcomment %}
-<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix" defer></script>
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix2" defer></script>
 {% endblock %}

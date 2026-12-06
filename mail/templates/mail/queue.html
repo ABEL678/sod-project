@@ -7,6 +7,22 @@ P-6a: «Моя очередь подтверждения» — письма ра
 «входящих» владельца. Здесь видны ТОЛЬКО письма своего ящика.
 {% endcomment %}
 {% block title %}Моя очередь подтверждения — Stream-CAD{% endblock %}
+{% block extra_css %}
+  {% comment %}
+    М-4-UI-3-fix-2: критический контракт sticky-панели массовых действий —
+    инлайном, чтобы панель оставалась видимой при прокрутке даже при
+    устаревшей собранной staticfiles-копии redesign.css. Источник истины —
+    static/css/redesign.css.
+  {% endcomment %}
+  <style>
+    .mail-bulk-panel {
+      position: -webkit-sticky;
+      position: sticky;
+      bottom: 12px;
+      z-index: 1035;
+    }
+  </style>
+{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-owner-queue">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
@@ -215,5 +231,5 @@ P-6a: «Моя очередь подтверждения» — письма ра
   чтобы подключение не зависело от рендера блока базового шаблона.
   Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
 {% endcomment %}
-<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix" defer></script>
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix2" defer></script>
 {% endblock %}

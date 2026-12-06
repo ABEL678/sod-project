@@ -36,7 +36,14 @@
 .topbar .form-control:focus { background: var(--c-bg-header-hover); border-color: var(--c-accent-on-header); outline: none; color: var(--c-text-on-dark); }
 /* Спринт 6: фокус в поиске хедера виден — оставляем общее фокус-кольцо */
 .topbar .form-control:focus-visible { box-shadow: var(--focus-ring); }
-body { background: var(--c-bg-app); font-family: 'Golos Text', 'Inter', system-ui, sans-serif; overflow-x: hidden; }
+/* М-4-UI-3-fix-2: overflow-x: clip, а не hidden.
+   overflow-x: hidden делает body scroll-контейнером (второй оси
+   вычисляется auto), и position: sticky потомков прилипает к
+   «неподвижному» scrollport body, а не к вьюпорту — панель массовых
+   действий уезжает вместе с таблицей. clip обрезает по горизонтали,
+   не создавая scroll-контейнер, поэтому sticky снова считается от
+   окна. hidden оставлен первым как fallback для старых браузеров. */
+body { background: var(--c-bg-app); font-family: 'Golos Text', 'Inter', system-ui, sans-serif; overflow-x: hidden; overflow-x: clip; }
 .container { max-width: 1060px; margin: 0 auto; padding: 24px; }
 
 .permission-checkbox:checked {
@@ -390,6 +397,13 @@ tr[data-href],
    (сотни строк — панель в потоке оказывалась в десятках тысяч пикселей
    ниже места клика). z-index — из шкалы слоёв: выше строк таблицы, ниже
    зоны фильтров и шапки сайта; шапку не перекрывает.
+   М-4-UI-3-fix-2: sticky-bottom живёт только в пределах containing
+   block. Панель — прямой ребёнок form[data-role="mail-bulk-form"],
+   а форма охватывает ВСЮ таблицу и панель (см. inbox.html/queue.html),
+   поэтому «прилипание» не обрывается на конце обёртки таблицы.
+   Ни форма, ни .container-fluid не создают overflow-контейнер
+   (единственным был body — снят на overflow-x: clip). -webkit-sticky
+   оставлен для старых Safari.
    ========================================================================== */
 .mail-col-check {
     width: 34px;
@@ -402,7 +416,15 @@ tr[data-href],
     vertical-align: middle;
 }
 
+/* Контракт sticky-скоупа: содержащий блок панели — форма, охватывающая
+   таблицу целиком. Никакого overflow у неё быть не должно, иначе
+   position: sticky перестанет считаться от вьюпорта. */
+[data-role="mail-bulk-form"] {
+    overflow: visible;
+}
+
 .mail-bulk-panel {
+    position: -webkit-sticky;
     position: sticky;
     bottom: 12px;
     z-index: var(--z-mail-bulk-panel);
@@ -468,8 +490,13 @@ tr[data-href],
    мобильном горизонтальная прокрутка важнее — там sticky не включаем.
    В реестре отдельный sticky-thead не нужен: верх таблицы уже закрыт
    липкой зоной фильтров .mail-sticky-head.
+   М-4-UI-3-fix-2: порог 1260px, а не 1280px. Вертикальный скроллбар
+   отнимает ~15px ширины вьюпорта: при окне 1280px CSS-ширина ~1265px,
+   прежний порог по ширине окна не срабатывал, .table-responsive оставался
+   scroll-контейнером и thead не прилипал. 1260 совпадает с реальным
+   «десктопом» и сохраняет горизонтальную прокрутку ниже порога.
    ========================================================================== */
-@media (min-width: 1280px) {
+@media (min-width: 1260px) {
     [data-role="mail-queue-table"] {
         overflow: visible;
     }

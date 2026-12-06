@@ -943,7 +943,9 @@ mail/
 │                          # import_eml.html (P-7а)
 ├── management/commands/
 │   ├── reencrypt_mail_secrets.py  # P-2: дошифровка legacy / ротация ключа
-│   └── import_eml.py              # P-7а: завоз письма .eml из файла
+│   ├── import_eml.py              # P-7а: завоз письма .eml из файла
+│   └── mail_cleanup_old.py        # М-4-ХОЗ-1: разовая зачистка старых
+│                                  # писем «спам» (new/classified, dry-run)
 ├── tasks.py           # P-2: Celery fetch_mail_all (Beat, тик 1 мин)
 └── tests/
 ```
