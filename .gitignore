@@ -24,4 +24,5 @@ audit-history-*.zip
 
 # OS
 .DS_Store
-Thumbs.db
+Thumbs.dbtmp*/
+celerybeat-schedule*
