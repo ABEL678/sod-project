@@ -67,9 +67,21 @@
 
 ## Журнал (Changelog)
 
+### 06.12.2026 — Волна 0, В0.2: якоря регрессионных тестов на data-role/токены, сьют нейтрализован к DJANGO_SECURE_*
+
+**p2-fix: якоря регрессионных тестов на data-role/токены; сьют нейтрализован к флагам DJANGO_SECURE_*.** Три наблюдения тестового аудита p2 (06.12.2026) закрыты без правок продукта (разметка, CSS, `settings.py`-прод-ветки не менялись):
+
+1. `mail/tests/test_m4ui2afix2.py::_primary_row` больше не ищет дословную строку `<div class="mail-filters__row mail-filters__primary">` (её сломал коммит `30c4add`, добавивший `mail-filter-bar` и `data-role="mail-filter-bar"`): якорь — атрибут `data-role="mail-filter-bar"`, проверка «в основном ряду фильтров нет Bootstrap-сетки» не ослаблена.
+2. `mail/tests/test_p5c_sticky.py::StickyRegistryHeaderCssTests.test_mail_sticky_head_css` приведён к двухчастной токенной схеме: правило `.mail-sticky-head` содержит `z-index: var(--z-mail-sticky-head)`, значение `--z-mail-sticky-head: 1040` проверяется в `:root`. Литеральный `z-index: 1035` в `mail/tests/test_m4ui3_bulk.py` (инлайн-копия панели массовых действий) заменён на значение, вычисленное из токена `--z-mail-bulk-panel`; проверка инлайн-дубля сохранена.
+3. Нейтральность к `.env`: новый тестовый раннер `sod_core/test_runner.py` (подключён `TEST_RUNNER` в `sod_core/settings.py`; прод-ветки настроек и `env_bool` не тронуты) на время сессии фиксирует `DJANGO_SECURE_SSL_REDIRECT=False` и `DJANGO_SECURE_COOKIES=False`: в родительском процессе — правкой `settings` в `setup_test_environment`, в spawn-воркерах `--parallel` — в `init_worker` (воркер импортирует настройки заново) и через унаследованные env-переменные. При эмуляции `.env.example` (оба флага `True` через переменные окружения) сьют зелёный.
+
+Валидация: `manage.py check` — 0 issues; четыре затронутых файла тестов (`test_m4ui2afix2`, `test_p5c_sticky`, `test_m4ui3_bulk`, `test_m4ui3_fix3`) — 71/71 OK при эмуляции `.env.example`; полный прогон модуля `mail` — в отчёте В0.2. Ветка `p2`; хеш коммита шага — в отчёте В0.2.
+
 ### 06.12.2026 — Волна 0, В0.1: тесты legacy-сборщика P-2 приведены к коду и ARCHITECTURE.md (решение владельца А1)
 
 **Решение владельца А1: P-2 остаётся на legacy-семантике `UID 1:*`; тесты ImapFetchTests приведены в соответствие с кодом и ARCHITECTURE.md.** Коммит `b56e02e` перевёл два теста `mail.tests.test_imap_smtp` (`ImapFetchTests.test_uidvalidity_change_forces_full_resync` и `ImapFetchTests.test_empty_after_uidvalidity_change_resets_watermark`) на контракт P-7в («первый сбор без старины», `IMAP SEARCH SINCE`), но адаптер legacy-сборщика `mail/adapters/imap_smtp.py::_fetch_folder` в том же коммите не менялся: после смены UIDVALIDITY он по-прежнему делает полную сверку `UID 1:*` (ARCHITECTURE.md §10.4 и запись 1.21), поэтому оба теста падали детерминированно. Правка только в тестах: якорь IMAP-поиска возвращён к `UID 1:*` (`assertEqual` вместо `assertTrue(...startswith('SINCE '))`); ассерты сервисного уровня не ослаблены — сброс watermark `500 → '0'`, смена `uidvalidity 42 → 99`, сбор письма с UID 1 после сброса. Контракт `SINCE` остаётся только у поллера P-7в: его тесты (`mail.tests.test_p7v_fix`) и разбор SINCE-критерия в общей подделке `FakeImap` не тронуты (подделка используется и SINCE-тестами поллера, поэтому удалять разбор нельзя). Модели, миграции, зависимости и продуктовая логика не менялись; пуш — за владельцем. Тесты: `mail.tests.test_imap_smtp` — 21/21 OK; `makemigrations --check` — no changes. Ветка `p2-fix-v01` (worktree `.dsh-wt-p2`, база `origin/p2` = `30c4add`); хеш коммита шага — в отчёте В0.1.
+
+**Дополнение (В0.2, решение владельца):** шаг исполнен в основной рабочей копии — ветка `p2`, коммит `7899894`, пуш — владелец 06.12.2026.
 
 ### 06.12.2026 — М-4-UI-3-fix-3: sticky фильтр-бар и пагинация писем по 100
 
@@ -819,6 +831,8 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 - [ ] **Этап 8:** интеграция с документами и RAG.
 
 ### Технические долги
+
+- [ ] **`tblib` в dev-зависимостях** — предложение владельцу: включить отдельным решением (читаемые трейсбеки при падениях в `--parallel`; без него Django отдаёт `RemoteTraceback` без исходного стека). Пакет не установлен, `requirements.txt` не менялся.
 
 - [ ] **S3-sync (Шаг 4 плана, этап 4, `storage/domain/sync/inbox.py`):** реализовать «3 неудачные попытки» перед переносом в `failed/` (`docs/S3_SYNC_PLAN.md` §3.5.3). Сейчас `inbox.py` переносит в `failed/` при первой ошибке.
 - [ ] **Фикс `{# … #}` в `_rag_history_detail.html`** (строки 13–16). На чистом 2e503d4 многострочный комментарий рендерится на странице как текст: `tag_re` без `re.DOTALL`. Дефект предсуществующий, виден на странице «История ИИ-отчётов». Сделать отдельным маленьким патчем.

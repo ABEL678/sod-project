@@ -542,6 +542,13 @@ CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 # По умолчанию выключено, чтобы не ломать локальный HTTP и тесты.
 SECURE_SSL_REDIRECT = env_bool('DJANGO_SECURE_SSL_REDIRECT', False)
 
+# Тестовая инфраструктура: сьют не зависит от значений локального .env.
+# Раннер sod_core/test_runner.py на время тестовой сессии фиксирует
+# DJANGO_SECURE_SSL_REDIRECT и DJANGO_SECURE_COOKIES в False (как CI);
+# прод-значения выше и поведение env_bool не меняются. Настройка читается
+# только командой manage.py test.
+TEST_RUNNER = 'sod_core.test_runner.SodDiscoverRunner'
+
 
 # Срок действия публичных share-ссылок (дней).
 # Некорректное или неположительное значение мягко заменяется на 30.

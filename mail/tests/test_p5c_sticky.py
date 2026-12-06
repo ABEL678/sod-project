@@ -74,7 +74,13 @@ class StickyRegistryHeaderCssTests(SimpleTestCase):
         body = _css_rule(css, '.mail-sticky-head')
         self.assertIn('position: sticky', body)
         self.assertIn('top: var(--topbar-h)', body)
-        self.assertIn('z-index: 1040', body)
+        # Двухчастный контракт слоя: правило ссылается на токен шкалы,
+        # а числовое значение объявлено в :root (не литерал в правиле).
+        self.assertIn('z-index: var(--z-mail-sticky-head)', body)
+        self.assertRegex(
+            _css_rule(css, ':root'),
+            r'--z-mail-sticky-head\s*:\s*1040\s*;',
+        )
         self.assertIn('background: var(--c-bg-app)', body)
         self.assertIn('border-bottom:', body)
 

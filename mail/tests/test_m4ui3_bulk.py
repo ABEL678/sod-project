@@ -649,13 +649,19 @@ class BulkPanelStickyScopeTests(BulkBase):
         self.assertIn('overflow: visible', block.group(1))
 
     def test_critical_sticky_contract_is_inlined_on_both_pages(self):
+        css = self._read('static/css/redesign.css')
+        token = re.search(r'--z-mail-bulk-panel\s*:\s*(\d+)', css)
+        self.assertIsNotNone(token)
         for url_name in ('mail:inbox', 'mail:owner_queue'):
             with self.subTest(url_name=url_name):
                 content = self.client.get(reverse(url_name)).content.decode()
                 self.assertIn('.mail-bulk-panel', content)
                 self.assertIn('position: sticky', content)
                 self.assertIn('bottom: 12px', content)
-                self.assertIn('z-index: 1035', content)
+                # Инлайн-копия должна нести значение слоя из общего токена:
+                # литерал в тесте не дублируется, рассинхрон токена и
+                # инлайн-правила ловится сравнением.
+                self.assertIn(f'z-index: {token.group(1)};', content)
 
     def test_queue_thead_breakpoint_covers_1280_window(self):
         css = self._read('static/css/redesign.css')

@@ -32,8 +32,11 @@ class FilterBarLayoutTests(MailTestBase):
         self.content = self.response.content.decode()
 
     def _primary_row(self) -> str:
+        # Якорь — data-role, а не дословный class-атрибут: состав классов
+        # ряда меняется (М-4-UI-3-fix-3 добавил mail-filter-bar), контракт
+        # «это основной ряд фильтров» держится на data-role.
         match = re.search(
-            r'<div class="mail-filters__row mail-filters__primary">(.*?)</div>\s*<details',
+            r'<div\b[^>]*\bdata-role="mail-filter-bar"[^>]*>(.*?)</div>\s*<details',
             self.content,
             re.S,
         )
