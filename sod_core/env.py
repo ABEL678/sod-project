@@ -8,7 +8,9 @@
 задана»: возвращается ``default``.
 
 Здесь же — :func:`resolve_secret_key`: fail-closed проверка
-``DJANGO_SECRET_KEY`` (заглушка из примеров боевым ключом не считается).
+``DJANGO_SECRET_KEY`` (заглушка из примеров, ключ с префиксом
+``django-insecure-`` и ключ короче :data:`MIN_SECRET_KEY_LENGTH` боевым
+не считаются — шаг В0.3-fix).
 """
 
 from __future__ import annotations
@@ -25,15 +27,29 @@ _TRUE_VALUES = ('1', 'true', 'yes', 'on')
 # Публичный dev-ключ: используется только в dev-режиме (DEBUG=True).
 DEV_SECRET_KEY = 'django-insecure-dev-only-change-me-in-production'
 
+# Префикс публичных dev-ключей Django: при DEBUG=False запрещён целиком —
+# такой ключ известен всем, кто читал исходники/примеры (шаг В0.3-fix).
+DEV_SECRET_KEY_PREFIX = 'django-insecure-'
+
+# Минимальная длина боевого ключа при DEBUG=False (шаг В0.3-fix): короткий
+# ключ перебирается, поэтому прод с ним недопустим.
+MIN_SECRET_KEY_LENGTH = 32
+
 # Значение-заглушка из .env.example / .env.production.example: публично
 # известно, поэтому боевым ключом не считается (шаг В0.3, решение А2).
 PLACEHOLDER_SECRET_KEY = 'replace-with-a-long-random-string'
 
 
 def env_bool(name: str, default: bool = False) -> bool:
-    """Читает булево значение из переменной окружения."""
+    """Читает булево значение из переменной окружения.
+
+    Пустая строка и строка из пробелов трактуются как «переменная не
+    задана» → ``default`` (как у ``env_int``/``env_float``/``env_list``).
+    Непустое значение: ``1/true/yes/on`` без учёта регистра — True,
+    прочее — False.
+    """
     value = os.environ.get(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
     return value.strip().lower() in _TRUE_VALUES
 
@@ -81,12 +97,17 @@ def resolve_secret_key(
 ) -> tuple[str, bool]:
     """Возвращает ``(SECRET_KEY, DEBUG)`` по правилам fail-closed.
 
-    * Боевой (непустой и не заглушка) ключ проходит без изменений —
+    * Боевой (непустой, не заглушка, не ``django-insecure-*`` и не короче
+      :data:`MIN_SECRET_KEY_LENGTH`) ключ проходит без изменений —
       независимо от ``DEBUG``.
     * Заглушка :data:`PLACEHOLDER_SECRET_KEY` при ``DEBUG=False`` — отказ
       старта (:class:`django.core.exceptions.ImproperlyConfigured`): прод с
       публично известным ключом недопустим. При ``DEBUG=True`` заглушка
       заменяется dev-ключом с предупреждением.
+    * Ключ с префиксом ``django-insecure-`` (включая :data:`DEV_SECRET_KEY`)
+      при ``DEBUG=False`` — отказ старта.
+    * Ключ короче :data:`MIN_SECRET_KEY_LENGTH` символов при ``DEBUG=False``
+      — отказ старта.
     * Пустой ключ при явном ``DJANGO_DEBUG=False`` — отказ старта.
     * Пустой ключ в dev (или без ``DJANGO_DEBUG`` вовсе) — dev-ключ и
       предупреждение в консоль.
@@ -103,6 +124,22 @@ def resolve_secret_key(
                 'сессий/CSRF); боевой набор — .env.production.example.'
             )
         value = ''
+
+    if value and not debug:
+        if value.startswith(DEV_SECRET_KEY_PREFIX):
+            raise ImproperlyConfigured(
+                'DJANGO_SECRET_KEY начинается с django-insecure- — это '
+                'публичный dev-ключ; при DEBUG=False он запрещён (подделка '
+                'сессий/CSRF). Задайте собственный случайный ключ; генератор '
+                'и боевой набор — .env.production.example.'
+            )
+        if len(value) < MIN_SECRET_KEY_LENGTH:
+            raise ImproperlyConfigured(
+                f'DJANGO_SECRET_KEY короче {MIN_SECRET_KEY_LENGTH} символов '
+                f'(получено {len(value)}): при DEBUG=False нужен длинный '
+                'случайный ключ, иначе он перебирается. Генератор и боевой '
+                'набор — .env.production.example.'
+            )
 
     if value:
         return value, debug

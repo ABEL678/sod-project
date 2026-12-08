@@ -2,9 +2,12 @@
 
 Шаг В0.3 (решения владельца А2/А3): числовые env читаются одним helper'ом
 с логом и мягким фолбэком, заглушка ``DJANGO_SECRET_KEY`` из примеров при
-``DEBUG=False`` отклоняется. Тесты проверяют чистые функции
-``sod_core/env.py``: настройки не перезагружаются, прод-режим не
-поднимается, локальный ``.env`` на результат не влияет.
+``DEBUG=False`` отклоняется. Шаг В0.3-fix: при ``DEBUG=False`` отклоняются
+также ключ с префиксом ``django-insecure-`` и ключ короче
+``MIN_SECRET_KEY_LENGTH``; пустая строка у ``env_bool`` = «не задана» →
+``default``. Тесты проверяют чистые функции ``sod_core/env.py``: настройки
+не перезагружаются, прод-режим не поднимается, локальный ``.env`` на
+результат не влияет.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from django.test import SimpleTestCase
 from sod_core import test_runner
 from sod_core.env import (
     DEV_SECRET_KEY,
+    MIN_SECRET_KEY_LENGTH,
     PLACEHOLDER_SECRET_KEY,
     env_bool,
     env_float,
@@ -32,7 +36,7 @@ TEST_ENV_NAME = 'SOD_TEST_ENV_VALUE'
 
 
 class EnvBoolTests(SimpleTestCase):
-    """Флаги: True/False/1/0 и пустая строка."""
+    """Флаги: True/False/1/0; пустая строка = «не задана» → default."""
 
     def test_truthy_values(self):
         for raw in ('True', 'true', 'TRUE', '1', 'yes', 'on', ' True '):
@@ -44,10 +48,17 @@ class EnvBoolTests(SimpleTestCase):
             with mock.patch.dict(os.environ, {TEST_ENV_NAME: raw}):
                 self.assertFalse(env_bool(TEST_ENV_NAME, True), raw)
 
-    def test_empty_string_is_false_not_default(self):
-        # Заданная пустая переменная — «выключено», а не значение по умолчанию.
+    def test_empty_string_returns_default(self):
+        # Пустая переменная = «не задана» → default (шаг В0.3-fix: как у
+        # env_int/env_float/env_list и как написано в докстринге модуля).
         with mock.patch.dict(os.environ, {TEST_ENV_NAME: ''}):
-            self.assertFalse(env_bool(TEST_ENV_NAME, True))
+            self.assertFalse(env_bool(TEST_ENV_NAME, False))
+            self.assertTrue(env_bool(TEST_ENV_NAME, True))
+
+    def test_whitespace_string_returns_default(self):
+        with mock.patch.dict(os.environ, {TEST_ENV_NAME: '   '}):
+            self.assertFalse(env_bool(TEST_ENV_NAME, False))
+            self.assertTrue(env_bool(TEST_ENV_NAME, True))
 
     def test_unset_returns_default(self):
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -93,9 +104,12 @@ class EnvFloatTests(SimpleTestCase):
 
 
 class SecretKeyResolutionTests(SimpleTestCase):
-    """Заглушка из примера отклоняется при DEBUG=False, боевой ключ проходит."""
+    """Заглушка, ``django-insecure-*`` и короткий ключ отклоняются при DEBUG=False."""
 
     LEGIT_KEY = 'g7fq2-9xkd4-lm0zr-5tbc8-wp1ns-3vghy-6jake-2mufd-8qoxr-4b'
+    MIN_LENGTH_KEY = 'Zx9Qw2Er7Ty4Ui6Op8As0Df3Gh5Jk1Lz'
+    SHORT_KEY = 'short-key-1234567890'
+    INSECURE_KEY = 'django-insecure-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6'
 
     def test_placeholder_rejected_in_debug_false(self):
         with self.assertRaises(ImproperlyConfigured) as ctx:
@@ -105,6 +119,45 @@ class SecretKeyResolutionTests(SimpleTestCase):
         message = str(ctx.exception)
         self.assertIn('заглушка из примера', message)
         self.assertIn('задайте боевой ключ', message)
+
+    def test_dev_secret_key_rejected_in_debug_false(self):
+        with self.assertRaises(ImproperlyConfigured) as ctx:
+            resolve_secret_key(DEV_SECRET_KEY, debug=False, raw_debug='False')
+        message = str(ctx.exception)
+        self.assertIn('django-insecure-', message)
+        self.assertIn('dev-ключ', message)
+        self.assertIn('.env.production.example', message)
+
+    def test_insecure_prefix_key_rejected_in_debug_false(self):
+        with self.assertRaises(ImproperlyConfigured) as ctx:
+            resolve_secret_key(
+                self.INSECURE_KEY, debug=False, raw_debug='False',
+            )
+        self.assertIn('django-insecure-', str(ctx.exception))
+
+    def test_short_key_rejected_in_debug_false(self):
+        self.assertLess(len(self.SHORT_KEY), MIN_SECRET_KEY_LENGTH)
+        with self.assertRaises(ImproperlyConfigured) as ctx:
+            resolve_secret_key(self.SHORT_KEY, debug=False, raw_debug='False')
+        message = str(ctx.exception)
+        self.assertIn('короче', message)
+        self.assertIn(str(MIN_SECRET_KEY_LENGTH), message)
+
+    def test_key_at_minimum_length_passes_in_debug_false(self):
+        self.assertEqual(len(self.MIN_LENGTH_KEY), MIN_SECRET_KEY_LENGTH)
+        key, debug = resolve_secret_key(
+            self.MIN_LENGTH_KEY, debug=False, raw_debug='False',
+        )
+        self.assertEqual(key, self.MIN_LENGTH_KEY)
+        self.assertFalse(debug)
+
+    def test_long_key_of_56_chars_passes_in_debug_false(self):
+        self.assertEqual(len(self.LEGIT_KEY), 56)
+        key, debug = resolve_secret_key(
+            self.LEGIT_KEY, debug=False, raw_debug='False',
+        )
+        self.assertEqual(key, self.LEGIT_KEY)
+        self.assertFalse(debug)
 
     def test_legit_key_passes_in_debug_false(self):
         key, debug = resolve_secret_key(
@@ -118,6 +171,15 @@ class SecretKeyResolutionTests(SimpleTestCase):
             self.LEGIT_KEY, debug=True, raw_debug='True',
         )
         self.assertEqual(key, self.LEGIT_KEY)
+        self.assertTrue(debug)
+
+    def test_short_key_passes_in_debug_true(self):
+        # Dev-поведение не меняется: ограничения длины и префикса — только
+        # для DEBUG=False.
+        key, debug = resolve_secret_key(
+            self.SHORT_KEY, debug=True, raw_debug='True',
+        )
+        self.assertEqual(key, self.SHORT_KEY)
         self.assertTrue(debug)
 
     def test_placeholder_in_debug_true_falls_back_to_dev_key(self):
