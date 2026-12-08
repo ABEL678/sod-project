@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import warnings
 from pathlib import Path
@@ -250,10 +251,31 @@ class SecureFlagsSessionTests(SimpleTestCase):
             },
         )
 
-    def test_settings_does_not_neutralize_flags_by_itself(self):
-        source = (
-            Path(settings.BASE_DIR) / 'sod_core' / 'settings.py'
-        ).read_text(encoding='utf-8')
-        # Нейтрализация — только в раннере: settings его не вызывает.
-        self.assertNotIn('pin_secure_flags', source)
-        self.assertNotIn('import test_runner', source)
+    def test_settings_derive_flags_from_env_instead_of_neutralizing(self):
+        """settings.py сам флаги не нейтрализует — только вычисляет из env.
+
+        Поведенческая проверка (без чтения текста settings.py): отдельный
+        экземпляр модуля настроек исполняется под управляемым окружением,
+        где оба флага ``True``; значения настроек обязаны получиться
+        ``True``. Нейтрализация в ``False`` — исключительно работа
+        тестового раннера (``pin_secure_flags``), а не самих настроек.
+        """
+        settings_path = Path(settings.BASE_DIR) / 'sod_core' / 'settings.py'
+        spec = importlib.util.spec_from_file_location(
+            'sod_core_settings_env_probe', settings_path,
+        )
+        module = importlib.util.module_from_spec(spec)
+        probe_env = {
+            # Dev-режим: probe не зависит от боевого ключа локального .env.
+            'DJANGO_DEBUG': 'True',
+            'DJANGO_SECURE_SSL_REDIRECT': 'True',
+            'DJANGO_SECURE_COOKIES': 'True',
+        }
+        if not os.environ.get('POSTGRES_DB'):
+            # settings.py требует PostgreSQL-конфигурацию при импорте.
+            probe_env['POSTGRES_DB'] = 'settings-probe'
+        with mock.patch.dict(os.environ, probe_env):
+            spec.loader.exec_module(module)
+        self.assertTrue(module.SECURE_SSL_REDIRECT)
+        self.assertTrue(module.SESSION_COOKIE_SECURE)
+        self.assertTrue(module.CSRF_COOKIE_SECURE)
