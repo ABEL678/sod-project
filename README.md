@@ -21,7 +21,7 @@
 - Django 6.1
 - PostgreSQL (единственное хранилище; sqlite выведен из эксплуатации 20.11.2026, архив %TEMP%\kilo\archive\)
 - Bootstrap 5 + ванильный JS (без React/Vue)
-- ИИ-агенты: координатор — DeepSeek Harness for IDE (PyCharm), аудитор — chat.z.ai (AGENTS.md 1.2, «Три роли»)
+- ИИ-агенты: координатор — DeepSeek Harness for IDE (PyCharm), аудитор — chat.z.ai (AGENTS.md 1.4, «Три роли»)
 - Тестирование: unittest, запуск `python manage.py test` (Django-раннер); около 1010 тестов (`def test_`)
 
 ## Ключевые возможности
