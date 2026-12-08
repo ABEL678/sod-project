@@ -1,0 +1,413 @@
+"""Шаблонная структура проекта и системные папки этапов.
+
+Вынесено из ``storage/domain/services.py`` (шаг ТД-1, план волн
+§11.1). Публичный API пакета — ``storage.domain.services``.
+"""
+
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+from storage.domain.models import Document, Folder, Project, Section, User
+from storage.domain.project_templates import (
+    IRD_FOLDERS,
+    PD_SECTIONS,
+    PROJECT_TEMPLATES,
+    RD_SECTIONS,
+    ROOT_SUPERFOLDERS,
+    ROOT_SUPERFOLDER_NAMES,
+)
+
+from storage.domain.services.common import _code_prefix, generate_gost_code
+from storage.domain.services.access import can_edit_project
+from storage.domain.services.folders import create_folder
+
+
+def _ensure_root_superfolders(project: Project, actor: User) -> dict[str, Folder]:
+    """Создаёт базовые корневые папки: ИРД, ПД, РД."""
+    superfolders = {}
+    for index, data in enumerate(ROOT_SUPERFOLDERS, start=1):
+        folder, _ = Folder.objects.get_or_create(
+            project=project,
+            parent=None,
+            section=None,
+            name=data['name'],
+            defaults={
+                'code': data['code'],
+                'full_code': generate_gost_code(
+                    project.base_code,
+                    data['code'],
+                ),
+                'order': index,
+                'zone': 'WIP',
+                'created_by': actor,
+            },
+        )
+        superfolders[data['key']] = folder
+    return superfolders
+
+
+def _ensure_project_sections(
+    project: Project, actor: User, template: dict,
+) -> dict[str, Section]:
+    """Создаёт разделы-марки для проекта по шаблону (идемпотентно).
+
+    Возвращает словарь {mark_code: Section}. COMMON не создаётся.
+    Повторный вызов — no-op (разделы уже существуют).
+    """
+    result: dict[str, Section] = {}
+    seen_codes: set[str] = set()
+
+    # Собираем марки из ПД (по номерам ПП №87)
+    if template.get('pd'):
+        for section_data in PD_SECTIONS:
+            mark = section_data['mark']
+            if mark in seen_codes:
+                continue
+            seen_codes.add(mark)
+            section_obj, created = Section.objects.get_or_create(
+                project=project,
+                code=mark,
+                defaults={
+                    'name': section_data['name'].replace('Раздел ', ''),
+                    'order': len(result) + 1,
+                },
+            )
+            if created:
+                result[mark] = section_obj
+
+    # Собираем марки из РД (по ГОСТ Р 21.101-2026)
+    if template.get('rd'):
+        for section_data in RD_SECTIONS:
+            mark = section_data['mark']
+            if mark in seen_codes:
+                continue
+            seen_codes.add(mark)
+            section_obj, created = Section.objects.get_or_create(
+                project=project,
+                code=mark,
+                defaults={
+                    'name': section_data['name'],
+                    'order': len(result) + 1,
+                },
+            )
+            if created:
+                result[mark] = section_obj
+
+    # Обновляем full_code для всех разделов проекта
+    for section in project.sections.all():
+        section.full_code = generate_gost_code(project.base_code, section.code)
+        section.save(update_fields=['full_code'])
+
+    return result
+
+
+def _get_or_create_common_section(project: Project) -> Section:
+    """Единый скрытый раздел для документов ПД/РД/ИРД."""
+    section, _ = Section.objects.get_or_create(
+        project=project,
+        code='COMMON',
+        defaults={
+            'name': 'Общие документы',
+            'order': 0,
+        },
+    )
+    return section
+
+
+def _create_ird_structure(
+    project: Project,
+    actor: User,
+    superfolders: dict[str, Folder],
+) -> None:
+    """Создаёт группу изысканий и прочие исходные данные (идемпотентно).
+
+    Каждая папка ищется по (project, parent, name) и создаётся только если
+    отсутствует — повторный вызов (из шаблона и из пресета) не дублирует ИРД.
+    """
+    root = superfolders['IRD']
+    common = _get_or_create_common_section(project)
+
+    def _ensure(name: str, parent: Folder) -> Folder:
+        existing = Folder.objects.filter(
+            project=project, parent=parent, name=name, is_deleted=False,
+        ).first()
+        if existing is not None:
+            return existing
+        return create_folder(
+            actor,
+            project,
+            name=name,
+            section=common,
+            parent=parent,
+            code='',
+            force=True,
+        )
+
+    for item in IRD_FOLDERS:
+        group = _ensure(item['name'], root)
+        for child in item.get('children', ()):
+            _ensure(child['name'], group)
+
+
+def _create_mark_folder(
+    project: Project,
+    actor: User,
+    parent: Folder,
+    section_obj: Section,
+    name: str,
+    child_name: str,
+    child_mark_code: str,
+) -> Folder:
+    """Общая сборка марочной папки: папка марки + вложенная папка с шифром.
+
+    Единая реализация для шаблонного и пресетного путей. Формула шифра
+    вложенной папки — ``{prefix}{mark}1`` (передаётся готовым child_mark_code).
+    """
+    mark_folder = create_folder(
+        actor,
+        project,
+        name=name,
+        section=section_obj,
+        parent=parent,
+        code='',
+        force=True,
+    )
+    create_folder(
+        actor,
+        project,
+        name=child_name,
+        section=section_obj,
+        parent=mark_folder,
+        code=child_mark_code,
+        force=True,
+    )
+    return mark_folder
+
+
+def _create_pd_structure(
+    project: Project,
+    actor: User,
+    superfolders: dict[str, Folder],
+    sections: dict[str, Section] | None = None,
+) -> None:
+    """Создаёт разделы ПД и папки «Часть 1» по ПП №87.
+
+    LEGACY: шаблонный путь. Не вызывать извне модуля — для существующих проектов
+    использовать deploy_preset_to_project(). Внутренние вызовы путей создания
+    проекта из шаблона и _populate_project_template сохранены без изменений.
+    """
+    root = superfolders['PD']
+    prefix = _code_prefix(project)
+    common = _get_or_create_common_section(project)
+    sections = sections or {}
+
+    for section_data in PD_SECTIONS:
+        mark = section_data['mark']
+        section_obj = sections.get(mark, common)
+        section_folder = create_folder(
+            actor,
+            project,
+            name=section_data['name'],
+            section=section_obj,
+            parent=root,
+            code='',
+            force=True,
+        )
+
+        subsections = section_data.get('subsections', ())
+        if subsections:
+            for subsection in subsections:
+                sub_folder = create_folder(
+                    actor,
+                    project,
+                    name=subsection['name'],
+                    section=section_obj,
+                    parent=section_folder,
+                    code='',
+                    force=True,
+                )
+                part_code = (
+                    f'{prefix}ИОС1.'
+                    f"{subsection['number'].split('.')[-1]}"
+                )
+                create_folder(
+                    actor,
+                    project,
+                    name=subsection['part'],
+                    section=section_obj,
+                    parent=sub_folder,
+                    code=part_code,
+                    force=True,
+                )
+        else:
+            part_code = f"{prefix}{mark}1"
+            create_folder(
+                actor,
+                project,
+                name=section_data['part'],
+                section=section_obj,
+                parent=section_folder,
+                code=part_code,
+                force=True,
+            )
+
+
+def _create_rd_structure(
+    project: Project,
+    actor: User,
+    superfolders: dict[str, Folder],
+    sections: dict[str, Section] | None = None,
+) -> None:
+    """Создаёт марки РД и папки «Комплект 1» по ГОСТ Р 21.101-2026.
+
+    LEGACY: шаблонный путь. Не вызывать извне модуля — для существующих проектов
+    использовать deploy_preset_to_project(). Внутренние вызовы путей создания
+    проекта из шаблона и _populate_project_template сохранены без изменений.
+    """
+    root = superfolders['RD']
+    prefix = _code_prefix(project)
+    common = _get_or_create_common_section(project)
+    sections = sections or {}
+
+    for section_data in RD_SECTIONS:
+        mark = section_data['mark']
+        section_obj = sections.get(mark, common)
+        _create_mark_folder(
+            project,
+            actor,
+            parent=root,
+            section_obj=section_obj,
+            name=section_data['name'],
+            child_name=section_data['name'],
+            child_mark_code=f'{prefix}{mark}1',
+        )
+
+
+def _populate_project_template(
+    project: Project,
+    template: dict,
+    actor: User,
+) -> None:
+    """Создаёт только базовый верхний каркас выбранного шаблона."""
+    superfolders = _ensure_root_superfolders(project, actor)
+    _create_ird_structure(project, actor, superfolders)
+    sections = _ensure_project_sections(project, actor, template)
+    if template.get('pd'):
+        _create_pd_structure(project, actor, superfolders, sections)
+    if template.get('rd'):
+        _create_rd_structure(project, actor, superfolders, sections)
+
+
+@transaction.atomic
+def reset_project_structure(actor: User, project: Project) -> dict:
+    """Удаляет папки проекта и заново разворачивает базовый шаблон."""
+    if not can_edit_project(actor, project):
+        raise PermissionDenied("Нет прав на пересоздание структуры проекта")
+    if project.is_deleted:
+        raise ValueError("Проект находится в корзине")
+
+    if Document.objects.filter(project=project, is_deleted=False).exists():
+        raise ValidationError(
+            "Нельзя пересоздать структуру, пока в проекте есть загруженные "
+            "документы. Удалите их сначала."
+        )
+
+    template_key = project.template_key or 'FULL'
+    template = PROJECT_TEMPLATES.get(template_key)
+    if template is None or template_key == 'residential':
+        # Легаси-проекты без сохранённого ключа получают полный каркас.
+        template_key = 'FULL'
+        template = PROJECT_TEMPLATES['FULL']
+
+    roots = Folder.objects.filter(
+        project=project,
+        parent=None,
+        section=None,
+    ).exclude(is_system_zone=True)
+    removed_folders = roots.delete()[0]
+    # Удаляем и старые технические Section: активных документов уже нет.
+    removed_sections = Section.objects.filter(project=project).delete()[0]
+
+    _ensure_project_zones(project, actor)
+    before_folders = Folder.objects.filter(project=project).count()
+    before_sections = Section.objects.filter(project=project).count()
+
+    _populate_project_template(project, template, actor)
+    if project.template_key != template_key:
+        project.template_key = template_key
+        project.save(update_fields=['template_key'])
+
+    return {
+        'removed_folders': removed_folders,
+        'removed_sections': removed_sections,
+        'created_folders': (
+            Folder.objects.filter(project=project).count() - before_folders
+        ),
+        'created_sections': (
+            Section.objects.filter(project=project).count() - before_sections
+        ),
+        'template_key': template_key,
+    }
+
+
+def _ensure_project_zones(project: Project, user: User | None = None) -> bool:
+    """Создаёт зоны для проекта, если не все 4 канонические зоны существуют.
+
+    Проверяет наличие всех 4 канонических зон (WIP, SHARED, PUBLISHED, ARCHIVE).
+    Создаёт только отсутствующие. Идемпотентно — не создаёт дубликаты.
+
+    Возвращает True, если зоны были созданы (проект был без зон).
+    """
+    existing_zones = set(
+        Folder.objects.filter(
+            project=project,
+            zone__in=dict(Folder.ZONE_CHOICES),
+            is_system_zone=True,
+            code='',
+            parent__isnull=True,
+            section__isnull=True,
+        ).values_list('zone', flat=True)
+    )
+    required_zones = {code for code, _ in Folder.ZONE_CHOICES}
+    missing_zones = required_zones - existing_zones
+    if not missing_zones:
+        return False
+
+    zone_name_map = {
+        'WIP': '01. В работе',
+        'SHARED': '02. На согласовании',
+        'PUBLISHED': '03. Опубликовано',
+        'ARCHIVE': '04. Архив',
+    }
+    zone_order_map = {
+        'WIP': 1,
+        'SHARED': 2,
+        'PUBLISHED': 3,
+        'ARCHIVE': 4,
+    }
+    actor = user or project.created_by
+    for zone in missing_zones:
+        # Переименованная зона до миграции: ищем корневую папку с тем же
+        # zone, но не структурный корень ИРД/ПД/РД.
+        existing = Folder.objects.filter(
+            project=project,
+            parent__isnull=True,
+            section__isnull=True,
+            zone=zone,
+            is_deleted=False,
+        ).exclude(name__in=ROOT_SUPERFOLDER_NAMES).first()
+        if existing is not None:
+            if not existing.is_system_zone:
+                existing.is_system_zone = True
+                existing.save(update_fields=['is_system_zone'])
+            continue
+        Folder.objects.create(
+            project=project,
+            section=None,
+            parent=None,
+            name=zone_name_map[zone],
+            order=zone_order_map[zone],
+            zone=zone,
+            is_system_zone=True,
+            created_by=actor,
+        )
+    return True
