@@ -6,34 +6,6 @@
 ``services.X`` работают без правок вызывающего кода.
 """
 
-import base64
-from collections import defaultdict
-from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
-import hashlib
-import io
-import logging
-import re
-from django.conf import settings
-import uuid
-from django.contrib.contenttypes.models import ContentType
-from PIL import Image, UnidentifiedImageError
-from django.core.exceptions import PermissionDenied, ValidationError
-from django.core.files.base import ContentFile
-from django.core.files.storage import FileSystemStorage, default_storage
-from django.core.validators import validate_email
-from django.db.models import (
-    Count,
-    Exists,
-    Max,
-    Min,
-    OuterRef,
-    Prefetch,
-    Q,
-    QuerySet,
-)
-from django.db import transaction
-from django.utils import timezone
 from storage.adapters.rvi_print import build_change_permission_pdf
 from storage.domain.models import (
     CHANGE_PERMISSION_REASON_CHOICES,

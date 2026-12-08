@@ -37,13 +37,6 @@ ZONE_STATUS_MAP = {
     'ARCHIVE': 'archived',
 }
 
-ZONE_STATUS_MAP = {
-    'WIP': 'draft',
-    'SHARED': 'in_review',
-    'PUBLISHED': 'approved',
-    'ARCHIVE': 'archived',
-}
-
 # Спека 3.4: живое вычисление suitability_code(document) заменило карту зон.
 # Оставлено только ARCHIVE→'A' (потребители :3390–3395, :3490–3495 живы).
 ZONE_SUITABILITY_MAP = {
