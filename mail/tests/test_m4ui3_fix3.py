@@ -150,9 +150,18 @@ class StickyFilterBarTests(MailTestBase):
         self.client.force_login(self.gip)
         inbox = self.client.get(reverse('mail:inbox')).content.decode()
         queue = self.client.get(reverse('mail:owner_queue')).content.decode()
-        self.assertIn(
-            'mail-filters__row mail-filters__primary mail-filter-bar', inbox,
+        # Якорь — data-role, а не дословная строка классов: состав классов
+        # ряда меняется (М-4-UI-3-fix-3 добавил mail-filter-bar), контракт
+        # «это основной ряд фильтров» держится на data-role
+        # (образец — _primary_row в test_m4ui2afix2.py).
+        primary = re.search(
+            r'<div\b[^>]*\bdata-role="mail-filter-bar"[^>]*>', inbox,
         )
+        self.assertIsNotNone(primary, 'основной ряд фильтров не найден')
+        for css_class in (
+            'mail-filters__row', 'mail-filters__primary', 'mail-filter-bar',
+        ):
+            self.assertIn(css_class, primary.group(0))
         self.assertIn('data-role="mail-filter-bar"', inbox)
         form = re.search(
             r'<form[^>]*data-role="mail-queue-filters"[^>]*>', queue,

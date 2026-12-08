@@ -19,26 +19,20 @@ from pathlib import Path
 
 from celery.schedules import crontab
 
+# Разбор env — один helper на все настройки (sod_core/env.py): числовые
+# переменные читаются с логом и мягким фолбэком на значение по умолчанию.
+from sod_core.env import (
+    env_bool,
+    env_float,
+    env_int,
+    env_list,
+    resolve_secret_key,
+)
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 logger = logging.getLogger(__name__)
-
-
-def env_bool(name: str, default: bool = False) -> bool:
-    """Читает булево значение из переменной окружения."""
-    value = os.environ.get(name)
-    if value is None:
-        return default
-    return value.strip().lower() in ('1', 'true', 'yes', 'on')
-
-
-def env_list(name: str, default=()) -> list[str]:
-    """Читает список значений, разделённых запятой, из переменной окружения."""
-    value = os.environ.get(name)
-    if not value:
-        return list(default)
-    return [item.strip() for item in value.split(',') if item.strip()]
 
 
 # Quick-start development settings - unsuitable for production
@@ -49,34 +43,21 @@ def env_list(name: str, default=()) -> list[str]:
 #   автоматически поднимается dev-режим с предупреждением в консоль.
 # - Явный DJANGO_DEBUG=False без DJANGO_SECRET_KEY — жёсткая ошибка старта:
 #   прод-конфигурация с публичным dev-ключом недопустима (подделка сессий/CSRF).
+# - В0.3 (решение владельца А2): заглушка из примеров
+#   (`replace-with-a-long-random-string`) боевым ключом не считается —
+#   при DEBUG=False старт отклоняется, иначе прод поднимался бы с публично
+#   известным ключом.
 _raw_debug = os.environ.get('DJANGO_DEBUG')
 DEBUG = env_bool('DJANGO_DEBUG', False)
 
-_DEV_SECRET_KEY = 'django-insecure-dev-only-change-me-in-production'
-SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
-
-if not SECRET_KEY:
-    if not DEBUG and _raw_debug is not None:
-        from django.core.exceptions import ImproperlyConfigured
-
-        raise ImproperlyConfigured(
-            'DJANGO_DEBUG=False требует явный DJANGO_SECRET_KEY. '
-            'Задайте его в окружении или .env — публичный dev-ключ '
-            'в продакшене запрещён.'
-        )
-
-    # DEBUG=True без ключа или локальный запуск без .env:
-    # используем безопасный dev-ключ с предупреждением.
-    DEBUG = True
-    SECRET_KEY = _DEV_SECRET_KEY
-    import warnings as _warnings
-
-    _warnings.warn(
-        'СОД запущен в dev-режиме (DEBUG=True, публичный SECRET_KEY). '
-        'Для продакшена задайте DJANGO_DEBUG=False и DJANGO_SECRET_KEY.',
-        RuntimeWarning,
-        stacklevel=1,
-    )
+# Проверки fail-closed — sod_core/env.py::resolve_secret_key (тестируется
+# без перезапуска настроек): заглушка из примеров боевым ключом не считается,
+# поэтому при DEBUG=False старт отклоняется; легитимный ключ проходит как есть.
+SECRET_KEY, DEBUG = resolve_secret_key(
+    os.environ.get('DJANGO_SECRET_KEY', ''),
+    debug=DEBUG,
+    raw_debug=_raw_debug,
+)
 
 ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS', ('localhost', '127.0.0.1'))
 
@@ -142,9 +123,7 @@ MAIL_ALERT_EMAIL = os.environ.get('MAIL_ALERT_EMAIL', '')
 # владельца); 10 000 по ТЗ, переопределяется env для стенда/тестов.
 # 0 — лимит не применяется. Счётчик — агрегат по created_at компании
 # за календарные сутки в зоне проекта (mail.domain.services).
-MAIL_DAILY_INCOMING_LIMIT = int(
-    os.environ.get('MAIL_DAILY_INCOMING_LIMIT', '10000') or 0,
-)
+MAIL_DAILY_INCOMING_LIMIT = env_int('MAIL_DAILY_INCOMING_LIMIT', 10000)
 # P-7б (IMAP-поллер рабочих ящиков Mailbox): суточный лимит LLM-
 # классификаций на организацию. Поллер собирает письма всегда, но сверх
 # лимита модель не вызывает — письмо остаётся без подсказки и ждёт
@@ -152,36 +131,28 @@ MAIL_DAILY_INCOMING_LIMIT = int(
 # Значение по умолчанию 1000: при бюджете локальной модели ≤ 30 с на
 # письмо это верхняя граница суточной пропускной способности одного
 # воркера; переопределяется env под мощность GPU.
-MAIL_CLASSIFY_DAILY_LIMIT = int(
-    os.environ.get('MAIL_CLASSIFY_DAILY_LIMIT', '1000') or 0,
-)
+MAIL_CLASSIFY_DAILY_LIMIT = env_int('MAIL_CLASSIFY_DAILY_LIMIT', 1000)
 # P-7б: порог подряд неудачных циклов поллера — ящик отключается
 # (status=disabled) с записью ошибки в last_error; владелец включает
 # вручную. По умолчанию 3 — как порог алерта останова сборщика P-2.
-MAIL_MAILBOX_FAILURE_THRESHOLD = int(
-    os.environ.get('MAIL_MAILBOX_FAILURE_THRESHOLD', '3') or 3,
+MAIL_MAILBOX_FAILURE_THRESHOLD = env_int(
+    'MAIL_MAILBOX_FAILURE_THRESHOLD', 3,
 )
 # P-7б: таймаут сетевых операций IMAP (соединение/логин/FETCH), секунды.
-MAIL_IMAP_TIMEOUT = int(
-    os.environ.get('MAIL_IMAP_TIMEOUT', '60') or 60,
-)
+MAIL_IMAP_TIMEOUT = env_int('MAIL_IMAP_TIMEOUT', 60)
 # P-2-fix (N1): бюджет времени цикла IMAP-поллера рабочего ящика, секунды.
 # При исчерпании выборка новых писем останавливается (остаток — следующим
 # циклом, watermark по последнему выбранному письму, без потерь). Ограничивает
 # worst-case цикла; TTL лока поллера = бюджет + MAIL_IMAP_TIMEOUT + запас на
 # разбор/сохранение (mail/adapters/mailbox_lock.py). Минимум 30 с.
-MAILBOX_CYCLE_TIME_BUDGET = int(
-    os.environ.get('MAILBOX_CYCLE_TIME_BUDGET', '240') or 240,
-)
+MAILBOX_CYCLE_TIME_BUDGET = env_int('MAILBOX_CYCLE_TIME_BUDGET', 240)
 # P-7в-fix (первый сбор без старины): при пустом watermark поллер ищет
 # письма IMAP SEARCH SINCE <порог>, а не перебирает весь ящик. Порог по
 # умолчанию — дата подключения ящика (Mailbox.created_at); если переменная
 # задана положительным числом N — «сегодня минус N дней». 0/пусто —
 # порог по created_at. Значение читается адаптером
 # mail/adapters/imap_mailbox.py (mailbox_first_poll_since).
-MAIL_FIRST_POLL_DAYS = int(
-    os.environ.get('MAIL_FIRST_POLL_DAYS', '0') or 0,
-)
+MAIL_FIRST_POLL_DAYS = env_int('MAIL_FIRST_POLL_DAYS', 0)
 
 # ─── Почтовый контур К10, этап P-5: локальная LLM-сортировка ───
 # Спека P5 (решение владельца, ПП № 614): классификация писем — ТОЛЬКО
@@ -197,25 +168,19 @@ MAIL_CLASSIFY_LLM_MODEL = os.environ.get(
 )
 MAIL_CLASSIFY_LLM_API_KEY = os.environ.get('MAIL_CLASSIFY_LLM_API_KEY', '')
 # Критерий P5: локальная модель отвечает ≤ 30 с на письмо.
-MAIL_CLASSIFY_LLM_TIMEOUT = int(
-    os.environ.get('MAIL_CLASSIFY_LLM_TIMEOUT', '30') or 30,
-)
+MAIL_CLASSIFY_LLM_TIMEOUT = env_int('MAIL_CLASSIFY_LLM_TIMEOUT', 30)
 # P-5g: температура классификации — 0 для воспроизводимости прогонов
 # (одинаковый текст → одинаковый ответ). Настройка читается из .env,
 # значение по умолчанию 0.
-MAIL_CLASSIFY_LLM_TEMPERATURE = float(
-    os.environ.get('MAIL_CLASSIFY_LLM_TEMPERATURE', '0') or 0,
+MAIL_CLASSIFY_LLM_TEMPERATURE = env_float(
+    'MAIL_CLASSIFY_LLM_TEMPERATURE', 0.0,
 )
 # P-7в-fix: ретраи отложенной задачи классификации при ошибке LLM
 # (нет ключа/сервис недоступен). Каждая попытка пишется в журнал;
 # письмо остаётся в очереди БД (classification_queued_at) и без
 # подсказки, пока задача не отработает или её не подберёт Beat.
-MAIL_CLASSIFY_TASK_MAX_RETRIES = int(
-    os.environ.get('MAIL_CLASSIFY_TASK_MAX_RETRIES', '3') or 3,
-)
-MAIL_CLASSIFY_TASK_RETRY_DELAY = int(
-    os.environ.get('MAIL_CLASSIFY_TASK_RETRY_DELAY', '120') or 120,
-)
+MAIL_CLASSIFY_TASK_MAX_RETRIES = env_int('MAIL_CLASSIFY_TASK_MAX_RETRIES', 3)
+MAIL_CLASSIFY_TASK_RETRY_DELAY = env_int('MAIL_CLASSIFY_TASK_RETRY_DELAY', 120)
 
 # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False
 # контур неактивен (URL/сервисы/задачи), таблицы существуют пустыми.
@@ -250,7 +215,7 @@ if sys.platform == 'win32' and not os.environ.get('CELERY_POOL'):
 # (StubLLMProvider) — контур работает локально.
 AI_GIGACHAT_AUTH_KEY = os.environ.get('AI_GIGACHAT_AUTH_KEY', '')
 AI_GIGACHAT_MODEL = os.environ.get('AI_GIGACHAT_MODEL', 'GigaChat-2-Max')
-AI_GIGACHAT_TIMEOUT = int(os.environ.get('AI_GIGACHAT_TIMEOUT', '60'))
+AI_GIGACHAT_TIMEOUT = env_int('AI_GIGACHAT_TIMEOUT', 60)
 # TLS: корневые сертификаты НУЦ Минцифры; если не установлены —
 # AI_GIGACHAT_VERIFY_SSL=false (осознанно, для dev).
 AI_GIGACHAT_VERIFY_SSL = env_bool('AI_GIGACHAT_VERIFY_SSL', True)
@@ -286,9 +251,9 @@ AI_EMBEDDING_API_BASE_URL = os.environ.get(
 # Проверка SSL для Cloud.ru: True в проде, False для локальной отладки.
 AI_EMBEDDING_VERIFY_SSL = env_bool('AI_EMBEDDING_VERIFY_SSL', True)
 # Размерность вектора (колонки pgvector — 1024).
-AI_EMBEDDING_DIM = int(os.environ.get('AI_EMBEDDING_DIM', '1024'))
-AI_EMBEDDING_BATCH_SIZE = int(os.environ.get('AI_EMBEDDING_BATCH_SIZE', '8'))
-AI_EMBEDDING_TIMEOUT = int(os.environ.get('AI_EMBEDDING_TIMEOUT', '60'))
+AI_EMBEDDING_DIM = env_int('AI_EMBEDDING_DIM', 1024)
+AI_EMBEDDING_BATCH_SIZE = env_int('AI_EMBEDDING_BATCH_SIZE', 8)
+AI_EMBEDDING_TIMEOUT = env_int('AI_EMBEDDING_TIMEOUT', 60)
 
 # Папка bge-m3 (model.onnx + токенизатор) — только при
 # AI_EMBEDDING_PROVIDER=onnx; без модели индексация падает с ошибкой.
@@ -301,7 +266,7 @@ AI_EMBEDDING_MODEL_DIR = os.environ.get(
 # LLM-запросы через Cloud.ru недоступны (404).
 AI_LLM_PROVIDER = os.environ.get('AI_LLM_PROVIDER', 'gigachat')
 AI_LLM_MODEL = os.environ.get('AI_LLM_MODEL', 'GigaChat-2-Max')
-AI_LLM_TIMEOUT = int(os.environ.get('AI_LLM_TIMEOUT', '60'))
+AI_LLM_TIMEOUT = env_int('AI_LLM_TIMEOUT', 60)
 
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md
@@ -503,7 +468,7 @@ USE_TZ = True
 if os.environ.get('EMAIL_HOST_PASSWORD'):
     EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
     EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp.timeweb.ru')
-    EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '465'))
+    EMAIL_PORT = env_int('EMAIL_PORT', 465)
     EMAIL_USE_SSL = True
     EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', 'info@stream-cad.ru')
     EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD')
@@ -551,15 +516,9 @@ TEST_RUNNER = 'sod_core.test_runner.SodDiscoverRunner'
 
 
 # Срок действия публичных share-ссылок (дней).
-# Некорректное или неположительное значение мягко заменяется на 30.
-try:
-    SHARE_LINK_TTL_DAYS = int(os.getenv('SHARE_LINK_TTL_DAYS', '30'))
-except (TypeError, ValueError):
-    logger.warning(
-        'SHARE_LINK_TTL_DAYS has invalid value %r; falling back to 30',
-        os.getenv('SHARE_LINK_TTL_DAYS'),
-    )
-    SHARE_LINK_TTL_DAYS = 30
+# Некорректное значение — warning и фолбэк на 30 (env_int); неположительное
+# значение — warning и тот же фолбэк.
+SHARE_LINK_TTL_DAYS = env_int('SHARE_LINK_TTL_DAYS', 30)
 
 if SHARE_LINK_TTL_DAYS <= 0:
     logger.warning(

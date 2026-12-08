@@ -1,8 +1,10 @@
 name: tests
 
-# Автоматическая страховка на каждый push в main (аудит-5, волна 2, W2-2).
-# Проверяет отсутствие незакоммиченных миграций и прогоняет весь набор
-# тестов Django на PostgreSQL 16 + pgvector — той же версии, что в
+# Автоматическая страховка на каждый push в main/p2 и на pull_request
+# в main/p2 (аудит-5, волна 2, W2-2; ветка p2 — решение владельца А2,
+# шаг В0.3 06.12.2026: разработка почты в p2 больше не идёт вне тестового
+# контура). Проверяет отсутствие незакоммиченных миграций и прогоняет весь
+# набор тестов Django на PostgreSQL 16 + pgvector — той же версии, что в
 # docker-compose.dev.yml (pgvector/pgvector:pg16).
 #
 # Секреты/переменные GitHub (значения в логи не попадают):
@@ -14,14 +16,17 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, p2]
+  pull_request:
+    branches: [main, p2]
 
 permissions:
   contents: read
 
-# Повторный push в main отменяет устаревший прогон.
+# Повторный push в ту же ветку отменяет устаревший прогон этой ветки
+# (прогоны main и p2 друг друга не отменяют).
 concurrency:
-  group: ci-main
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 # Секреты намеренно не вынесены на уровень workflow: шаг установки

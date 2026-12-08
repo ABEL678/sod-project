@@ -921,7 +921,7 @@ def _ensure_project_sections(
             if created:
                 result[mark] = section_obj
 
-    # Собираем марки из РД (по ГОСТ Р 21.101-2020)
+    # Собираем марки из РД (по ГОСТ Р 21.101-2026)
     if template.get('rd'):
         for section_data in RD_SECTIONS:
             mark = section_data['mark']
@@ -1104,7 +1104,7 @@ def _create_rd_structure(
     superfolders: dict[str, Folder],
     sections: dict[str, Section] | None = None,
 ) -> None:
-    """Создаёт марки РД и папки «Комплект 1» по ГОСТ Р 21.101-2020.
+    """Создаёт марки РД и папки «Комплект 1» по ГОСТ Р 21.101-2026.
 
     LEGACY: шаблонный путь. Не вызывать извне модуля — для существующих проектов
     использовать deploy_preset_to_project(). Внутренние вызовы путей создания

@@ -7,14 +7,17 @@ django-filter==26.2
 django-htmx==1.29.0
 django-scotty==0.5.3
 django-tables2==3.0.1
-djangorestframework>=3.15,<4
+# Пин по резолву прогона 06.12.2026 (шаг В0.3).
+djangorestframework==3.18.3
 et_xmlfile==2.0.0
 flatbuffers==25.12.19
 networkx==3.7
 numpy==2.5.4
 onnxruntime==1.31.1
 # Блок 4 бэта-фиксов: токенизатор bge-m3 для реальных эмбеддингов.
-transformers>=4.51,<6
+# Пин по резолву прогона 06.12.2026 (шаг В0.3): диапазон заменён точной
+# версией — transformers резолвился через границу мажора.
+transformers==5.26.0
 # Облачные эмбеддинги Cloud.ru Foundation Models (OpenAI-совместимый
 # API, модель BAAI/bge-m3). Клиент используется только при заданном
 # AI_EMBEDDING_API_KEY; без ключа индексация идёт локальным ONNX.
@@ -42,9 +45,11 @@ psycopg[binary]==3.3.8
 celery==5.7.0
 redis==6.4.0
 python-docx==1.2.0
-boto3>=1.35,<2
+# Пин по резолву прогона 06.12.2026 (шаг В0.3).
+boto3==1.44.19
 # P-2: шифрование секретов ящиков
 cryptography==50.0.2
-moto[s3]>=5.0,<6
-# test runner traceback serialization
-tblib>=3.0,<4
+# Пин по резолву прогона 06.12.2026 (шаг В0.3).
+moto[s3]==5.2.6
+# test runner traceback serialization; пин по резолву прогона 06.12.2026.
+tblib==3.2.2
