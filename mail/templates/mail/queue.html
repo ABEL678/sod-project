@@ -1,0 +1,282 @@
+{% extends 'storage/base.html' %}
+{% load static %}
+{% comment %}
+P-6a: «Моя очередь подтверждения» — письма рабочего ящика владельца,
+которым ещё не подтверждена привязка к объекту. Письмо с уверенной
+подсказкой SPAM в очередь не попадает (п. 4.1): оно остаётся во
+«входящих» владельца. Здесь видны ТОЛЬКО письма своего ящика.
+{% endcomment %}
+{% block title %}Моя очередь подтверждения — Stream-CAD{% endblock %}
+{% block extra_css %}
+  {% comment %}
+    М-4-UI-3-fix-2: критический контракт sticky-панели массовых действий —
+    инлайном, чтобы панель оставалась видимой при прокрутке даже при
+    устаревшей собранной staticfiles-копии redesign.css. Источник истины —
+    static/css/redesign.css.
+  {% endcomment %}
+  <style>
+    .mail-bulk-panel {
+      position: -webkit-sticky;
+      position: sticky;
+      bottom: 12px;
+      z-index: 1035;
+    }
+    {% comment %}
+      М-4-UI-3-fix-3: критический контракт липкого фильтр-бара и thead
+      очереди. Инлайн — на случай устаревшей/закэшированной собранной
+      staticfiles-копии; источник истины — static/css/redesign.css.
+      thead встаёт ниже бара: top = topbar + --mail-filter-bar-h.
+      На мобильном (< 1260px) thead сознательно не липкий.
+    {% endcomment %}
+    :root {
+      --mail-filter-bar-h: 64px;
+      --z-mail-filter-bar: 1038;
+    }
+    @media (max-width: 767.98px) {
+      :root { --mail-filter-bar-h: 140px; }
+    }
+    [data-role="mail-queue-filters"] {
+      position: -webkit-sticky;
+      position: sticky;
+      top: var(--topbar-h, 56px);
+      z-index: 1038;
+      background: var(--c-bg-app);
+    }
+    @media (min-width: 1260px) {
+      [data-role="mail-queue-table"] {
+        overflow: visible;
+      }
+      [data-role="mail-queue-table"] thead th {
+        position: -webkit-sticky;
+        position: sticky;
+        top: calc(var(--topbar-h, 56px) + var(--mail-filter-bar-h));
+        z-index: 1030;
+        background: var(--c-bg-surface);
+        box-shadow: inset 0 -1px 0 var(--c-border-soft);
+      }
+    }
+  </style>
+{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-owner-queue">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-1 mt-1">Моя очередь подтверждения</h1>
+      <div class="text-secondary small">
+        Письмо, категория (подсказка предзаполнена) и объект — одно действие владельца ящика.
+      </div>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      <a class="btn btn-sm btn-outline-primary" data-role="mail-import-link"
+         href="{% url 'mail:import_eml' %}">
+        <i class="bi bi-envelope-plus me-1" aria-hidden="true"></i>Завезти письмо (.eml)
+      </a>
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-my-tasks-link"
+         href="{% url 'mail:my_tasks' %}">
+        <i class="bi bi-list-check me-1" aria-hidden="true"></i>Мои задания
+      </a>
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-mailboxes-link"
+         href="{% url 'mail:mailboxes' %}">
+        <i class="bi bi-envelope-at me-1" aria-hidden="true"></i>Мои ящики
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% elif message.tags == 'info' %}info{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  {% if not mailbox %}
+    <div class="alert alert-info py-2" data-role="mail-no-mailbox">
+      У вас ещё нет рабочего ящика. Он создастся автоматически при первом
+      завозе письма — по e-mail из профиля (сейчас:
+      {% if user_email %}<strong>{{ user_email }}</strong>{% else %}<strong>не заполнен</strong>{% endif %}).
+      <a href="{% url 'mail:import_eml' %}">Завезти письмо</a>.
+    </div>
+  {% endif %}
+
+  {% comment %}
+    М-4-UI-2: фильтры очереди — статус, категория (подтверждённая или
+    подсказка LLM), отправитель. Обычная GET-форма: параметры остаются
+    в URL, «Сбросить» возвращает полную очередь.
+  {% endcomment %}
+  <form method="get" id="mailQueueFiltersForm"
+        action="{% url 'mail:owner_queue' %}"
+        class="row g-2 align-items-end mb-3 mail-filter-bar"
+        data-role="mail-queue-filters">
+    <div class="col-6 col-md-3">
+      <label class="form-label small mb-1" for="mailQueueStatusFilter">Статус</label>
+      {{ queue_filter.form.status }}
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label small mb-1" for="mailQueueCategoryFilter">Категория</label>
+      {{ queue_filter.form.category }}
+    </div>
+    <div class="col-6 col-md-3">
+      <label class="form-label small mb-1" for="mailQueueSenderFilter">От кого</label>
+      {{ queue_filter.form.sender }}
+    </div>
+    <div class="col-6 col-md-3 d-flex gap-2">
+      <button type="submit" class="btn btn-sm btn-primary"
+              data-role="mail-queue-filter-submit">
+        <i class="bi bi-funnel me-1" aria-hidden="true"></i>Применить
+      </button>
+      <a class="btn btn-sm btn-outline-secondary"
+         data-role="mail-queue-filter-reset"
+         href="{% url 'mail:owner_queue' %}">Сбросить</a>
+    </div>
+  </form>
+
+  {% comment %}
+    М-4-UI-3: массовые действия очереди. Чекбоксы — в таблице, «выделить
+    всё» — в шапке (только текущая страница/очередь, между страницами
+    не переносится). Панель появляется JS при наличии выделения; только
+    POST + CSRF, права проверяются построчно на сервере.
+  {% endcomment %}
+  <form method="post" id="mailQueueBulkForm" data-role="mail-bulk-form">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+    <div class="table-responsive" data-role="mail-queue-table">
+      <table class="table table-hover table-sm align-middle">
+        <thead>
+          <tr>
+            <th scope="col" class="mail-col-check">
+              <input type="checkbox" class="form-check-input"
+                     data-role="mail-select-all"
+                     aria-label="Выделить все письма очереди на странице"
+                     title="Выделить все письма на текущей странице">
+            </th>
+            <th scope="col">Рег. №</th>
+            <th scope="col">Тема</th>
+            <th scope="col">Отправитель</th>
+            <th scope="col">Получено</th>
+            <th scope="col">Подсказка категории</th>
+            <th scope="col">Подсказка объекта</th>
+            <th scope="col"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for email in emails %}
+            <tr data-role="mail-queue-row" data-email-id="{{ email.pk }}">
+              <td class="mail-col-check">
+                <input type="checkbox" class="form-check-input mail-row-check"
+                       name="ids" value="{{ email.pk }}"
+                       data-role="mail-row-check"
+                       aria-label="Выбрать письмо {{ email.registered_no|default:email.pk }}">
+              </td>
+              <td class="text-nowrap">
+              <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no|default:"—" }}</a>
+            </td>
+            <td>
+              <a class="link-body-emphasis text-decoration-none"
+                 href="{% url 'mail:email_card' email.pk %}">{{ email.subject|default:"(без темы)"|truncatechars:80 }}</a>
+            </td>
+            <td class="small">
+              {{ email.sender_name|default:"—" }}
+              {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
+            </td>
+            <td class="text-nowrap small">{{ email.received_at|date:"d.m.Y H:i" }}</td>
+            <td class="small">
+              {% if email.suggested_category %}
+                {% if email.suggested_category_title %}
+                  <span data-role="mail-suggested-title">{{ email.suggested_category_title }}</span>
+                  <span class="text-secondary">· {{ email.suggested_category }}</span>
+                {% else %}
+                  {{ email.suggested_category }}
+                {% endif %}
+                {% if email.suggested_confidence %}
+                  <span class="text-secondary">({{ email.suggested_confidence|floatformat:2 }})</span>
+                {% endif %}
+              {% else %}
+                <span class="badge text-bg-light border text-secondary"
+                      data-role="mail-no-hint-badge"
+                      title="Модель не предложила категорию — выберите её вручную">
+                  без подсказки
+                </span>
+              {% endif %}
+            </td>
+            <td class="small">
+              {% if email.suggested_object %}
+                <span data-role="mail-suggested-object">{{ email.suggested_object.code }}</span>
+                <span class="text-secondary">— {{ email.suggested_object.name|truncatechars:40 }}</span>
+              {% else %}
+                <span class="badge text-bg-light border text-secondary"
+                      data-role="mail-no-object-badge"
+                      title="Объект не распознан — укажите его при подтверждении привязки">
+                  без объекта
+                </span>
+              {% endif %}
+            </td>
+            <td class="text-end">
+              <a class="btn btn-sm btn-success text-nowrap"
+                 data-role="mail-confirm-binding-link"
+                 href="{% url 'mail:confirm_binding' email.pk %}">
+                <i class="bi bi-check2-square me-1" aria-hidden="true"></i>Подтвердить привязку
+              </a>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="8" class="text-center text-secondary py-4">
+              Очередь пуста — все письма вашего ящика подтверждены или их ещё нет.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+    <div class="mail-bulk-panel" data-role="mail-bulk-panel" hidden>
+      <span class="mail-bulk-panel__count" aria-live="polite">
+        Выбрано: <strong data-role="mail-bulk-count">0</strong>
+      </span>
+      <div class="mail-bulk-panel__actions">
+        {% if can_mark_spam %}
+          <button type="submit" class="btn btn-sm btn-outline-danger"
+                  formaction="{% url 'mail:bulk_spam' %}"
+                  data-role="mail-bulk-spam">
+            <i class="bi bi-slash-circle me-1" aria-hidden="true"></i>Разметить спамом
+          </button>
+        {% endif %}
+        {% if can_assign_email %}
+          <button type="submit" class="btn btn-sm btn-outline-secondary"
+                  formaction="{% url 'mail:bulk_archive' %}"
+                  data-role="mail-bulk-archive">
+            <i class="bi bi-archive me-1" aria-hidden="true"></i>В архив
+          </button>
+        {% endif %}
+        <button type="submit" class="btn btn-sm btn-success"
+                formaction="{% url 'mail:bulk_confirm_binding' %}"
+                data-role="mail-bulk-confirm">
+          <i class="bi bi-check2-square me-1" aria-hidden="true"></i>Подтвердить привязку
+        </button>
+      </div>
+      <span class="mail-bulk-panel__hint">
+        до 100 писем на странице; лимит действия — 200
+      </span>
+    </div>
+  </form>
+  <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+    <div class="text-secondary small" data-role="mail-queue-total">
+      Всего писем: {{ page_obj.paginator.count }} · {{ page_size }} на странице
+    </div>
+    {% if page_obj.paginator.num_pages > 1 %}
+      {% include 'mail/_pagination.html' with pagination_label='Страницы очереди подтверждения' %}
+    {% endif %}
+  </div>
+</div>
+{% comment %}
+  М-4-UI-3-fix-3: пагинация очереди по 100 писем (как в реестре).
+  Выборка «выделить всё» ограничена текущей страницей и не упирается
+  в лимит массового действия 200.
+{% endcomment %}
+{% comment %}
+  М-4-UI-3-fix: скрипт подключается здесь, в content, а не в extra_js —
+  чтобы подключение не зависело от рендера блока базового шаблона.
+  Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
+{% endcomment %}
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix3" defer></script>
+{% endblock %}

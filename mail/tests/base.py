@@ -1,14 +1,19 @@
-"""Общая фикстура тестов почтового контура P-1.
+"""Общая фикстура тестов почтового контура P-1/P-2.
 
 Конвенции — по образцу storage/tests/test_w5_originals.py:
 MEDIA_ROOT в temp-каталог (файлы вложений не пишутся в репо),
 пользователи через UserProfile.update_or_create.
+
+P-2: MAIL_SECRET_KEY — dev-ключ Fernet, сгенерированный при старте
+тестовой сессии (в файлы не пишется, в патч не попадает). Тестовые
+кейсы fail-closed переопределяют его пустым значением локально.
 """
 
 import re
 import tempfile
 from datetime import timedelta
 
+from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
 from django.test import override_settings, TestCase
 from django.utils import timezone
@@ -19,8 +24,11 @@ from storage.domain.models import Company, DesignTask, Project, Section, UserPro
 
 MEDIA_ROOT = tempfile.mkdtemp()
 
+# Dev-ключ песочницы тестов: 44 символа, генерируется на каждый запуск.
+MAIL_TEST_SECRET_KEY = Fernet.generate_key().decode()
 
-@override_settings(MEDIA_ROOT=MEDIA_ROOT)
+
+@override_settings(MEDIA_ROOT=MEDIA_ROOT, MAIL_SECRET_KEY=MAIL_TEST_SECRET_KEY)
 class MailTestBase(TestCase):
     """Компания A (основная) + компания B (чужая) и штатные пользователи."""
 
@@ -33,6 +41,7 @@ class MailTestBase(TestCase):
         self.admin_user = self._user('mail-admin', 'admin', self.company)
         self.customer = self._user('mail-cust', 'customer', self.company)
         self.viewer = self._user('mail-view', 'viewer', self.company)
+        self.pdo = self._user('mail-pdo', 'pdo', self.company)
         self.other_gip = self._user('mail-b-gip', 'gip', self.other_company)
 
         self.account = EmailAccount.objects.create(
@@ -42,6 +51,9 @@ class MailTestBase(TestCase):
             login='inbox@a.example.ru',
             secret='s3cret',
             port=993,
+            # P-2: SMTP-реквизиты исходящей отправки (отличаются от IMAP).
+            smtp_host='smtp.a.example.ru',
+            smtp_port=587,
         )
         self.other_account = EmailAccount.objects.create(
             company=self.other_company,

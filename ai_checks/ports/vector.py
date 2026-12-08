@@ -1,8 +1,9 @@
 """Порт векторного хранилища (ARCHITECTURE.md 5.5, Этап 19).
 
 Единственная реализация — ``PgVectorBackend`` (PostgreSQL + pgvector,
-HNSW/cosine). Стабы NullVectorBackend и sqlite-vec не реализуются
-(решение 06.11.2026: Docker в локальной среде подтверждён).
+HNSW/cosine). Альтернативных реализаций и файловых заглушек нет:
+PostgreSQL — единственное хранилище (решение 06.11.2026, Docker в
+локальной среде подтверждён).
 """
 
 from __future__ import annotations

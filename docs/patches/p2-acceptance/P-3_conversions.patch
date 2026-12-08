@@ -1,0 +1,1848 @@
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 22417ec..a8c36fb 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -894,11 +894,12 @@ mail/
+ │   │                  # OutgoingEmail, EmailTaskLink, EmailDocumentLink,
+ │   │                  # EmailNumberRegistry
+ │   ├── services.py    # сбор из RawEmail, оркестрация P-2 (лок, watermark,
+-│   │                  # счётчики останова, алерты), статусы/категории/
+-│   │                  # привязки с правами, «спам», номера «П-YY-N»/«ИСХ-YY-N»
++│   │                  # счётчики останова, алерты), конвертации P-3
++│   │                  # (задание/документ/перенаправление, «Re:»),
++│   │                  # статусы/категории/привязки с правами, «спам»,
++│   │                  # номера «П-YY-N»/«ИСХ-YY-N»
+ │   ├── crypto.py      # P-2: Fernet-шифрование секрета, MAIL_SECRET_KEY,
+ │   │                  # fail-closed (без ключа сбор/отправка не стартуют)
+-│   └── (P-3: конвертации «письмо → задание/документ»)
+ ├── ports/
+ │   ├── mail_transport.py  # MailTransport (Protocol) + RawEmail/RawAttachment
+ │   │                      # + MailConnectionError
+@@ -912,9 +913,14 @@ mail/
+ │   │                      # Redis недоступен → пропуск, fail-safe)
+ │   ├── local_lock.py      # P-2: тестовый лок (правило 7)
+ │   ├── views.py / urls.py / filters.py   # страница «Почта» (/mail/),
+-│   │                      # ручной сбор (POST /mail/fetch/, роль ПДО)
++│   │                      # ручной сбор (POST /mail/fetch/, роль ПДО),
++│   │                      # формы конвертаций P-3, карточка исходящего
+ │   └── templates/mail/    # inbox.html (кнопка сбора, бейдж останова),
+-│                          # _inbox_table.html, email_card.html
++│                          # _inbox_table.html, email_card.html,
++│                          # email_create_task_form.html,
++│                          # email_register_document_form.html,
++│                          # email_forward_form.html,
++│                          # email_outgoing_card.html
+ ├── management/commands/
+ │   └── reencrypt_mail_secrets.py  # P-2: дошифровка legacy / ротация ключа
+ ├── tasks.py           # P-2: Celery fetch_mail_all (Beat, тик 1 мин)
+@@ -952,7 +958,7 @@ spam ──→ classified (если категория известна) / new
+ ```
+ 
+ - `new → classified`: LLM-сортировка (P-5) или ручная смена категории (P-1: сервис `set_email_category`).
+-- `classified → in_task`: конвертация «Создать задание» (P-3); `→ registered`: «Зарегистрировать документ» (P-3).
++- `classified → in_task`: конвертация «Создать задание» (**реализовано в P-3**: `create_task_from_email`); `→ registered`: «Зарегистрировать документ» (**P-3**: `register_email_document`). Конвертации допустимы из new/classified/in_task/registered; из archived/spam — нет (терминальные). Письмо → несколько заданий разрешено (EmailTaskLink, уникальность (email, task)).
+ - `→ archived`: ручное архивирование (право ГИП/РО, сервис `change_status`); матрица переходов — в `mail/domain/services.py::STATUS_TRANSITIONS`.
+ - `spam`: скрывает письмо из общих списков (видно только держателям права «спам» при явном фильтре); восстановление возвращает classified/new.
+ 
+@@ -988,13 +994,27 @@ class MailTransport(Protocol):
+ 
+ ### 10.6. UI (правило 3 Спеки)
+ 
+-- Страница «Почта» (`/mail/`): реестр с фильтрами (статус, категория, проект, исполнитель, срок), HTMX-перегрузка списка (`hx-get` формы → `#mail-list`, фрагмент `_inbox_table.html`).
+-- Карточка письма (`/mail/<id>/`): вложения с SHA-256 и скачиванием (`mail:attachment_download`), панель действий, индикатор LLM-подсказки (категория + уверенность + «Принять/Изменить» — разметка есть, данные с P-5).
+-- Действия P-1: привязка (проект/исполнитель), категория, «Спам»/«Не спам». Действия P-3 — заглушки 501 с пометкой этапа: «Создать задание», «Зарегистрировать документ», «Перенаправить» (маршруты и панель присутствуют).
++- Страница «Почта» (`/mail/`): реестр с фильтрами (статус, категория, проект, исполнитель, срок), HTMX-перегрузка списка (`hx-get` формы → `#mail-list`, фрагмент `_inbox_table.html`); P-2: кнопка «Собрать почту» и бейдж «сбор остановлен N минут».
++- Карточка письма (`/mail/<id>/`): вложения с SHA-256 и скачиванием (`mail:attachment_download`), панель действий, индикатор LLM-подсказки (данные с P-5).
++- Действия P-1: привязка (проект/исполнитель), категория, «Спам»/«Не спам».
++- Конвертации P-3 (**реализовано**, заглушки 501 сняты):
++  - «Создать задание» (`GET/POST /mail/<id>/create-task/`): форма предзаполнена темой/текстом письма (2000 знаков)/сроком; проект и разделы (optgroup по проектам, без COMMON), исполнитель, приоритет — выбор человека; POST → задание DRAFT ядра, EmailTaskLink, письмо → in_task, редирект в карточку задания;
++  - «Зарегистрировать документ» (`GET/POST /mail/<id>/register-document/`): вложения письма → версии одного документа ядра через upload_document (пустой шифр → ГОСТ-генерация; шифр первого файла переиспользуется для остальных), EmailDocumentLink, письмо → registered, редирект в карточку письма (прослеживаемость — блок «Связи»);
++  - «Перенаправить» (`GET/POST /mail/<id>/forward/`): черновик «Fwd: …» с цитатой письма, related_object — письмо;
++  - карточка исходящего (`/mail/outgoing/<id>/`) — черновик «Re: …»/«Fwd: …», явная отправка (ГИП/РО) через боевой SMTP-транспорт P-2, рег. № «ИСХ-YY-N»;
++  - карточка задания (`storage`): блок «Источники» со ссылками на письма-источники и формой «Ответить письмом» (черновик «Re: …», related_object — задание).
+ 
+ ### 10.7. Границы этапа P-1 (сознательно отложено)
+ 
+ - ~~P-2: ImapSmtpAdapter, Celery/Beat, redis-лок, шифрование секрета, алерты останова сбора, лимиты~~ — реализовано в P-2 (см. §10.4, миграции mail/0002–0003; живой смоук-тест ящика — в отчёте P-2).
+-- P-3: конвертации «письмо → задание/документ», «Перенаправить», отправка ответов.
++- ~~P-3: конвертации «письмо → задание/документ», «Перенаправить», отправка ответов~~ — реализовано в P-3 (см. §10.3/§10.6; конвертации — скоуп MAIL_PDO_ROLES, отправка — ГИП/РО; расхождения — в отчёте P-3).
+ - P-5: LLM-сортировка и запись в журнал Ф0–Ф2 (поле llm_run заполнится там; Purpose-код вызова — отдельное решение, расширение choices LLMCallLog — изменение существующей модели и в P-1 запрещено).
+ - P-6: заполнение search_vector (GIN готов), OCR вложений.
++
++### 10.8. Конвертации P-3 — решения и отклонения (зафиксировано в отчёте P-3)
++
++- Право конвертаций — `can_convert_email` = MAIL_PDO_ROLES (Спека P3: действия инженера ПДО; ГИП/РО/админ прав не теряют — решение владельца P-1.2). Отправка письма — по-прежнему `can_assign_email` (ГИП/РО): ПДО готовит черновик, отправляет ГИП/РО.
++- «Создать задание» не использует `storage.create_task`: там проверяется write-доступ инициатора к разделу-источнику (developer/gip), а ПДО секционных прав по модели ядра не имеет. Задание создаётся напрямую в сервисе mail с проверками: can_convert_email, мультитенантность письма, проект/разделы/исполнитель в компании письма, статус конвертации.
++- «Зарегистрировать документ» вызывает `upload_document` с `skip_section_write_check=True`/`skip_zone_check=True` (прецедент — системный путь RFI); **точечный синх ядра:** существующая зонная проверка существующего документа приведена в соответствие со `skip_zone_check` (как и проверка целевой папки) — иначе системные пути ломались на второй версии. Валидации файлов/лимитов/основания версии — полностью ядерные.
++- **Открытый вопрос владельцу:** `check_read_permission` не включает роль pdo (manager/checker/... читают документы всей компании, pdo — нет): Инженер ПДО регистрирует документ, но не может открыть карточку документа ядра (редирект — в карточку письма, прослеживаемость через «Связи»). Расширение матрицы чтения на pdo — решение владельца (вне P-3).
++- Отправка OutgoingEmail через SMTP: реквизиты — первый активный ящик компании с заполненным smtp_host (OutgoingEmail не хранит ссылку на ящик — расширения модели Спеки P1 не потребовалось).
+diff --git a/docs/PROGRESS.md b/docs/PROGRESS.md
+index b4f5c94..afca5ac 100644
+--- a/docs/PROGRESS.md
++++ b/docs/PROGRESS.md
+@@ -67,6 +67,10 @@
+ 
+ ## Журнал (Changelog)
+ 
++### 03.12.2026 — Волна P, этап P-3: конвертации «письмо → задание/документ» (патч у владельца)
++
++P-3 выполнен Аудитором на ветке `p2` (поверх P-2, отдельный патч от дерева P-2), без коммитов. Состав: сняты заглушки 501 — «Создать задание» (форма с предзаполнением тема→название, текст→описание 2000 знаков, срок письма→срок; POST → задание DRAFT ядра DesignTask, EmailTaskLink, письмо → in_task), «Зарегистрировать документ» (вложения письма → версии одного документа через `upload_document`, EmailDocumentLink, письмо → registered), «Перенаправить» (черновик «Fwd: …» с цитатой, related_object — письмо), карточка исходящего `/mail/outgoing/<id>/` с явной отправкой (ГИП/РО, «ИСХ-YY-N») и «Ответить письмом» из карточки задания (блок «Источники», черновик «Re: …», related_object — задание). Право конвертаций — `can_convert_email` = MAIL_PDO_ROLES (pdo готовит черновики, отправляет ГИП/РО). Решения/отклонения (§10.8 ARCHITECTURE.md, отчёт `docs/patches/P-3_отчёт.md`): задание создаётся напрямую в сервисе mail (storage.create_task требует write-доступ к разделу, которого у ПДО нет); `upload_document` вызывается с skip-флагами (прецедент RFI) — точечный синх ядра: зонная проверка существующего документа приведена в соответствие со `skip_zone_check`; открытый вопрос владельцу — `check_read_permission` не включает pdo (ПДО регистрирует документ, карточку документа ядра открыть не может). Тесты: mail 142/142 (+30 конвертации: pdo+, регресс gip/manager/admin, отказ developer/customer, мультитенантность, UI-путь «письмо → два задания → ответ исх. письмом»), целевой регресс 116/116, RFI/оборот 76/76 (вызывающие upload_document). MailRule не тронута (заморожена до P-5).
++
+ ### 03.12.2026 — Волна P, этап P-2: сбор почты и транспорт (патч у владельца)
+ 
+ P-2 выполнен Аудитором на ветке `p2` от `p2-standby` (`a1d7563`), без коммитов — патч `git diff --binary` от `origin/p2-standby`, пуш за владельцем. Состав: `ImapSmtpAdapter` (IMAP4_SSL 993; SMTP 465 SSL / 587 STARTTLS; поиск «UID last+1:*» по watermark, смена UIDVALIDITY — полная сверка; лимиты 100 писем/цикл и 25 МБ вложение — сверх заглушка с путём к исходному письму); Celery `mail.tasks.fetch_mail_all` + Beat (тик 1 мин, интервал ящика — `poll_interval`); лок цикла — порт `FetchLock`, боевой `RedisFetchLock` на redis-py (ключ `mail:fetch:<id>`, TTL = poll_interval × 2; Redis недоступен → пропуск, fail-safe), тестовый `LocalFetchLock` (правило 7); шифрование секрета — Fernet (`mail/domain/crypto.py`), ключ `MAIL_SECRET_KEY` из окружения, fail-closed: без ключа сбор/отправка не стартуют, открытый секрет в БД не пишется; алерты останова — после 3 подряд неудач email через `storage.tasks.send_notification_email` на `MAIL_ALERT_EMAIL` + ERROR в лог, один на инцидент, вебхук отложен; кнопка ручного сбора (POST `/mail/fetch/`, MAIL_PDO_ROLES) и бейдж «сбор остановлен N минут»; команда `reencrypt_mail_secrets` (дошифровка legacy / ротация). Миграции `mail/0002` (watermark + счётчики останова) и `mail/0003` (smtp_host/smtp_port — SMTP-сервер может отличаться от IMAP, вскрыто смоук-тестом). Живой смоук-тест тестового ящика владельца (IMAP 993 + SMTP 587 STARTTLS, письмо доставлено и собрано назад, секрет в БД — только Fernet-токен) — в отчёте `docs/patches/P-2_отчёт.md`; креды в код/патч не зашиты. Тесты: mail 112/112 (42 старых + 70 новых), целевой регресс 116/116; ARCHITECTURE.md §10 синхронизирована. MailRule не тронута (заморожена до P-5).
+diff --git a/mail/adapters/urls.py b/mail/adapters/urls.py
+index 34a3a36..59381d3 100644
+--- a/mail/adapters/urls.py
++++ b/mail/adapters/urls.py
+@@ -34,22 +34,39 @@ urlpatterns = [
+         views.MailSpamRestoreActionView.as_view(),
+         name='email_spam_restore',
+     ),
+-    # Действия P-3 — вьюхи-заглушки (501), панель и маршруты есть.
++    # Действия P-3 — реальные конвертации (Спека P3): формы с
++    # предзаполнением, статусы in_task/registered.
+     path(
+         '<int:email_id>/create-task/',
+-        views.MailCreateTaskStubView.as_view(),
++        views.MailCreateTaskFormView.as_view(),
+         name='email_create_task',
+     ),
+     path(
+         '<int:email_id>/register-document/',
+-        views.MailRegisterDocumentStubView.as_view(),
++        views.MailRegisterDocumentFormView.as_view(),
+         name='email_register_document',
+     ),
+     path(
+         '<int:email_id>/forward/',
+-        views.MailForwardStubView.as_view(),
++        views.MailForwardFormView.as_view(),
+         name='email_forward',
+     ),
++    # P-3: ответ «Re: …» из задания, карточка исходящего и отправка.
++    path(
++        'tasks/<int:task_id>/reply/',
++        views.MailTaskReplyActionView.as_view(),
++        name='task_reply',
++    ),
++    path(
++        'outgoing/<int:email_id>/',
++        views.MailOutgoingCardView.as_view(),
++        name='outgoing_card',
++    ),
++    path(
++        'outgoing/<int:email_id>/send/',
++        views.MailOutgoingSendActionView.as_view(),
++        name='outgoing_send',
++    ),
+     path(
+         'attachments/<int:attachment_id>/download/',
+         views.MailAttachmentDownloadView.as_view(),
+diff --git a/mail/adapters/views.py b/mail/adapters/views.py
+index 12bafa8..6689355 100644
+--- a/mail/adapters/views.py
++++ b/mail/adapters/views.py
+@@ -1,43 +1,51 @@
+-"""Вьюхи страницы «Почта» (P-1, Спека P1) — тонкие, HTMX-фрагменты.
++"""Вьюхи страницы «Почта» (P-1/P-2/P-3) — тонкие, HTMX-фрагменты.
+ 
+ Правила: бизнес-логика — только в mail.domain.services; здесь состав
+ контекста, права и редиректы. Действия P-3 («Создать задание»,
+-«Зарегистрировать документ», «Перенаправить») — вьюхи-заглушки 501
+-с явной пометкой этапа; панель и маршруты присутствуют (правило 3
+-Спеки «НЕТ UI — НЕТ ФИЧИ» соблюдено на уровне реестра и карточки).
++«Зарегистрировать документ», «Перенаправить») — реальные формы с
++предзаполнением (Спека P3, правило 3 «НЕТ UI — НЕТ ФИЧИ»); ответы «Re:»
++из задания, черновики «Fwd:», карточка исходящего с явной отправкой.
+ """
+ 
+ from __future__ import annotations
+ 
++from datetime import date
++
+ from django.contrib import messages
+ from django.contrib.auth.mixins import LoginRequiredMixin
+ from django.contrib.auth.models import User  # type: ignore[attr-defined]
+ from django.core.exceptions import PermissionDenied
+ from django.http import FileResponse, HttpResponse, Http404
+-from django.shortcuts import redirect
++from django.shortcuts import redirect, render
+ from django.urls import reverse
+ from django.views import View
+ from django.views.generic import TemplateView
+ 
+ from mail.adapters.filters import IncomingEmailFilter
+-from mail.domain.models import EmailAttachment, IncomingEmail
++from mail.domain.models import EmailAttachment, IncomingEmail, OutgoingEmail
+ from mail.domain.services import (
+     EMAIL_CATEGORY_CODES,
+     assign_email,
+     can_assign_email,
+     can_change_category,
++    can_convert_email,
+     can_fetch_mail,
+     can_mark_spam,
+     can_view_mail_registry,
++    create_task_from_email,
+     fetch_mail_all,
++    forward_email,
+     get_mail_company,
+     mark_email_as_spam,
++    register_email_document,
++    reply_to_task,
+     restore_email_from_spam,
++    send_outgoing_email,
+     set_email_category,
+     stalled_accounts,
+     visible_emails,
+ )
+-from storage.domain.models import Project, UserProfile
++from storage.domain.models import DesignTask, Project, Section, UserProfile
+ 
+ 
+ class MailAccessMixin(LoginRequiredMixin):
+@@ -57,6 +65,9 @@ def _mail_context_flags(user) -> dict:
+         'can_change_category': can_change_category(user),
+         'can_mark_spam': can_mark_spam(user),
+         'can_fetch_mail': can_fetch_mail(user),
++        # P-3: конвертации «Создать задание / Зарегистрировать документ /
++        # Перенаправить» и черновики ответов — MAIL_PDO_ROLES.
++        'can_convert_email': can_convert_email(user),
+     }
+ 
+ 
+@@ -284,40 +295,319 @@ class MailSpamRestoreActionView(MailEmailActionMixin, View):
+         return None
+ 
+ 
+-class _MailStubActionView(MailAccessMixin, View):
+-    """Заглушка действий P-3: маршрут и панель есть, реализация — P-3."""
++class _MailConversionContextMixin(MailAccessMixin):
++    """Общая механика конвертаций P-3: право, письмо, разделы компании."""
++
++    success_message = ''
++
++    def _guard(self, request, email_id: int):
++        """Письмо + право конвертации; (email, None) или (None, response)."""
++        email = _get_visible_email(request.user, email_id)
++        if not can_convert_email(request.user):
++            raise PermissionDenied(self.permission_message)
++        return email
++
++    def _sections_by_project(self, company):
++        """Разделы проектов компании (для optgroup в формах), без COMMON.
++
++        Формат под шаблоны: [{'project': <Project>, 'sections': [...]}].
++        """
++        project_sections: list[dict] = []
++        for project in Project.objects.filter(
++            company=company, is_deleted=False,
++        ).order_by('code'):
++            sections = list(
++                Section.objects.filter(project=project)
++                .exclude(code='COMMON')
++                .order_by('code', 'name')
++            )
++            project_sections.append({'project': project, 'sections': sections})
++        return project_sections
++
++    def _parse_due(self, raw: str, errors: list[str]):
++        if not raw:
++            return None
++        try:
++            return date.fromisoformat(raw)
++        except ValueError:
++            errors.append('Некорректный формат срока.')
++            return None
++
++
++class MailCreateTaskFormView(_MailConversionContextMixin, View):
++    """«Создать задание» (Спека P3 п. 1).
++
++    GET — форма, предзаполненная по письму (тема → название, текст
++    (первые 2000 знаков) → описание, срок письма → срок); POST —
++    create_task_from_email: задание DRAFT, EmailTaskLink, письмо →
++    in_task. Исполнитель и срок — выбор ГИПа в форме.
++    """
++
++    template_name = 'mail/email_create_task_form.html'
++    permission_message = 'Конвертация письма в задание — право инженера ПДО, ГИПа, РО и админа'
++
++    def _context(self, email, errors=None, form_data=None):
++        company = email.company
++        default_data = {
++            'project_id': str(email.project_id or ''),
++            'source_section_id': '',
++            'target_section_id': '',
++            'title': email.subject or '',
++            'description': (email.body_text or '')[:2000],
++            'assignee_id': str(email.assigned_to_id or ''),
++            'due_date': email.due_date.isoformat() if email.due_date else '',
++            'priority': 'normal',
++        }
++        return {
++            'email': email,
++            'projects': Project.objects.filter(
++                company=company, is_deleted=False,
++            ).order_by('code'),
++            'project_sections': self._sections_by_project(company),
++            'staff_choices': (
++                UserProfile.objects
++                .filter(company=company)
++                .exclude(role__in=('customer', 'contractor'))
++                .select_related('user')
++            ),
++            'priority_choices': DesignTask.Priority.choices,
++            'errors': errors or [],
++            'form_data': form_data or default_data,
++        }
++
++    def get(self, request, email_id: int):
++        email = self._guard(request, email_id)
++        return render(request, self.template_name, self._context(email))
++
++    def post(self, request, email_id: int):
++        email = self._guard(request, email_id)
++        data = {
++            key: (request.POST.get(key) or '').strip()
++            for key in (
++                'project_id', 'source_section_id', 'target_section_id',
++                'title', 'description', 'assignee_id', 'due_date', 'priority',
++            )
++        }
++        errors: list[str] = []
++        for field in ('project_id', 'source_section_id', 'target_section_id'):
++            if not data[field].isdigit():
++                errors.append('Выберите проект и оба раздела задания.')
++                break
++        due_date = self._parse_due(data['due_date'], errors)
++        if errors:
++            return render(
++                request, self.template_name,
++                self._context(email, errors=errors, form_data=data),
++                status=400,
++            )
++        try:
++            task, converted = create_task_from_email(
++                request.user,
++                email_id,
++                project_id=int(data['project_id']),
++                source_section_id=int(data['source_section_id']),
++                target_section_id=int(data['target_section_id']),
++                title=data['title'],
++                description=data['description'],
++                assignee_id=int(data['assignee_id']) if data['assignee_id'].isdigit() else None,
++                due_date=due_date,
++                priority=data['priority'] or 'normal',
++            )
++        except PermissionDenied:
++            raise
++        except ValueError as error:
++            return render(
++                request, self.template_name,
++                self._context(email, errors=[str(error)], form_data=data),
++                status=400,
++            )
++        messages.success(
++            request,
++            f'Задание #{task.pk} создано из письма {converted.registered_no}; '
++            'письмо переведено в статус «В задании».',
++        )
++        return redirect(reverse('storage:task_detail', args=[task.project_id, task.pk]))
++
++
++class MailRegisterDocumentFormView(_MailConversionContextMixin, View):
++    """«Зарегистрировать документ» (Спека P3 п. 2): вложения письма
++    уходят в регистрацию входящего документа ядра (upload_document),
++    EmailDocumentLink, письмо → registered."""
++
++    template_name = 'mail/email_register_document_form.html'
++    permission_message = 'Регистрация документа из письма — право инженера ПДО, ГИПа, РО и админа'
+ 
+-    stub_label = ''
+-    stub_stage = 'P-3'
++    def _context(self, email, errors=None, form_data=None):
++        default_data = {
++            'section_id': '',
++            'name': email.subject or '',
++            'code': '',
++        }
++        return {
++            'email': email,
++            'attachments': list(email.attachments.all()),
++            'project_sections': self._sections_by_project(email.company),
++            'errors': errors or [],
++            'form_data': form_data or default_data,
++        }
+ 
+     def get(self, request, email_id: int):
+-        _get_visible_email(request.user, email_id)
+-        return self._stub()
++        email = self._guard(request, email_id)
++        return render(request, self.template_name, self._context(email))
+ 
+     def post(self, request, email_id: int):
+-        _get_visible_email(request.user, email_id)
+-        return self._stub()
+-
+-    def _stub(self) -> HttpResponse:
+-        return HttpResponse(
+-            f'<div class="alert alert-info" data-role="mail-stub" '
+-            f'data-stage="{self.stub_stage}">'
+-            f'Действие «{self.stub_label}» будет реализовано в этапе {self.stub_stage}.'
+-            f'</div>',
+-            status=501,
++        email = self._guard(request, email_id)
++        data = {
++            key: (request.POST.get(key) or '').strip()
++            for key in ('section_id', 'name', 'code')
++        }
++        if not data['section_id'].isdigit():
++            return render(
++                request, self.template_name,
++                self._context(email, errors=['Выберите раздел регистрации.'], form_data=data),
++                status=400,
++            )
++        try:
++            document, converted = register_email_document(
++                request.user,
++                email_id,
++                section_id=int(data['section_id']),
++                name=data['name'],
++                code=data['code'],
++            )
++        except PermissionDenied:
++            raise
++        except ValueError as error:
++            return render(
++                request, self.template_name,
++                self._context(email, errors=[str(error)], form_data=data),
++                status=400,
++            )
++        messages.success(
++            request,
++            f'Документ «{document.name}» ({document.code}) зарегистрирован из письма '
++            f'{converted.registered_no}; письмо переведено в статус «Зарегистрировано». '
++            'Связь — в блоке «Связи» карточки письма.',
++        )
++        # Редирект — в карточку письма (прослеживаемость через блок
++        # «Связи»): карточка документа ядра для pdo может быть закрыта
++        # check_read_permission (матрица чтения ядра не включает pdo —
++        # расхождение зафиксировано в отчёте P-3, решение за владельцем).
++        return redirect(reverse('mail:email_card', args=[converted.pk]))
++
++
++class MailForwardFormView(_MailConversionContextMixin, View):
++    """«Перенаправить» (Спека P3): черновик исходящего «Fwd: …» с цитатой
++    письма; отправка — отдельное действие с правом ГИП/РО."""
++
++    template_name = 'mail/email_forward_form.html'
++    permission_message = 'Перенаправление письма — право инженера ПДО, ГИПа, РО и админа'
++
++    def get(self, request, email_id: int):
++        email = self._guard(request, email_id)
++        return render(
++            request, self.template_name,
++            {'email': email, 'errors': [], 'form_data': {'recipient': '', 'comment': ''}},
+         )
+ 
++    def post(self, request, email_id: int):
++        email = self._guard(request, email_id)
++        data = {
++            'recipient': (request.POST.get('recipient') or '').strip(),
++            'comment': (request.POST.get('comment') or '').strip(),
++        }
++        try:
++            draft = forward_email(
++                request.user, email_id,
++                recipient=data['recipient'],
++                comment=data['comment'],
++            )
++        except PermissionDenied:
++            raise
++        except ValueError as error:
++            return render(
++                request, self.template_name,
++                {'email': email, 'errors': [str(error)], 'form_data': data},
++                status=400,
++            )
++        messages.success(request, 'Черновик перенаправления создан; отправка — отдельным действием.')
++        return redirect(reverse('mail:outgoing_card', args=[draft.pk]))
++
+ 
+-class MailCreateTaskStubView(_MailStubActionView):
+-    stub_label = 'Создать задание'
++class MailOutgoingCardView(MailAccessMixin, TemplateView):
++    """Карточка исходящего письма: черновик/ошибка, кнопка «Отправить»
++    (право ГИП/РО — право отправки как у привязки), рег. № «ИСХ-YY-N».
++    """
+ 
++    template_name = 'mail/email_outgoing_card.html'
++
++    def get_context_data(self, **kwargs):
++        context = super().get_context_data(**kwargs)
++        outgoing = (
++            OutgoingEmail.objects
++            .select_related('company', 'content_type')
++            .filter(pk=kwargs['email_id'])
++            .first()
++        )
++        company = get_mail_company(self.request.user)
++        if outgoing is None or (
++            not self.request.user.is_superuser
++            and outgoing.company_id != company.pk
++        ):
++            raise Http404('Письмо не найдено')
++        context.update({
++            'outgoing': outgoing,
++            'related': outgoing.related_object,
++            'can_send': can_assign_email(self.request.user),
++            'can_edit': can_convert_email(self.request.user),
++        })
++        return context
+ 
+-class MailRegisterDocumentStubView(_MailStubActionView):
+-    stub_label = 'Зарегистрировать документ'
+ 
++class MailOutgoingSendActionView(MailAccessMixin, View):
++    """Отправка черновика/ошибки через боевой транспорт (ГИП/РО)."""
+ 
+-class MailForwardStubView(_MailStubActionView):
+-    stub_label = 'Перенаправить'
++    def post(self, request, email_id: int):
++        try:
++            sent = send_outgoing_email(request.user, email_id)
++        except PermissionDenied:
++            raise
++        except ValueError as error:
++            messages.error(request, str(error))
++        else:
++            if sent.status == OutgoingEmail.Status.SENT:
++                messages.success(
++                    request,
++                    f'Письмо отправлено, рег. № {sent.registered_no}.',
++                )
++            else:
++                messages.error(
++                    request,
++                    'SMTP-транспорт не принял письмо — статус «Ошибка отправки»; '
++                    'повтор возможен после устранения причины.',
++                )
++        return redirect(reverse('mail:outgoing_card', args=[email_id]))
++
++
++class MailTaskReplyActionView(MailAccessMixin, View):
++    """«Ответить письмом» из задания (Спека P3 п. 3): черновик «Re: …»
++    с адресом отправителя письма-источника; related_object — задание."""
++
++    def post(self, request, task_id: int):
++        body_text = request.POST.get('body_text') or ''
++        try:
++            draft = reply_to_task(request.user, task_id, body_text=body_text)
++        except PermissionDenied:
++            raise
++        except ValueError as error:
++            messages.error(request, str(error))
++            fallback = request.POST.get('next') or reverse('mail:inbox')
++            return redirect(fallback)
++        messages.success(
++            request,
++            f'Черновик ответа «{draft.subject}» создан; отправка — отдельным действием.',
++        )
++        return redirect(reverse('mail:outgoing_card', args=[draft.pk]))
+ 
+ 
+ class MailAttachmentDownloadView(MailAccessMixin, View):
+diff --git a/mail/domain/services.py b/mail/domain/services.py
+index 40c36bd..4780a97 100644
+--- a/mail/domain/services.py
++++ b/mail/domain/services.py
+@@ -37,12 +37,14 @@ from mail.domain.crypto import MailSecretKeyError
+ from mail.domain.models import (
+     EmailAccount,
+     EmailAttachment,
++    EmailDocumentLink,
+     EmailNumberRegistry,
++    EmailTaskLink,
+     IncomingEmail,
+     OutgoingEmail,
+ )
+ from mail.ports.mail_transport import MailConnectionError, RawEmail
+-from storage.domain.models import Company, Project, UserProfile
++from storage.domain.models import Company, DesignTask, Folder, Project, Section, UserProfile
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -799,3 +801,298 @@ def overdue_email_ids(user: User, within_days: int | None = None) -> list[int]:
+     else:
+         queryset = queryset.filter(due_date__lt=today)
+     return list(queryset.values_list('pk', flat=True))
++
++
++# ---------------------------------------------------------------------------
++# P-3 (Спека P3): конвертации «Создать задание / Зарегистрировать документ /
++# Перенаправить» вместо заглушек 501; ответы «Re:» из задания; статусы
++# in_task/registered. Право — MAIL_PDO_ROLES (действия инженера ПДО;
++# ГИП/РО/админ прав не теряют — решение владельца P-1.2). Исходные статусы
++# конвертаций — CONVERSION_SOURCE_STATUSES: archived/spam — терминальные,
++# конвертациям недоступны (правило 2 Спеки, схема §10.3 ARCHITECTURE.md).
++# Один к одному «письмо → несколько заданий» разрешено (EmailTaskLink —
++# many-to-many); каждое задание наследует проект письма, если задан.
++# ---------------------------------------------------------------------------
++
++CONVERSION_SOURCE_STATUSES = frozenset({
++    IncomingEmail.Status.NEW,
++    IncomingEmail.Status.CLASSIFIED,
++    IncomingEmail.Status.IN_TASK,
++    IncomingEmail.Status.REGISTERED,
++})
++
++
++def can_convert_email(user: User) -> bool:
++    """Конвертации письма и черновики ответов — MAIL_PDO_ROLES.
++
++    Спека P3 описывает действия инженера ПДО; отправка письма — по-прежнему
++    can_assign_email (ГИП/РО), черновик может готовить ПДО.
++    """
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in MAIL_PDO_ROLES
++
++
++def _mark_converted(email: IncomingEmail, new_status: str) -> None:
++    """Перевод письма в in_task/registered конвертацией P-3.
++
++    Из архива и спама конвертации не выполняются (терминальные статусы).
++    """
++    if email.status not in CONVERSION_SOURCE_STATUSES:
++        raise ValueError(
++            f'Из статуса «{email.get_status_display()}» конвертация не выполняется',
++        )
++    email.status = new_status
++    email.save(update_fields=['status', 'updated_at'])
++
++
++def create_task_from_email(
++    user: User,
++    email_id: int,
++    *,
++    project_id: int,
++    source_section_id: int,
++    target_section_id: int,
++    title: str,
++    description: str,
++    assignee_id: int | None = None,
++    due_date=None,
++    priority: str = 'normal',
++):
++    """«Создать задание» из письма (Спека P3 п. 1).
++
++    Задание создаётся в статусе DRAFT ядра DesignTask; письмо → источник
++    (EmailTaskLink), статус письма → in_task. Форма предзаполняется
++    темой/текстом письма (UI); ГИП выбирает исполнителя и срок.
++
++    Почему не storage.create_task: там проверяется write-доступ
++    инициатора к разделу-источнику (developer/gip), а конвертацию
++    выполняет инженер ПДО — секционных прав у него по модели прав ядра
++    нет (Спека P3 назначает действие ПДО). Право проверяется здесь
++    (can_convert_email) + мультитенантность; отклонение зафиксировано
++    в отчёте P-3.
++    """
++    if not can_convert_email(user):
++        raise PermissionDenied('Конвертация письма в задание — право инженера ПДО, ГИПа, РО и админа')
++    email = _get_company_email(user, email_id)
++    title = (title or '').strip()
++    description = (description or '').strip()
++    if not title:
++        raise ValueError('Название задания обязательно')
++    if not description:
++        raise ValueError('Описание задания обязательно (предзаполняется текстом письма)')
++    if len(title) > 255:
++        raise ValueError('Название не должно превышать 255 символов')
++    if priority not in DesignTask.Priority.values:
++        raise ValueError(f'Неизвестный приоритет: {priority}')
++    project = (
++        Project.objects
++        .filter(pk=project_id, company=email.company, is_deleted=False)
++        .first()
++    )
++    if project is None:
++        raise ValueError('Проект не найден в компании письма')
++    source_section = Section.objects.filter(pk=source_section_id, project=project).first()
++    target_section = Section.objects.filter(pk=target_section_id, project=project).first()
++    if source_section is None or target_section is None:
++        raise ValueError('Разделы задания должны принадлежать проекту письма')
++    assignee = None
++    if assignee_id:
++        profile = (
++            UserProfile.objects
++            .filter(user_id=assignee_id, company=email.company)
++            .exclude(role__in=('customer', 'contractor'))
++            .first()
++        )
++        if profile is None:
++            raise ValueError('Исполнитель не найден в компании письма')
++        assignee = profile.user
++
++    with transaction.atomic():
++        task = DesignTask.objects.create(
++            project=project,
++            source_section=source_section,
++            target_section=target_section,
++            author=user,
++            assignee=assignee,
++            title=title,
++            description=description,
++            due_date=due_date,
++            status=DesignTask.Status.DRAFT,
++            priority=priority,
++        )
++        EmailTaskLink.objects.get_or_create(
++            incoming_email=email,
++            task=task,
++            defaults={'created_by': user},
++        )
++        _mark_converted(email, IncomingEmail.Status.IN_TASK)
++    logger.info(
++        'create_task_from_email: user=%s email=%s task=%s (%s)',
++        user.pk, email.registered_no, task.pk, project.code,
++    )
++    return task, email
++
++
++def register_email_document(
++    user: User,
++    email_id: int,
++    *,
++    section_id: int,
++    name: str = '',
++    code: str = '',
++    folder_id: int | None = None,
++):
++    """«Зарегистрировать документ» из письма (Спека P3 п. 2).
++
++    Вложения письма уходят в регистрацию входящего документа ядра через
++    upload_document (единственная точка создания версий; существующий
++    контур), создаётся EmailDocumentLink, статус письма → registered.
++    Документ один: первое вложение задаёт шифр (пустой → ГОСТ-генерация),
++    остальные — версии того же документа.
++
++    skip_section_write_check/skip_zone_check: у инженера ПДО нет
++    секционных/зонных прав ядра (действие назначено ПДО Спекой P3);
++    компенсирующие проверки — can_convert_email, мультитенантность письма
++    и раздела, валидация файлов upload_document. Отклонение — в отчёте P-3.
++    """
++    if not can_convert_email(user):
++        raise PermissionDenied('Регистрация документа из письма — право инженера ПДО, ГИПа, РО и админа')
++    email = _get_company_email(user, email_id)
++    attachments = list(email.attachments.order_by('pk'))
++    if not attachments:
++        raise ValueError('У письма нет вложений — регистрировать нечего')
++    section = (
++        Section.objects
++        .select_related('project')
++        .filter(
++            pk=section_id,
++            project__company=email.company,
++            project__is_deleted=False,
++        )
++        .first()
++    )
++    if section is None:
++        raise ValueError('Раздел не найден в компании письма')
++    folder = None
++    if folder_id:
++        folder = Folder.objects.filter(pk=folder_id, project=section.project).first()
++        if folder is None:
++            raise ValueError('Папка не найдена в проекте раздела')
++    reason_text = (
++        f'Регистрация входящего письма {email.registered_no} (К10, P-3)'
++    )
++    from storage.domain.services import upload_document
++
++    document = None
++    with transaction.atomic():
++        for attachment in attachments:
++            version = upload_document(
++                user=user,
++                project=section.project,
++                section=section,
++                # Документ один: после первого вложения — его шифр.
++                code=document.code if document is not None else (code or ''),
++                name=(name or email.subject or attachment.filename or '').strip()[:255],
++                doc_type='',
++                file=attachment.file,
++                comment=f'Вложение письма {email.registered_no}',
++                folder=folder,
++                skip_section_write_check=True,
++                skip_zone_check=True,
++                reason_type='other',
++                reason_text=reason_text,
++            )
++            document = version.document
++        EmailDocumentLink.objects.get_or_create(
++            incoming_email=email,
++            document=document,
++        )
++        _mark_converted(email, IncomingEmail.Status.REGISTERED)
++    logger.info(
++        'register_email_document: user=%s email=%s document=%s versions=%d',
++        user.pk, email.registered_no, document.pk, len(attachments),
++    )
++    return document, email
++
++
++def forward_email(user: User, email_id: int, *, recipient: str, comment: str = '') -> OutgoingEmail:
++    """«Перенаправить» письмо (Спека P3): черновик OutgoingEmail с цитатой
++    письма и вводимым получателем; related_object — само письмо
++    (прослеживаемость). Отправка — отдельное явное действие
++    (send_outgoing_email, право ГИП/РО), статус письма не меняется.
++    """
++    if not can_convert_email(user):
++        raise PermissionDenied('Перенаправление письма — право инженера ПДО, ГИПа, РО и админа')
++    email = _get_company_email(user, email_id)
++    to_addresses = _validate_addresses([recipient], 'Кому')
++    if not to_addresses:
++        raise ValueError('Укажите адрес получателя')
++    quoted = (
++        f'Перенаправление письма {email.registered_no}.\n'
++        f'От: {email.sender_name} <{email.sender_email}>\n'
++        f'Получено: {timezone.localtime(email.received_at).strftime("%d.%m.%Y %H:%M")}\n'
++        f'Тема: {email.subject or "(без темы)"}\n\n'
++        f'{email.body_text}\n'
++    )
++    if (comment or '').strip():
++        quoted += f'\nКомментарий: {comment.strip()}\n'
++    draft = create_outgoing_email(
++        user,
++        subject=f'Fwd: {email.subject or "(без темы)"}'[:500],
++        to_addresses=to_addresses,
++        body_text=quoted,
++        related_object=email,
++    )
++    logger.info(
++        'forward_email: user=%s email=%s draft=%s',
++        user.pk, email.registered_no, draft.pk,
++    )
++    return draft
++
++
++def reply_to_task(user: User, task_id: int, body_text: str = '') -> OutgoingEmail:
++    """«Ответить письмом» из задания (Спека P3 п. 3): черновик OutgoingEmail
++    с подстановкой адреса отправителя письма-источника и темы «Re: …»;
++    related_object — задание. Отправка — send_outgoing_email (ГИП/РО).
++    """
++    if not can_convert_email(user):
++        raise PermissionDenied('Ответ письмом — право инженера ПДО, ГИПа, РО и админа')
++    link = (
++        EmailTaskLink.objects
++        .select_related('incoming_email', 'task')
++        .filter(task_id=task_id)
++        .order_by('pk')
++        .first()
++    )
++    if link is None:
++        raise ValueError('У задания нет источника-письма (EmailTaskLink)')
++    email = link.incoming_email
++    task = link.task
++    company = get_mail_company(user)
++    if not user.is_superuser and (company is None or email.company_id != company.pk):
++        raise ValueError('Задание не найдено')
++    if not email.sender_email:
++        raise ValueError('У письма-источника нет адреса отправителя — ответить нельзя')
++    subject_value = email.subject or ''
++    subject = (
++        subject_value
++        if subject_value.lower().startswith('re:')
++        else f'Re: {subject_value or "(без темы)"}'
++    )[:500]
++    body = (body_text or '').strip() or (
++        f'Ответ по заданию «{task.title}» (#{task.pk}) '
++        f'по письму {email.registered_no}.'
++    )
++    draft = create_outgoing_email(
++        user,
++        subject=subject,
++        to_addresses=[email.sender_email],
++        body_text=body,
++        related_object=task,
++    )
++    logger.info(
++        'reply_to_task: user=%s task=%s draft=%s',
++        user.pk, task.pk, draft.pk,
++    )
++    return draft
+diff --git a/mail/templates/mail/email_card.html b/mail/templates/mail/email_card.html
+index b68e480..fd00b4e 100644
+--- a/mail/templates/mail/email_card.html
++++ b/mail/templates/mail/email_card.html
+@@ -1,11 +1,11 @@
+ {% extends 'storage/base.html' %}
+ {% comment %}
+ P-1: карточка письма — вложения, панель действий, индикатор
+-LLM-подсказки. Действия «Создать задание» / «Зарегистрировать
+-документ» / «Перенаправить» — заглушки 501 (этап P-3); привязка
+-проекта/исполнителя и «Спам» — реальные действия P-1. Данные
+-LLM-подсказки (категория + уверенность) придут в этапе P-5 — разметка
+-индикатора уже есть.
++LLM-подсказки. P-3: конвертации «Создать задание» /
++«Зарегистрировать документ» / «Перенаправить» — реальные формы
++(право MAIL_PDO_ROLES); привязка проекта/исполнителя и «Спам» —
++действия P-1. Данные LLM-подсказки (категория + уверенность)
++придут в этапе P-5 — разметка индикатора уже есть.
+ {% endcomment %}
+ {% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
+ {% block content %}
+@@ -34,18 +34,20 @@ LLM-подсказки (категория + уверенность) приду
+           </button>
+         </form>
+       {% endif %}
+-      <a class="btn btn-sm btn-outline-primary" data-role="mail-create-task"
+-         href="{% url 'mail:email_create_task' email.pk %}">
+-        <i class="bi bi-plus-square me-1" aria-hidden="true"></i>Создать задание
+-      </a>
+-      <a class="btn btn-sm btn-outline-primary" data-role="mail-register-document"
+-         href="{% url 'mail:email_register_document' email.pk %}">
+-        <i class="bi bi-file-earmark-plus me-1" aria-hidden="true"></i>Зарегистрировать документ
+-      </a>
+-      <a class="btn btn-sm btn-outline-primary" data-role="mail-forward"
+-         href="{% url 'mail:email_forward' email.pk %}">
+-        <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>Перенаправить
+-      </a>
++      {% if can_convert_email %}
++        <a class="btn btn-sm btn-outline-primary" data-role="mail-create-task"
++           href="{% url 'mail:email_create_task' email.pk %}">
++          <i class="bi bi-plus-square me-1" aria-hidden="true"></i>Создать задание
++        </a>
++        <a class="btn btn-sm btn-outline-primary" data-role="mail-register-document"
++           href="{% url 'mail:email_register_document' email.pk %}">
++          <i class="bi bi-file-earmark-plus me-1" aria-hidden="true"></i>Зарегистрировать документ
++        </a>
++        <a class="btn btn-sm btn-outline-primary" data-role="mail-forward"
++           href="{% url 'mail:email_forward' email.pk %}">
++          <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>Перенаправить
++        </a>
++      {% endif %}
+     </div>
+   </div>
+ 
+@@ -218,15 +220,21 @@ LLM-подсказки (категория + уверенность) приду
+           <div class="mb-2">
+             <div class="text-secondary">Задания (EmailTaskLink):</div>
+             {% for link in task_links %}
+-              <div>· {{ link.task.title }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
+-            {% empty %}<div class="text-secondary">— нет (создание задания — P-3)</div>
++              <div>
++                · <a href="{% url 'storage:task_detail' link.task.project_id link.task_id %}">{{ link.task.title }}</a>
++                <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span>
++              </div>
++            {% empty %}<div class="text-secondary">— нет (действие «Создать задание»)</div>
+             {% endfor %}
+           </div>
+           <div>
+             <div class="text-secondary">Документы (EmailDocumentLink):</div>
+             {% for link in document_links %}
+-              <div>· {{ link.document.name }} <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span></div>
+-            {% empty %}<div class="text-secondary">— нет (регистрация документа — P-3)</div>
++              <div>
++                · <a href="{% url 'storage:document_detail' link.document_id %}">{{ link.document.name }}</a>
++                <span class="text-secondary">({{ link.created_at|date:"d.m.Y" }})</span>
++              </div>
++            {% empty %}<div class="text-secondary">— нет (действие «Зарегистрировать документ»)</div>
+             {% endfor %}
+           </div>
+         </div>
+diff --git a/mail/templates/mail/email_create_task_form.html b/mail/templates/mail/email_create_task_form.html
+new file mode 100644
+index 0000000..955569a
+--- /dev/null
++++ b/mail/templates/mail/email_create_task_form.html
+@@ -0,0 +1,113 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-3 (Спека P3 п. 1): конвертация «Создать задание» из письма.
++Форма предзаполнена: тема → название, текст (первые 2000 знаков) →
++описание, срок письма → срок; ГИП выбирает проект, разделы
++(источник → цель), исполнителя и приоритет. POST →
++mail.domain.services.create_task_from_email: задание DRAFT,
++EmailTaskLink, письмо → in_task. Разделы сгруппированы по проектам
++(optgroup); принадлежность разделов проекту проверяет сервис.
++{% endcomment %}
++{% block title %}Создать задание из письма {{ email.registered_no }} — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container py-3" data-role="mail-create-task-form">
++  <a href="{% url 'mail:email_card' email.pk %}" class="text-decoration-none small">&larr; Карточка письма {{ email.registered_no }}</a>
++  <h1 class="h4 mb-3 mt-1">Создать задание из письма</h1>
++
++  {% if errors %}
++    <div class="alert alert-danger py-2" data-role="form-errors">
++      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
++    </div>
++  {% endif %}
++
++  <div class="card shadow-sm mb-3">
++    <div class="card-body small">
++      <span class="text-secondary">Письмо:</span>
++      <strong>{{ email.registered_no }}</strong> — {{ email.subject|default:"(без темы)" }}
++      <span class="text-secondary">· От:</span> {{ email.sender_name }} {% if email.sender_email %}&lt;{{ email.sender_email }}&gt;{% endif %}
++    </div>
++  </div>
++
++  <form method="post" class="row g-3">
++    {% csrf_token %}
++    <div class="col-md-6">
++      <label class="form-label" for="ctProject">Проект задания</label>
++      <select id="ctProject" name="project_id" class="form-select" required>
++        <option value="">— выберите проект —</option>
++        {% for project in projects %}
++          <option value="{{ project.pk }}" {% if form_data.project_id == project.pk|stringformat:"s" %}selected{% endif %}>
++            {{ project.code }} — {{ project.name }}
++          </option>
++        {% endfor %}
++      </select>
++      <div class="form-text">Разделы ниже сгруппированы по проектам; выбирайте разделы того же проекта.</div>
++    </div>
++    <div class="col-md-6">
++      <label class="form-label" for="ctPriority">Приоритет</label>
++      <select id="ctPriority" name="priority" class="form-select">
++        {% for value, label in priority_choices %}
++          <option value="{{ value }}" {% if form_data.priority == value %}selected{% endif %}>{{ label }}</option>
++        {% endfor %}
++      </select>
++    </div>
++    <div class="col-md-6">
++      <label class="form-label" for="ctSource">Раздел-источник</label>
++      <select id="ctSource" name="source_section_id" class="form-select" required>
++        <option value="">— выберите раздел —</option>
++        {% for group in project_sections %}
++          <optgroup label="{{ group.project.code }}{% if group.sections|length == 0 %} (нет разделов){% endif %}">
++            {% for section in group.sections %}
++              <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
++            {% endfor %}
++          </optgroup>
++        {% endfor %}
++      </select>
++    </div>
++    <div class="col-md-6">
++      <label class="form-label" for="ctTarget">Раздел-цель</label>
++      <select id="ctTarget" name="target_section_id" class="form-select" required>
++        <option value="">— выберите раздел —</option>
++        {% for group in project_sections %}
++          <optgroup label="{{ group.project.code }}">
++            {% for section in group.sections %}
++              <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
++            {% endfor %}
++          </optgroup>
++        {% endfor %}
++      </select>
++    </div>
++    <div class="col-12">
++      <label class="form-label" for="ctTitle">Название задания (из темы письма)</label>
++      <input id="ctTitle" name="title" class="form-control" maxlength="255"
++             value="{{ form_data.title }}" required>
++    </div>
++    <div class="col-12">
++      <label class="form-label" for="ctDescription">Суть задания (из текста письма)</label>
++      <textarea id="ctDescription" name="description" class="form-control" rows="6"
++                required>{{ form_data.description }}</textarea>
++    </div>
++    <div class="col-md-6">
++      <label class="form-label" for="ctAssignee">Исполнитель</label>
++      <select id="ctAssignee" name="assignee_id" class="form-select">
++        <option value="">— не назначен —</option>
++        {% for profile in staff_choices %}
++          <option value="{{ profile.user_id }}" {% if form_data.assignee_id == profile.user_id|stringformat:"s" %}selected{% endif %}>
++            {{ profile.user.get_full_name|default:profile.user.username }} ({{ profile.get_role_display }})
++          </option>
++        {% endfor %}
++      </select>
++    </div>
++    <div class="col-md-6">
++      <label class="form-label" for="ctDue">Срок</label>
++      <input id="ctDue" name="due_date" type="date" class="form-control"
++             value="{{ form_data.due_date }}">
++    </div>
++    <div class="col-12 d-flex gap-2">
++      <button type="submit" class="btn btn-primary" data-role="mail-create-task-submit">
++        Создать задание
++      </button>
++      <a class="btn btn-outline-secondary" href="{% url 'mail:email_card' email.pk %}">Отмена</a>
++    </div>
++  </form>
++</div>
++{% endblock %}
+diff --git a/mail/templates/mail/email_forward_form.html b/mail/templates/mail/email_forward_form.html
+new file mode 100644
+index 0000000..7317f8b
+--- /dev/null
++++ b/mail/templates/mail/email_forward_form.html
+@@ -0,0 +1,43 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-3 (Спека P3): «Перенаправить» — черновик исходящего письма «Fwd: …»
++с цитатой письма и вводимым получателем; related_object — само письмо.
++Отправка — отдельное явное действие из карточки исходящего (право ГИП/РО).
++{% endcomment %}
++{% block title %}Перенаправить письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container py-3" data-role="mail-forward-form">
++  <a href="{% url 'mail:email_card' email.pk %}" class="text-decoration-none small">&larr; Карточка письма {{ email.registered_no }}</a>
++  <h1 class="h4 mb-3 mt-1">Перенаправить письмо</h1>
++
++  {% if errors %}
++    <div class="alert alert-danger py-2" data-role="form-errors">
++      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
++    </div>
++  {% endif %}
++
++  <form method="post" class="row g-3">
++    {% csrf_token %}
++    <div class="col-md-8">
++      <label class="form-label" for="fwRecipient">Адрес получателя</label>
++      <input id="fwRecipient" name="recipient" type="email" class="form-control"
++             value="{{ form_data.recipient }}" required>
++    </div>
++    <div class="col-12">
++      <label class="form-label" for="fwComment">Комментарий (необязательно)</label>
++      <textarea id="fwComment" name="comment" class="form-control" rows="3">{{ form_data.comment }}</textarea>
++    </div>
++    <div class="col-12 d-flex gap-2">
++      <button type="submit" class="btn btn-primary" data-role="mail-forward-submit">
++        Создать черновик перенаправления
++      </button>
++      <a class="btn btn-outline-secondary" href="{% url 'mail:email_card' email.pk %}">Отмена</a>
++    </div>
++  </form>
++
++  <div class="card shadow-sm mt-3">
++    <div class="card-header small text-secondary">В черновик будет включена цитата письма</div>
++    <div class="card-body small" style="white-space: pre-wrap;">{{ email.body_text|default:"(пусто)" }}</div>
++  </div>
++</div>
++{% endblock %}
+diff --git a/mail/templates/mail/email_outgoing_card.html b/mail/templates/mail/email_outgoing_card.html
+new file mode 100644
+index 0000000..76f53d1
+--- /dev/null
++++ b/mail/templates/mail/email_outgoing_card.html
+@@ -0,0 +1,82 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-3: карточка исходящего письма — черновик «Re: …» / «Fwd: …» /
++созданное вручную; явная отправка (право ГИП/РО) через боевой
++SMTP-транспорт P-2; при отправке присваивается рег. № «ИСХ-YY-N».
++{% endcomment %}
++{% block title %}Исходящее письмо {{ outgoing.registered_no|default:"(черновик)" }} — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container py-3" data-role="mail-outgoing-card">
++  <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
++  <h1 class="h4 mb-0 mt-1" data-role="outgoing-subject">{{ outgoing.subject }}</h1>
++  <div class="d-flex flex-wrap gap-2 align-items-center mt-2 mb-3">
++    <span class="badge
++      {% if outgoing.status == 'draft' %}text-bg-secondary
++      {% elif outgoing.status == 'sent' %}text-bg-success
++      {% elif outgoing.status == 'failed' %}text-bg-danger
++      {% else %}text-bg-info{% endif %}" data-role="outgoing-status">
++      {{ outgoing.get_status_display }}
++    </span>
++    <span class="text-secondary small">Рег. №:</span>
++    <strong data-role="outgoing-reg-no">{{ outgoing.registered_no|default:"—" }}</strong>
++    <span class="text-secondary small">· Автор:</span>
++    <span class="small">{{ outgoing.created_by.username|default:"—" }}</span>
++    {% if outgoing.sent_at %}
++      <span class="text-secondary small">· Отправлено:</span>
++      <span class="small">{{ outgoing.sent_at|date:"d.m.Y H:i" }}</span>
++    {% endif %}
++  </div>
++
++  {% if messages %}
++    {% for message in messages %}
++      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2" data-role="mail-flash">{{ message }}</div>
++    {% endfor %}
++  {% endif %}
++
++  <div class="card shadow-sm mb-3">
++    <div class="card-body">
++      <dl class="row mb-0 small">
++        <dt class="col-sm-2 text-secondary">Кому</dt>
++        <dd class="col-sm-10" data-role="outgoing-to">{{ outgoing.to_addresses|join:", " }}</dd>
++        {% if outgoing.cc_addresses %}
++          <dt class="col-sm-2 text-secondary">Копия</dt>
++          <dd class="col-sm-10">{{ outgoing.cc_addresses|join:", " }}</dd>
++        {% endif %}
++        {% if related %}
++          <dt class="col-sm-2 text-secondary">Источник</dt>
++          <dd class="col-sm-10">
++            {% if outgoing.content_type.model == 'designtask' %}
++              Задание «{{ related.title }}» (#{% if related.pk %}{{ related.pk }}{% endif %})
++            {% elif outgoing.content_type.model == 'incomingemail' %}
++              Письмо {{ related.registered_no }} — {{ related.subject|default:"(без темы)" }}
++            {% else %}
++              {{ related }}
++            {% endif %}
++          </dd>
++        {% endif %}
++      </dl>
++    </div>
++  </div>
++
++  <div class="card shadow-sm mb-3">
++    <div class="card-header small text-secondary">Текст письма</div>
++    <div class="card-body" style="white-space: pre-wrap;" data-role="outgoing-body">{{ outgoing.body_text|default:"(пусто)" }}</div>
++  </div>
++
++  {% if can_send and outgoing.status == 'draft' or can_send and outgoing.status == 'failed' %}
++    <form method="post" action="{% url 'mail:outgoing_send' outgoing.pk %}" data-role="outgoing-send-form">
++      {% csrf_token %}
++      <button type="submit" class="btn btn-primary" data-role="outgoing-send">
++        <i class="bi bi-send me-1" aria-hidden="true"></i>Отправить письмо
++      </button>
++      <span class="text-secondary small ms-2">Отправка через SMTP-транспорт ящика компании; при отправке присваивается «ИСХ-YY-N».</span>
++    </form>
++  {% elif outgoing.status == 'sent' %}
++    <div class="alert alert-success py-2 mb-0">Письмо отправлено.</div>
++  {% else %}
++    <div class="text-secondary small">
++      Отправка — право ГИПа и руководителя отдела (для черновика и после ошибки).
++    </div>
++  {% endif %}
++</div>
++{% endblock %}
+diff --git a/mail/templates/mail/email_register_document_form.html b/mail/templates/mail/email_register_document_form.html
+new file mode 100644
+index 0000000..599b23b
+--- /dev/null
++++ b/mail/templates/mail/email_register_document_form.html
+@@ -0,0 +1,73 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-3 (Спека P3 п. 2): «Зарегистрировать документ» из письма.
++Вложения письма уходят в регистрацию входящего документа ядра через
++upload_document (существующий контур); первый вложенный файл создаёт
++документ (пустой шифр → ГОСТ-генерация), остальные — версии того же
++документа; EmailDocumentLink, письмо → registered.
++{% endcomment %}
++{% block title %}Регистрация документа из письма {{ email.registered_no }} — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container py-3" data-role="mail-register-document-form">
++  <a href="{% url 'mail:email_card' email.pk %}" class="text-decoration-none small">&larr; Карточка письма {{ email.registered_no }}</a>
++  <h1 class="h4 mb-3 mt-1">Зарегистрировать документ из письма</h1>
++
++  {% if errors %}
++    <div class="alert alert-danger py-2" data-role="form-errors">
++      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
++    </div>
++  {% endif %}
++
++  <div class="card shadow-sm mb-3">
++    <div class="card-header small text-secondary">
++      Вложения письма ({{ attachments|length }}) — станут версиями документа
++    </div>
++    <div class="card-body p-0">
++      <table class="table table-sm mb-0">
++        <tbody>
++          {% for attachment in attachments %}
++            <tr>
++              <td><i class="bi bi-file-earmark me-1" aria-hidden="true"></i>{{ attachment.filename }}</td>
++              <td class="text-secondary small">{{ attachment.size }} байт</td>
++            </tr>
++          {% empty %}
++            <tr><td class="text-secondary small p-2">Вложений нет — регистрировать нечего.</td></tr>
++          {% endfor %}
++        </tbody>
++      </table>
++    </div>
++  </div>
++
++  <form method="post" class="row g-3">
++    {% csrf_token %}
++    <div class="col-12">
++      <label class="form-label" for="rdSection">Раздел регистрации</label>
++      <select id="rdSection" name="section_id" class="form-select" required>
++        <option value="">— выберите раздел —</option>
++        {% for group in project_sections %}
++          <optgroup label="{{ group.project.code }}{% if group.sections|length == 0 %} (нет разделов){% endif %}">
++            {% for section in group.sections %}
++              <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
++            {% endfor %}
++          </optgroup>
++        {% endfor %}
++      </select>
++    </div>
++    <div class="col-md-8">
++      <label class="form-label" for="rdName">Название документа (из темы письма)</label>
++      <input id="rdName" name="name" class="form-control" maxlength="255"
++             value="{{ form_data.name }}">
++    </div>
++    <div class="col-md-4">
++      <label class="form-label" for="rdCode">Шифр (пусто — ГОСТ-генерация)</label>
++      <input id="rdCode" name="code" class="form-control" value="{{ form_data.code }}">
++    </div>
++    <div class="col-12 d-flex gap-2">
++      <button type="submit" class="btn btn-primary" data-role="mail-register-document-submit">
++        Зарегистрировать документ
++      </button>
++      <a class="btn btn-outline-secondary" href="{% url 'mail:email_card' email.pk %}">Отмена</a>
++    </div>
++  </form>
++</div>
++{% endblock %}
+diff --git a/mail/tests/test_conversions.py b/mail/tests/test_conversions.py
+new file mode 100644
+index 0000000..50e247d
+--- /dev/null
++++ b/mail/tests/test_conversions.py
+@@ -0,0 +1,429 @@
++"""P-3: конвертации «Создать задание / Зарегистрировать документ /
++Перенаправить» вместо заглушек 501; ответы «Re:»; статусы
++in_task/registered (Спека P3, критерий: «письмо → два задания →
++ответ исх. письмом» без копирования текста вручную).
++"""
++
++from unittest import mock
++
++from django.core.exceptions import PermissionDenied
++from django.urls import reverse
++
++from mail.adapters.null_transport import NullTransport
++from mail.domain.models import (
++    EmailDocumentLink,
++    EmailTaskLink,
++    IncomingEmail,
++    OutgoingEmail,
++)
++from mail.domain.services import (
++    assign_email,
++    create_task_from_email,
++    forward_email,
++    register_email_document,
++    reply_to_task,
++    send_outgoing_email,
++)
++from mail.ports.mail_transport import RawAttachment
++from storage.domain.models import DesignTask, Document
++
++from mail.tests.base import MailTestBase
++
++
++class CreateTaskFromEmailTests(MailTestBase):
++    """«Создать задание»: pdo+, регресс прежних ролей, отказ внешних."""
++
++    def _args(self, **overrides):
++        defaults = dict(
++            project_id=self.project.pk,
++            source_section_id=self.section.pk,
++            target_section_id=self.section.pk,
++            title='Подготовить ответ по ГПЗУ',
++            description=(self.email.body_text or 'Прошу предоставить ГПЗУ…')[:2000],
++        )
++        defaults.update(overrides)
++        return defaults
++
++    def setUp(self):
++        super().setUp()
++        self.email, _ = self._create_email('mid-conv-1@example.ru')
++
++    def test_pdo_creates_task_and_status_in_task(self):
++        task, email = create_task_from_email(self.pdo, self.email.pk, **self._args())
++        self.assertEqual(task.status, DesignTask.Status.DRAFT)
++        self.assertEqual(task.project, self.project)
++        self.assertEqual(task.author, self.pdo)
++        # Письмо — источник (EmailTaskLink), статус in_task.
++        self.assertTrue(
++            EmailTaskLink.objects.filter(incoming_email=self.email, task=task).exists(),
++        )
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.IN_TASK)
++
++    def test_task_inherits_email_project_and_assignee(self):
++        assign_email(self.gip, self.email.pk, project_id=self.project.pk, assignee_id=self.developer.pk)
++        task, _ = create_task_from_email(
++            self.pdo, self.email.pk,
++            **self._args(assignee_id=self.developer.pk, due_date=self.tomorrow()),
++        )
++        self.assertEqual(task.project_id, self.project.pk)
++        self.assertEqual(task.assignee, self.developer)
++        self.assertEqual(task.due_date, self.tomorrow())
++
++    def test_one_email_several_tasks_allowed(self):
++        """Один к одному: письмо → несколько заданий (Спека P3)."""
++        first, _ = create_task_from_email(self.pdo, self.email.pk, **self._args())
++        second, _ = create_task_from_email(
++            self.pdo, self.email.pk,
++            **self._args(title='Второе задание из того же письма'),
++        )
++        self.assertNotEqual(first.pk, second.pk)
++        self.assertEqual(self.email.task_links.count(), 2)
++
++    def test_gip_manager_admin_keep_conversion_rights(self):
++        """Регресс P-1.2: прежние роли прав не теряют."""
++        for user in (self.gip, self.manager, self.admin_user):
++            task, email = create_task_from_email(
++                user, self.email.pk,
++                **self._args(title=f'Задание от {user.username}'),
++            )
++            self.assertIsNotNone(task.pk)
++
++    def test_developer_and_customer_refused(self):
++        for user in (self.developer, self.customer):
++            with self.assertRaises(PermissionDenied, msg=str(user)):
++                create_task_from_email(user, self.email.pk, **self._args())
++        # Отказ не меняет статус письма.
++        self.email.refresh_from_db()
++        self.assertEqual(self.email.status, IncomingEmail.Status.NEW)
++
++    def test_other_company_email_not_found(self):
++        with self.assertRaises(ValueError):
++            create_task_from_email(self.other_gip, self.email.pk, **self._args())
++
++    def test_archived_and_spam_refused(self):
++        self.email.status = IncomingEmail.Status.ARCHIVED
++        self.email.save()
++        with self.assertRaises(ValueError):
++            create_task_from_email(self.pdo, self.email.pk, **self._args())
++        self.email.status = IncomingEmail.Status.SPAM
++        self.email.save()
++        with self.assertRaises(ValueError):
++            create_task_from_email(self.pdo, self.email.pk, **self._args())
++
++    def test_sections_must_belong_to_project(self):
++        other_section = self.section.__class__.objects.create(
++            project=self.other_project, code='АР-B', name='АР B', order=1,
++        )
++        with self.assertRaises(ValueError):
++            create_task_from_email(
++                self.pdo, self.email.pk,
++                **self._args(source_section_id=other_section.pk),
++            )
++
++    def test_title_and_description_required(self):
++        with self.assertRaises(ValueError):
++            create_task_from_email(self.pdo, self.email.pk, **self._args(title=''))
++        with self.assertRaises(ValueError):
++            create_task_from_email(self.pdo, self.email.pk, **self._args(description='  '))
++
++
++class RegisterDocumentFromEmailTests(MailTestBase):
++    """«Зарегистрировать документ»: вложения → версии через upload_document."""
++
++    def setUp(self):
++        super().setUp()
++        self.email, _ = self._create_email(
++            'mid-regdoc-1@example.ru',
++            attachments=[
++                RawAttachment('запрос.pdf', b'%PDF-1.4 first'),
++                RawAttachment('приложение.pdf', b'%PDF-1.4 second'),
++            ],
++        )
++
++    def test_pdo_registers_document_with_versions(self):
++        document, email = register_email_document(
++            self.pdo, self.email.pk, section_id=self.section.pk,
++            name='Входящий пакет от заказчика',
++        )
++        self.assertEqual(document.name, 'Входящий пакет от заказчика')
++        # Документ один, вложения — версии того же документа.
++        self.assertEqual(document.versions.count(), 2)
++        # EmailDocumentLink и статус registered.
++        self.assertTrue(
++            EmailDocumentLink.objects.filter(
++                incoming_email=self.email, document=document,
++            ).exists(),
++        )
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.REGISTERED)
++
++    def test_document_traceable_from_mail_card(self):
++        """Прослеживаемость: документ виден в блоке «Связи» карточки
++        письма (редирект после регистрации — в карточку письма; карточка
++        документа ядра для pdo может быть закрыта check_read_permission —
++        расхождение зафиксировано в отчёте P-3, решение за владельцем)."""
++        document, _ = register_email_document(
++            self.pdo, self.email.pk, section_id=self.section.pk,
++        )
++        self.client.force_login(self.pdo)
++        page = self.client.get(reverse('mail:email_card', args=[self.email.pk]))
++        self.assertEqual(page.status_code, 200)
++        self.assertContains(page, reverse('storage:document_detail', args=[document.pk]))
++        # ГИП открывает карточку документа ядра (manager — чтение всей
++        # компании по check_read_permission; Project.gip в фикстуре не задан).
++        self.client.force_login(self.manager)
++        self.assertEqual(
++            self.client.get(
++                reverse('storage:document_detail', args=[document.pk]),
++            ).status_code,
++            200,
++        )
++
++    def test_gip_keeps_right(self):
++        document, _ = register_email_document(
++            self.gip, self.email.pk, section_id=self.section.pk,
++        )
++        self.assertIsNotNone(document.pk)
++
++    def test_developer_and_customer_refused(self):
++        for user in (self.developer, self.customer):
++            with self.assertRaises(PermissionDenied, msg=str(user)):
++                register_email_document(user, self.email.pk, section_id=self.section.pk)
++
++    def test_email_without_attachments_refused(self):
++        email, _ = self._create_email('mid-noatt@example.ru', attachments=[])
++        with self.assertRaises(ValueError):
++            register_email_document(self.pdo, email.pk, section_id=self.section.pk)
++
++    def test_section_of_other_company_refused(self):
++        other_section = self.section.__class__.objects.create(
++            project=self.other_project, code='АР-B', name='АР B', order=1,
++        )
++        with self.assertRaises(ValueError):
++            register_email_document(
++                self.pdo, self.email.pk, section_id=other_section.pk,
++            )
++
++
++class ForwardEmailTests(MailTestBase):
++    """«Перенаправить»: черновик «Fwd: …» с цитатой; отправка — отдельное действие."""
++
++    def setUp(self):
++        super().setUp()
++        self.email, _ = self._create_email('mid-fwd-1@example.ru')
++
++    def test_pdo_creates_forward_draft(self):
++        draft = forward_email(
++            self.pdo, self.email.pk,
++            recipient='colleague@example.ru',
++            comment='Прошу взглянуть',
++        )
++        self.assertEqual(draft.status, OutgoingEmail.Status.DRAFT)
++        self.assertTrue(draft.subject.startswith('Fwd: '))
++        self.assertIn('Перенаправление письма', draft.body_text)
++        self.assertIn(self.email.body_text, draft.body_text)
++        self.assertIn('Комментарий: Прошу взглянуть', draft.body_text)
++        self.assertEqual(draft.to_addresses, ['colleague@example.ru'])
++        # Прослеживаемость: related_object — само письмо.
++        self.assertEqual(draft.related_object.pk, self.email.pk)
++        # Статус письма не меняется.
++        self.email.refresh_from_db()
++        self.assertEqual(self.email.status, IncomingEmail.Status.NEW)
++
++    def test_invalid_recipient_refused(self):
++        with self.assertRaises(ValueError):
++            forward_email(self.pdo, self.email.pk, recipient='not-an-address')
++
++    def test_developer_refused(self):
++        with self.assertRaises(PermissionDenied):
++            forward_email(self.developer, self.email.pk, recipient='x@example.ru')
++
++
++class ReplyToTaskTests(MailTestBase):
++    """«Ответить письмом» из задания: черновик «Re: …» отправителю."""
++
++    def setUp(self):
++        super().setUp()
++        self.email, _ = self._create_email('mid-reply-1@example.ru')
++        self.task, _ = create_task_from_email(self.pdo, self.email.pk, **dict(
++            project_id=self.project.pk,
++            source_section_id=self.section.pk,
++            target_section_id=self.section.pk,
++            title='Задание с источником',
++            description='Описание',
++        ))
++
++    def test_pdo_creates_re_draft_to_sender(self):
++        draft = reply_to_task(self.pdo, self.task.pk, body_text='Ответ: ГПЗУ направляем.')
++        self.assertEqual(draft.status, OutgoingEmail.Status.DRAFT)
++        self.assertEqual(draft.subject, 'Re: Запрос исходных данных')
++        self.assertEqual(draft.to_addresses, [self.email.sender_email])
++        self.assertIn('Ответ: ГПЗУ направляем.', draft.body_text)
++        # related_object — задание.
++        self.assertEqual(draft.related_object.pk, self.task.pk)
++
++    def test_re_prefix_not_doubled(self):
++        self.email.subject = 'Re: уже ответ'
++        self.email.save()
++        draft = reply_to_task(self.pdo, self.task.pk)
++        self.assertEqual(draft.subject, 'Re: уже ответ')
++
++    def test_task_without_email_source_refused(self):
++        orphan_task = self._make_task('Задание без письма')
++        with self.assertRaises(ValueError):
++            reply_to_task(self.pdo, orphan_task.pk)
++
++    def test_developer_refused(self):
++        with self.assertRaises(PermissionDenied):
++            reply_to_task(self.developer, self.task.pk)
++
++    def test_full_spec_scenario_letter_two_tasks_reply(self):
++        """Критерий P3: письмо → два задания → ответ исх. письмом,
++        все связи прослеживаются из реестра и из задания."""
++        second_task, _ = create_task_from_email(
++            self.pdo, self.email.pk,
++            project_id=self.project.pk,
++            source_section_id=self.section.pk,
++            target_section_id=self.section.pk,
++            title='Второе задание',
++            description='Описание',
++        )
++        draft = reply_to_task(self.gip, second_task.pk)
++        self.assertEqual(draft.subject, 'Re: Запрос исходных данных')
++        # Отправка черновика ГИПом через тестовый транспорт.
++        sent = send_outgoing_email(self.gip, draft.pk, transport=NullTransport())
++        self.assertEqual(sent.status, OutgoingEmail.Status.SENT)
++        self.assert_ish_no(sent.registered_no)
++
++
++class ConversionViewTests(MailTestBase):
++    """HTTP-путь конвертаций (правило 3): формы, права, редиректы."""
++
++    def setUp(self):
++        super().setUp()
++        self.email, _ = self._create_email('mid-view-1@example.ru')
++        self.email.project = self.project
++        self.email.save()
++
++    def _form_data(self):
++        return {
++            'project_id': str(self.project.pk),
++            'source_section_id': str(self.section.pk),
++            'target_section_id': str(self.section.pk),
++            'title': 'Задание из письма (UI)',
++            'description': 'Прошу предоставить ГПЗУ…',
++            'assignee_id': str(self.developer.pk),
++            'due_date': self.tomorrow().isoformat(),
++            'priority': 'normal',
++        }
++
++    def test_create_task_form_prefilled_and_post(self):
++        self.client.force_login(self.pdo)
++        form = self.client.get(reverse('mail:email_create_task', args=[self.email.pk]))
++        self.assertEqual(form.status_code, 200)
++        # Предзаполнение: тема → название (Спека P3 п. 1).
++        self.assertContains(form, 'value="Запрос исходных данных"')
++        response = self.client.post(
++            reverse('mail:email_create_task', args=[self.email.pk]),
++            self._form_data(),
++        )
++        self.assertEqual(response.status_code, 302)
++        task = DesignTask.objects.order_by('-pk').first()
++        self.assertEqual(response.url, reverse('storage:task_detail', args=[self.project.pk, task.pk]))
++        self.email.refresh_from_db()
++        self.assertEqual(self.email.status, IncomingEmail.Status.IN_TASK)
++
++    def test_create_task_form_denied_for_developer(self):
++        self.client.force_login(self.developer)
++        response = self.client.get(reverse('mail:email_create_task', args=[self.email.pk]))
++        self.assertEqual(response.status_code, 403)
++
++    def test_register_document_form_and_redirect(self):
++        self.client.force_login(self.pdo)
++        form = self.client.get(reverse('mail:email_register_document', args=[self.email.pk]))
++        self.assertEqual(form.status_code, 200)
++        response = self.client.post(
++            reverse('mail:email_register_document', args=[self.email.pk]),
++            {'section_id': str(self.section.pk), 'name': 'Пакет документов', 'code': ''},
++        )
++        self.assertEqual(response.status_code, 302)
++        document = Document.objects.order_by('-pk').first()
++        # Редирект — в карточку письма (см. расхождение check_read_permission в отчёте).
++        self.assertEqual(response.url, reverse('mail:email_card', args=[self.email.pk]))
++        self.email.refresh_from_db()
++        self.assertEqual(self.email.status, IncomingEmail.Status.REGISTERED)
++        self.assertTrue(
++            EmailDocumentLink.objects.filter(
++                incoming_email=self.email, document=document,
++            ).exists(),
++        )
++
++    def test_forward_form_creates_outgoing_draft(self):
++        self.client.force_login(self.pdo)
++        response = self.client.post(
++            reverse('mail:email_forward', args=[self.email.pk]),
++            {'recipient': 'colleague@example.ru', 'comment': ''},
++        )
++        self.assertEqual(response.status_code, 302)
++        self.assertIn(reverse('mail:outgoing_card', args=[OutgoingEmail.objects.latest('pk').pk]), response.url)
++
++    def test_task_reply_action_and_outgoing_card(self):
++        """Критерий P3 (UI): из задания «Ответить письмом» → черновик «Re:»
++        → карточка исходящего → отправка ГИПом → «ИСХ-YY-N»."""
++        create_task_from_email(
++            self.pdo, self.email.pk,
++            project_id=self.project.pk,
++            source_section_id=self.section.pk,
++            target_section_id=self.section.pk,
++            title='Задание для ответа',
++            description='Описание',
++        )
++        task = self.email.task_links.first().task
++        # «Источники» на карточке задания + право ответа.
++        self.client.force_login(self.pdo)
++        detail = self.client.get(reverse('storage:task_detail', args=[self.project.pk, task.pk]))
++        self.assertEqual(detail.status_code, 200)
++        self.assertContains(detail, 'data-role="task-email-sources"')
++        self.assertContains(detail, 'data-role="task-reply-email"')
++        # POST «Ответить письмом» → карточка исходящего.
++        response = self.client.post(
++            reverse('mail:task_reply', args=[task.pk]),
++            {'body_text': 'Направляем ГПЗУ.', 'next': reverse('storage:task_detail', args=[self.project.pk, task.pk])},
++        )
++        self.assertEqual(response.status_code, 302)
++        draft = OutgoingEmail.objects.latest('pk')
++        self.assertEqual(draft.subject, 'Re: Запрос исходных данных')
++        self.assertEqual(draft.related_object.pk, task.pk)
++        # Карточка исходящего: pdo видит черновик без кнопки отправки.
++        card = self.client.get(reverse('mail:outgoing_card', args=[draft.pk]))
++        self.assertEqual(card.status_code, 200)
++        self.assertNotContains(card, 'data-role="outgoing-send"')
++        # Отправка — ГИП (тестовый транспорт через подмену дефолта).
++        self.client.force_login(self.gip)
++        card = self.client.get(reverse('mail:outgoing_card', args=[draft.pk]))
++        self.assertContains(card, 'data-role="outgoing-send"')
++        with mock.patch(
++            'mail.domain.services.default_transport',
++            return_value=NullTransport(),
++        ):
++            sent = self.client.post(reverse('mail:outgoing_send', args=[draft.pk]))
++        self.assertEqual(sent.status_code, 302)
++        draft.refresh_from_db()
++        self.assertEqual(draft.status, OutgoingEmail.Status.SENT)
++        self.assert_ish_no(draft.registered_no)
++
++    def test_outgoing_card_tenant_isolation(self):
++        draft = forward_email(self.gip, self.email.pk, recipient='x@example.ru')
++        self.client.force_login(self.other_gip)
++        response = self.client.get(reverse('mail:outgoing_card', args=[draft.pk]))
++        self.assertEqual(response.status_code, 404)
++
++    def test_card_conversion_buttons_gated(self):
++        """Кнопки конвертаций в карточке письма — только MAIL_PDO_ROLES."""
++        self.client.force_login(self.pdo)
++        page = self.client.get(reverse('mail:email_card', args=[self.email.pk]))
++        self.assertContains(page, 'data-role="mail-create-task"')
++        self.client.force_login(self.developer)
++        page = self.client.get(reverse('mail:email_card', args=[self.email.pk]))
++        self.assertNotContains(page, 'data-role="mail-create-task"')
+diff --git a/mail/tests/test_views_registry.py b/mail/tests/test_views_registry.py
+index 5494405..8fea272 100644
+--- a/mail/tests/test_views_registry.py
++++ b/mail/tests/test_views_registry.py
+@@ -194,16 +194,14 @@ class EmailCardTests(MailTestBase):
+         email.refresh_from_db()
+         self.assertEqual(email.status, 'new')
+ 
+-    def test_stub_actions_return_501_with_stage_marker(self):
+-        """Действия P-3 — заглушки 501 с пометкой этапа."""
++    def test_conversion_actions_denied_for_non_converters(self):
++        """P-3: заглушки 501 заменены реальными формами; developer
++        (вне MAIL_PDO_ROLES) получает 403 на все три конвертации."""
+         email, _ = self._create_email('mid-stub@example.ru')
+         self.client.force_login(self.developer)
+         for url_name in ('email_create_task', 'email_register_document', 'email_forward'):
+             response = self.client.get(reverse(f'mail:{url_name}', args=[email.pk]))
+-            self.assertEqual(response.status_code, 501)
+-            content = response.content.decode()
+-            self.assertIn('P-3', content)
+-            self.assertIn('data-role="mail-stub"', content)
++            self.assertEqual(response.status_code, 403)
+ 
+     def test_attachment_download_rights(self):
+         """Скачивание вложения — своя компания; чужая — 404."""
+diff --git a/storage/adapters/templates/storage/task_detail.html b/storage/adapters/templates/storage/task_detail.html
+index 34d412c..5ee37bc 100644
+--- a/storage/adapters/templates/storage/task_detail.html
++++ b/storage/adapters/templates/storage/task_detail.html
+@@ -274,6 +274,38 @@
+                 </ul>
+             </div>
+ 
++            {# P-3 (Спека P3 п. 3): блок «Источники» — письма-источники задания #}
++            {% if email_sources %}
++            <div class="card shadow-sm mb-3" data-role="task-email-sources">
++                <div class="card-header small text-muted">Источники (письма К10)</div>
++                <div class="card-body small">
++                    {% for link in email_sources %}
++                        <div class="mb-1">
++                            <i class="bi bi-envelope me-1" aria-hidden="true"></i>
++                            <a href="{% url 'mail:email_card' link.incoming_email_id %}">
++                                {{ link.incoming_email.registered_no }} — {{ link.incoming_email.subject|default:"(без темы)"|truncatechars:60 }}
++                            </a>
++                        </div>
++                    {% endfor %}
++                    {% if can_reply_email %}
++                    <form method="post" action="{% url 'mail:task_reply' task.pk %}" data-role="task-reply-email" class="mt-2">
++                        {% csrf_token %}
++                        <input type="hidden" name="next" value="{{ request.get_full_path }}">
++                        <div class="mb-2">
++                            <label class="form-label small mb-1" for="replyBody">Ответ письмом ({{ reply_subject }})</label>
++                            <textarea id="replyBody" name="body_text" class="form-control form-control-sm" rows="3"
++                                      placeholder="Текст ответа (пусто — шаблонная фраза)"></textarea>
++                        </div>
++                        <button type="submit" class="btn btn-sm btn-outline-primary" data-role="task-reply-email-submit">
++                            <i class="bi bi-reply me-1" aria-hidden="true"></i>Создать черновик ответа
++                        </button>
++                        <span class="text-muted small">отправка — отдельным действием (ГИП/РО)</span>
++                    </form>
++                    {% endif %}
++                </div>
++            </div>
++            {% endif %}
++
+             <p class="small text-muted">
+                 <i class="bi bi-shield-check me-1" aria-hidden="true"></i>
+                 Права и допустимость переходов проверяются на сервере — кнопки
+diff --git a/storage/adapters/views.py b/storage/adapters/views.py
+index b2dfd12..6152ca5 100644
+--- a/storage/adapters/views.py
++++ b/storage/adapters/views.py
+@@ -2013,6 +2013,25 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
+ 
+         checklist_items = list(task.checklist_items.order_by('id'))
+ 
++        # P-3 (Спека P3 п. 3): блок «Источники» — письма-источники задания
++        # (EmailTaskLink) и черновик ответа «Re: …». Импорт на уровне
++        # функции: storage не зависит от mail на уровне модуля.
++        from mail.domain.services import can_convert_email
++
++        email_sources = list(
++            task.email_links.select_related(
++                'incoming_email__email_account',
++            ).order_by('pk')
++        )
++        reply_subject = ''
++        if email_sources:
++            source_subject = email_sources[0].incoming_email.subject or '(без темы)'
++            reply_subject = (
++                source_subject
++                if source_subject.lower().startswith('re:')
++                else f'Re: {source_subject}'
++            )
++
+         context = {
+             'task': task,
+             'project': task.project,
+@@ -2029,6 +2048,9 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
+                 1 for item in checklist_items if item.is_done
+             ),
+             'status_logs': status_logs,
++            'email_sources': email_sources,
++            'can_reply_email': bool(email_sources) and can_convert_email(user),
++            'reply_subject': reply_subject,
+         }
+         context.update(flags)
+         return render(request, self.template_name, context)
+diff --git a/storage/domain/services.py b/storage/domain/services.py
+index da1fbaa..715da12 100644
+--- a/storage/domain/services.py
++++ b/storage/domain/services.py
+@@ -3853,7 +3853,9 @@ def upload_document(
+         # W4-2: архивация больше не является безоговорочным запретом.
+         # Без утверждённого РВИ загрузка отклоняется сообщением об
+         # основании; с РВИ — разрешена (админ), связь расходуется.
+-        if not check_zone_permission(
++        # P-3: проверка уважает skip_zone_check — как и проверка целевой
++        # папки ниже (системные пути: RFI, регистрация из письма К10).
++        if not skip_zone_check and not check_zone_permission(
+             user, existing_doc.folder, section, zone=existing_zone
+         ):
+             zone_name = (

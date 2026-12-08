@@ -1,0 +1,109 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-6a: «Мои задания» — задания, где пользователь ответственный.
+Статусы: новое / в работе / готово; просроченные (срок в прошлом и не
+готово) подсвечены. Смена статуса — ответственный, автор задания или
+операционная роль почты.
+{% endcomment %}
+{% block title %}Мои задания — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-my-tasks">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
+      <h1 class="h4 mb-1 mt-1">Мои задания</h1>
+      <div class="text-secondary small">
+        Задания из подтверждённых писем. Просрочено: {{ overdue_count }}.
+      </div>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'mail:owner_queue' %}">
+        <i class="bi bi-inbox me-1" aria-hidden="true"></i>Моя очередь
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="table-responsive">
+    <table class="table table-sm align-middle" data-role="my-tasks-table">
+      <thead>
+        <tr>
+          <th scope="col">Задание</th>
+          <th scope="col">Объект</th>
+          <th scope="col">Письмо</th>
+          <th scope="col">Срок</th>
+          <th scope="col">Статус</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for task in tasks %}
+          <tr data-role="my-task-row" data-task-id="{{ task.pk }}"
+              data-overdue="{% if task.is_overdue %}1{% else %}0{% endif %}"
+              {% if task.is_overdue %}class="table-danger"{% endif %}>
+            <td>
+              <div class="fw-semibold">{{ task.title|truncatechars:100 }}</div>
+              <div class="text-secondary small">создано {{ task.created_at|date:"d.m.Y H:i" }}</div>
+            </td>
+            <td class="small">
+              <a href="{% url 'mail:object_dossier' task.object_id %}">
+                {{ task.object.code }}
+              </a>
+              <div class="text-secondary">{{ task.object.name|truncatechars:40 }}</div>
+            </td>
+            <td class="small">
+              {% if task.email_id %}
+                <a href="{% url 'mail:email_card' task.email_id %}">
+                  {{ task.email.registered_no|default:"—" }}
+                </a>
+              {% else %}—{% endif %}
+            </td>
+            <td class="text-nowrap small">
+              {% if task.due_date %}
+                {{ task.due_date|date:"d.m.Y" }}
+                {% if task.is_overdue %}
+                  <span class="badge text-bg-danger ms-1" data-role="task-overdue-badge">Просрочено</span>
+                {% endif %}
+              {% else %}—{% endif %}
+            </td>
+            <td>
+              <span class="badge
+                {% if task.status == 'new' %}text-bg-primary
+                {% elif task.status == 'in_progress' %}text-bg-warning
+                {% else %}text-bg-success{% endif %}">{{ task.get_status_display }}</span>
+            </td>
+            <td class="text-end">
+              <form method="post" action="{% url 'mail:task_status' task.pk %}"
+                    class="d-flex gap-1 justify-content-end"
+                    data-role="task-status-form">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.path }}">
+                <select name="status" class="form-select form-select-sm w-auto"
+                        aria-label="Статус задания">
+                  {% for code, title in task_statuses %}
+                    <option value="{{ code }}" {% if task.status == code %}selected{% endif %}>{{ title }}</option>
+                  {% endfor %}
+                </select>
+                <button type="submit" class="btn btn-sm btn-outline-secondary">OK</button>
+              </form>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="6" class="text-center text-secondary py-4">
+              Заданий нет — они появляются при подтверждении письма
+              с категорией TASK_REQUEST, где вы ответственный.
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

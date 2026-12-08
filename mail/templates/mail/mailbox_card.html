@@ -1,0 +1,159 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-7б: карточка рабочего ящика Mailbox. Поля IMAP-подключения (хост,
+порт, режим шифрования, логин, секрет только на запись), статус
+последнего сбора (когда / сколько новых / ошибка) и синхронная
+проверка подключения. Открытый секрет и Fernet-токен не выводятся.
+{% endcomment %}
+{% block title %}Ящик {{ mailbox.email }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-mailbox-card">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:mailboxes' %}" class="text-decoration-none small">&larr; Мои ящики</a>
+      <h1 class="h4 mb-1 mt-1">
+        {{ mailbox.email }}
+        {% if mailbox.status == 'active' %}
+          <span class="badge text-bg-success align-middle">Активен</span>
+        {% else %}
+          <span class="badge text-bg-secondary align-middle">Отключён</span>
+        {% endif %}
+      </h1>
+      <div class="text-secondary small">
+        Владелец: {{ mailbox.user.username }} · {{ mailbox.company }}
+      </div>
+    </div>
+    <div class="ms-auto d-flex gap-2 flex-wrap">
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-owner-queue-link"
+         href="{% url 'mail:owner_queue' %}">
+        <i class="bi bi-inbox me-1" aria-hidden="true"></i>Моя очередь
+      </a>
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% elif message.tags == 'info' %}info{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  <div class="row g-3">
+    <div class="col-lg-7">
+      <div class="card shadow-sm" data-role="mail-mailbox-connection">
+        <div class="card-header small text-secondary">IMAP-подключение</div>
+        <div class="card-body">
+          <form method="post" action="{% url 'mail:mailbox_card' mailbox.pk %}"
+                data-role="mail-mailbox-form">
+            {% csrf_token %}
+            <div class="row g-2">
+              <div class="col-md-8">
+                <label class="form-label small mb-1" for="mailboxHost">Сервер IMAP</label>
+                <input id="mailboxHost" type="text" name="host"
+                       class="form-control form-control-sm" maxlength="255"
+                       value="{{ mailbox.host }}" placeholder="imap.example.ru">
+              </div>
+              <div class="col-md-4">
+                <label class="form-label small mb-1" for="mailboxPort">Порт</label>
+                <input id="mailboxPort" type="number" name="port" min="1" max="65535"
+                       class="form-control form-control-sm" value="{{ mailbox.port }}">
+              </div>
+              <div class="col-md-6">
+                <label class="form-label small mb-1" for="mailboxEncryption">Шифрование</label>
+                <select id="mailboxEncryption" name="encryption"
+                        class="form-select form-select-sm">
+                  {% for value, label in encryption_choices %}
+                    <option value="{{ value }}" {% if mailbox.encryption == value %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-md-6">
+                <label class="form-label small mb-1" for="mailboxLogin">Логин</label>
+                <input id="mailboxLogin" type="text" name="login"
+                       class="form-control form-control-sm" maxlength="255"
+                       value="{{ mailbox.login }}" placeholder="ivanov@example.ru">
+              </div>
+              <div class="col-md-6">
+                <label class="form-label small mb-1" for="mailboxSecret">Секрет (пароль / app-password)</label>
+                <input id="mailboxSecret" type="password" name="secret"
+                       class="form-control form-control-sm"
+                       autocomplete="new-password" value=""
+                       placeholder="{% if has_secret %}задан — пусто: не менять{% else %}не задан{% endif %}">
+                <div class="form-text">
+                  Только для записи. Хранится в зашифрованном виде; значение
+                  на страницу не выводится.
+                </div>
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small mb-1" for="mailboxPollInterval">Интервал, с</label>
+                <input id="mailboxPollInterval" type="number" name="poll_interval"
+                       min="60" class="form-control form-control-sm"
+                       value="{{ mailbox.poll_interval }}">
+              </div>
+              <div class="col-md-3">
+                <label class="form-label small mb-1" for="mailboxStatus">Статус</label>
+                <select id="mailboxStatus" name="status" class="form-select form-select-sm">
+                  {% for value, label in status_choices %}
+                    <option value="{{ value }}" {% if mailbox.status == value %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary mt-3"
+                    data-role="mail-mailbox-save">
+              <i class="bi bi-save me-1" aria-hidden="true"></i>Сохранить
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-5">
+      <div class="card shadow-sm mb-3" data-role="mail-mailbox-status">
+        <div class="card-header small text-secondary">Последний сбор</div>
+        <div class="card-body small">
+          <dl class="row mb-0">
+            <dt class="col-6">Когда</dt>
+            <dd class="col-6">
+              {% if mailbox.last_fetch_at %}{{ mailbox.last_fetch_at|date:"d.m.Y H:i" }}{% else %}—{% endif %}
+            </dd>
+            <dt class="col-6">Новых писем</dt>
+            <dd class="col-6">{{ mailbox.last_fetch_created }}</dd>
+            <dt class="col-6">Последний UID</dt>
+            <dd class="col-6">{{ mailbox.last_seen_uid }}</dd>
+            <dt class="col-6">UIDVALIDITY</dt>
+            <dd class="col-6">{{ mailbox.uidvalidity|default:"—" }}</dd>
+            <dt class="col-6">Ошибок подряд</dt>
+            <dd class="col-6">{{ mailbox.failure_count }}</dd>
+            <dt class="col-6">Ошибка</dt>
+            <dd class="col-6">
+              {% if mailbox.last_error %}
+                <span class="text-danger">{{ mailbox.last_error }}</span>
+              {% else %}—{% endif %}
+            </dd>
+          </dl>
+        </div>
+      </div>
+
+      <div class="card shadow-sm" data-role="mail-mailbox-check">
+        <div class="card-header small text-secondary">Проверка подключения</div>
+        <div class="card-body">
+          <p class="small text-secondary mb-2">
+            Синхронная проверка IMAP-логина без сбора писем. Счётчик ошибок
+            сбора не меняется — это отдельное действие.
+          </p>
+          <form method="post" action="{% url 'mail:mailbox_check' mailbox.pk %}"
+                data-role="mail-mailbox-check-form">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-primary"
+                    data-role="mail-mailbox-check-submit"
+                    {% if not can_check %}disabled title="Сначала укажите сервер, логин и секрет"{% endif %}>
+              <i class="bi bi-plug me-1" aria-hidden="true"></i>Проверить подключение
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

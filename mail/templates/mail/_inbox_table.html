@@ -2,12 +2,37 @@
 P-1: HTMX-фрагмент реестра писем — перегружается формой фильтров.
 Спам скрыт из общих списков (виден только держателям права «спам»
 при явном фильтре статуса).
+P-5: письмо с подсказкой LLM без подтверждения человеком помечается
+в реестре признаком «Подтвердить» (очередь «Подтвердить», фильтр
+«Подтверждение»).
 {% endcomment %}
+{% if request.htmx %}
+  {% comment %}
+    М-4-UI-2а: счётчик секции «Ещё фильтры» лежит вне #mail-list, поэтому
+    при HTMX-свопе списка обновляем его innerHTML out-of-band.
+  {% endcomment %}
+  <span id="mailExtraFiltersCount" hx-swap-oob="innerHTML">Ещё фильтры{% include 'mail/_extra_filter_count.html' %}</span>
+  {% comment %}
+    М-4-UI-3-fix-3: после HTMX-свопа фильтров адрес страницы меняется
+    (hx-push-url), но скрытое поле next живёт вне #mail-list и остаётся
+    старым. OOB-обновление возвращает в редирект массового действия
+    актуальные фильтры (и номер страницы, если он был).
+  {% endcomment %}
+  <input type="hidden" id="mailBulkNext" name="next"
+         value="{{ request.get_full_path }}" hx-swap-oob="true">
+{% endif %}
+{% include 'mail/_active_filters.html' %}
 <div id="mail-list" data-role="mail-list">
   <div class="table-responsive">
     <table class="table table-hover table-sm align-middle">
       <thead>
         <tr>
+          <th scope="col" class="mail-col-check">
+            <input type="checkbox" class="form-check-input"
+                   data-role="mail-select-all"
+                   aria-label="Выделить все письма на текущей странице"
+                   title="Выделить все письма на текущей странице">
+          </th>
           <th scope="col">Рег. №</th>
           <th scope="col">Тема</th>
           <th scope="col">Отправитель</th>
@@ -22,6 +47,12 @@ P-1: HTMX-фрагмент реестра писем — перегружает�
       <tbody>
         {% for email in emails %}
           <tr data-role="mail-row" data-status="{{ email.status }}">
+            <td class="mail-col-check">
+              <input type="checkbox" class="form-check-input mail-row-check"
+                     name="ids" value="{{ email.pk }}"
+                     data-role="mail-row-check"
+                     aria-label="Выбрать письмо {{ email.registered_no|default:email.pk }}">
+            </td>
             <td class="text-nowrap">
               <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no }}</a>
             </td>
@@ -32,6 +63,13 @@ P-1: HTMX-фрагмент реестра писем — перегружает�
                 <span class="badge text-bg-light border ms-1"
                       title="Вложений: {{ email.attachments.count }}">
                   <i class="bi bi-paperclip" aria-hidden="true"></i> {{ email.attachments.count }}
+                </span>
+              {% endif %}
+              {% if email.is_control_set %}
+                <span class="badge text-bg-light border ms-1"
+                      data-role="mail-control-set"
+                      title="Синтетическое письмо контрольного набора — в метриках не участвует">
+                  Контрольный набор
                 </span>
               {% endif %}
             </td>
@@ -48,8 +86,39 @@ P-1: HTMX-фрагмент реестра писем — перегружает�
                 {% elif email.status == 'registered' %}text-bg-success
                 {% elif email.status == 'spam' %}text-bg-danger
                 {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
+              {% if email.needs_category_confirmation %}
+                <span class="badge text-bg-warning ms-1"
+                      data-role="mail-needs-confirm"
+                      title="Есть подсказка LLM — требуется подтверждение категории человеком">
+                  Подтвердить
+                </span>
+              {% endif %}
             </td>
-            <td class="small">{{ email.category|default:"—" }}</td>
+            <td class="small">
+              {% comment %}
+                P-5b: название категории из справочника БД, код — вторичной
+                меткой/тултипом. Старая (отключённая) категория или код,
+                которого нет в справочнике, показываются как есть.
+              {% endcomment %}
+              {% if email.category %}
+                {% if email.category_title %}
+                  <span data-role="mail-category-title">{{ email.category_title }}</span>
+                  <span class="text-secondary"
+                        title="Код категории: {{ email.category }}">· {{ email.category }}</span>
+                {% else %}
+                  <span class="text-secondary"
+                        title="Категория не найдена в справочнике — показана как есть">{{ email.category }}</span>
+                {% endif %}
+              {% elif email.suggested_category %}
+                {% if email.suggested_category_title %}
+                  <span class="text-secondary" data-role="mail-suggested-category-title">{{ email.suggested_category_title }}
+                    <span title="Код категории: {{ email.suggested_category }}">· {{ email.suggested_category }}</span>
+                    (подсказка)</span>
+                {% else %}
+                  <span class="text-secondary">{{ email.suggested_category }} (подсказка)</span>
+                {% endif %}
+              {% else %}—{% endif %}
+            </td>
             <td class="small">{{ email.project.code|default:"—" }}</td>
             <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
             <td class="text-nowrap small">
@@ -58,7 +127,7 @@ P-1: HTMX-фрагмент реестра писем — перегружает�
           </tr>
         {% empty %}
           <tr>
-            <td colspan="9" class="text-center text-secondary py-4">
+            <td colspan="10" class="text-center text-secondary py-4">
               Писем нет — измените фильтры или дождитесь сбора.
             </td>
           </tr>
@@ -66,7 +135,18 @@ P-1: HTMX-фрагмент реестра писем — перегружает�
       </tbody>
     </table>
   </div>
-  <div class="text-secondary small">
-    Всего писем: {{ emails|length }}
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <div class="text-secondary small">
+      Всего писем: {{ page_obj.paginator.count }}
+      · {{ page_size }} на странице
+    </div>
+    {% if page_obj.paginator.num_pages > 1 %}
+      {% comment %}
+        М-4-UI-3-fix-3: пагинация 100 писем/страница, общий шаблон
+        _pagination.html. Ссылки {% querystring %}: все активные фильтры
+        и сортировка сохраняются, меняется только page.
+      {% endcomment %}
+      {% include 'mail/_pagination.html' with pagination_label='Страницы реестра писем' %}
+    {% endif %}
   </div>
 </div>

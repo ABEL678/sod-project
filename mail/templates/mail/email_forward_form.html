@@ -1,0 +1,43 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-3 (Спека P3): «Перенаправить» — черновик исходящего письма «Fwd: …»
+с цитатой письма и вводимым получателем; related_object — само письмо.
+Отправка — отдельное явное действие из карточки исходящего (право ГИП/РО).
+{% endcomment %}
+{% block title %}Перенаправить письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container py-3" data-role="mail-forward-form">
+  <a href="{% url 'mail:email_card' email.pk %}" class="text-decoration-none small">&larr; Карточка письма {{ email.registered_no }}</a>
+  <h1 class="h4 mb-3 mt-1">Перенаправить письмо</h1>
+
+  {% if errors %}
+    <div class="alert alert-danger py-2" data-role="form-errors">
+      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+    </div>
+  {% endif %}
+
+  <form method="post" class="row g-3">
+    {% csrf_token %}
+    <div class="col-md-8">
+      <label class="form-label" for="fwRecipient">Адрес получателя</label>
+      <input id="fwRecipient" name="recipient" type="email" class="form-control"
+             value="{{ form_data.recipient }}" required>
+    </div>
+    <div class="col-12">
+      <label class="form-label" for="fwComment">Комментарий (необязательно)</label>
+      <textarea id="fwComment" name="comment" class="form-control" rows="3">{{ form_data.comment }}</textarea>
+    </div>
+    <div class="col-12 d-flex gap-2">
+      <button type="submit" class="btn btn-primary" data-role="mail-forward-submit">
+        Создать черновик перенаправления
+      </button>
+      <a class="btn btn-outline-secondary" href="{% url 'mail:email_card' email.pk %}">Отмена</a>
+    </div>
+  </form>
+
+  <div class="card shadow-sm mt-3">
+    <div class="card-header small text-secondary">В черновик будет включена цитата письма</div>
+    <div class="card-body small" style="white-space: pre-wrap;">{{ email.body_text|default:"(пусто)" }}</div>
+  </div>
+</div>
+{% endblock %}

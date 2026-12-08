@@ -91,12 +91,20 @@ class FetchCycleTests(MailTestBase):
             self._raw('mid-f2@example.ru'),
         ]
         report = fetch_new_emails(self.account.pk, transport=NullTransport(inbox=raws))
-        self.assertEqual(report, {'fetched': 2, 'created': 2, 'skipped': 0})
+        # P-5: в отчёте появился счётчик queued — новые письма поставлены
+        # в очередь LLM-сортировки (без вызова модели в цикле сбора).
+        self.assertEqual(
+            report,
+            {'fetched': 2, 'created': 2, 'skipped': 0, 'queued': 2},
+        )
         # Повторная попытка сбора того же письма (критерий приёмки P-1).
         repeat = fetch_new_emails(
             self.account.pk, transport=NullTransport(inbox=[raws[0]]),
         )
-        self.assertEqual(repeat, {'fetched': 1, 'created': 0, 'skipped': 1})
+        self.assertEqual(
+            repeat,
+            {'fetched': 1, 'created': 0, 'skipped': 1, 'queued': 0},
+        )
         self.assertEqual(self.account.incoming_emails.count(), 2)
 
     def test_fetch_unknown_or_inactive_account_raises(self):

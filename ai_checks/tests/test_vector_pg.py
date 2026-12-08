@@ -1,7 +1,8 @@
 """Ф0.2 (часть 2): PgVectorBackend.search — поведение и tenant-фильтры.
 
-На SQLite (dev/тесты) search недоступен по контракту (NotImplementedError);
-полный end-to-end поиск выполняется только на PostgreSQL (skip).
+В не-PostgreSQL окружениях search недоступен по контракту
+(NotImplementedError); полный end-to-end поиск выполняется только на
+PostgreSQL (skip).
 """
 
 from django.db import connection
@@ -11,8 +12,8 @@ from unittest import skipUnless
 from ai_checks.adapters.vector_pg import PgVectorBackend, visibility_filter
 
 
-class PgVectorBackendSqliteTests(TestCase):
-    def test_search_raises_not_implemented_on_sqlite(self):
+class PgVectorBackendNonPostgresTests(TestCase):
+    def test_search_raises_not_implemented_off_postgres(self):
         if connection.vendor == 'postgresql':
             self.skipTest('Тест для не-PostgreSQL окружений')
         with self.assertRaises(NotImplementedError) as ctx:

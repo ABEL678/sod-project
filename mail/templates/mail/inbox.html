@@ -1,57 +1,344 @@
 {% extends 'storage/base.html' %}
+{% load static %}
 {% comment %}
 P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
 писем с фильтрами. HTMX: форма фильтров перегружает только список
 (#mail-list), рендер — mail/_inbox_table.html.
+P-5: ссылки на дашборд ПДО и очередь «Подтвердить» (бейдж-счётчик —
+контекст-процессор mail.context_processors.mail_menu).
 {% endcomment %}
 {% block title %}Почта — Stream-CAD{% endblock %}
+{% block extra_css %}
+  {% comment %}
+    М-4-UI-2а-fix-2: критический слой вёрстки фильтр-бара прямо в шаблоне.
+    Причина, по которой прежняя правка не доходила до браузера: на стенде
+    собранный `staticfiles/css/redesign.css` (и прод-статика) отставал от
+    шаблона, поэтому правила `.mail-filters__row`/`.mail-field--*` в
+    браузер не попадали — оставался только Bootstrap (`width:100%`), и
+    поля растягивались на всю ширину. Инлайн-правила применяются всегда,
+    независимо от collectstatic/кэша; источник истины — redesign.css.
+  {% endcomment %}
+  <style>
+    .mail-filters__row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      align-items: flex-end;
+      gap: 8px 10px;
+    }
+    .mail-field {
+      min-width: 0;
+      flex-grow: 0;
+      flex-shrink: 0;
+    }
+    .mail-field .form-control,
+    .mail-field .form-select {
+      width: 100%;
+    }
+    .mail-field--q { flex: 0 0 220px; }
+    .mail-field--sender { flex: 0 0 260px; }
+    .mail-field--category { flex: 0 0 240px; }
+    .mail-field--status { flex: 0 0 200px; }
+    .mail-field--sort { flex: 0 0 200px; }
+    .mail-field--project { flex: 0 0 220px; }
+    .mail-field--assignee { flex: 0 0 220px; }
+    .mail-field--due { flex: 0 0 200px; }
+    .mail-field--pending { flex: 0 0 200px; }
+    .mail-field--date { flex: 0 0 140px; }
+    @media (max-width: 767.98px) {
+      .mail-filters__row { gap: 8px; }
+      .mail-field { flex: 1 1 calc(50% - 4px); }
+      .mail-field--q,
+      .mail-field--sender,
+      .mail-field--date { flex: 1 1 100%; }
+    }
+    @media (max-width: 575.98px) {
+      .mail-field { flex: 1 1 100%; }
+    }
+    {% comment %}
+      М-4-UI-3-fix-2: критический контракт sticky-панели массовых действий.
+      Дублируется инлайном по той же причине, что и фильтр-бар выше:
+      собранная staticfiles-копия может отставать/кэшироваться, а
+      inline-правило применяется всегда. Источник истины —
+      static/css/redesign.css (там же предел containing block и z-шкала).
+    {% endcomment %}
+    .mail-bulk-panel {
+      position: -webkit-sticky;
+      position: sticky;
+      bottom: 12px;
+      z-index: 1035;
+    }
+    {% comment %}
+      М-4-UI-3-fix-3: критический контракт липкого фильтр-бара. Дублируется
+      инлайном по той же причине, что и правила выше: собранная
+      staticfiles-копия может отставать/кэшироваться. Источник истины —
+      static/css/redesign.css (там же --mail-filter-bar-h для thead).
+    {% endcomment %}
+    :root {
+      --mail-filter-bar-h: 64px;
+      --z-mail-filter-bar: 1038;
+    }
+    @media (max-width: 767.98px) {
+      :root { --mail-filter-bar-h: 140px; }
+    }
+    .mail-filter-bar,
+    .mail-filters__row.mail-filters__primary {
+      position: -webkit-sticky;
+      position: sticky;
+      top: var(--topbar-h, 56px);
+      z-index: 1038;
+      background: var(--c-bg-app);
+    }
+  </style>
+{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-inbox">
-  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-    <div>
-      <h1 class="h4 mb-1">Почта</h1>
-      <div class="text-secondary small">
-        Реестр внешней корреспонденции (К10). Конвертация в задания и
-        документы — этап P-3, LLM-сортировка — этап P-5.
+  {% comment %}
+    P-5c: шапочная зона реестра — заголовок/действия и фильтры — закреплена
+    целиком под sticky-топбаром (top: var(--topbar-h), см. redesign.css).
+  {% endcomment %}
+  <div class="mail-sticky-head" data-role="mail-sticky-head">
+    <div class="mail-head-row d-flex flex-wrap align-items-center gap-2">
+      <div>
+        <h1 class="h4 mb-1">Почта</h1>
+        {# P-5b: одна строка без внутренних номеров контуров (К10). #}
+        <div class="text-secondary small">
+          Подсказка LLM применяется только после подтверждения человеком.
+        </div>
+      </div>
+      {# М-4-UI-2а-fix: кнопки действий — плотный ряд без лишних отступов. #}
+      {# М-4-UI-2а-fix-2: ряд кнопок по левому краю (ms-auto убран). #}
+      <div class="d-flex align-items-center flex-wrap mail-actions">
+        {% if can_view_pdo_dashboard %}
+          <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
+             href="{% url 'mail:dashboard' %}">
+            <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
+          </a>
+        {% endif %}
+        <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"
+           href="{% url 'mail:inbox' %}?pending=1"
+           title="Письма с подсказкой LLM без подтверждения категории человеком">
+          <i class="bi bi-patch-check me-1" aria-hidden="true"></i>Подтвердить{% if mail_pending_count %} ({{ mail_pending_count }}){% endif %}
+        </a>
+        {% comment %}
+          P-6a: рабочий почтовый поток — своя очередь подтверждения
+          привязки, «мои задания», ручной завоз .eml.
+        {% endcomment %}
+        <a class="btn btn-sm btn-outline-success" data-role="mail-owner-queue-link"
+           href="{% url 'mail:owner_queue' %}"
+           title="Письма моего рабочего ящика без подтверждённой привязки к объекту">
+          <i class="bi bi-inbox me-1" aria-hidden="true"></i>Моя очередь{% if owner_queue_count %} ({{ owner_queue_count }}){% endif %}
+        </a>
+        <a class="btn btn-sm btn-outline-secondary" data-role="mail-my-tasks-link"
+           href="{% url 'mail:my_tasks' %}">
+          <i class="bi bi-list-check me-1" aria-hidden="true"></i>Мои задания
+        </a>
+        <a class="btn btn-sm btn-outline-secondary" data-role="mail-import-link"
+           href="{% url 'mail:import_eml' %}">
+          <i class="bi bi-envelope-plus me-1" aria-hidden="true"></i>Завезти .eml
+        </a>
+        <a class="btn btn-sm btn-outline-secondary" data-role="mail-mailboxes-link"
+           href="{% url 'mail:mailboxes' %}"
+           title="Подключение рабочих ящиков и состояние IMAP-сбора">
+          <i class="bi bi-envelope-at me-1" aria-hidden="true"></i>Мои ящики
+        </a>
+        {% if can_fetch_mail %}
+          <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-primary"
+                    title="Аварийный сбор по всем ящикам компании (без ожидания расписания)">
+              <i class="bi bi-envelope-arrow-down me-1" aria-hidden="true"></i>Собрать почту
+            </button>
+          </form>
+        {% endif %}
+        <a class="btn btn-sm btn-outline-secondary"
+           data-role="mail-refresh"
+           href="{% url 'mail:inbox' %}">
+          <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
+        </a>
       </div>
     </div>
-    <a class="btn btn-sm btn-outline-secondary ms-auto"
-       data-role="mail-refresh"
-       href="{% url 'mail:inbox' %}">
-      <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Обновить
-    </a>
+
+    {% comment %}
+      P-5c: на телефоне фильтры можно свернуть кнопкой, чтобы sticky-зона
+      не занимала пол-экрана; по умолчанию панель раскрыта (show) —
+      основные условия видны сразу.
+      М-4-UI-2а: компактный фильтр-бар. Всегда видимы поиск/отправитель,
+      категория, статус и сортировка; проект/объект, исполнитель, срок,
+      подтверждение и период получения — в секции «Ещё фильтры» (details).
+      Активные фильтры выше реестра — чипами; счётчик секции и чипы
+      рендерятся вместе с фрагментом _inbox_table.html (HTMX-своп).
+      М-4-UI-2: поиск по теме/тексту — первое поле бара; реестр — по
+      100 писем на страницу (ссылки страниц сохраняют фильтры).
+    {% endcomment %}
+    <button type="button"
+            class="btn btn-sm btn-outline-secondary d-md-none mail-filters-toggle"
+            data-bs-toggle="collapse" data-bs-target="#mailFiltersCollapse"
+            aria-expanded="true"
+            aria-controls="mailFiltersCollapse"
+            data-role="mail-filters-toggle">
+      <i class="bi bi-funnel me-1" aria-hidden="true"></i>Фильтры
+    </button>
+    <div class="collapse d-md-block show" id="mailFiltersCollapse">
+      <form method="get" id="mailFiltersForm" class="mail-filters"
+            hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
+            hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
+            hx-push-url="true"
+            data-role="mail-filters">
+        {% comment %}
+          М-4-UI-2а-fix: не сетка на всю ширину, а плотный flex-ряд —
+          каждое поле шириной по содержимому (см. static/css/redesign.css,
+          .mail-field--*). Перенос — только при нехватке ширины.
+        {% endcomment %}
+        <div class="mail-filters__row mail-filters__primary mail-filter-bar"
+             data-role="mail-filter-bar">
+          <div class="mail-field mail-field--q">
+            <label class="form-label" for="mailSearchFilter">Поиск</label>
+            {{ filter.form.q }}
+          </div>
+          <div class="mail-field mail-field--sender">
+            <label class="form-label" for="mailSenderFilter">От кого</label>
+            {{ filter.form.sender }}
+            <datalist id="mailSenderOptions">
+              {% for option in sender_options %}
+                <option value="{{ option.value }}">{% if option.label %}{{ option.label }}{% endif %}</option>
+              {% endfor %}
+            </datalist>
+          </div>
+          <div class="mail-field mail-field--category">
+            <div class="mail-field__caption">
+              <label class="form-label" for="mailCategoryFilter">Категория</label>
+              {% comment %}
+                М-4-UI-2а-fix: подсказка — не отдельной строкой, а мелкой
+                подписью рядом с лейблом (полный текст — в title).
+              {% endcomment %}
+              <span class="mail-field__hint"
+                    title="Письма без подтверждённой категории видны только при пустом фильтре">
+                только подтверждённые
+              </span>
+            </div>
+            {{ filter.form.category }}
+          </div>
+          <div class="mail-field mail-field--status">
+            <label class="form-label" for="mailStatusFilter">Статус</label>
+            {{ filter.form.status }}
+          </div>
+          <div class="mail-field mail-field--sort">
+            <label class="form-label" for="mailSortFilter">Сортировка</label>
+            <select id="mailSortFilter" name="sort" class="form-select form-select-sm"
+                    form="mailFiltersForm"
+                    hx-get="" hx-target="#mail-list" hx-trigger="change"
+                    hx-include="closest form"
+                    aria-label="Сортировка реестра по дате получения">
+              {% for code, title in sort_choices %}
+                <option value="{{ code }}" {% if sort == code %}selected{% endif %}>{{ title }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        {% comment %}
+          М-4-UI-2а: свёрнутые условия. Счётчик в summary показывает,
+          сколько условий задано, чтобы фильтр не терялся в закрытой
+          секции; значение обновляется OOB-свопом из _inbox_table.html.
+        {% endcomment %}
+        <details class="mail-more-filters" id="mailMoreFilters" data-role="mail-more-filters">
+          <summary class="mail-more-filters__summary" data-role="mail-more-filters-toggle">
+            <i class="bi bi-sliders2" aria-hidden="true"></i>
+            <span id="mailExtraFiltersCount">Ещё фильтры{% include 'mail/_extra_filter_count.html' %}</span>
+            <span class="mail-more-filters__caption">проект, исполнитель, срок, подтверждение, период</span>
+          </summary>
+          <div class="mail-filters__row mail-more-filters__fields">
+            <div class="mail-field mail-field--project">
+              <label class="form-label" for="mailProjectFilter">Проект / объект</label>
+              {{ filter.form.project }}
+            </div>
+            <div class="mail-field mail-field--assignee">
+              <label class="form-label" for="mailAssigneeFilter">Исполнитель</label>
+              {{ filter.form.assigned_to }}
+            </div>
+            <div class="mail-field mail-field--due">
+              <label class="form-label" for="mailDueFilter">Срок</label>
+              {{ filter.form.due }}
+            </div>
+            <div class="mail-field mail-field--pending">
+              <label class="form-label" for="mailPendingFilter">Подтверждение</label>
+              {{ filter.form.pending }}
+            </div>
+            <div class="mail-field mail-field--date">
+              <label class="form-label" for="mailReceivedFromFilter">Получено с</label>
+              {{ filter.form.received_from }}
+            </div>
+            <div class="mail-field mail-field--date">
+              <label class="form-label" for="mailReceivedToFilter">Получено по</label>
+              {{ filter.form.received_to }}
+            </div>
+          </div>
+        </details>
+      </form>
+    </div>
   </div>
 
-  <form method="get" id="mailFiltersForm" class="row g-2 align-items-end mb-3"
-        hx-get="{% url 'mail:inbox' %}" hx-target="#mail-list"
-        hx-trigger="change from:#mailFiltersForm, submit" hx-swap="innerHTML"
-        data-role="mail-filters">
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailStatusFilter">Статус</label>
-      {{ filter.form.status }}
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  {% if stalled_accounts %}
+    <div class="alert alert-warning py-2" data-role="mail-stalled-badge" role="alert">
+      <i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>
+      {% for stalled in stalled_accounts %}
+        <strong>Сбор остановлен{% if stalled.minutes is not None %} {{ stalled.minutes }} мин{% endif %}</strong>
+        — {{ stalled.name }} (неудачных циклов: {{ stalled.failure_count }})
+        {% if not forloop.last %}<br>{% endif %}
+      {% endfor %}
+      <div class="text-secondary small">Реестр продолжает работать; проверьте настройки ящика или сеть.</div>
     </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailCategoryFilter">Категория</label>
-      {{ filter.form.category }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailProjectFilter">Проект</label>
-      {{ filter.form.project }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailAssigneeFilter">Исполнитель</label>
-      {{ filter.form.assigned_to }}
-    </div>
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1" for="mailDueFilter">Срок</label>
-      {{ filter.form.due }}
-    </div>
-    <div class="col-6 col-md-2">
-      <button type="reset" class="btn btn-sm btn-outline-secondary w-100"
-              onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
+  {% endif %}
+
+  {% comment %}
+    М-4-UI-3: массовые действия. Форма охватывает таблицу; панель
+    показывается JS при наличии выделения (без перезагрузки). Выделение
+    действует только на текущую страницу — между страницами не
+    переносится (сознательное упрощение). Только POST + CSRF; кнопки
+    используют formaction, сервер проверяет права построчно.
+  {% endcomment %}
+  <form method="post" id="mailBulkForm" data-role="mail-bulk-form">
+    {% csrf_token %}
+    <input type="hidden" id="mailBulkNext" name="next" value="{{ request.get_full_path }}">
+    {% include 'mail/_inbox_table.html' %}
+    <div class="mail-bulk-panel" data-role="mail-bulk-panel" hidden>
+      <span class="mail-bulk-panel__count" aria-live="polite">
+        Выбрано: <strong data-role="mail-bulk-count">0</strong>
+      </span>
+      <div class="mail-bulk-panel__actions">
+        {% if can_mark_spam %}
+          <button type="submit" class="btn btn-sm btn-outline-danger"
+                  formaction="{% url 'mail:bulk_spam' %}"
+                  data-role="mail-bulk-spam">
+            <i class="bi bi-slash-circle me-1" aria-hidden="true"></i>Разметить спамом
+          </button>
+        {% endif %}
+        {% if can_assign_email %}
+          <button type="submit" class="btn btn-sm btn-outline-secondary"
+                  formaction="{% url 'mail:bulk_archive' %}"
+                  data-role="mail-bulk-archive">
+            <i class="bi bi-archive me-1" aria-hidden="true"></i>В архив
+          </button>
+        {% endif %}
+      </div>
+      <span class="mail-bulk-panel__hint">
+        до 200 писем; выделение — в пределах текущей страницы
+      </span>
     </div>
   </form>
-
-  {% include 'mail/_inbox_table.html' %}
 </div>
+{% comment %}
+  М-4-UI-3-fix: скрипт подключается здесь, в content, а не в extra_js —
+  чтобы подключение не зависело от рендера блока базового шаблона.
+  Версия ?v= сбрасывает кэш; при правке mail_bulk.js её нужно поднимать.
+{% endcomment %}
+<script src="{% static 'js/mail_bulk.js' %}?v=20261206-m4ui3-fix3" defer></script>
 {% endblock %}

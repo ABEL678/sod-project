@@ -1,0 +1,1 @@
+{% with p=request.GET.project|yesno:"1,0" a=request.GET.assigned_to|yesno:"1,0" d=request.GET.due|yesno:"1,0" n=request.GET.pending|yesno:"1,0" f=request.GET.received_from|yesno:"1,0" t=request.GET.received_to|yesno:"1,0" %}{% with total=p|add:a|add:d|add:n|add:f|add:t %}{% if total %} ({{ total }}){% endif %}{% endwith %}{% endwith %}

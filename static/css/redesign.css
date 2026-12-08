@@ -2,7 +2,39 @@
 /* Спринт 8 (правка): топбар — тёмный графит #1E293B (см. tokens.json).
    Кнопки — ghost с полупрозрачным белым фоном, лого — в белой плашке,
    крошки — светлые (текст on-dark). */
-.topbar { position: relative; z-index: 1045; height: 52px; background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
+/* P-5b: шапка закреплена (sticky) — не уезжает при прокрутке длинных
+   реестров/дашбордов. z-index 1045 — выше контента, но ниже модалок
+   Bootstrap (1055); собственные дропдауны топбара живут в его
+   stacking context (isolation: isolate) и остаются кликабельными.
+   P-5c: высота шапки — единая переменная: по ней же встают sticky-зоны
+   страниц (панель действий + фильтры реестра почты). */
+:root {
+    --topbar-h: 56px;
+    /* М-4-UI-3-fix: единая шкала слоёв. Шапка сайта — самый верхний
+       sticky-слой страницы, ниже — зона фильтров реестра, ещё ниже —
+       панель массовых действий и липкая шапка таблицы. Любой новый
+       sticky-элемент берёт z-index из этой шкалы, а не «на глаз». */
+    --z-topbar: 1045;
+    --z-mail-sticky-head: 1040;
+    /* М-4-UI-3-fix-3: липкий фильтр-бар — между sticky-head и панелью. */
+    --z-mail-filter-bar: 1038;
+    --z-mail-bulk-panel: 1035;
+    --z-mail-thead: 1030;
+    /* М-4-UI-3-fix-3: высота прилипшего фильтр-бара. Нужна sticky-thead
+       очереди: top = --topbar-h + высота бара. Значение — фолбэк (JS
+       mail_bulk.js перемеряет фактическую высоту и переопределяет
+       переменную на :root). Десктоп — один ряд полей, мобильный —
+       две колонки/два ряда, поэтому фолбэк выше. */
+    --mail-filter-bar-h: 64px;
+}
+
+@media (max-width: 767.98px) {
+    :root {
+        --mail-filter-bar-h: 140px;
+    }
+}
+
+.topbar { position: sticky; top: 0; z-index: var(--z-topbar); height: var(--topbar-h); background: var(--c-bg-header); border-bottom: 1px solid var(--c-border-header); display: flex; align-items: center; padding: 0 16px; gap: 12px; }
 .topbar .brand { font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .topbar .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--c-accent); color: var(--c-text-inverse); display: grid; place-items: center; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .topbar .crumb { color: var(--c-text-on-dark-muted); font-size: 13.5px; display: flex; gap: 6px; }
@@ -18,7 +50,14 @@
 .topbar .form-control:focus { background: var(--c-bg-header-hover); border-color: var(--c-accent-on-header); outline: none; color: var(--c-text-on-dark); }
 /* Спринт 6: фокус в поиске хедера виден — оставляем общее фокус-кольцо */
 .topbar .form-control:focus-visible { box-shadow: var(--focus-ring); }
-body { background: var(--c-bg-app); font-family: 'Golos Text', 'Inter', system-ui, sans-serif; overflow-x: hidden; }
+/* М-4-UI-3-fix-2: overflow-x: clip, а не hidden.
+   overflow-x: hidden делает body scroll-контейнером (второй оси
+   вычисляется auto), и position: sticky потомков прилипает к
+   «неподвижному» scrollport body, а не к вьюпорту — панель массовых
+   действий уезжает вместе с таблицей. clip обрезает по горизонтали,
+   не создавая scroll-контейнер, поэтому sticky снова считается от
+   окна. hidden оставлен первым как fallback для старых браузеров. */
+body { background: var(--c-bg-app); font-family: 'Golos Text', 'Inter', system-ui, sans-serif; overflow-x: hidden; overflow-x: clip; }
 .container { max-width: 1060px; margin: 0 auto; padding: 24px; }
 
 .permission-checkbox:checked {
@@ -40,9 +79,8 @@ body { background: var(--c-bg-app); font-family: 'Golos Text', 'Inter', system-u
 /* T83: watermark brand.
    Аудит 6.0: правило ниже дублировалось вторым блоком (~строка 997) с другим
    opacity — оставлен один каноничный блок (opacity 0.30, см. низ файла). */
-.topbar {
-    position: relative;
-}
+/* P-5b: дублирующее position: relative снято — оно перекрывало sticky
+   из каноничного правила выше и возвращало «уезжающую» шапку. */
 
 .topbar > *:not(.brand-watermark) {
     position: relative;
@@ -154,8 +192,8 @@ tr[data-href],
     overflow: visible;
     gap: 8px;
     min-width: 0;
-    min-height: 52px;
-    height: auto;
+    min-height: var(--topbar-h);
+    height: var(--topbar-h);
     padding-top: 4px;
     padding-bottom: 4px;
     isolation: isolate;
@@ -241,6 +279,495 @@ tr[data-href],
 .topbar .spacer {
     flex: 0 0 auto;
     min-width: 8px;
+}
+
+/* ==========================================================================
+   P-5c: шапочная зона реестра почты — панель действий + панель фильтров
+   закреплены ЦЕЛИКОМ под sticky-топбаром.
+   top — высота топбара (--topbar-h); z-index — из шкалы слоёв
+   (--z-mail-sticky-head ниже --z-topbar и выше панели/строк таблицы);
+   фон непрозрачный (--c-bg-app), иначе строки просвечивают сквозь панель.
+   Отрицательные поля компенсируют padding .container-fluid, чтобы фон
+   закрывал всю ширину, а содержимое осталось выровненным по сетке.
+   ========================================================================== */
+.mail-sticky-head {
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: var(--z-mail-sticky-head);
+    background: var(--c-bg-app);
+    margin: 0 calc(var(--bs-gutter-x, 1.5rem) * -0.5) 12px;
+    padding: 0 calc(var(--bs-gutter-x, 1.5rem) * 0.5) 10px;
+    border-bottom: 1px solid var(--c-border-soft);
+    box-shadow: 0 10px 18px -18px rgba(15, 23, 42, 0.55);
+}
+
+.mail-sticky-head .mail-filters {
+    margin-bottom: 0;
+}
+
+/* ==========================================================================
+   М-4-UI-3-fix-3: липкий фильтр-бар реестра и очереди.
+   Бар закрепляется прямо под шапкой сайта (top = --topbar-h) на обоих
+   экранах: на реестре это первичный ряд .mail-filters__row внутри
+   sticky-head (P-5c), на очереди — GET-форма фильтров. Фон непрозрачный
+   (--c-bg-app), иначе под баром просвечивают строки таблицы.
+   z-index — из шкалы: ниже sticky-head (1040) и topbar (1045), выше
+   панели массовых действий (1035) и thead (1030).
+   ========================================================================== */
+.mail-filter-bar {
+    position: -webkit-sticky;
+    position: sticky;
+    top: var(--topbar-h);
+    z-index: var(--z-mail-filter-bar);
+    background: var(--c-bg-app);
+}
+
+/* Очередь: у формы-бара собственный нижний край, чтобы граница таблицы
+   не сливалась с полями при прокрутке (inset-тень не меняет высоту). */
+[data-role="mail-queue-filters"].mail-filter-bar {
+    box-shadow: inset 0 -1px 0 var(--c-border-soft);
+}
+
+.mail-filters-toggle {
+    margin-bottom: 8px;
+}
+
+/* ==========================================================================
+   М-4-UI-2а: компактный фильтр-бар реестра почты.
+   Верхний ряд — всегда видимые условия (поиск, отправитель, категория,
+   статус, сортировка); остальные — в <details> «Ещё фильтры». Чипы
+   активных фильтров — над таблицей, в потоке (не в sticky-зоне).
+   М-4-UI-2а-fix: вместо Bootstrap-сетки на всю ширину — плотный flex-ряд;
+   ширина каждого поля фиксирована по содержимому и не растягивается на
+   колонку. Перенос строк — только при нехватке ширины.
+   М-4-UI-2а-fix-2: ряд прижат к левому краю (justify-content:flex-start),
+   поля НЕ растягиваются и НЕ сжимаются — flex: 0 0 <ширина>px. Раньше
+   стояло flex: 0 1 <ширина>px: при нехватке места поля сжимались, а на
+   мобильном брейкпоинте flex:1 1 100% растягивал их на всю строку.
+   ========================================================================== */
+.mail-filters__row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    align-items: flex-end;
+    gap: 8px 10px;
+}
+
+.mail-field {
+    min-width: 0;
+    flex-grow: 0;
+    flex-shrink: 0;
+}
+
+.mail-field .form-control,
+.mail-field .form-select {
+    width: 100%;
+}
+
+/* Ширины полей (flex-basis, без роста и сжатия): селекты 200–240px,
+   «От кого» 260px, даты 140px. */
+.mail-field--q { flex: 0 0 220px; }
+.mail-field--sender { flex: 0 0 260px; }
+.mail-field--category { flex: 0 0 240px; }
+.mail-field--status { flex: 0 0 200px; }
+.mail-field--sort { flex: 0 0 200px; }
+.mail-field--project { flex: 0 0 220px; }
+.mail-field--assignee { flex: 0 0 220px; }
+.mail-field--due { flex: 0 0 200px; }
+.mail-field--pending { flex: 0 0 200px; }
+.mail-field--date { flex: 0 0 140px; }
+
+
+.mail-filters .form-label {
+    display: block;
+    margin-bottom: 2px;
+    font-size: 11px;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--c-text-secondary);
+}
+
+/* М-4-UI-2а-fix: лейбл категории и мелкая подсказка «только
+   подтверждённые» — в одну строку (подсказка 10.5px, полный текст в
+   title), а не отдельной строкой под полем. */
+.mail-field__caption {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+}
+
+.mail-field__hint {
+    min-width: 0;
+    font-size: 10.5px;
+    line-height: 1.2;
+    color: var(--c-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Действия в шапке реестра: та же плотность, что и у полей. */
+.mail-head-row {
+    margin-bottom: 8px;
+}
+
+.mail-actions {
+    gap: 6px;
+}
+
+.mail-actions form {
+    margin: 0;
+}
+
+.mail-actions .btn {
+    white-space: nowrap;
+}
+
+/* ==========================================================================
+   M-4-UI-3: панель массовых действий над таблицей реестра/очереди.
+   Показывается JS только при наличии выделения (атрибут hidden снимается
+   в static/js/mail_bulk.js).
+   М-4-UI-3-fix: панель липнет к низу вьюпорта (position: sticky;
+   bottom), поэтому видна сразу после выделения даже в длинной очереди
+   (сотни строк — панель в потоке оказывалась в десятках тысяч пикселей
+   ниже места клика). z-index — из шкалы слоёв: выше строк таблицы, ниже
+   зоны фильтров и шапки сайта; шапку не перекрывает.
+   М-4-UI-3-fix-2: sticky-bottom живёт только в пределах containing
+   block. Панель — прямой ребёнок form[data-role="mail-bulk-form"],
+   а форма охватывает ВСЮ таблицу и панель (см. inbox.html/queue.html),
+   поэтому «прилипание» не обрывается на конце обёртки таблицы.
+   Ни форма, ни .container-fluid не создают overflow-контейнер
+   (единственным был body — снят на overflow-x: clip). -webkit-sticky
+   оставлен для старых Safari.
+   ========================================================================== */
+.mail-col-check {
+    width: 34px;
+    text-align: center;
+    vertical-align: middle;
+}
+
+.mail-col-check .form-check-input {
+    margin: 0;
+    vertical-align: middle;
+}
+
+/* Контракт sticky-скоупа: содержащий блок панели — форма, охватывающая
+   таблицу целиком. Никакого overflow у неё быть не должно, иначе
+   position: sticky перестанет считаться от вьюпорта. */
+[data-role="mail-bulk-form"] {
+    overflow: visible;
+}
+
+.mail-bulk-panel {
+    position: -webkit-sticky;
+    position: sticky;
+    bottom: 12px;
+    z-index: var(--z-mail-bulk-panel);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 8px 0 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--c-border-default);
+    border-radius: 8px;
+    background: var(--c-bg-surface);
+    box-shadow: 0 8px 18px -16px rgba(15, 23, 42, 0.55);
+}
+
+.mail-bulk-panel[hidden] {
+    display: none !important;
+}
+
+.mail-bulk-panel__count {
+    font-size: 13px;
+    color: var(--c-text-primary);
+    white-space: nowrap;
+}
+
+.mail-bulk-panel__count strong {
+    font-weight: 600;
+}
+
+.mail-bulk-panel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.mail-bulk-panel__actions .btn {
+    white-space: nowrap;
+}
+
+.mail-bulk-panel__hint {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--c-text-secondary);
+    white-space: nowrap;
+}
+
+@media (max-width: 575.98px) {
+    .mail-bulk-panel__hint {
+        margin-left: 0;
+        white-space: normal;
+    }
+}
+
+/* ==========================================================================
+   М-4-UI-3-fix-3: строка пагинации реестра и очереди.
+   «Страница X из Y» + Пред/След + номера страниц (номера — только при
+   разумном количестве страниц, ≤ 7; шаблон mail/_pagination.html).
+   На узком экране номера скрываются: остаются Пред/След и счётчик,
+   вёрстка не разъезжается.
+   ========================================================================== */
+.mail-pagination {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.mail-pagination__summary {
+    white-space: nowrap;
+}
+
+@media (max-width: 575.98px) {
+    .mail-pagination {
+        gap: 6px;
+    }
+
+    .mail-pagination__number {
+        display: none;
+    }
+}
+
+/* ==========================================================================
+   M-4-UI-3-fix: липкая шапка таблицы очереди подтверждения.
+   В очереди фильтр-бар теперь тоже липкий (fix-3), поэтому thead
+   закрепляется НИЖЕ него: top = --topbar-h + --mail-filter-bar-h;
+   z-index = --z-mail-thead (ниже шапки 1045, бара 1038 и панели 1035,
+   выше строк таблицы).
+   На десктопе снимаем overflow с .table-responsive: иначе он становится
+   scroll-контейнером, и sticky-thead прилипает к контейнеру, а не к
+   вьюпорту (визуально «уезжает под хедер» вместе с таблицей). На
+   мобильном горизонтальная прокрутка важнее — там sticky не включаем.
+   В реестре отдельный sticky-thead не нужен: верх таблицы уже закрыт
+   липкой зоной фильтров .mail-sticky-head.
+   М-4-UI-3-fix-2: порог 1260px, а не 1280px. Вертикальный скроллбар
+   отнимает ~15px ширины вьюпорта: при окне 1280px CSS-ширина ~1265px,
+   прежний порог по ширине окна не срабатывал, .table-responsive оставался
+   scroll-контейнером и thead не прилипал. 1260 совпадает с реальным
+   «десктопом» и сохраняет горизонтальную прокрутку ниже порога.
+   ========================================================================== */
+@media (min-width: 1260px) {
+    [data-role="mail-queue-table"] {
+        overflow: visible;
+    }
+
+    [data-role="mail-queue-table"] thead th {
+        position: sticky;
+        top: calc(var(--topbar-h) + var(--mail-filter-bar-h));
+        z-index: var(--z-mail-thead);
+        background: var(--c-bg-surface);
+        box-shadow: inset 0 -1px 0 var(--c-border-soft);
+    }
+}
+
+.mail-more-filters {
+    margin-top: 6px;
+    border: 1px solid var(--c-border-soft);
+    border-radius: 8px;
+    background: var(--c-bg-surface);
+}
+
+.mail-more-filters__summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--c-text-secondary);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+}
+
+.mail-more-filters__summary::-webkit-details-marker {
+    display: none;
+}
+
+.mail-more-filters__summary::after {
+    content: "▾";
+    margin-left: 2px;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--c-text-secondary);
+}
+
+.mail-more-filters:not([open]) > .mail-more-filters__summary::after {
+    content: "▸";
+}
+
+.mail-more-filters__summary:hover,
+.mail-more-filters__summary:focus-visible {
+    color: var(--c-text-primary);
+}
+
+.mail-more-filters__caption {
+    font-weight: 400;
+    font-size: 11px;
+    color: var(--c-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mail-more-filters__fields {
+    padding: 6px 8px 8px;
+    border-top: 1px dashed var(--c-border-default);
+}
+
+/* М-4-UI-2а-fix: мобильная вёрстка — прежние 1–2 колонки, поля на всю
+   ширину (на десктопе — плотный ряд фиксированной ширины, см. выше). */
+@media (max-width: 767.98px) {
+    .mail-filters__row {
+        gap: 8px;
+    }
+
+    .mail-field {
+        flex: 1 1 calc(50% - 4px);
+    }
+
+    .mail-field--q,
+    .mail-field--sender,
+    .mail-field--date {
+        flex: 1 1 100%;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .mail-field {
+        flex: 1 1 100%;
+    }
+}
+
+.mail-active-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 6px;
+    margin: 0 0 10px;
+    padding: 6px 8px;
+    background: var(--c-bg-surface);
+    border: 1px solid var(--c-border-soft);
+    border-radius: 8px;
+}
+
+.mail-active-filters__hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-right: 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--c-accent-on-subtle);
+}
+
+.mail-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 8px;
+    border: 1px solid var(--c-accent);
+    border-radius: 999px;
+    background: var(--c-bg-surface);
+    color: var(--c-text-primary);
+    font-size: 12px;
+    line-height: 1.4;
+    text-decoration: none;
+}
+
+.mail-filter-chip:hover,
+.mail-filter-chip:focus-visible {
+    background: var(--c-accent-subtle);
+    color: var(--c-text-primary);
+    text-decoration: none;
+}
+
+.mail-filter-chip__name {
+    color: var(--c-text-secondary);
+}
+
+.mail-filter-chip__value {
+    font-weight: 600;
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mail-filter-chip__x {
+    font-size: 14px;
+    line-height: 1;
+    color: var(--c-text-secondary);
+}
+
+.mail-filter-chip:hover .mail-filter-chip__x,
+.mail-filter-chip:focus-visible .mail-filter-chip__x {
+    color: var(--s-attention-on);
+}
+
+.mail-active-filters__reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--c-text-secondary);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.mail-active-filters__reset:hover,
+.mail-active-filters__reset:focus-visible {
+    color: var(--s-attention-on);
+    text-decoration: underline;
+}
+
+@media (max-width: 575.98px) {
+    .mail-active-filters__reset {
+        margin-left: 0;
+    }
+
+    .mail-more-filters__caption {
+        display: none;
+    }
+
+    .mail-filter-chip {
+        font-size: 11.5px;
+    }
+}
+
+/* На узком экране фильтры по-прежнему переносятся (Bootstrap col-6 →
+   два столбца), зона остаётся sticky; высота топбара задана переменной,
+   поэтому панель не заезжает под шапку. На самых узких экранах (≤339px)
+   топбар переносится на вторую строку — переменная увеличена под факт
+   (замер headless Chrome: 79px при 320px, округлено до 84px). */
+@media (max-width: 339px) {
+    :root {
+        --topbar-h: 84px;
+    }
+}
+
+@media (max-width: 820px) {
+    .mail-sticky-head {
+        padding-bottom: 8px;
+    }
 }
 
 /* ==========================================================================

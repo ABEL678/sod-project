@@ -1,0 +1,116 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-6a: ручной завоз письма .eml. Файл разбирается stdlib-парсером,
+дедуп — по Message-ID в компании, источник — рабочий ящик владельца,
+при завозе записывается подсказка категории (В12: только подсказка) и
+подсказка объекта. IMAP-поллера в P-6a нет — это следующий этап.
+{% endcomment %}
+{% block title %}Завоз письма .eml — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="mail-import">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <a href="{% url 'mail:owner_queue' %}" class="text-decoration-none small">&larr; Моя очередь</a>
+      <h1 class="h4 mb-1 mt-1">Завоз письма (.eml)</h1>
+      <div class="text-secondary small">
+        Письмо завозится в ваш рабочий ящик, классифицируется и попадает
+        в очередь подтверждения привязки к объекту.
+      </div>
+    </div>
+    <div class="ms-auto">
+      <a class="btn btn-sm btn-outline-secondary" data-role="mail-mailboxes-link"
+         href="{% url 'mail:mailboxes' %}">
+        <i class="bi bi-envelope-at me-1" aria-hidden="true"></i>Мои ящики
+      </a>
+    </div>
+  </div>
+
+  {% comment %}
+    P-7б (М-3-UI): нейтральные сообщения вьюхи (дубль чужого письма и
+    т. п.) — без раскрытия registered_no чужой карточки.
+  {% endcomment %}
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% elif message.tags == 'warning' %}warning{% elif message.tags == 'info' %}info{% else %}success{% endif %} py-2"
+           data-role="mail-flash">{{ message }}</div>
+    {% endfor %}
+  {% endif %}
+
+  {% if errors %}
+    <div class="alert alert-danger py-2" data-role="mail-import-errors">
+      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="row g-3">
+    <div class="col-lg-6">
+      <div class="card shadow-sm">
+        <div class="card-header small text-secondary">Файл письма</div>
+        <div class="card-body">
+          <form method="post" enctype="multipart/form-data"
+                action="{% url 'mail:import_eml' %}"
+                data-role="mail-import-form">
+            {% csrf_token %}
+            <label class="form-label small mb-1" for="mailImportFile">Файл .eml</label>
+            <input id="mailImportFile" type="file" name="eml"
+                   class="form-control form-control-sm mb-2"
+                   accept=".eml,message/rfc822" required
+                   aria-label="Файл письма .eml">
+            <div class="form-text mb-2">
+              Исходное сообщение электронной почты (RFC 822), до {{ max_megabytes }} МБ.
+            </div>
+
+            <label class="form-label small mb-1" for="mailImportMailbox">Рабочий ящик</label>
+            {% if mailboxes %}
+              <select id="mailImportMailbox" name="mailbox_id"
+                      class="form-select form-select-sm mb-2">
+                {% for item in mailboxes %}
+                  <option value="{{ item.pk }}"
+                          {% if mailbox and mailbox.pk == item.pk %}selected{% endif %}>
+                    {{ item.email }}{% if item.display_name %} — {{ item.display_name }}{% endif %}
+                  </option>
+                {% endfor %}
+              </select>
+            {% else %}
+              <div class="alert alert-info py-2 small mb-2" data-role="mail-import-new-mailbox">
+                Рабочий ящик будет создан автоматически:
+                {% if user_email %}<strong>{{ user_email }}</strong>{% else %}
+                  <strong>e-mail в профиле не заполнен</strong> — укажите его,
+                  иначе завоз невозможен.{% endif %}
+              </div>
+            {% endif %}
+
+            <button type="submit" class="btn btn-sm btn-primary w-100"
+                    data-role="mail-import-submit">
+              <i class="bi bi-envelope-plus me-1" aria-hidden="true"></i>Завезти письмо
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-6">
+      <div class="card shadow-sm">
+        <div class="card-header small text-secondary">Что произойдёт</div>
+        <div class="card-body small">
+          <ol class="mb-0 ps-3">
+            <li>Файл разбирается стандартным парсером: Message-ID, тема,
+              отправитель, адресаты, дата, текст письма.</li>
+            <li>Если письмо с таким Message-ID уже есть в компании — дубль
+              не создаётся.</li>
+            <li>Источник письма — ящик, из которого выполняется завоз
+              (владелец = тот, кто загрузил).</li>
+            <li>Классификация выполняется локальным провайдером:
+              записывается только подсказка категории (уверенность ≥ 0.6),
+              категорию и статус применяет человек (В12).</li>
+            <li>Подсказка объекта — код или название объекта из БД,
+              найденное в теме/теле письма.</li>
+            <li>Дальше вы подтверждаете объект, категорию, ответственного
+              и срок — одним действием; для TASK_REQUEST создаётся задание.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

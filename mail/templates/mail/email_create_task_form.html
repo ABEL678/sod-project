@@ -1,0 +1,130 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+P-3 (Спека P3 п. 1): конвертация «Создать задание» из письма.
+Форма предзаполнена: тема → название, текст (первые 2000 знаков) →
+описание, срок письма → срок; ГИП выбирает проект, разделы
+(источник → цель), исполнителя и приоритет. POST →
+mail.domain.services.create_task_from_email: задание DRAFT,
+EmailTaskLink, письмо → in_task. Разделы сгруппированы по проектам
+(optgroup); принадлежность разделов проекту проверяет сервис.
+{% endcomment %}
+{% block title %}Создать задание из письма {{ email.registered_no }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container py-3" data-role="mail-create-task-form">
+  <a href="{% url 'mail:email_card' email.pk %}" class="text-decoration-none small">&larr; Карточка письма {{ email.registered_no }}</a>
+  <h1 class="h4 mb-3 mt-1">Создать задание из письма</h1>
+
+  {% if errors %}
+    <div class="alert alert-danger py-2" data-role="form-errors">
+      {% for error in errors %}<div>{{ error }}</div>{% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-body small">
+      <span class="text-secondary">Письмо:</span>
+      <strong>{{ email.registered_no }}</strong> — {{ email.subject|default:"(без темы)" }}
+      <span class="text-secondary">· От:</span> {{ email.sender_name }} {% if email.sender_email %}&lt;{{ email.sender_email }}&gt;{% endif %}
+    </div>
+  </div>
+
+  <form method="post" class="row g-3">
+    {% csrf_token %}
+    <div class="col-md-6">
+      <label class="form-label" for="ctProject">Проект задания</label>
+      <select id="ctProject" name="project_id" class="form-select" required>
+        <option value="">— выберите проект —</option>
+        {% for project in projects %}
+          <option value="{{ project.pk }}" {% if form_data.project_id == project.pk|stringformat:"s" %}selected{% endif %}>
+            {{ project.code }} — {{ project.name }}
+          </option>
+        {% endfor %}
+      </select>
+      <div class="form-text">Разделы ниже сгруппированы по проектам; выбирайте разделы того же проекта.</div>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="ctPriority">Приоритет</label>
+      <select id="ctPriority" name="priority" class="form-select">
+        {% for value, label in priority_choices %}
+          <option value="{{ value }}" {% if form_data.priority == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="ctSource">Раздел-источник</label>
+      <select id="ctSource" name="source_section_id" class="form-select" required>
+        <option value="">— выберите раздел —</option>
+        {% for group in project_sections %}
+          <optgroup label="{{ group.project.code }}{% if group.sections|length == 0 %} (нет разделов){% endif %}">
+            {% for section in group.sections %}
+              <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
+            {% endfor %}
+          </optgroup>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="ctTarget">Раздел-цель</label>
+      <select id="ctTarget" name="target_section_id" class="form-select" required>
+        <option value="">— выберите раздел —</option>
+        {% for group in project_sections %}
+          <optgroup label="{{ group.project.code }}">
+            {% for section in group.sections %}
+              <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
+            {% endfor %}
+          </optgroup>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-12">
+      <label class="form-label" for="ctTitle">Название задания (из темы письма)</label>
+      <input id="ctTitle" name="title" class="form-control" maxlength="255"
+             value="{{ form_data.title }}" required>
+    </div>
+    <div class="col-12">
+      <label class="form-label" for="ctDescription">Суть задания (из текста письма)</label>
+      <textarea id="ctDescription" name="description" class="form-control" rows="6"
+                required>{{ form_data.description }}</textarea>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="ctAssignee">Исполнитель</label>
+      <select id="ctAssignee" name="assignee_id" class="form-select">
+        <option value="">— не назначен —</option>
+        {% for profile in staff_choices %}
+          <option value="{{ profile.user_id }}" {% if form_data.assignee_id == profile.user_id|stringformat:"s" %}selected{% endif %}>
+            {{ profile.user.get_full_name|default:profile.user.username }} ({{ profile.get_role_display }})
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="ctDue">Срок</label>
+      <input id="ctDue" name="due_date" type="date" class="form-control"
+             value="{{ form_data.due_date }}">
+    </div>
+    {# В8 (аудит п. 3): ссылка на письмо создаётся всегда; копия файлов — по флагу. #}
+    <div class="col-12">
+      <div class="form-check">
+        <input class="form-check-input" type="checkbox" value="1"
+               id="ctCopyAttachments" name="copy_attachments"
+               data-role="mail-copy-attachments"
+               {% if form_data.copy_attachments %}checked{% endif %}>
+        <label class="form-check-label" for="ctCopyAttachments">
+          Копировать вложения в задание
+        </label>
+        <div class="form-text">
+          По умолчанию задание ссылается на письмо (файлы остаются в карточке письма).
+          При включении файлы письма копируются как вложения задания; исходные файлы
+          письма не изменяются.
+        </div>
+      </div>
+    </div>
+    <div class="col-12 d-flex gap-2">
+      <button type="submit" class="btn btn-primary" data-role="mail-create-task-submit">
+        Создать задание
+      </button>
+      <a class="btn btn-outline-secondary" href="{% url 'mail:email_card' email.pk %}">Отмена</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

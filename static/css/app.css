@@ -1606,10 +1606,12 @@ body.modal-open {
     .topbar {
         gap: 6px;
         /* Спринт 8 (правка): на мобильном переносим элементы (аватар/«Выйти»),
-           иначе топбар переполняет body (замер: body 474px при 375px). */
+           иначе топбар переполняет body (замер: body 474px при 375px).
+           P-5c: высота — из --topbar-h (см. redesign.css); sticky-зоны
+           страниц встают по той же переменной. */
         flex-wrap: wrap;
         height: auto;
-        min-height: 52px;
+        min-height: var(--topbar-h);
         row-gap: 4px;
         padding: 4px 8px;
     }
