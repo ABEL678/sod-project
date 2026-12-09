@@ -125,6 +125,23 @@ function setMarkVars(element, status) {
     element.style.setProperty('--mk-text', 'var(--status-' + key + '-on)');
 }
 
+// Русская плюрализация тремя формами — как серверный
+// storage.domain.services.ru_plural (11–14 → many).
+function ruPlural(number, one, few, many) {
+    const mod100 = Math.abs(Number(number)) % 100;
+    if (mod100 >= 11 && mod100 <= 14) {
+        return many;
+    }
+    const mod10 = mod100 % 10;
+    if (mod10 === 1) {
+        return one;
+    }
+    if (mod10 >= 2 && mod10 <= 4) {
+        return few;
+    }
+    return many;
+}
+
 function refreshPublicationBanner() {
     const banner = document.getElementById('publicationBlockedBanner');
     if (!banner) {
@@ -133,9 +150,9 @@ function refreshPublicationBanner() {
     // Открытые статусы — как ACTIVE_ISSUE_STATUSES (issues/services.py),
     // включая DISCUSSION; блокирующее замечание в споре даёт итог C.
     const openStatuses = ['NEW', 'IN_PROGRESS', 'REJECTED', 'DISCUSSION'];
-    // Счёт идёт по видимым в DOM строкам: фильтры панели, пагинация и
-    // свёрнутые зоны могут занизить число. Сервер рендерит точное
-    // начальное значение; здесь — живое обновление после смены статуса.
+    // Фильтры панели скрывают строки через display:none — строки остаются
+    // в DOM и продолжают считаться; пагинации и свёрнутых зон у списка
+    // нет, поэтому живое число совпадает с серверным начальным.
     let openCount = 0;
     document.querySelectorAll('.issue-row').forEach(function (row) {
         if (
@@ -149,7 +166,19 @@ function refreshPublicationBanner() {
     if (counter) {
         counter.textContent = String(openCount);
     }
-    banner.classList.toggle('d-none', openCount === 0);
+    const phrase = banner.querySelector('[data-open-issues-phrase]');
+    if (phrase) {
+        phrase.textContent = ruPlural(
+            openCount,
+            'блокирующее замечание',
+            'блокирующих замечания',
+            'блокирующих замечаний',
+        );
+    }
+    // Активное переопределение ГИПа даёт итог B: плашка не раскрывается
+    // ни при каком числе открытых блокирующих (сервер рендерит её скрытой).
+    const overrideActive = banner.dataset.outcomeOverride === '1';
+    banner.classList.toggle('d-none', overrideActive || openCount === 0);
 }
 
 function refreshIssueAfterStatusChange(issueId, newStatus, label) {

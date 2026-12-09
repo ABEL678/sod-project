@@ -34,6 +34,11 @@
 остаются в коде пустыми: механизм «новое расхождение валит тест, запись
 удаляется после исправления» сохранён, записей нет.
 
+Плашка публикации: видимость учитывает активное переопределение ГИПа
+(``sync.js`` читает ``data-outcome-override`` из шаблона; при override
+итог B — плашка не раскрывается ни при каком числе открытых блокирующих),
+словоформы счётчика согласованы с серверным ``ru_plural``.
+
 Контрактные ассерты самих JSON-ответов не дублируются: их держит
 ``storage/tests/test_json_contracts.py`` (ТД-2), здесь используются только
 его фикстуры.
@@ -47,10 +52,11 @@ lifecycle service worker (установка, активация, перехва
 
 import importlib.util
 import re
+from importlib import import_module
 from pathlib import Path
 
 from django.test import SimpleTestCase, TestCase
-from django.urls import reverse
+from django.urls import get_resolver, reverse
 
 from issues.models import Issue
 from issues.services import ACTIVE_ISSUE_STATUSES
@@ -77,6 +83,34 @@ TEMPLATE_DIRS = (
     'mail/templates',
     'storage/adapters/templates',
 )
+
+# URLConf, подключённые в sod_core/urls.py (корневые include('') и под
+# литеральными префиксами). Используются тестом bypass-списка как источник
+# фактических маршрутов — без обращения к генератору артефакта.
+APP_URLCONFS = (
+    'issues.urls',
+    'storage.adapters.urls',
+    'external_api.ui_urls',
+    'external_api.urls',
+    'mail.adapters.urls',
+    'ai_checks.urls',
+    'help.urls',
+)
+
+# 9 префиксов mail/adapters/urls.py: алиасы под-путей приложения под
+# include('/mail/'). В корневом URLConf их нет, запросы перекрываются
+# '/mail/' (sw.js сравнивает pathname.startsWith(prefix)).
+MAIL_ALIAS_PREFIXES = frozenset({
+    '/bulk/',
+    '/fetch/',
+    '/import/',
+    '/mailboxes/',
+    '/my-tasks/',
+    '/objects/',
+    '/outgoing/',
+    '/queue/',
+    '/tasks/',
+})
 
 # Известные расхождения клиента с сервером/шаблонами. Записей нет:
 # расхождения закрыты шагом fix/js-hygiene. Множества сохранены как
@@ -125,6 +159,10 @@ def function_body(source, signature):
     raise AssertionError('не закрыто тело {0!r}'.format(signature))
 
 
+def parse_bypass_file(source):
+    return string_items(array_body(source, 'self.SOD_SW_BYPASS'))
+
+
 def load_sw_generator():
     """Загружает генератор артефактов статики (scripts не является пакетом)."""
     path = PROJECT_ROOT / SW_GENERATOR
@@ -132,10 +170,6 @@ def load_sw_generator():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def parse_bypass_file(source):
-    return string_items(array_body(source, 'self.SOD_SW_BYPASS'))
 
 
 def static_dom_ids(source):
@@ -173,6 +207,56 @@ def template_id_attributes():
     return ids
 
 
+def route_head(pattern_object):
+    """Первый литеральный сегмент маршрута; ``''`` — параметр/re_path."""
+    text = str(getattr(pattern_object, 'pattern', '') or '')
+    head = text.split('/', 1)[0]
+    if not re.fullmatch(r'[A-Za-z0-9_-]+', head):
+        return ''
+    return head
+
+
+def urlconf_heads(patterns):
+    """Префиксы первых литеральных сегментов набора маршрутов."""
+    heads = set()
+    for pattern in patterns:
+        head = route_head(pattern)
+        if head and head != 'sw.js':
+            heads.add('/{0}/'.format(head))
+    return heads
+
+
+def app_urlconf_heads(module_name):
+    """Префиксы первого уровня URLConf приложения."""
+    return urlconf_heads(import_module(module_name).urlpatterns)
+
+
+def root_urlconf_heads():
+    """Префиксы первого уровня sod_core/urls.py (без админки)."""
+    heads = set()
+    for pattern in get_resolver().url_patterns:
+        if getattr(pattern, 'app_name', None) == 'admin':
+            continue
+        head = route_head(pattern)
+        if head and head != 'sw.js':
+            heads.add('/{0}/'.format(head))
+    return heads
+
+
+def real_route_heads():
+    """Все префиксы, объявленные в URLConf: корень + включённые приложения.
+
+    Ожидание собирается из фактических маршрутов, а не из вывода
+    ``scripts/build_design_tokens.py``: дрейф артефакта и ошибка самого
+    генератора валят тест bypass-списка.
+    """
+    heads = root_urlconf_heads()
+    for module_name in APP_URLCONFS:
+        heads |= app_urlconf_heads(module_name)
+    heads.add('/media/')
+    return heads
+
+
 class ServiceWorkerBypassListTests(SimpleTestCase):
     """``sw-bypass-list.js`` — чистые данные: список префиксов network-only."""
 
@@ -208,21 +292,48 @@ class ServiceWorkerBypassListTests(SimpleTestCase):
         self.assertLessEqual(critical, set(self.prefixes))
 
     def test_bypass_list_covers_urlconf_without_gaps(self):
-        """Артефакт совпадает с набором префиксов, собранным из URLConf.
+        """Артефакт равен набору префиксов фактических маршрутов URLConf.
 
-        Полное совпадение с генератором покрывает требование без
-        пропусков: каждый динамический маршрут (включая ``mail``:
-        ``/bulk/``, ``/fetch/``, ``/import/``, ``/mailboxes/``,
-        ``/my-tasks/``, ``/objects/``, ``/outgoing/``, ``/queue/``,
-        ``/tasks/``) попадает в network-only, а мёртвых префиксов нет.
-        CI-проверка дрейфа (``scripts/build_design_tokens.py --check``,
-        ``.github/workflows/design-tokens.yml``) держит то же равенство
-        на уровне файлов; здесь инвариант проверяется со стороны клиента.
+        Ожидание собирается из ``sod_core/urls.py`` и URLConf включённых
+        приложений (``real_route_heads``), а не из вывода генератора:
+        сравнение с файлом того же генератора не сверяет фактические
+        маршруты, поэтому согласованный дрейф «генератор ↔ артефакт» и
+        семантическая ошибка генератора остались бы незамеченными. Девять
+        префиксов ``mail`` — алиасы под-путей ``mail/adapters/urls.py``:
+        в корневом URLConf их нет, при включении под ``include('/mail/')``
+        запросы перекрываются ``/mail/`` (``sw.js`` сравнивает
+        ``pathname.startsWith(prefix)``), поэтому функционально они
+        безвредны и в корневом списке не значатся. CI-проверка дрейфа
+        (``scripts/build_design_tokens.py --check``,
+        ``.github/workflows/design-tokens.yml``) держит равенство файлов;
+        здесь инвариант проверяется со стороны клиента и URLConf.
         """
-        generated = set(parse_bypass_file(
-            load_sw_generator().render_sw_bypass(),
-        ))
-        self.assertEqual(set(self.prefixes), generated)
+        self.assertEqual(set(self.prefixes), real_route_heads())
+
+    def test_sw_bypass_generator_renders_without_errors(self):
+        """Генератор артефакта исполняется; его вывод — не эталон списка.
+
+        Отдельная проверка нужна, чтобы ошибка генератора
+        (``scripts/build_design_tokens.py``) валила тесты, а не только
+        CI-шаг ``--check``: основной тест сверяет файл с фактическими
+        маршрутами URLConf и от вывода генератора не зависит.
+        """
+        rendered = load_sw_generator().render_sw_bypass()
+        self.assertTrue(parse_bypass_file(rendered))
+
+    def test_mail_alias_prefixes_are_covered_by_app_root(self):
+        """Алиасы mail — под-пути приложения, а не корневые маршруты."""
+        mail_heads = app_urlconf_heads('mail.adapters.urls')
+        root_heads = root_urlconf_heads()
+        self.assertIn('/mail/', self.prefixes)
+        self.assertLessEqual(mail_heads, set(self.prefixes))
+        self.assertLessEqual(MAIL_ALIAS_PREFIXES, mail_heads)
+        self.assertLessEqual(mail_heads, real_route_heads())
+        for alias in MAIL_ALIAS_PREFIXES:
+            self.assertNotIn(
+                alias, root_heads,
+                msg='алиас {0} объявлен корневым маршрутом'.format(alias),
+            )
 
     def test_sw_imports_shared_list_instead_of_own_copy(self):
         sw = read_text(SW_JS)
@@ -665,7 +776,8 @@ class SyncFileContractTests(SimpleTestCase):
         """Плашка считает только открытые строки с ``data-blocking="1"``.
 
         Клиентский набор открытых равен серверному (включая ``DISCUSSION``);
-        счётчик пишется в ``[data-open-issues-count]``, ``d-none`` — по нулю.
+        счётчик пишется в ``[data-open-issues-count]``, ``d-none`` — по нулю
+        или при активном переопределении ГИПа.
         """
         body = function_body(self.js, 'function refreshPublicationBanner()')
         counted = string_items(array_body(body, 'const openStatuses'))
@@ -675,8 +787,78 @@ class SyncFileContractTests(SimpleTestCase):
             "banner.querySelector('[data-open-issues-count]')", body,
         )
         self.assertIn(
-            "banner.classList.toggle('d-none', openCount === 0)", body,
+            "banner.querySelector('[data-open-issues-phrase]')", body,
         )
+
+    def test_publication_banner_visibility_respects_outcome_override(self):
+        """Видимость плашки учитывает активное переопределение ГИПа.
+
+        Сервер рендерит плашку скрытой при итоге B, а число открытых
+        блокирующих сохраняет (1). JS обязан читать признак override из
+        разметки и не раскрывать плашку: удаление учёта (или замена
+        условия на ``openCount === 0``) валит тест.
+        """
+        body = function_body(self.js, 'function refreshPublicationBanner()')
+        self.assertIn("banner.dataset.outcomeOverride === '1'", body)
+        self.assertIn(
+            "banner.classList.toggle('d-none', "
+            "overrideActive || openCount === 0)", body,
+        )
+
+        # Селектор JS (dataset.outcomeOverride) соответствует data-атрибуту
+        # в разметке плашки: переименование одной стороны валит тест.
+        dataset_key = 'outcomeOverride'
+        self.assertIn('banner.dataset.{0}'.format(dataset_key), body)
+        attribute = 'data-{0}'.format(
+            re.sub(r'([A-Z])', r'-\1', dataset_key).lower(),
+        )
+        html = read_text(DOCUMENT_DETAIL_HTML)
+        self.assertIn('id="publicationBlockedBanner"', html)
+        banner_tag = html.split(
+            'id="publicationBlockedBanner"', 1,
+        )[1].split('>', 1)[0]
+        self.assertIn(attribute + '=', banner_tag)
+
+    def test_publication_banner_wordforms_match_server(self):
+        """Словоформы счётчика согласованы: шаблон ↔ ``refreshPublicationBanner``.
+
+        Сервер рендерит словоформу фильтром ``plural_ru`` (обёртка над
+        ``ru_plural``), JS обновляет её живьём тем же правилом (11–14 →
+        many, 1 → one, 2–4 → few). Селектор ``[data-open-issues-phrase]``
+        есть в разметке плашки; формы в коде обеих сторон совпадают.
+        """
+        body = function_body(self.js, 'function refreshPublicationBanner()')
+        js_match = re.search(
+            r"ruPlural\(\s*openCount,\s*'([^']+)',\s*'([^']+)',\s*'([^']+)'",
+            body,
+        )
+        self.assertIsNotNone(
+            js_match, msg='нет словоформ счётчика в refreshPublicationBanner',
+        )
+        js_forms = js_match.groups()
+        self.assertEqual(js_forms, (
+            'блокирующее замечание',
+            'блокирующих замечания',
+            'блокирующих замечаний',
+        ))
+
+        html = read_text(DOCUMENT_DETAIL_HTML)
+        self.assertIn('data-open-issues-phrase', html)
+        server_match = re.search(r'plural_ru:"([^"]+)"', html)
+        self.assertIsNotNone(
+            server_match, msg='нет plural_ru у счётчика плашки',
+        )
+        server_forms = tuple(
+            form.strip() for form in server_match.group(1).split(',')
+        )
+        self.assertEqual(server_forms, js_forms)
+
+        helper = function_body(
+            self.js, 'function ruPlural(number, one, few, many)',
+        )
+        self.assertIn('mod100 >= 11 && mod100 <= 14', helper)
+        self.assertIn('mod10 === 1', helper)
+        self.assertIn('mod10 >= 2 && mod10 <= 4', helper)
 
     def test_status_change_order_row_then_counters_then_event_then_banner(self):
         row_update = self.js.index('row.dataset.status = newStatus;')

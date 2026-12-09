@@ -1,10 +1,13 @@
 import re
+import uuid
+from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from issues.models import Issue, IssueFlagLog
 from issues.services import (
@@ -396,6 +399,16 @@ class ApprovalOutcomeABCTests(TestCase):
         self.assertIsNotNone(count, msg='в плашке нет счётчика')
         return attrs, int(count.group(1))
 
+    def _publication_banner_text(self, response):
+        """Текст плашки без разметки — для сверки словоформы счётчика."""
+        html = response.content.decode()
+        match = re.search(
+            r'<div id="publicationBlockedBanner"[^>]*>(.*?)</div>',
+            html, re.S,
+        )
+        self.assertIsNotNone(match, msg='плашки блокировки нет в карточке')
+        return ' '.join(re.sub(r'<[^>]+>', ' ', match.group(1)).split())
+
     def test_publication_banner_hidden_for_outcome_a(self):
         document = self._ready_document()
         self.client.force_login(self.gip)
@@ -439,6 +452,7 @@ class ApprovalOutcomeABCTests(TestCase):
 
         attrs, count = self._publication_banner(response)
         self.assertIn('d-none', attrs)
+        self.assertIn('data-outcome-override="1"', attrs)
         # Блокирующее замечание открыто, но итог B из-за переопределения.
         self.assertEqual(count, 1)
         self.assertEqual(response.context['approval_outcome'], 'B')
@@ -464,8 +478,53 @@ class ApprovalOutcomeABCTests(TestCase):
 
         attrs, count = self._publication_banner(response)
         self.assertNotIn('d-none', attrs)
+        self.assertIn('data-outcome-override="0"', attrs)
         self.assertEqual(count, 2)
         self.assertEqual(response.context['approval_outcome'], 'C')
+
+    def test_publication_banner_wordforms_for_1_2_5(self):
+        """Серверные словоформы счётчика: 1/2/5 блокирующих замечаний."""
+        expected = {
+            1: '1 блокирующее замечание',
+            2: '2 блокирующих замечания',
+            5: '5 блокирующих замечаний',
+        }
+        for count, phrase in expected.items():
+            document = self._ready_document(code='АР-{0}'.format(count))
+            for index in range(count):
+                self._issue(
+                    document,
+                    'Блокирующее {0}'.format(index),
+                    is_blocking=True,
+                )
+            self.client.force_login(self.gip)
+
+            response = self.client.get(
+                reverse('storage:document_detail', args=[document.pk]),
+            )
+
+            self.assertEqual(response.context['approval_outcome'], 'C')
+            self.assertIn(phrase, self._publication_banner_text(response))
+
+    def test_publication_banner_not_rendered_for_public_view(self):
+        """Анониму по share-ссылке плашка и счётчик не отдаются."""
+        document = self._ready_document()
+        self._issue(document, 'Блокирующее', is_blocking=True)
+        document.public_link_token = uuid.uuid4()
+        document.public_link_expires_at = timezone.now() + timedelta(days=1)
+        document.save(update_fields=[
+            'public_link_token',
+            'public_link_expires_at',
+        ])
+
+        response = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+            {'share': str(document.public_link_token)},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'publicationBlockedBanner')
+        self.assertNotContains(response, 'Публикация заблокирована')
 
     def test_issue_rows_expose_blocking_flag(self):
         document = self._ready_document()
@@ -477,15 +536,18 @@ class ApprovalOutcomeABCTests(TestCase):
             reverse('storage:document_detail', args=[document.pk]),
         ).content.decode()
 
+        # Якорь — data-атрибуты строки замечания, не class-атрибут и не
+        # порядок атрибутов: строка ищется по id/data-issue-id, флаг
+        # извлекается из data-blocking. Пропуск или неверное значение
+        # data-blocking валит тест (поведение прежнее).
         for issue, expected in ((blocking, '1'), (plain, '0')):
-            match = re.search(
-                r'<div class="card issue-row"([^>]*id="issue-row-{0}"[^>]*)>'
-                .format(issue.pk),
-                html,
-            )
+            pattern = (
+                r'<div\b(?=[^>]*\bid="issue-row-{pk}")'
+                r'(?=[^>]*\bdata-issue-id="{pk}")'
+                r'(?=[^>]*\bdata-blocking="([01])")[^>]*>'
+            ).format(pk=issue.pk)
+            match = re.search(pattern, html)
             self.assertIsNotNone(
                 match, msg='строка замечания не найдена в разметке',
             )
-            self.assertIn(
-                'data-blocking="{0}"'.format(expected), match.group(1),
-            )
+            self.assertEqual(match.group(1), expected)
