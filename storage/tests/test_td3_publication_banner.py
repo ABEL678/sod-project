@@ -15,7 +15,8 @@
 
 import re
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
 
 from issues.models import Issue
 from issues.services import ACTIVE_ISSUE_STATUSES
@@ -26,7 +27,9 @@ from storage.domain.outcomes import (
 from storage.domain.services import ru_plural
 from storage.tests.js_source_helpers import (
     DOCUMENT_DETAIL_HTML,
+    PROJECT_ROOT,
     SYNC_JS,
+    TEMPLATE_DIRS,
     array_body,
     function_body,
     read_text,
@@ -34,6 +37,7 @@ from storage.tests.js_source_helpers import (
     string_items,
     template_id_attributes,
 )
+from storage.tests.test_json_contracts import JsonContractTestBase
 
 # Известные расхождения клиента с сервером/шаблонами. Записей нет:
 # расхождения закрыты шагом fix/js-hygiene. Множества сохранены как
@@ -299,4 +303,73 @@ class PublicationBannerContractTests(SimpleTestCase):
             missing, set(),
             msg='sync.js ищет ID, которых нет в шаблонах; исправьте шаблон, '
                 'а не добавляйте запись в KNOWN_MISSING_DOM_IDS',
+        )
+
+
+class MultilineTemplateCommentTests(JsonContractTestBase):
+    """Многострочный комментарий шаблона не протекает в HTML карточки.
+
+    Django-тег ``{# ... #}`` работает только в одну строку: если ``#}``
+    нет на той же строке, открывающая строка не вырезается и её текст
+    рендерится в HTML как обычный текст. Поэтому многострочные
+    пояснения оформляются ``{% comment %} ... {% endcomment %}``.
+    """
+
+    def test_document_detail_renders_without_raw_comment_markers(self):
+        """HTML карточки не содержит остатков ``{#``/``#}``.
+
+        До исправления многострочные ``{# ... #}`` (плашка публикации и
+        workflow-кнопки вьюера) просачивались на страницу текстом
+        «Гибридная плашка блокировки» / «Этап 19». Это дефект именно
+        многострочного ``{# #}``: DTL вырезает такой комментарий, только
+        если ``#}`` стоит на той же строке.
+        """
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:document_detail', args=[self.document.pk]),
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        for marker in ('{#', '#}'):
+            self.assertNotIn(
+                marker, html,
+                msg='в HTML карточки документа остался маркер {0!r}: '
+                    'многострочный {{# ... #}} не вырезается Django '
+                    'Template Language и рендерится текстом; '
+                    'оформляйте его как {{% comment %}} ... '
+                    '{{% endcomment %}}'.format(marker),
+            )
+
+
+class TemplateSourceCommentScanTests(SimpleTestCase):
+    """Статический скан шаблонов: нет незакрытых в той же строке ``{#``."""
+
+    def test_no_multiline_hash_comment_in_templates(self):
+        """Ни в одном шаблоне ``TEMPLATE_DIRS`` нет многострочного ``{#``.
+
+        Признак дефекта — строка с ``{#``, после которой на той же строке
+        нет ``#}``. Такой комментарий DTL не вырезает, и его текст
+        протекает на страницу (дефект карточки документа). Тест закрывает
+        весь класс протечек в репозитории, а не только карточку.
+        """
+        offenders = []
+        for directory in TEMPLATE_DIRS:
+            for path in sorted((PROJECT_ROOT / directory).rglob('*.html')):
+                relative_path = path.relative_to(PROJECT_ROOT).as_posix()
+                for number, line in enumerate(
+                    read_text(relative_path).splitlines(), start=1,
+                ):
+                    start = line.find('{#')
+                    if start == -1:
+                        continue
+                    if '#}' not in line[start + 2:]:
+                        offenders.append(
+                            '{0}:{1}'.format(relative_path, number),
+                        )
+        self.assertEqual(
+            offenders, [],
+            msg='многострочный {# ... #} не вырезается Django Template '
+                'Language и рендерится текстом; замените на '
+                '{% comment %} ... {% endcomment %}. Файлы и строки: '
+                + ', '.join(offenders),
         )
