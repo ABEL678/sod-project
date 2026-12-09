@@ -15,7 +15,7 @@
 
 import re
 
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from issues.models import Issue
@@ -353,9 +353,11 @@ class TemplateSourceCommentScanTests(SimpleTestCase):
         весь класс протечек в репозитории, а не только карточку.
         """
         offenders = []
+        scanned = []
         for directory in TEMPLATE_DIRS:
             for path in sorted((PROJECT_ROOT / directory).rglob('*.html')):
                 relative_path = path.relative_to(PROJECT_ROOT).as_posix()
+                scanned.append(relative_path)
                 for number, line in enumerate(
                     read_text(relative_path).splitlines(), start=1,
                 ):
@@ -366,6 +368,12 @@ class TemplateSourceCommentScanTests(SimpleTestCase):
                         offenders.append(
                             '{0}:{1}'.format(relative_path, number),
                         )
+        self.assertIn(
+            DOCUMENT_DETAIL_HTML, scanned,
+            msg='обход не дошёл до карточки документа: TEMPLATE_DIRS пуст '
+                'или сломан, и тест проверяет пустое множество файлов — '
+                'это не отсутствие дефектов, а неработающий сторож',
+        )
         self.assertEqual(
             offenders, [],
             msg='многострочный {# ... #} не вырезается Django Template '
