@@ -6,8 +6,10 @@
 верхнего уровня, типы значений и формат ошибки (ключ/структура + код).
 
 Тесты не зависят от порядка ключей и от конкретных данных: проверяются
-только множества ключей, типы и коды ответа. Код эндпоинтов не менялся;
-сводная таблица и найденные расхождения — ``docs/JSON_CONTRACTS.md``.
+только множества ключей, типы и коды ответа. Код эндпоинтов на шаге ТД-2 не
+менялся; на шаге ``refactor/json-errors`` выровнен формат ошибок пилотной
+группы (``{status, error, code}``, см. ``docs/JSON_CONTRACTS.md`` §5), контракты
+успеха не менялись. Сводная таблица и найденные расхождения — там же.
 """
 
 import json
@@ -174,7 +176,7 @@ class JsonContractTestBase(TestCase):
 
 
 class UploadContractTests(JsonContractTestBase):
-    """POST /projects/<id>/upload-ajax/ — app.js:501-510."""
+    """POST /projects/<id>/upload-ajax/ — app.js:510-519."""
 
     def _url(self):
         return reverse(
@@ -216,7 +218,7 @@ class UploadContractTests(JsonContractTestBase):
 
 
 class DocumentMoveContractTests(JsonContractTestBase):
-    """POST /documents/<id>/move/ — app.js:933-943, 1197."""
+    """POST /documents/<id>/move/ — app.js:940-950, 1205-1206."""
 
     def test_success_shape(self):
         folder = create_folder(

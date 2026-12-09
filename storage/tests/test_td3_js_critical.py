@@ -61,7 +61,8 @@ from django.urls import reverse
 
 from issues.models import Issue
 from storage.tests.test_json_contracts import JsonContractTestBase
-from storage.tests.js_source_helpers import (    APP_JS,
+from storage.tests.js_source_helpers import (
+    APP_JS,
     DOCUMENT_DETAIL_HTML,
     PDF_VIEWER_JS,
     SW_BYPASS_JS,
@@ -664,6 +665,40 @@ class SyncBackendHandshakeTests(JsonContractTestBase):
         self.assertNotIn('application/json', response['Content-Type'])
 
 
+def matching_brace(source, opening):
+    """Позиция закрывающей скобки, парной скобке в позиции ``opening``."""
+    depth = 0
+    for index in range(opening, len(source)):
+        char = source[index]
+        if char == '{':
+            depth += 1
+        elif char == '}':
+            depth -= 1
+            if depth == 0:
+                return index
+    raise AssertionError('не закрыта фигурная скобка в исходнике')
+
+
+def else_branch_body(source, condition):
+    """Тело ``else``-ветви после ``if (<condition>) { ... }``.
+
+    Возвращается срез **между** фигурными скобками ветви, поэтому проверки
+    не задевают соседние ветви (например, ``catch`` с собственным
+    ``errors.push``).
+    """
+    if_index = source.index('if ({0})'.format(condition))
+    then_open = source.index('{', if_index)
+    then_close = matching_brace(source, then_open)
+    else_match = re.search(r'\belse\b', source[then_close:])
+    if else_match is None:
+        raise AssertionError(
+            'у условия {0!r} нет else-ветви'.format(condition),
+        )
+    else_open = source.index('{', then_close + else_match.end())
+    else_close = matching_brace(source, else_open)
+    return source[else_open + 1:else_close]
+
+
 class UploadAjaxHeaderContractTests(SimpleTestCase):
     """``handleFiles`` в ``app.js``: id документа только из заголовка.
 
@@ -675,6 +710,17 @@ class UploadAjaxHeaderContractTests(SimpleTestCase):
     ``refactor/json-errors``, п. 4.1 доки).
     """
 
+    #: Любые обращения к идентификатору документа из разобранного тела
+    #: ответа: `data.document_id` дал бы мёртвый fallback снова.
+    DOCUMENT_ID_READS = (
+        'data.document_id',
+        "data['document_id']",
+        'data["document_id"]',
+        'data.documentId',
+        "data['documentId']",
+        'data["documentId"]',
+    )
+
     def setUp(self):
         self.body = function_body(
             read_text(APP_JS), 'function handleFiles(files, extra)',
@@ -682,10 +728,21 @@ class UploadAjaxHeaderContractTests(SimpleTestCase):
 
     def test_document_id_read_only_from_response_header(self):
         self.assertIn("response.headers.get('X-Document-Id')", self.body)
-        self.assertNotIn('data.document_id', self.body)
+        for read in self.DOCUMENT_ID_READS:
+            self.assertNotIn(
+                read, self.body,
+                msg='id документа читается из тела ответа: {0}'.format(read),
+            )
 
     def test_missing_header_pushes_visible_error(self):
         self.assertIn('if (documentId)', self.body)
         self.assertIn('Сервер не вернул идентификатор документа', self.body)
-        missing_branch = self.body[self.body.index('if (documentId)'):]
-        self.assertIn('errors.push(', missing_branch)
+        branch = else_branch_body(self.body, 'documentId')
+        # (a) видимая ошибка формируется именно в else-ветви;
+        self.assertRegex(
+            branch,
+            r"errors\.push\(\s*'Сервер не вернул идентификатор документа",
+        )
+        # (b) без идентификатора нет запоминания id и перехода на карточку;
+        self.assertNotRegex(branch, r'lastDocumentId\s*=')
+        self.assertNotIn('window.location', branch)

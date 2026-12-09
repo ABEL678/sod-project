@@ -292,6 +292,8 @@ class DocumentInternalStatusView(LoginRequiredMixin, View):
             'message': '{} — {}'.format(document.code, zone_name),
             'actions': _workflow_actions_payload(request.user, document),
         })
+
+
 class DocumentDeleteView(LoginRequiredMixin, View):
     """AJAX-отправка документа в корзину из контекстного меню."""
 

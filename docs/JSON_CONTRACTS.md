@@ -40,13 +40,13 @@
 | 2 | `POST /feedback/<id>/status/` | `S.FeedbackStatusUpdateView` | `ok`, `id`, `status`, `status_display`, `status_class` | `ok`, `errors` — 400/403 | `static/js/feedback.js:243-272` |
 | 3 | `POST /documents/<id>/share/` | `S.DocumentShareLinkView` | `token`, `url`, `expires_at` | `error` — 403 | `static/js/app.js:1313-1399` |
 | 4 | `POST /documents/<id>/share/revoke/` | `S.DocumentShareRevokeView` | `status` | `status`, `error` — 403 | `static/js/app.js:1413-1434` |
-| 5 | `POST /documents/<id>/move/` | `S.DocumentMoveView` | `status`, `document_id`, `folder_id`, `section_id` | `status`, `error` — 400/403 | `static/js/app.js:933-943,1197` |
+| 5 | `POST /documents/<id>/move/` | `S.DocumentMoveView` | `status`, `document_id`, `folder_id`, `section_id` | `status`, `error` — 400/403 | `static/js/app.js:940-950,1205-1206` |
 | 6 | `POST /documents/<id>/workflow/` | `S.DocumentWorkflowView` | `status`, `document_id`, `zone_code`, `zone_name`, `status_code`, `status_display`, `suitability_code`, `suitability_display`, `internal_status`, `internal_display`, `open_issues`, `message`, `actions` | `status`, `error` — 400/403 | `static/js/app.js:2092-2114`; `storage/adapters/templates/storage/document_detail.html:804-819` |
 | 7 | `POST /documents/<id>/internal-status/` | `S.DocumentInternalStatusView` | те же 13 ключей, что № 6 | `status`, `error` — 400/403 | `static/js/app.js:2092-2114` (URL из `actions[].url`), `document_detail.html:804-819` |
 | 8 | `POST /documents/<id>/delete/` | `S.DocumentDeleteView` | `status`, `document_id` | `status`, `error` — 400/403 | `static/js/app.js:1465-1471` |
 | 9 | `POST /folders/<id>/move/` | `S.FolderMoveView` | `status`, `folder_id`, `parent_id`, `section_id` | `status`, `error` — 400/403 | `static/js/app.js:2428-2443` |
 | 10 | `POST /projects/<id>/folders/reorder/` | `S.FolderReorderView` | `status`, `updated` | `status`, `error` — 403 | `static/js/app.js:2588-2597` |
-| 11 | `POST /projects/<id>/upload-ajax/` | `S.DocumentUploadAjaxView` | `status`, `version` + заголовок `X-Document-Id` | `error` — 400/403/404 | `static/js/app.js:501-510` |
+| 11 | `POST /projects/<id>/upload-ajax/` | `S.DocumentUploadAjaxView` | `status`, `version` + заголовок `X-Document-Id` | `error` — 400/403/404 | `static/js/app.js:510-519` |
 | 12 | `GET /projects/<id>/folders/suggest/` | `S.FolderSuggestView` | `suggested_code`, `suggested_name` | HTML 403 | потребителя в JS нет: форма `_folder_create_form.html` заполняется сервером |
 | 13 | `GET /palette/` | `S.PaletteSearchView` | `projects`, `documents`, `issues` | HTML/redirect (вход) | `static/js/palette.js:89-113` |
 | 14 | `GET /projects/<id>/tasks/dashboard/api/` | `S.TaskDashboardApiView` | `summary`, `tasks_requiring_attention` | `error` — 403 | потребителя в `static/js/` нет; API для ГИП-Ассистента (см. docstring вьюхи) |
@@ -87,7 +87,7 @@
 точный набор ключей верхнего уровня и типы значений успешного ответа.
 
 Формат ошибки закреплён негативным тестом не везде. **Есть** — № 1, 2, 4–11,
-15–18 (15 эндпоинтов). **Нет** — № 3 (`share link create`) и № 19
+15–18 (14 эндпоинтов). **Нет** — № 3 (`share link create`) и № 19
 (`notifications/read`): у этих двух тест проверяет только конверт успеха;
 у № 13 (`palette`) JSON-ветки ошибки нет вовсе, тест фиксирует только конверт
 успеха. Вне тестового покрытия: № 12 и 20 (нет потребителя в JS), № 14
