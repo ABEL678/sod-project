@@ -981,15 +981,20 @@ body.app-body {
 }
 
 .doc-table {
-    /* Спринт 8 (правка): ширина по контенту (width: auto), но не уже
-       контейнера (min-width: 100%). Раньше width: 100% растягивал пустые
-       колонки на всю ширину даже без документов. */
-    width: auto;
-    min-width: 100%;
+    /* Шаг refactor/json-errors (правка doc-fit): таблица ровно по ширине
+       контейнера — width: 100%, min-width: 0. Раньше было width: auto +
+       min-width: 100% (Спринт 8), но при переносе длинного текста это не
+       нужно: пустое состояние центрируют правила `.doc-table td[colspan]`
+       (text-align/vertical-align !important), а не width: auto. Риск
+       «расползания» пустых колонок снят тем, что длинные ячейки теперь
+       переносятся, а не обрезаются «…». table-layout: auto — ширина колонок
+       по контенту внутри 100%; late-дубль с тем же объявлением удалён. */
+    width: 100%;
+    min-width: 0;
     margin: 0;
     border-collapse: separate;
     border-spacing: 0;
-    table-layout: fixed;
+    table-layout: auto;
     font-size: 12.5px;
 }
 
@@ -1010,14 +1015,16 @@ body.app-body {
 }
 
 .doc-table tbody td {
+    /* doc-fit: длинный текст переносится на следующую строку без обрезки
+       «…». height — минимальная высота строки (строки растут по контенту);
+       vertical-align даёт поздний блок `.doc-table tbody td`. */
     height: 48px;
     padding: 0 8px;
     border-bottom: 1px solid var(--c-border-soft);
     background: var(--c-bg-surface);
     color: var(--c-text-primary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .doc-table tbody tr:hover td {
@@ -1068,10 +1075,13 @@ body.app-body {
 }
 
 .doc-name-cell > a {
+    /* doc-fit: ссылка переносит длинное имя, а не обрезает его; min-width: 0
+       оставлен — это flex-элемент в `.doc-name-cell` (display: flex),
+       иначе он не даст себя сжать. align-items: center родителя при
+       переносе строки допустим. */
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .doc-share-btn {
@@ -1987,10 +1997,6 @@ body.modal-open {
 
 .doc-table-wrap {
     min-height: 360px;
-}
-
-.doc-table {
-    table-layout: auto;
 }
 
 .doc-table thead th {
