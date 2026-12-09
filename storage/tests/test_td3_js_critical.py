@@ -1,0 +1,528 @@
+"""Контрактные тесты критичного клиентского JS (шаг ТД-3).
+
+Покрываются ``static/js/pdf_viewer.js`` (масштаб/страница/поворот),
+``static/js/sync.js`` (смена статуса, комментарий, навигация к замечанию)
+и ``static/js/sw.js`` + ``static/js/sw-bypass-list.js`` (service worker).
+
+Механизма исполнения JS в проекте нет: только stdlib + Django, Node и
+сборщиков не добавляем. Поэтому, как и в существующих проверках клиента
+(``test_sprint8.py``, ``test_w2_dnd.py``, ``test_sprint7.py``,
+``test_w2_mobile_kebab.py``, ``test_json_contracts.py``), здесь проверяются
+не дословные строки, а извлекаемые из исходника инварианты:
+
+* данные — bypass-список service worker читается как список строк и
+  сверяется с генератором ``scripts/build_design_tokens.py`` (тот же
+  источник — корневой URLConf);
+* арифметика — лестница масштаба, её границы clamp, шаг зума, формула
+  вписывания, нормирование поворота и монотонность шага извлекаются из
+  исходника и проверяются как числа;
+* договорённости между файлами — имена CSS-переменных статусов, набор
+  открытых статусов, событие ``issue:status-changed``, опциональные хуки
+  ``updateIssueCounters``/``statusGroup``/``openIssueCard``/``showIssueList``
+  сверяются с их фактическими определениями в Python/шаблоне;
+* серверная сторона — где инвариант проверяется запросом (``/sw.js``,
+  приём JSON-тела смены статуса, редирект комментария), предпочтён запрос.
+
+Контрактные ассерты самих JSON-ответов не дублируются: их держит
+``storage/tests/test_json_contracts.py`` (ТД-2), здесь используются только
+его фикстуры.
+
+Без браузера не проверяемы (остаток, зафиксирован в отчёте шага): DOM/canvas
+рендеринг, ``IntersectionObserver``, мини-карта, сравнение версий, drag
+слайдера, lifecycle service worker (install/activate/fetch), реальные
+fetch-запросы и офлайн-кэш.
+"""
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+
+from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
+
+from issues.models import Issue
+from issues.services import ACTIVE_ISSUE_STATUSES
+from storage.tests.test_json_contracts import JsonContractTestBase
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+PDF_VIEWER_JS = 'static/js/pdf_viewer.js'
+SYNC_JS = 'static/js/sync.js'
+SW_JS = 'static/js/sw.js'
+SW_BYPASS_JS = 'static/js/sw-bypass-list.js'
+DOCUMENT_DETAIL_HTML = 'storage/adapters/templates/storage/document_detail.html'
+TOKENS_CSS = 'static/design-tokens/tokens.css'
+SW_GENERATOR = 'scripts/build_design_tokens.py'
+
+
+def read_text(relative_path):
+    return (PROJECT_ROOT / relative_path).read_text(encoding='utf-8')
+
+
+def array_body(source, assignment):
+    """Тело литерала массива, присвоенного ``assignment``."""
+    pattern = re.escape(assignment) + r'\s*=\s*\[([^\]]*)\]'
+    match = re.search(pattern, source, re.S)
+    if match is None:
+        raise AssertionError(
+            'не найден массив после {0!r}'.format(assignment),
+        )
+    return match.group(1)
+
+
+def string_items(body):
+    return re.findall(r"'([^']*)'", body)
+
+
+def number_items(body):
+    return [float(value) for value in re.findall(r'-?\d+(?:\.\d+)?', body)]
+
+
+def function_body(source, signature):
+    """Тело функции по её сигнатуре (подсчёт фигурных скобок)."""
+    start = source.index(signature)
+    opening = source.index('{', start + len(signature))
+    depth = 0
+    for index in range(opening, len(source)):
+        char = source[index]
+        if char == '{':
+            depth += 1
+        elif char == '}':
+            depth -= 1
+            if depth == 0:
+                return source[opening:index + 1]
+    raise AssertionError('не закрыто тело {0!r}'.format(signature))
+
+
+def load_sw_generator():
+    """Загружает генератор артефактов статики (scripts не является пакетом)."""
+    path = PROJECT_ROOT / SW_GENERATOR
+    spec = importlib.util.spec_from_file_location('td3_sw_generator', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def parse_bypass_file(source):
+    return string_items(array_body(source, 'self.SOD_SW_BYPASS'))
+
+
+class ServiceWorkerBypassListTests(SimpleTestCase):
+    """``sw-bypass-list.js`` — чистые данные: список префиксов network-only."""
+
+    def setUp(self):
+        self.source = read_text(SW_BYPASS_JS)
+        self.prefixes = parse_bypass_file(self.source)
+
+    def test_bypass_list_is_well_formed_data(self):
+        self.assertTrue(self.prefixes)
+        self.assertEqual(
+            len(self.prefixes), len(set(self.prefixes)),
+            msg='в bypass-списке есть дубли',
+        )
+        self.assertEqual(self.prefixes, sorted(self.prefixes))
+        for prefix in self.prefixes:
+            self.assertRegex(prefix, r'^/[A-Za-z0-9_-]+/$')
+
+    def test_bypass_list_covers_critical_prefixes(self):
+        critical = {
+            '/api/',
+            '/documents/',
+            '/download/',
+            '/folders/',
+            '/issues/',
+            '/media/',
+            '/my-issues/',
+            '/notifications/',
+            '/offline/',
+            '/palette/',
+            '/projects/',
+            '/sections/',
+        }
+        self.assertLessEqual(critical, set(self.prefixes))
+
+    def test_bypass_list_has_no_dead_prefixes(self):
+        """Каждый префикс — реальный динамический маршрут из URLConf.
+
+        Полное совпадение артефакта с генератором держит CI-проверка
+        дрейфа (``scripts/build_design_tokens.py --check``,
+        ``.github/workflows/design-tokens.yml``); дублировать её здесь
+        незачем. Проверяется инвариант со стороны клиента: в списке нет
+        префиксов, которых нет в URLConf (мёртвый префикс — это лишняя
+        сетевая ветка для реального маршрута, который должен кэшироваться).
+        """
+        generated = set(parse_bypass_file(
+            load_sw_generator().render_sw_bypass(),
+        ))
+        self.assertLessEqual(set(self.prefixes), generated)
+
+    def test_sw_imports_shared_list_instead_of_own_copy(self):
+        sw = read_text(SW_JS)
+        self.assertIn(
+            "importScripts('/static/js/sw-bypass-list.js')", sw,
+        )
+        self.assertIn('self.SOD_SW_BYPASS ||', sw)
+        self.assertRegex(sw, r'const BYPASS_PREFIXES = self\.SOD_SW_BYPASS')
+
+        fallback_match = re.search(
+            r'self\.SOD_SW_BYPASS \|\| \[([^\]]*)\]', sw, re.S,
+        )
+        self.assertIsNotNone(fallback_match)
+        fallback = string_items(fallback_match.group(1))
+        self.assertTrue(fallback)
+        # Фолбэк включается только при сбое importScripts; его префиксы
+        # обязаны быть подмножеством сгенерированного списка. Исключение —
+        # '/admin/': генератор намеренно не берёт админку из URLConf.
+        self.assertLessEqual(set(fallback) - {'/admin/'}, set(self.prefixes))
+        self.assertNotIn('/admin/', self.prefixes)
+
+    def test_bypass_list_is_part_of_precache(self):
+        sw = read_text(SW_JS)
+        precache = string_items(array_body(sw, 'const PRECACHE_URLS'))
+        self.assertIn('/static/js/sw-bypass-list.js', precache)
+        self.assertIn('/offline/', precache)
+        self.assertIn("caches.match('/offline/')", sw)
+
+    def test_dynamic_requests_include_query_strings(self):
+        sw = read_text(SW_JS)
+        self.assertRegex(sw, r'url\.search\.length > 0')
+        self.assertRegex(sw, r'url\.pathname\.startsWith\(prefix\)')
+
+
+class ServiceWorkerEndpointTests(TestCase):
+    """``/sw.js`` отдаётся сервером с подставленной версией кэша."""
+
+    def test_service_worker_serves_filled_cache_version(self):
+        response = self.client.get(reverse('storage:service_worker'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response['Content-Type'].split(';')[0],
+            'application/javascript',
+        )
+        self.assertEqual(response['Service-Worker-Allowed'], '/')
+        body = response.content.decode()
+        self.assertNotIn('__CACHE_VERSION__', body)
+        self.assertRegex(body, r"const CACHE_NAME = 'sod-shell-[0-9a-f]{10}';")
+        self.assertIn("importScripts('/static/js/sw-bypass-list.js')", body)
+
+
+class PdfViewerZoomTests(SimpleTestCase):
+    """Масштаб PDF: лестница зума и её границы согласованы между собой."""
+
+    def setUp(self):
+        self.js = read_text(PDF_VIEWER_JS)
+        self.ladder = number_items(array_body(self.js, 'const ZOOM_OPTIONS'))
+
+    def test_zoom_ladder_is_strictly_ascending(self):
+        self.assertGreater(len(self.ladder), 2)
+        self.assertEqual(self.ladder, sorted(self.ladder))
+        self.assertEqual(len(self.ladder), len(set(self.ladder)))
+
+    def test_zoom_ladder_matches_toolbar_select(self):
+        html = read_text(DOCUMENT_DETAIL_HTML)
+        select = html.split('id="zoomSelect"', 1)[1].split('</select>', 1)[0]
+        values = [int(value) for value in re.findall(
+            r'<option value="(\d+)"', select,
+        )]
+        self.assertEqual(values, [int(round(scale * 100)) for scale in self.ladder])
+        self.assertIn('parseFloat(this.value) / 100', select)
+
+    def test_set_zoom_clamps_to_ladder_bounds(self):
+        body = function_body(self.js, 'window.setZoom = function (scale)')
+        match = re.search(
+            r'Math\.min\(\s*([0-9.]+)\s*,\s*Math\.max\(\s*([0-9.]+)\s*,'
+            r'\s*scale\s*\)\s*\)',
+            body,
+        )
+        self.assertIsNotNone(match, msg='нет clamp масштаба в setZoom')
+        self.assertEqual(float(match.group(1)), self.ladder[-1])
+        self.assertEqual(float(match.group(2)), self.ladder[0])
+        self.assertIn('if (!isFinite(scale))', body)
+        self.assertIn('scale = 1;', body)
+        self.assertIn(1.0, self.ladder)
+
+    def test_zoom_steps_move_exactly_one_ladder_step(self):
+        zoom_in = function_body(self.js, 'window.zoomIn = function ()')
+        zoom_out = function_body(self.js, 'window.zoomOut = function ()')
+        self.assertIn('ZOOM_OPTIONS.find', zoom_in)
+        self.assertIn('ZOOM_OPTIONS[ZOOM_OPTIONS.length - 1]', zoom_in)
+        self.assertIn('.reverse()', zoom_out)
+        self.assertIn('ZOOM_OPTIONS[0]', zoom_out)
+        self.assertIn('window.setZoom', zoom_in)
+        self.assertIn('window.setZoom', zoom_out)
+
+        step_in = float(re.search(
+            r'currentScale\s*\+\s*([0-9.]+)', zoom_in,
+        ).group(1))
+        step_out = float(re.search(
+            r'currentScale\s*-\s*([0-9.]+)', zoom_out,
+        ).group(1))
+        self.assertEqual(step_in, step_out)
+        smallest_gap = min(
+            later - earlier
+            for earlier, later in zip(self.ladder, self.ladder[1:])
+        )
+        # Допуск должен быть меньше половины минимального шага лестницы,
+        # иначе одно нажатие перепрыгнет два значения.
+        self.assertGreater(step_in, 0)
+        self.assertLess(step_in, smallest_gap / 2)
+
+    def test_set_zoom_reports_percent_everywhere(self):
+        body = function_body(self.js, 'window.setZoom = function (scale)')
+        self.assertEqual(body.count('Math.round(scale * 100)'), 3)
+
+    def test_fit_actions_use_viewport_ratio_and_own_guards(self):
+        width = function_body(self.js, 'window.fitWidth = function ()')
+        page = function_body(self.js, 'window.fitPage = function ()')
+        for body in (width, page):
+            self.assertIn('if (!pdfDocument || comparison.active)', body)
+            self.assertIn('scale: 1', body)
+            self.assertIn('rotation: currentRotation', body)
+            self.assertIn('fitAvailableSize()', body)
+        self.assertRegex(width, r'available\.width / base\.width')
+        self.assertRegex(
+            page,
+            r'Math\.min\(\s*available\.width / base\.width,\s*'
+            r'available\.height / base\.height\s*\)',
+        )
+        self.assertIn('window.fitToPage = window.fitWidth', self.js)
+
+        available = function_body(self.js, 'function fitAvailableSize()')
+        minimum = re.findall(r'Math\.max\((\d+),', available)
+        self.assertEqual(minimum, ['200', '200'])
+
+
+class PdfViewerPageTests(SimpleTestCase):
+    """Страница PDF: clamp номера, границы навигации, контракт goToPage."""
+
+    def setUp(self):
+        self.js = read_text(PDF_VIEWER_JS)
+
+    def test_page_clamp_matches_toolbar_input(self):
+        html = read_text(DOCUMENT_DETAIL_HTML)
+        min_attr = re.search(r'id="pageInput"[^>]*min="(\d+)"', html, re.S)
+        self.assertIsNotNone(min_attr)
+        lower_bound = min_attr.group(1)
+
+        render = function_body(self.js, 'function renderPage(pageNumber)')
+        controls = function_body(self.js, 'function updatePageControls()')
+        self.assertIn('const total = pdfDocument.numPages;', render)
+        for body in (render, controls):
+            self.assertRegex(
+                body,
+                r'Math\.min\(\s*Math\.max\(\s*' + lower_bound + r',\s*'
+                r'Number\((?:pageNumber|currentPage)\)\s*\|\|\s*1\s*\)'
+                r'\s*,\s*total\s*\)',
+            )
+        self.assertIn('input.max = String(total);', controls)
+
+    def test_page_navigation_respects_document_bounds(self):
+        previous = function_body(self.js, 'window.prevPage = function ()')
+        following = function_body(self.js, 'window.nextPage = function ()')
+        self.assertIn('comparison.page > 1', previous)
+        self.assertIn('pdfDocument && currentPage > 1', previous)
+        self.assertIn('comparison.page < comparisonTotalPages()', following)
+        self.assertIn('currentPage < pdfDocument.numPages', following)
+        # Нижняя граница prevPage и clamp номера страницы — одно и то же.
+        self.assertIn('Math.max(1, Number(pageNumber) || 1)', self.js)
+
+    def test_go_to_page_returns_promise_for_async_scroll(self):
+        body = function_body(self.js, 'window.goToPage = function (pageNumber)')
+        self.assertIn('if (comparison.active)', body)
+        self.assertIn('return renderComparisonPage(pageNumber);', body)
+        self.assertIn('const rendered = renderPage(pageNumber);', body)
+        self.assertIn("typeof rendered.then === 'function'", body)
+        self.assertIn('return rendered.then', body)
+        self.assertIn('return rendered;', body)
+
+    def test_current_page_getters_read_live_state(self):
+        current = function_body(self.js, 'window.getCurrentPage = function ()')
+        self.assertIn(
+            'return comparison.active ? comparison.page : currentPage;',
+            current,
+        )
+        legacy = function_body(
+            self.js, 'window.PdfViewerGetCurrentPage = function ()',
+        )
+        self.assertIn('return currentPage;', legacy)
+
+    def test_rotation_is_normalised_and_whitelisted(self):
+        body = function_body(self.js, 'window.rotatePage = function ()')
+        self.assertIn('(currentRotation - 90 + 360) % 360', body)
+        whitelist = number_items(re.search(
+            r'\[([0-9,\s]+)\]\.includes\(saved\)', self.js,
+        ).group(1))
+        self.assertEqual(whitelist, [0, 90, 180, 270])
+        for angle in whitelist:
+            self.assertEqual(angle % 90, 0)
+            self.assertGreaterEqual(angle, 0)
+            self.assertLess(angle, 360)
+
+
+class SyncFileContractTests(SimpleTestCase):
+    """``sync.js``: разбор ответов, навигация и договорённости с вьювером."""
+
+    def setUp(self):
+        self.js = read_text(SYNC_JS)
+        self.viewer = read_text(PDF_VIEWER_JS)
+
+    def test_change_status_posts_json_to_issue_status_route(self):
+        body = function_body(
+            self.js,
+            'window.changeStatus = function (issueId, newStatus, label)',
+        )
+        self.assertIn(
+            "fetch('/issues/' + issueId + '/status/'",
+            body,
+        )
+        self.assertIn('JSON.stringify({status: newStatus})', body)
+        self.assertIn("'Content-Type': 'application/json'", body)
+        self.assertIn("'X-CSRFToken': csrfToken()", body)
+        self.assertIn("credentials: 'same-origin'", body)
+        self.assertEqual(
+            reverse('issues:issue_status', args=[7]),
+            '/issues/7/status/',
+        )
+
+    def test_change_status_reads_only_error_envelope(self):
+        body = function_body(
+            self.js,
+            'window.changeStatus = function (issueId, newStatus, label)',
+        )
+        # Успех определяется кодом ответа: тело не читается, поэтому
+        # переименование ключей успешного ответа sync.js не ломает.
+        self.assertIn('if (response.ok)', body)
+        self.assertEqual(body.count('response.json()'), 1)
+        self.assertRegex(body, r'data\.error \|\|')
+        self.assertIn('refreshIssueAfterStatusChange(issueId, newStatus, label)', body)
+
+    def test_comment_handler_matches_backend_route_and_headers(self):
+        body = function_body(
+            self.js, "document.addEventListener('submit', function (event)",
+        )
+        self.assertIn('form[action*="/comment/"]', body)
+        parser = r'issues\/(\d+)\/comment\/'
+        self.assertIn(parser, body)
+        self.assertIn("'X-Requested-With': 'XMLHttpRequest'", body)
+        self.assertIn("'X-CSRFToken':", body)
+        self.assertIn('if (!response.ok)', body)
+        self.assertNotIn('response.json()', body)
+        self.assertNotIn('.text()', body)
+        backend_url = reverse('issues:add_comment', args=[7])
+        self.assertIsNotNone(re.search(parser, backend_url))
+        self.assertEqual(
+            int(re.search(parser, backend_url).group(1)), 7,
+        )
+
+    def test_select_issue_navigation_contract_with_viewer(self):
+        body = function_body(self.js, 'window.selectIssue = function (event, issueId)')
+        self.assertIn('Number(card.dataset.page)', body)
+        self.assertIn("typeof window.goToPage === 'function'", body)
+        self.assertIn("typeof window.getCurrentPage !== 'function'", body)
+        self.assertIn(
+            'Number(window.getCurrentPage()) !== pageNumber', body,
+        )
+        self.assertIn('const result = window.goToPage(pageNumber);', body)
+        self.assertIn("typeof result.then === 'function'", body)
+        self.assertIn('result.then(finish);', body)
+        self.assertIn("window.focusIssue(issueId, { navigate: false })", body)
+        self.assertIn('window.centerMarkup(issueId)', body)
+
+        # Сторона вьювера: объекты, на которые опирается навигация.
+        self.assertIn('window.goToPage = function (pageNumber)', self.viewer)
+        self.assertIn('window.getCurrentPage = function ()', self.viewer)
+        self.assertIn('window.focusIssue = focusIssue;', self.viewer)
+
+    def test_status_change_event_contract_with_viewer(self):
+        self.assertIn(
+            "new CustomEvent('issue:status-changed'", self.js,
+        )
+        detail = re.search(r'detail:\s*\{([^}]*)\}', self.js)
+        self.assertIsNotNone(detail)
+        keys = {
+            part.split(':')[0].strip()
+            for part in detail.group(1).split(',')
+            if part.strip()
+        }
+        self.assertEqual(keys, {'id', 'status'})
+        self.assertIn("document.addEventListener('issue:status-changed'", self.viewer)
+        self.assertIn('event.detail.id', self.viewer)
+        self.assertIn('event.detail.status', self.viewer)
+        self.assertIn('Number(event.detail.id)', self.viewer)
+
+    def test_optional_hooks_exist_in_document_detail(self):
+        html = read_text(DOCUMENT_DETAIL_HTML)
+        for hook in ('updateIssueCounters', 'statusGroup', 'openIssueCard'):
+            self.assertIn('function {0}('.format(hook), html)
+            self.assertIn('window.{0}'.format(hook), self.js)
+        self.assertIn('window.showIssueList = closeIssueCard;', html)
+
+    def test_status_change_order_row_then_counters_then_event_then_banner(self):
+        row_update = self.js.index('row.dataset.status = newStatus;')
+        counters = self.js.index('window.updateIssueCounters();')
+        dispatch = self.js.index(
+            "document.dispatchEvent(new CustomEvent('issue:status-changed'",
+        )
+        banner_call = self.js.index('refreshPublicationBanner();', dispatch)
+        self.assertLess(row_update, counters)
+        self.assertLess(counters, dispatch)
+        self.assertLess(dispatch, banner_call)
+
+    def test_counted_open_statuses_are_backend_open_statuses(self):
+        body = array_body(self.js, 'const openStatuses')
+        counted = string_items(body)
+        self.assertTrue(counted)
+        valid = {code for code, _ in Issue.STATUS_CHOICES}
+        self.assertLessEqual(set(counted), valid)
+        # Серверное множество «открытых» — надмножество: DISCUSSION открыт
+        # в реестре, но баннер публикации его не считает (см. отчёт шага).
+        self.assertLessEqual(set(counted), set(ACTIVE_ISSUE_STATUSES))
+
+    def test_status_tokens_cover_every_issue_status(self):
+        css = read_text(TOKENS_CSS)
+        for status, _ in Issue.STATUS_CHOICES:
+            key = status.lower()
+            for name in (
+                '--status-{0}:'.format(key),
+                '--status-{0}-bg:'.format(key),
+                '--status-{0}-on:'.format(key),
+            ):
+                self.assertIn(name, css)
+        self.assertIn("'var(--status-' + key + '-on)'", self.js)
+        self.assertIn("'var(--status-' + key + '-bg)'", self.js)
+
+
+class SyncBackendHandshakeTests(JsonContractTestBase):
+    """Тело, которое отправляет sync.js, принимается реальными эндпоинтами.
+
+    Точные наборы ключей ответов закреплены в ``test_json_contracts.py``
+    (ТД-2); здесь проверяется только стыковка с клиентом.
+    """
+
+    def test_status_payload_shape_is_accepted(self):
+        issue = self._make_issue()
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            reverse('issues:issue_status', args=[issue.pk]),
+            data=json.dumps({'status': 'IN_PROGRESS'}),
+            content_type='application/json',
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'ok')
+
+    def test_comment_post_redirects_instead_of_json(self):
+        issue = self._make_issue()
+        self.client.force_login(self.gip)
+        referer = reverse('storage:document_detail', args=[self.document.pk])
+        response = self.client.post(
+            reverse('issues:add_comment', args=[issue.pk]),
+            {'text': 'Комментарий без перезагрузки'},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            HTTP_REFERER=referer,
+        )
+        # sync.js проверяет только response.ok: ответ обязан быть
+        # редиректом на страницу, а не JSON-телом с ключами.
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], referer)
+        self.assertNotIn('application/json', response['Content-Type'])
