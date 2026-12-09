@@ -61,7 +61,8 @@ from django.urls import reverse
 
 from issues.models import Issue
 from storage.tests.test_json_contracts import JsonContractTestBase
-from storage.tests.js_source_helpers import (    DOCUMENT_DETAIL_HTML,
+from storage.tests.js_source_helpers import (    APP_JS,
+    DOCUMENT_DETAIL_HTML,
     PDF_VIEWER_JS,
     SW_BYPASS_JS,
     SW_JS,
@@ -661,3 +662,30 @@ class SyncBackendHandshakeTests(JsonContractTestBase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response['Location'], referer)
         self.assertNotIn('application/json', response['Content-Type'])
+
+
+class UploadAjaxHeaderContractTests(SimpleTestCase):
+    """``handleFiles`` в ``app.js``: id документа только из заголовка.
+
+    Контракт ``POST /projects/<id>/upload-ajax/`` (``docs/JSON_CONTRACTS.md``
+    §2, № 11): тело ответа — только ``status`` и ``version``, идентификатор
+    передаётся заголовком ``X-Document-Id``. Прежний fallback на
+    ``data.document_id`` был мёртвым (ключа в теле нет) и маскировал потерю
+    заголовка молчаливым отсутствием перехода на карточку (шаг
+    ``refactor/json-errors``, п. 4.1 доки).
+    """
+
+    def setUp(self):
+        self.body = function_body(
+            read_text(APP_JS), 'function handleFiles(files, extra)',
+        )
+
+    def test_document_id_read_only_from_response_header(self):
+        self.assertIn("response.headers.get('X-Document-Id')", self.body)
+        self.assertNotIn('data.document_id', self.body)
+
+    def test_missing_header_pushes_visible_error(self):
+        self.assertIn('if (documentId)', self.body)
+        self.assertIn('Сервер не вернул идентификатор документа', self.body)
+        missing_branch = self.body[self.body.index('if (documentId)'):]
+        self.assertIn('errors.push(', missing_branch)

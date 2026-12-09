@@ -507,7 +507,16 @@
                 if (!response.ok) {
                     errors.push((data.error || 'Ошибка загрузки') + ': ' + file.name);
                 } else {
-                    lastDocumentId = response.headers.get('X-Document-Id') || data.document_id;
+                    // JSON-контракт upload-ajax (docs/JSON_CONTRACTS.md §2, № 11):
+                    // id передаётся ТОЛЬКО заголовком X-Document-Id, его нет в теле.
+                    var documentId = response.headers.get('X-Document-Id');
+                    if (documentId) {
+                        lastDocumentId = documentId;
+                    } else {
+                        errors.push(
+                            'Сервер не вернул идентификатор документа: ' + file.name
+                        );
+                    }
                 }
             } catch (error) {
                 errors.push(error.message + ': ' + file.name);

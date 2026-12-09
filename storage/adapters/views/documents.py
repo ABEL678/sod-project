@@ -43,6 +43,24 @@ from storage.domain.services import (
 
 from .projects_admin import _zip_documents
 
+#: Машинные коды ошибок пилотной группы единого конверта (JSON_CONTRACTS §4.2).
+ERROR_CODE_PERMISSION = 'permission_denied'
+ERROR_CODE_VALIDATION = 'validation_error'
+ERROR_CODE_INVALID = 'invalid_request'
+
+
+def _json_error(message, code, status):
+    """Единый конверт ошибки пилотной группы (шаг ``refactor/json-errors``).
+
+    ``error`` остаётся строкой: фронт (``static/js/app.js``, шаблон карточки)
+    читает её напрямую в toast/Error. ``code`` добавлен для машинной
+    дискриминации без разбора текста; ``status`` — как в конверте успеха.
+    """
+    return JsonResponse(
+        {'status': 'error', 'error': message, 'code': code},
+        status=status,
+    )
+
 
 class DocumentShareLinkView(LoginRequiredMixin, View):
     """Создаёт/продлевает публичную ссылку. Только POST с CSRF."""
@@ -138,20 +156,11 @@ class DocumentMoveView(LoginRequiredMixin, View):
                     allow_section_change=allow_section_change,
                 )
         except PermissionDenied as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=403,
-            )
+            return _json_error(str(exc), ERROR_CODE_PERMISSION, 403)
         except ValidationError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': ' '.join(exc.messages)},
-                status=400,
-            )
+            return _json_error(' '.join(exc.messages), ERROR_CODE_VALIDATION, 400)
         except ValueError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=400,
-            )
+            return _json_error(str(exc), ERROR_CODE_INVALID, 400)
 
         return JsonResponse({
             'status': 'ok',
@@ -201,9 +210,8 @@ class DocumentWorkflowView(LoginRequiredMixin, View):
         if change_permission_id is not None and not str(
             change_permission_id
         ).isdigit():
-            return JsonResponse(
-                {'status': 'error', 'error': 'Неверное основание (РВИ)'},
-                status=400,
+            return _json_error(
+                'Неверное основание (РВИ)', ERROR_CODE_INVALID, 400,
             )
         try:
             transition_document_zone(
@@ -217,20 +225,11 @@ class DocumentWorkflowView(LoginRequiredMixin, View):
                 ),
             )
         except PermissionDenied as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=403,
-            )
+            return _json_error(str(exc), ERROR_CODE_PERMISSION, 403)
         except ValidationError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': ' '.join(exc.messages)},
-                status=400,
-            )
+            return _json_error(' '.join(exc.messages), ERROR_CODE_VALIDATION, 400)
         except ValueError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=400,
-            )
+            return _json_error(str(exc), ERROR_CODE_INVALID, 400)
 
         effective_zone = _effective_zone(document)
         zone_name = dict(Folder.ZONE_CHOICES).get(effective_zone, effective_zone)
@@ -270,20 +269,11 @@ class DocumentInternalStatusView(LoginRequiredMixin, View):
                 override_justification=override_justification,
             )
         except PermissionDenied as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=403,
-            )
+            return _json_error(str(exc), ERROR_CODE_PERMISSION, 403)
         except ValidationError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': ' '.join(exc.messages)},
-                status=400,
-            )
+            return _json_error(' '.join(exc.messages), ERROR_CODE_VALIDATION, 400)
         except ValueError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=400,
-            )
+            return _json_error(str(exc), ERROR_CODE_INVALID, 400)
 
         effective_zone = _effective_zone(document)
         zone_name = dict(Folder.ZONE_CHOICES).get(effective_zone, effective_zone)
@@ -314,15 +304,9 @@ class DocumentDeleteView(LoginRequiredMixin, View):
         try:
             delete_document(request.user, document)
         except PermissionDenied as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=403,
-            )
+            return _json_error(str(exc), ERROR_CODE_PERMISSION, 403)
         except ValueError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=400,
-            )
+            return _json_error(str(exc), ERROR_CODE_INVALID, 400)
         return JsonResponse({
             'status': 'ok',
             'document_id': document.pk,
@@ -373,15 +357,9 @@ class FolderMoveView(LoginRequiredMixin, View):
                 allow_section_change=allow_section_change,
             )
         except PermissionDenied as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=403,
-            )
+            return _json_error(str(exc), ERROR_CODE_PERMISSION, 403)
         except ValueError as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=400,
-            )
+            return _json_error(str(exc), ERROR_CODE_INVALID, 400)
 
         return JsonResponse({
             'status': 'ok',
@@ -406,10 +384,7 @@ class FolderReorderView(LoginRequiredMixin, View):
                 request.POST.getlist('ids'),
             )
         except PermissionDenied as exc:
-            return JsonResponse(
-                {'status': 'error', 'error': str(exc)},
-                status=403,
-            )
+            return _json_error(str(exc), ERROR_CODE_PERMISSION, 403)
         return JsonResponse({'status': 'ok', 'updated': updated})
 
 

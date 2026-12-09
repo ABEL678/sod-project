@@ -21,6 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 PDF_VIEWER_JS = 'static/js/pdf_viewer.js'
 SYNC_JS = 'static/js/sync.js'
+APP_JS = 'static/js/app.js'
 SW_JS = 'static/js/sw.js'
 SW_BYPASS_JS = 'static/js/sw-bypass-list.js'
 DOCUMENT_DETAIL_HTML = 'storage/adapters/templates/storage/document_detail.html'
@@ -110,7 +111,7 @@ def static_dom_ids(source):
 
     * классовые селекторы — часть классов ``sync.js`` строит в рантайме;
     * ID-селекторы через ``querySelector('#...')`` (пример —
-      ``static/js/sync.js:182``, ``#statusTabs``);
+      ``static/js/sync.js:219``, ``#statusTabs``);
     * ``getElementById`` с двойными кавычками или шаблонной
       строкой/конкатенацией — извлекаются только статические одинарные.
 

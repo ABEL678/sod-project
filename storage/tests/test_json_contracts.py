@@ -78,6 +78,13 @@ ISSUE_PAYLOAD_KEYS = {
 }
 
 
+#: Точный набор ключей конверта ошибки пилотной группы (JSON_CONTRACTS §4.2).
+ERROR_KEYS = {'status', 'error', 'code'}
+
+#: Машинные коды ошибок пилотной группы.
+ERROR_CODES = {'permission_denied', 'validation_error', 'invalid_request'}
+
+
 class JsonContractTestBase(TestCase):
     """Минимальные фикстуры: компания, проект, раздел, пользователи.
 
@@ -236,9 +243,10 @@ class DocumentMoveContractTests(JsonContractTestBase):
             {'folder_id': '999999'},
         )
         data = self.assert_json_error(
-            response, {'status', 'error'}, status=400,
+            response, ERROR_KEYS, status=400,
         )
         self.assertEqual(data['status'], 'error')
+        self.assertEqual(data['code'], 'invalid_request')
         self.assertIsInstance(data['error'], str)
 
 
@@ -262,10 +270,11 @@ class FolderMoveContractTests(JsonContractTestBase):
         self.assertEqual(data['parent_id'], parent.pk)
 
         error = self.assert_json_error(
-            self.client.post(url, {'section_id': '999999'}), {'status', 'error'},
+            self.client.post(url, {'section_id': '999999'}), ERROR_KEYS,
             status=400,
         )
         self.assertEqual(error['status'], 'error')
+        self.assertEqual(error['code'], 'invalid_request')
 
 
 class FolderReorderContractTests(JsonContractTestBase):
@@ -282,6 +291,19 @@ class FolderReorderContractTests(JsonContractTestBase):
         data = self.assert_json(response, {'status', 'updated'})
         self.assertEqual(data['status'], 'ok')
         self.assertIsInstance(data['updated'], int)
+
+    def test_error_for_viewer(self):
+        """403 для viewer: единственная ошибка вьюхи (PermissionDenied)."""
+        folder = create_folder(self.gip, self.project, 'A', section=self.section)
+        self.client.force_login(self.viewer)
+        response = self.client.post(
+            reverse('storage:folder_reorder', args=[self.project.pk]),
+            {'ids': [folder.pk]},
+        )
+        data = self.assert_json_error(response, ERROR_KEYS, status=403)
+        self.assertEqual(data['status'], 'error')
+        self.assertEqual(data['code'], 'permission_denied')
+        self.assertIsInstance(data['error'], str)
 
 
 class ShareLinkContractTests(JsonContractTestBase):
@@ -331,7 +353,8 @@ class DocumentDeleteContractTests(JsonContractTestBase):
         response = self.client.post(
             reverse('storage:document_delete', args=[self.document.pk]),
         )
-        self.assert_json_error(response, {'status', 'error'}, status=403)
+        data = self.assert_json_error(response, ERROR_KEYS, status=403)
+        self.assertEqual(data['code'], 'permission_denied')
 
 
 class WorkflowContractTests(JsonContractTestBase):
@@ -366,10 +389,9 @@ class WorkflowContractTests(JsonContractTestBase):
             reverse('storage:document_workflow', args=[self.document.pk]),
             {'action': 'no-such-action'},
         )
-        data = self.assert_json_error(
-            response, {'status', 'error'}, status=400,
-        )
+        data = self.assert_json_error(response, ERROR_KEYS, status=400)
         self.assertEqual(data['status'], 'error')
+        self.assertEqual(data['code'], 'invalid_request')
 
     def test_internal_status_success_shape(self):
         self.client.force_login(self.gip)
@@ -391,7 +413,9 @@ class WorkflowContractTests(JsonContractTestBase):
             ),
             {'action': 'no-such-action'},
         )
-        self.assert_json_error(response, {'status', 'error'}, status=400)
+        data = self.assert_json_error(response, ERROR_KEYS, status=400)
+        self.assertEqual(data['status'], 'error')
+        self.assertEqual(data['code'], 'invalid_request')
 
 
 class PaletteContractTests(JsonContractTestBase):
@@ -614,3 +638,73 @@ class NotificationContractTests(JsonContractTestBase):
         data = self.assert_json(response, {'status', 'unread_count'})
         self.assertEqual(data['status'], 'ok')
         self.assertEqual(data['unread_count'], 0)
+
+
+class ErrorEnvelopePilotTests(JsonContractTestBase):
+    """Единый конверт ошибки пилотной группы (шаг ``refactor/json-errors``).
+
+    До шага шесть эндпоинтов отдавали ``{status, error}``; теперь конверт
+    одинаковый: ``{status, error, code}``. Тест дёргает все шесть в
+    ошибочном сценарии и проверяет один и тот же точный набор ключей,
+    ``status == 'error'``, код из фиксированного множества и непустой
+    текст ошибки. HTTP-коды не менялись (403/400).
+    """
+
+    def _assert_envelope(self, response, status):
+        data = self.assert_json_error(response, ERROR_KEYS, status=status)
+        self.assertEqual(data['status'], 'error')
+        self.assertIn(data['code'], ERROR_CODES)
+        self.assertIsInstance(data['error'], str)
+        self.assertTrue(data['error'].strip())
+        return data
+
+    def test_group_shares_same_error_envelope(self):
+        folder = create_folder(
+            self.gip, self.project, 'Папка пилота', section=self.section,
+        )
+        self.client.force_login(self.gip)
+        self._assert_envelope(
+            self.client.post(
+                reverse('storage:document_move', args=[self.document.pk]),
+                {'folder_id': '999999'},
+            ),
+            400,
+        )
+        self._assert_envelope(
+            self.client.post(
+                reverse('storage:document_workflow', args=[self.document.pk]),
+                {'action': 'no-such-action'},
+            ),
+            400,
+        )
+        self._assert_envelope(
+            self.client.post(
+                reverse(
+                    'storage:document_internal_status_update',
+                    args=[self.document.pk],
+                ),
+                {'action': 'no-such-action'},
+            ),
+            400,
+        )
+        self._assert_envelope(
+            self.client.post(
+                reverse('storage:folder_move', args=[folder.pk]),
+                {'section_id': '999999'},
+            ),
+            400,
+        )
+        self.client.force_login(self.viewer)
+        self._assert_envelope(
+            self.client.post(
+                reverse('storage:document_delete', args=[self.document.pk]),
+            ),
+            403,
+        )
+        self._assert_envelope(
+            self.client.post(
+                reverse('storage:folder_reorder', args=[self.project.pk]),
+                {'ids': [folder.pk]},
+            ),
+            403,
+        )
