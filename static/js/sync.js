@@ -130,10 +130,18 @@ function refreshPublicationBanner() {
     if (!banner) {
         return;
     }
-    const openStatuses = ['NEW', 'IN_PROGRESS', 'REJECTED'];
+    // Открытые статусы — как ACTIVE_ISSUE_STATUSES (issues/services.py),
+    // включая DISCUSSION; блокирующее замечание в споре даёт итог C.
+    const openStatuses = ['NEW', 'IN_PROGRESS', 'REJECTED', 'DISCUSSION'];
+    // Счёт идёт по видимым в DOM строкам: фильтры панели, пагинация и
+    // свёрнутые зоны могут занизить число. Сервер рендерит точное
+    // начальное значение; здесь — живое обновление после смены статуса.
     let openCount = 0;
     document.querySelectorAll('.issue-row').forEach(function (row) {
-        if (openStatuses.indexOf(row.dataset.status) !== -1) {
+        if (
+            openStatuses.indexOf(row.dataset.status) !== -1
+            && row.dataset.blocking === '1'
+        ) {
             openCount += 1;
         }
     });

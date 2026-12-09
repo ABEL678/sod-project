@@ -27,11 +27,12 @@
 * серверная сторона — где инвариант проверяется запросом (``/sw.js``,
   приём JSON-тела смены статуса, редирект комментария), предпочтён запрос.
 
-Известные расхождения клиента с сервером/шаблонами не чинятся в этом шаге
-(правки ``static/js/*`` вне ТД-3), а фиксируются явными множествами рядом с
-тестами: ``KNOWN_OPEN_STATUS_DIVERGENCES`` (``DISCUSSION``) и
-``KNOWN_MISSING_DOM_IDS`` (``#publicationBlockedBanner``). Новое расхождение
-валит тест; исправление требует удалить запись из множества.
+Известные расхождения клиента с сервером/шаблонами закрыты шагом
+``fix/js-hygiene``: ``sync.js`` считает ``DISCUSSION`` открытым и умеет
+плашку ``#publicationBlockedBanner``, а сама плашка есть в шаблоне.
+Множества ``KNOWN_OPEN_STATUS_DIVERGENCES`` и ``KNOWN_MISSING_DOM_IDS``
+остаются в коде пустыми: механизм «новое расхождение валит тест, запись
+удаляется после исправления» сохранён, записей нет.
 
 Контрактные ассерты самих JSON-ответов не дублируются: их держит
 ``storage/tests/test_json_contracts.py`` (ТД-2), здесь используются только
@@ -77,10 +78,12 @@ TEMPLATE_DIRS = (
     'storage/adapters/templates',
 )
 
-# Известные расхождения клиента с сервером/шаблонами (фиксируются, не чинятся:
-# правки static/js/* вне шага ТД-3). Запись удаляется вместе с исправлением.
-KNOWN_OPEN_STATUS_DIVERGENCES = frozenset({'DISCUSSION'})
-KNOWN_MISSING_DOM_IDS = frozenset({'publicationBlockedBanner'})
+# Известные расхождения клиента с сервером/шаблонами. Записей нет:
+# расхождения закрыты шагом fix/js-hygiene. Множества сохранены как
+# механизм — новое расхождение валит тест, а запись в множество его
+# маскирует и требует удаления после исправления.
+KNOWN_OPEN_STATUS_DIVERGENCES = frozenset()
+KNOWN_MISSING_DOM_IDS = frozenset()
 
 
 def read_text(relative_path):
@@ -204,20 +207,22 @@ class ServiceWorkerBypassListTests(SimpleTestCase):
         }
         self.assertLessEqual(critical, set(self.prefixes))
 
-    def test_bypass_list_has_no_dead_prefixes(self):
-        """Каждый префикс — реальный динамический маршрут из URLConf.
+    def test_bypass_list_covers_urlconf_without_gaps(self):
+        """Артефакт совпадает с набором префиксов, собранным из URLConf.
 
-        Полное совпадение артефакта с генератором держит CI-проверка
-        дрейфа (``scripts/build_design_tokens.py --check``,
-        ``.github/workflows/design-tokens.yml``); дублировать её здесь
-        незачем. Проверяется инвариант со стороны клиента: в списке нет
-        префиксов, которых нет в URLConf (мёртвый префикс — это лишняя
-        сетевая ветка для реального маршрута, который должен кэшироваться).
+        Полное совпадение с генератором покрывает требование без
+        пропусков: каждый динамический маршрут (включая ``mail``:
+        ``/bulk/``, ``/fetch/``, ``/import/``, ``/mailboxes/``,
+        ``/my-tasks/``, ``/objects/``, ``/outgoing/``, ``/queue/``,
+        ``/tasks/``) попадает в network-only, а мёртвых префиксов нет.
+        CI-проверка дрейфа (``scripts/build_design_tokens.py --check``,
+        ``.github/workflows/design-tokens.yml``) держит то же равенство
+        на уровне файлов; здесь инвариант проверяется со стороны клиента.
         """
         generated = set(parse_bypass_file(
             load_sw_generator().render_sw_bypass(),
         ))
-        self.assertLessEqual(set(self.prefixes), generated)
+        self.assertEqual(set(self.prefixes), generated)
 
     def test_sw_imports_shared_list_instead_of_own_copy(self):
         sw = read_text(SW_JS)
@@ -656,6 +661,23 @@ class SyncFileContractTests(SimpleTestCase):
             self.assertIn('window.{0}'.format(hook), self.js)
         self.assertIn('window.showIssueList = closeIssueCard;', html)
 
+    def test_publication_banner_counts_only_open_blocking_rows(self):
+        """Плашка считает только открытые строки с ``data-blocking="1"``.
+
+        Клиентский набор открытых равен серверному (включая ``DISCUSSION``);
+        счётчик пишется в ``[data-open-issues-count]``, ``d-none`` — по нулю.
+        """
+        body = function_body(self.js, 'function refreshPublicationBanner()')
+        counted = string_items(array_body(body, 'const openStatuses'))
+        self.assertEqual(set(counted), set(ACTIVE_ISSUE_STATUSES))
+        self.assertIn("row.dataset.blocking === '1'", body)
+        self.assertIn(
+            "banner.querySelector('[data-open-issues-count]')", body,
+        )
+        self.assertIn(
+            "banner.classList.toggle('d-none', openCount === 0)", body,
+        )
+
     def test_status_change_order_row_then_counters_then_event_then_banner(self):
         row_update = self.js.index('row.dataset.status = newStatus;')
         counters = self.js.index('window.updateIssueCounters();')
@@ -668,20 +690,14 @@ class SyncFileContractTests(SimpleTestCase):
         self.assertLess(dispatch, banner_call)
 
     def test_counted_open_statuses_match_backend_open_statuses(self):
-        """Клиентские открытые статусы совпадают с серверными минус известное расхождение.
+        """Клиентский набор открытых статусов равен серверному.
 
-        Известное расхождение ровно одно — ``DISCUSSION``. Он открыт на
-        сервере (``issues/services.py:37``, ``storage/domain/outcomes.py:12``;
-        оба модуля обязаны совпадать между собой), но отсутствует в
-        ``const openStatuses`` в ``static/js/sync.js:133``, поэтому плашка
-        блокировки публикации спор не считает открытым.
-
-        Проверка строгая: удаление любого статуса из клиентского списка или
-        добавление лишнего валит тест, а не проходит как подмножество.
-
-        При исправлении ``sync.js`` запись из множества известных расхождений
-        удаляется, иначе тест продолжит закреплять дефект. Код ``static/js/*``
-        в шаге ТД-3 не менялся — расхождение только зафиксировано.
+        ``ACTIVE_ISSUE_STATUSES`` (``issues/services.py`` =
+        ``storage/domain/outcomes.py``) — ``NEW``, ``IN_PROGRESS``,
+        ``REJECTED``, ``DISCUSSION``; ``const openStatuses`` в ``sync.js``
+        обязан совпадать с ним. Проверка строгая: любое расхождение,
+        удаление или добавление статуса валит тест. Пустые множества
+        ``KNOWN_*`` — механизм без маскирующих записей.
         """
         valid = {code for code, _ in Issue.STATUS_CHOICES}
         counted = set(string_items(array_body(self.js, 'const openStatuses')))
@@ -693,41 +709,27 @@ class SyncFileContractTests(SimpleTestCase):
             msg='серверные наборы открытых статусов разошлись: '
                 'issues/services.py:37 vs storage/domain/outcomes.py:12',
         )
-        self.assertLessEqual(
-            KNOWN_OPEN_STATUS_DIVERGENCES, server,
-            msg='известное расхождение должно быть открытым на сервере',
+        self.assertFalse(
+            KNOWN_OPEN_STATUS_DIVERGENCES,
+            msg='известных расхождений быть не должно: запись удаляется '
+                'вместе с исправлением',
         )
         self.assertEqual(
-            KNOWN_OPEN_STATUS_DIVERGENCES & counted, set(),
-            msg='клиент уже содержит известное расхождение — запись устарела, '
-                'удалите её из KNOWN_OPEN_STATUS_DIVERGENCES',
-        )
-        self.assertEqual(
-            counted ^ server, set(KNOWN_OPEN_STATUS_DIVERGENCES),
-            msg='клиентский список открытых статусов отстал/опередил сервер '
-                'сверх известного расхождения; при исправлении sync.js '
-                'обновите KNOWN_OPEN_STATUS_DIVERGENCES',
-        )
-        self.assertEqual(
-            server - counted, set(KNOWN_OPEN_STATUS_DIVERGENCES),
-            msg='набор известных расхождений не совпадает с фактическим',
+            counted, server,
+            msg='клиентский список открытых статусов разошёлся с серверным; '
+                'исправьте sync.js, а не добавляйте запись в '
+                'KNOWN_OPEN_STATUS_DIVERGENCES',
         )
 
     def test_dom_ids_looked_up_by_sync_exist_in_templates(self):
         """ID, которые ``sync.js`` ищет в DOM, объявлены в шаблонах.
 
-        Известное отсутствие ровно одно: ``#publicationBlockedBanner``.
-        ``static/js/sync.js:129`` ищет его через ``getElementById``, но
-        ``id="publicationBlockedBanner"`` нет ни в одном шаблоне, включая
-        панель замечаний
-        ``storage/adapters/templates/storage/document_detail.html:530-620``
-        (там есть ``#statusTabs``, ``.issue-row`` и ``#detail``, но не баннер).
-        Поэтому ``refreshPublicationBanner`` выходит на первой строке и
-        плашка не обновляется.
-
-        Новый отсутствующий ID в сверяемых формах валит тест. При
-        исправлении (id добавлен в шаблон) запись из множества известных
-        отсутствующих удаляется, иначе тест продолжит закреплять дефект.
+        ``static/js/sync.js`` ищет ``#publicationBlockedBanner`` через
+        ``getElementById``; плашка объявлена в
+        ``storage/adapters/templates/storage/document_detail.html`` и
+        рендерится сервером для авторизованного просмотра. Известных
+        отсутствующих ID нет: ``KNOWN_MISSING_DOM_IDS`` пуст, поэтому
+        новый отсутствующий ID в сверяемых формах сразу валит тест.
 
         Сверка узкая (детали — в ``static_dom_ids``), и это оговорено
         осознанно: вне её остаются классовые селекторы (часть классов
@@ -742,11 +744,15 @@ class SyncFileContractTests(SimpleTestCase):
         lookup = static_dom_ids(self.js)
         self.assertIn('publicationBlockedBanner', lookup)
         missing = lookup - template_id_attributes()
+        self.assertFalse(
+            KNOWN_MISSING_DOM_IDS,
+            msg='известных отсутствующих ID быть не должно: запись '
+                'удаляется вместе с исправлением',
+        )
         self.assertEqual(
-            missing, KNOWN_MISSING_DOM_IDS,
-            msg='набор отсутствующих в шаблонах ID не совпадает с известным; '
-                'при исправлении sync.js/шаблона обновите '
-                'KNOWN_MISSING_DOM_IDS',
+            missing, set(),
+            msg='sync.js ищет ID, которых нет в шаблонах; исправьте шаблон, '
+                'а не добавляйте запись в KNOWN_MISSING_DOM_IDS',
         )
 
     def test_status_tokens_cover_every_issue_status(self):

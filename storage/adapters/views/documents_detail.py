@@ -47,6 +47,7 @@ from storage.domain.services import (
     get_document_versions,
     get_issue_assignees,
     get_issues_for_version,
+    open_blocking_issues_count,
     _effective_zone,
     _open_issues_count,
     ru_plural,
@@ -332,6 +333,9 @@ class DocumentDetailView(LoginRequiredMixin, DetailView):
         outcome = approval_outcome(self.object)
         override_action = approval_override_action(self.object)
         context['approval_outcome'] = outcome
+        context['open_blocking_issues_count'] = open_blocking_issues_count(
+            self.object,
+        )
         context['blocking_issues'] = (
             list(blocking_issues_for_document(self.object))
             if outcome == 'C' else []

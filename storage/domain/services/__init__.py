@@ -55,6 +55,7 @@ from issues.services import (
     APPROVAL_BLOCKED_MESSAGE,
     approval_outcome,
     blocking_issues_for_document,
+    open_blocking_issues_count,
 )
 from storage.domain.design_colors import ISSUE_STATUS_RGB as PDF_ISSUE_COLORS
 from storage.domain.project_templates import (

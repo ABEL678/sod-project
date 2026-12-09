@@ -1,3 +1,5 @@
+import re
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -376,3 +378,114 @@ class ApprovalOutcomeABCTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'B — согласовано с замечаниями')
+
+    # --- плашка блокировки публикации -----------------------------------
+
+    def _publication_banner(self, response):
+        """Атрибуты и число из ``#publicationBlockedBanner``."""
+        html = response.content.decode()
+        match = re.search(
+            r'<div id="publicationBlockedBanner"([^>]*)>(.*?)</div>',
+            html, re.S,
+        )
+        self.assertIsNotNone(match, msg='плашки блокировки нет в карточке')
+        attrs, body = match.groups()
+        count = re.search(
+            r'data-open-issues-count[^>]*>(\d+)<', body,
+        )
+        self.assertIsNotNone(count, msg='в плашке нет счётчика')
+        return attrs, int(count.group(1))
+
+    def test_publication_banner_hidden_for_outcome_a(self):
+        document = self._ready_document()
+        self.client.force_login(self.gip)
+
+        response = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        )
+
+        attrs, count = self._publication_banner(response)
+        self.assertIn('d-none', attrs)
+        self.assertEqual(count, 0)
+        self.assertEqual(response.context['approval_outcome'], 'A')
+
+    def test_publication_banner_hidden_for_outcome_b(self):
+        document = self._ready_document()
+        self._issue(document, 'Неблокирующее замечание')
+        self.client.force_login(self.gip)
+
+        response = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        )
+
+        attrs, count = self._publication_banner(response)
+        self.assertIn('d-none', attrs)
+        self.assertEqual(count, 0)
+        self.assertEqual(response.context['approval_outcome'], 'B')
+
+    def test_publication_banner_hidden_after_gip_override(self):
+        document = self._ready_document()
+        self._issue(document, 'Блокирующее', is_blocking=True)
+        transition_document_zone(
+            self.gip, document, 'submit_review',
+            override_justification='Переопределение для плашки',
+        )
+        document.refresh_from_db()
+        self.client.force_login(self.gip)
+
+        response = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        )
+
+        attrs, count = self._publication_banner(response)
+        self.assertIn('d-none', attrs)
+        # Блокирующее замечание открыто, но итог B из-за переопределения.
+        self.assertEqual(count, 1)
+        self.assertEqual(response.context['approval_outcome'], 'B')
+        self.assertTrue(document.outcome_override)
+
+    def test_publication_banner_visible_for_outcome_c(self):
+        document = self._ready_document()
+        self._issue(document, 'Блокирующее 1', is_blocking=True)
+        self._issue(document, 'Блокирующее 2', is_blocking=True)
+        self._issue(document, 'Неблокирующее')
+        Issue.objects.create(
+            document=document,
+            author=self.gip,
+            description='Закрытое блокирующее',
+            status='CLOSED',
+            is_blocking=True,
+        )
+        self.client.force_login(self.gip)
+
+        response = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        )
+
+        attrs, count = self._publication_banner(response)
+        self.assertNotIn('d-none', attrs)
+        self.assertEqual(count, 2)
+        self.assertEqual(response.context['approval_outcome'], 'C')
+
+    def test_issue_rows_expose_blocking_flag(self):
+        document = self._ready_document()
+        blocking = self._issue(document, 'Блокирующее', is_blocking=True)
+        plain = self._issue(document, 'Неблокирующее')
+        self.client.force_login(self.gip)
+
+        html = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        ).content.decode()
+
+        for issue, expected in ((blocking, '1'), (plain, '0')):
+            match = re.search(
+                r'<div class="card issue-row"([^>]*id="issue-row-{0}"[^>]*)>'
+                .format(issue.pk),
+                html,
+            )
+            self.assertIsNotNone(
+                match, msg='строка замечания не найдена в разметке',
+            )
+            self.assertIn(
+                'data-blocking="{0}"'.format(expected), match.group(1),
+            )

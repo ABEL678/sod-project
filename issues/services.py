@@ -19,6 +19,7 @@ from storage.domain.outcomes import (  # noqa: F401
     APPROVAL_OUTCOME_B,
     APPROVAL_OUTCOME_C,
     approval_outcome,
+    open_blocking_issues_count,
     outcome_override_active,
     suitability_code,
     suitability_display,

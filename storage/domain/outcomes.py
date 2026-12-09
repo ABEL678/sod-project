@@ -56,6 +56,23 @@ def approval_outcome(document) -> str:
     return APPROVAL_OUTCOME_B
 
 
+def open_blocking_issues_count(document) -> int:
+    """Открытые замечания с блокирующим флагом — число для плашки карточки.
+
+    Набор «открытых» — тот же ``ACTIVE_ISSUE_STATUSES``, что у
+    ``approval_outcome``; литерал статусов не дублируется. Аннотация
+    ``blocking_issues_count`` (реестр документов) используется, если
+    queryset уже её посчитал; иначе — один COUNT-запрос.
+    """
+    annotated = getattr(document, 'blocking_issues_count', None)
+    if annotated is not None:
+        return annotated
+    return document.issues.filter(
+        status__in=ACTIVE_ISSUE_STATUSES,
+        is_blocking=True,
+    ).count()
+
+
 def suitability_code(document: Document) -> str:
     """Сырой код пригодности — единственная точка вычисления (Спека 3.2, 5.0.1).
 

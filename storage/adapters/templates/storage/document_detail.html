@@ -267,6 +267,15 @@
 </div>
 {% endif %}
 
+{# Гибридная плашка блокировки: начальное состояние рендерит сервер из
+   approval_outcome (C — видима, A/B — скрыта), live-обновление — sync.js.
+   Анониму по share-ссылке счётчик не отдаётся (как и тексты замечаний). #}
+{% if not public_view %}
+<div id="publicationBlockedBanner" class="alert alert-danger{% if approval_outcome != 'C' %} d-none{% endif %}" role="status">
+  Публикация заблокирована: <span data-open-issues-count>{{ open_blocking_issues_count }}</span> блокирующих замечаний
+</div>
+{% endif %}
+
 <div class="toolbar viewer-toolbar">
   <div class="group">
     <button class="tbtn" onclick="prevPage()" title="Предыдущая страница (клавиша P)" aria-label="Предыдущая страница" type="button">‹</button>
@@ -556,6 +565,7 @@
              data-id="{{ issue.pk }}"
              data-issue-id="{{ issue.pk }}"
              data-status="{{ issue.status }}"
+             data-blocking="{{ issue.is_blocking|yesno:'1,0' }}"
              data-page="{{ issue.page_number|default:'' }}"
              data-status-label="{{ issue.get_status_display }}"
              onclick="selectIssue(null, {{ issue.pk }})">
