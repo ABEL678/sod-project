@@ -1,6 +1,6 @@
 # PROGRESS.md — Статус проекта
 
-**Дата обновления:** 08.12.2026
+**Дата обновления:** 09.12.2026
 
 > **История аудита (26.11.2026):** каталог `docs/audit/` удалён из репозитория; его содержимое
 > вынесено в `audit-history-2026-11.zip` (хранится вне репо). Будущие аудиты складываются
@@ -75,13 +75,13 @@
 
 2. **Тесты.** Новый файл `storage/tests/test_json_contracts.py` (31 тест): `assert_json` сверяет код, `application/json` и ТОЧНОЕ множество ключей верхнего уровня; отдельные тесты — форматы ошибок и коды. Не зависят от порядка ключей и данных. Покрыты: upload-ajax, move документа/папки, reorder папок, share link/revoke, delete документа, workflow зон и internal-status, palette, feedback submit/status, issue create/status/answer/delete, notification mark-read. Не закреплены (нет потребителя в JS): `folders/suggest`, `tasks/dashboard/api` (внешний ГИП-Ассистент), `issues/blocking`.
 
-3. **Найденные расхождения (решение за Координатором, код не менялся).** (а) `POST /projects/<id>/upload-ajax/`: `app.js:510` читает запасной ключ `data.document_id`, которого в JSON нет — работает только заголовок `X-Document-Id`; сторона — JS ожидает ключ, отсутствующий в ответе. (б) Единого конверта ошибок нет: три формы — `{status,error}` (move/folder/workflow/delete/reorder/issue create/status), `{error}` (share-link, upload, issue answer/delete/blocking), `{ok,errors}` (feedback) — кандидат в ТД-5. (в) `issue_answer`/`issue_delete`: потребители `pdf_viewer.js:1291,2327` привязаны к `#issueDetails`, которого нет в `document_detail.html` (известный дефект из `docs/ISSUE_PIN_HIGHLIGHT_PLAN.md`) — контракт ответов верный, но ветка UI неактивна. (г) `palette` и `notifications/read` не имеют JSON-ветки ошибки (redirect/HTML 404) — для авторизованного UI регрессии нет. (д) Три эндпоинта без потребителя в `static/js/` — см. п. 2.
+3. **Найденные расхождения (решение за Координатором, код не менялся).** (а) `POST /projects/<id>/upload-ajax/`: `app.js:510` читает запасной ключ `data.document_id`, которого в JSON нет — работает только заголовок `X-Document-Id`; сторона — JS ожидает ключ, отсутствующий в ответе. (б) Единого конверта ошибок нет: три формы — `{status,error}` (share revoke, move документа/папки, workflow/internal-status, delete документа, reorder папок, issue create), `{error}` (share-link, upload, issue status/answer/delete/blocking), `{ok,errors}` (feedback) — кандидат в ТД-5. (в) `issue_answer`/`issue_delete`: потребители `pdf_viewer.js:1291,2327` привязаны к `#issueDetails`, которого нет в `document_detail.html` (известный дефект из `docs/ISSUE_PIN_HIGHLIGHT_PLAN.md`) — контракт ответов верный, но ветка UI неактивна. (г) `palette` и `notifications/read` не имеют JSON-ветки ошибки (redirect/HTML 404) — для авторизованного UI регрессии нет. (д) Три эндпоинта без потребителя в `static/js/` — см. п. 2.
 
 4. **Docs-sync.** Новый `docs/JSON_CONTRACTS.md` (инвентаризация, закреплённые эндпоинты, раздел «Найденные расхождения»). `docs/ARCHITECTURE.md` 1.19 → 1.20: запись 1.20 в реестре версий; ярлык разбиения `storage/adapters/views.py` исправлен с «шаг ТД-2» на «шаг ТД-1б» — в строке 5 (запись 1.19) и в дереве §2.1 (строка 54); других смысловых правок нет.
 
 5. **Проверки.** `manage.py test storage.tests.test_json_contracts --verbosity=2` — 31/31 OK; `manage.py check` — 0 issues. Прогон затронутых приложений `manage.py test storage issues --parallel 4 --verbosity=1` в песочнице падает до старта тестов: `PermissionError: [WinError 5]` на каналах `multiprocessing`. Последовательный прогон без `--parallel` выполнялся ~55 минут и остановлен по лимиту сессии без итоговой строки: в выводе — известное ограничение песочницы (тот же класс, что в записи ТД-1б) — `PermissionError: [WinError 5]` на `os.makedirs` во временном `MEDIA_ROOT` у тестов, пишущих файлы; падений, связанных с контрактными тестами, не было. Полный suite локально не запускался — эталон зелёности: CI после пуша владельцем.
 
-6. **Ветка/коммит.** `test/json-contracts` от `main` = `ab53098`; хеш коммита шага — в отчёте. **Пуш не выполнялся** (пушит только владелец).
+6. **Ветка/коммит.** `test/json-contracts` от `main` = `ab53098`; хеш коммита шага — `9bea13c`. **Пуш не выполнялся** (пушит только владелец).
 
 ### 09.12.2026 — Синхронизация документации после разбиения `storage/adapters/views.py` на пакет (ARCHITECTURE 1.18 → 1.19)
 
