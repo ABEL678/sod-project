@@ -30,14 +30,18 @@
 Известные расхождения клиента с сервером/шаблонами закрыты шагом
 ``fix/js-hygiene``: ``sync.js`` считает ``DISCUSSION`` открытым и умеет
 плашку ``#publicationBlockedBanner``, а сама плашка есть в шаблоне.
-Множества ``KNOWN_OPEN_STATUS_DIVERGENCES`` и ``KNOWN_MISSING_DOM_IDS``
-остаются в коде пустыми: механизм «новое расхождение валит тест, запись
-удаляется после исправления» сохранён, записей нет.
+Тесты плашки и её механизма известных расхождений
+(``KNOWN_OPEN_STATUS_DIVERGENCES``/``KNOWN_MISSING_DOM_IDS``) вынесены в
+``storage/tests/test_td3_publication_banner.py`` (разбиение по лимиту
+800 строк, решение владельца Д1); общие хелперы чтения исходника —
+``storage/tests/js_source_helpers.py``. Ни один тест не удалён и не
+ослаблен.
 
 Плашка публикации: видимость учитывает активное переопределение ГИПа
 (``sync.js`` читает ``data-outcome-override`` из шаблона; при override
 итог B — плашка не раскрывается ни при каком числе открытых блокирующих),
-словоформы счётчика согласованы с серверным ``ru_plural``.
+словоформы счётчика согласованы с серверным ``ru_plural`` (числа
+1/2/5/11/12/14/21 закреплены в файле плашки).
 
 Контрактные ассерты самих JSON-ответов не дублируются: их держит
 ``storage/tests/test_json_contracts.py`` (ТД-2), здесь используются только
@@ -50,51 +54,29 @@ lifecycle service worker (установка, активация, перехва
 реальные fetch-запросы и офлайн-кэш.
 """
 
-import importlib.util
 import re
-from importlib import import_module
-from pathlib import Path
 
 from django.test import SimpleTestCase, TestCase
-from django.urls import get_resolver, reverse
+from django.urls import reverse
 
 from issues.models import Issue
-from issues.services import ACTIVE_ISSUE_STATUSES
-from storage.domain.outcomes import (
-    ACTIVE_ISSUE_STATUSES as DOMAIN_ACTIVE_ISSUE_STATUSES,
-)
 from storage.tests.test_json_contracts import JsonContractTestBase
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-PDF_VIEWER_JS = 'static/js/pdf_viewer.js'
-SYNC_JS = 'static/js/sync.js'
-SW_JS = 'static/js/sw.js'
-SW_BYPASS_JS = 'static/js/sw-bypass-list.js'
-DOCUMENT_DETAIL_HTML = 'storage/adapters/templates/storage/document_detail.html'
-TOKENS_CSS = 'static/design-tokens/tokens.css'
-SW_GENERATOR = 'scripts/build_design_tokens.py'
-
-TEMPLATE_DIRS = (
-    'ai_checks/templates',
-    'external_api/templates',
-    'help/templates',
-    'issues/templates',
-    'mail/templates',
-    'storage/adapters/templates',
-)
-
-# URLConf, подключённые в sod_core/urls.py (корневые include('') и под
-# литеральными префиксами). Используются тестом bypass-списка как источник
-# фактических маршрутов — без обращения к генератору артефакта.
-APP_URLCONFS = (
-    'issues.urls',
-    'storage.adapters.urls',
-    'external_api.ui_urls',
-    'external_api.urls',
-    'mail.adapters.urls',
-    'ai_checks.urls',
-    'help.urls',
+from storage.tests.js_source_helpers import (    DOCUMENT_DETAIL_HTML,
+    PDF_VIEWER_JS,
+    SW_BYPASS_JS,
+    SW_JS,
+    SYNC_JS,
+    TOKENS_CSS,
+    app_urlconf_heads,
+    array_body,
+    function_body,
+    load_sw_generator,
+    number_items,
+    parse_bypass_file,
+    read_text,
+    real_route_heads,
+    root_urlconf_heads,
+    string_items,
 )
 
 # 9 префиксов mail/adapters/urls.py: алиасы под-путей приложения под
@@ -111,150 +93,6 @@ MAIL_ALIAS_PREFIXES = frozenset({
     '/queue/',
     '/tasks/',
 })
-
-# Известные расхождения клиента с сервером/шаблонами. Записей нет:
-# расхождения закрыты шагом fix/js-hygiene. Множества сохранены как
-# механизм — новое расхождение валит тест, а запись в множество его
-# маскирует и требует удаления после исправления.
-KNOWN_OPEN_STATUS_DIVERGENCES = frozenset()
-KNOWN_MISSING_DOM_IDS = frozenset()
-
-
-def read_text(relative_path):
-    return (PROJECT_ROOT / relative_path).read_text(encoding='utf-8')
-
-
-def array_body(source, assignment):
-    """Тело литерала массива, присвоенного ``assignment``."""
-    pattern = re.escape(assignment) + r'\s*=\s*\[([^\]]*)\]'
-    match = re.search(pattern, source, re.S)
-    if match is None:
-        raise AssertionError(
-            'не найден массив после {0!r}'.format(assignment),
-        )
-    return match.group(1)
-
-
-def string_items(body):
-    return re.findall(r"'([^']*)'", body)
-
-
-def number_items(body):
-    return [float(value) for value in re.findall(r'-?\d+(?:\.\d+)?', body)]
-
-
-def function_body(source, signature):
-    """Тело функции по её сигнатуре (подсчёт фигурных скобок)."""
-    start = source.index(signature)
-    opening = source.index('{', start + len(signature))
-    depth = 0
-    for index in range(opening, len(source)):
-        char = source[index]
-        if char == '{':
-            depth += 1
-        elif char == '}':
-            depth -= 1
-            if depth == 0:
-                return source[opening:index + 1]
-    raise AssertionError('не закрыто тело {0!r}'.format(signature))
-
-
-def parse_bypass_file(source):
-    return string_items(array_body(source, 'self.SOD_SW_BYPASS'))
-
-
-def load_sw_generator():
-    """Загружает генератор артефактов статики (scripts не является пакетом)."""
-    path = PROJECT_ROOT / SW_GENERATOR
-    spec = importlib.util.spec_from_file_location('td3_sw_generator', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def static_dom_ids(source):
-    """ID из ``getElementById`` с одинарными кавычками без конкатенации.
-
-    Форма поиска намеренно узкая: учитываются только литералы
-    ``document.getElementById('...')``. Вне сверки осознанно остаются:
-
-    * классовые селекторы — часть классов ``sync.js`` строит в рантайме;
-    * ID-селекторы через ``querySelector('#...')`` (пример —
-      ``static/js/sync.js:182``, ``#statusTabs``);
-    * ``getElementById`` с двойными кавычками или шаблонной
-      строкой/конкатенацией — извлекаются только статические одинарные.
-
-    Новый отсутствующий ID в этих формах тест не поймает: при добавлении
-    такого селектора в ``sync.js`` нужна ручная сверка с шаблонами.
-    """
-    ids = set()
-    for match in re.finditer(r"document\.getElementById\('([^']+)'\)", source):
-        if source[match.end():].lstrip().startswith('+'):
-            continue
-        ids.add(match.group(1))
-    return ids
-
-
-def template_id_attributes():
-    """Множество ``id="..."`` по шаблонам приложений из ``TEMPLATE_DIRS``."""
-    ids = set()
-    for directory in TEMPLATE_DIRS:
-        for path in sorted((PROJECT_ROOT / directory).rglob('*.html')):
-            ids |= set(re.findall(
-                r'id="([A-Za-z0-9_-]+)"',
-                path.read_text(encoding='utf-8'),
-            ))
-    return ids
-
-
-def route_head(pattern_object):
-    """Первый литеральный сегмент маршрута; ``''`` — параметр/re_path."""
-    text = str(getattr(pattern_object, 'pattern', '') or '')
-    head = text.split('/', 1)[0]
-    if not re.fullmatch(r'[A-Za-z0-9_-]+', head):
-        return ''
-    return head
-
-
-def urlconf_heads(patterns):
-    """Префиксы первых литеральных сегментов набора маршрутов."""
-    heads = set()
-    for pattern in patterns:
-        head = route_head(pattern)
-        if head and head != 'sw.js':
-            heads.add('/{0}/'.format(head))
-    return heads
-
-
-def app_urlconf_heads(module_name):
-    """Префиксы первого уровня URLConf приложения."""
-    return urlconf_heads(import_module(module_name).urlpatterns)
-
-
-def root_urlconf_heads():
-    """Префиксы первого уровня sod_core/urls.py (без админки)."""
-    heads = set()
-    for pattern in get_resolver().url_patterns:
-        if getattr(pattern, 'app_name', None) == 'admin':
-            continue
-        head = route_head(pattern)
-        if head and head != 'sw.js':
-            heads.add('/{0}/'.format(head))
-    return heads
-
-
-def real_route_heads():
-    """Все префиксы, объявленные в URLConf: корень + включённые приложения.
-
-    Ожидание собирается из фактических маршрутов, а не из вывода
-    ``scripts/build_design_tokens.py``: дрейф артефакта и ошибка самого
-    генератора валят тест bypass-списка.
-    """
-    heads = root_urlconf_heads()
-    for module_name in APP_URLCONFS:
-        heads |= app_urlconf_heads(module_name)
-    heads.add('/media/')
-    return heads
 
 
 class ServiceWorkerBypassListTests(SimpleTestCase):
@@ -307,6 +145,14 @@ class ServiceWorkerBypassListTests(SimpleTestCase):
         (``scripts/build_design_tokens.py --check``,
         ``.github/workflows/design-tokens.yml``) держит равенство файлов;
         здесь инвариант проверяется со стороны клиента и URLConf.
+
+        Решение владельца Д3 (шаг ``fix/js-hygiene``): контракт строгий —
+        артефакт обязан содержать все первые сегменты URLConf приложений,
+        включая девять алиасов ``mail``. Список не «чистится» семантически:
+        алиасы перекрываются ``/mail/``, но их наличие в артефакте
+        обязательно. Удаление алиаса или правка правила — осознанное
+        решение владельца с одновременной правкой этого теста, а не
+        случайное падение; запись в ``KNOWN_*`` такой дрейф не маскирует.
         """
         self.assertEqual(set(self.prefixes), real_route_heads())
 
@@ -322,7 +168,11 @@ class ServiceWorkerBypassListTests(SimpleTestCase):
         self.assertTrue(parse_bypass_file(rendered))
 
     def test_mail_alias_prefixes_are_covered_by_app_root(self):
-        """Алиасы mail — под-пути приложения, а не корневые маршруты."""
+        """Алиасы mail — под-пути приложения, а не корневые маршруты.
+
+        Решение владельца Д3: все девять алиасов ``MAIL_ALIAS_PREFIXES``
+        обязательны в артефакте; удаление любого валит тест осознанно.
+        """
         mail_heads = app_urlconf_heads('mail.adapters.urls')
         root_heads = root_urlconf_heads()
         self.assertIn('/mail/', self.prefixes)
@@ -771,171 +621,6 @@ class SyncFileContractTests(SimpleTestCase):
             self.assertIn('function {0}('.format(hook), html)
             self.assertIn('window.{0}'.format(hook), self.js)
         self.assertIn('window.showIssueList = closeIssueCard;', html)
-
-    def test_publication_banner_counts_only_open_blocking_rows(self):
-        """Плашка считает только открытые строки с ``data-blocking="1"``.
-
-        Клиентский набор открытых равен серверному (включая ``DISCUSSION``);
-        счётчик пишется в ``[data-open-issues-count]``, ``d-none`` — по нулю
-        или при активном переопределении ГИПа.
-        """
-        body = function_body(self.js, 'function refreshPublicationBanner()')
-        counted = string_items(array_body(body, 'const openStatuses'))
-        self.assertEqual(set(counted), set(ACTIVE_ISSUE_STATUSES))
-        self.assertIn("row.dataset.blocking === '1'", body)
-        self.assertIn(
-            "banner.querySelector('[data-open-issues-count]')", body,
-        )
-        self.assertIn(
-            "banner.querySelector('[data-open-issues-phrase]')", body,
-        )
-
-    def test_publication_banner_visibility_respects_outcome_override(self):
-        """Видимость плашки учитывает активное переопределение ГИПа.
-
-        Сервер рендерит плашку скрытой при итоге B, а число открытых
-        блокирующих сохраняет (1). JS обязан читать признак override из
-        разметки и не раскрывать плашку: удаление учёта (или замена
-        условия на ``openCount === 0``) валит тест.
-        """
-        body = function_body(self.js, 'function refreshPublicationBanner()')
-        self.assertIn("banner.dataset.outcomeOverride === '1'", body)
-        self.assertIn(
-            "banner.classList.toggle('d-none', "
-            "overrideActive || openCount === 0)", body,
-        )
-
-        # Селектор JS (dataset.outcomeOverride) соответствует data-атрибуту
-        # в разметке плашки: переименование одной стороны валит тест.
-        dataset_key = 'outcomeOverride'
-        self.assertIn('banner.dataset.{0}'.format(dataset_key), body)
-        attribute = 'data-{0}'.format(
-            re.sub(r'([A-Z])', r'-\1', dataset_key).lower(),
-        )
-        html = read_text(DOCUMENT_DETAIL_HTML)
-        self.assertIn('id="publicationBlockedBanner"', html)
-        banner_tag = html.split(
-            'id="publicationBlockedBanner"', 1,
-        )[1].split('>', 1)[0]
-        self.assertIn(attribute + '=', banner_tag)
-
-    def test_publication_banner_wordforms_match_server(self):
-        """Словоформы счётчика согласованы: шаблон ↔ ``refreshPublicationBanner``.
-
-        Сервер рендерит словоформу фильтром ``plural_ru`` (обёртка над
-        ``ru_plural``), JS обновляет её живьём тем же правилом (11–14 →
-        many, 1 → one, 2–4 → few). Селектор ``[data-open-issues-phrase]``
-        есть в разметке плашки; формы в коде обеих сторон совпадают.
-        """
-        body = function_body(self.js, 'function refreshPublicationBanner()')
-        js_match = re.search(
-            r"ruPlural\(\s*openCount,\s*'([^']+)',\s*'([^']+)',\s*'([^']+)'",
-            body,
-        )
-        self.assertIsNotNone(
-            js_match, msg='нет словоформ счётчика в refreshPublicationBanner',
-        )
-        js_forms = js_match.groups()
-        self.assertEqual(js_forms, (
-            'блокирующее замечание',
-            'блокирующих замечания',
-            'блокирующих замечаний',
-        ))
-
-        html = read_text(DOCUMENT_DETAIL_HTML)
-        self.assertIn('data-open-issues-phrase', html)
-        server_match = re.search(r'plural_ru:"([^"]+)"', html)
-        self.assertIsNotNone(
-            server_match, msg='нет plural_ru у счётчика плашки',
-        )
-        server_forms = tuple(
-            form.strip() for form in server_match.group(1).split(',')
-        )
-        self.assertEqual(server_forms, js_forms)
-
-        helper = function_body(
-            self.js, 'function ruPlural(number, one, few, many)',
-        )
-        self.assertIn('mod100 >= 11 && mod100 <= 14', helper)
-        self.assertIn('mod10 === 1', helper)
-        self.assertIn('mod10 >= 2 && mod10 <= 4', helper)
-
-    def test_status_change_order_row_then_counters_then_event_then_banner(self):
-        row_update = self.js.index('row.dataset.status = newStatus;')
-        counters = self.js.index('window.updateIssueCounters();')
-        dispatch = self.js.index(
-            "document.dispatchEvent(new CustomEvent('issue:status-changed'",
-        )
-        banner_call = self.js.index('refreshPublicationBanner();', dispatch)
-        self.assertLess(row_update, counters)
-        self.assertLess(counters, dispatch)
-        self.assertLess(dispatch, banner_call)
-
-    def test_counted_open_statuses_match_backend_open_statuses(self):
-        """Клиентский набор открытых статусов равен серверному.
-
-        ``ACTIVE_ISSUE_STATUSES`` (``issues/services.py`` =
-        ``storage/domain/outcomes.py``) — ``NEW``, ``IN_PROGRESS``,
-        ``REJECTED``, ``DISCUSSION``; ``const openStatuses`` в ``sync.js``
-        обязан совпадать с ним. Проверка строгая: любое расхождение,
-        удаление или добавление статуса валит тест. Пустые множества
-        ``KNOWN_*`` — механизм без маскирующих записей.
-        """
-        valid = {code for code, _ in Issue.STATUS_CHOICES}
-        counted = set(string_items(array_body(self.js, 'const openStatuses')))
-        server = set(ACTIVE_ISSUE_STATUSES)
-        self.assertTrue(counted)
-        self.assertLessEqual(counted, valid)
-        self.assertEqual(
-            set(DOMAIN_ACTIVE_ISSUE_STATUSES), server,
-            msg='серверные наборы открытых статусов разошлись: '
-                'issues/services.py:37 vs storage/domain/outcomes.py:12',
-        )
-        self.assertFalse(
-            KNOWN_OPEN_STATUS_DIVERGENCES,
-            msg='известных расхождений быть не должно: запись удаляется '
-                'вместе с исправлением',
-        )
-        self.assertEqual(
-            counted, server,
-            msg='клиентский список открытых статусов разошёлся с серверным; '
-                'исправьте sync.js, а не добавляйте запись в '
-                'KNOWN_OPEN_STATUS_DIVERGENCES',
-        )
-
-    def test_dom_ids_looked_up_by_sync_exist_in_templates(self):
-        """ID, которые ``sync.js`` ищет в DOM, объявлены в шаблонах.
-
-        ``static/js/sync.js`` ищет ``#publicationBlockedBanner`` через
-        ``getElementById``; плашка объявлена в
-        ``storage/adapters/templates/storage/document_detail.html`` и
-        рендерится сервером для авторизованного просмотра. Известных
-        отсутствующих ID нет: ``KNOWN_MISSING_DOM_IDS`` пуст, поэтому
-        новый отсутствующий ID в сверяемых формах сразу валит тест.
-
-        Сверка узкая (детали — в ``static_dom_ids``), и это оговорено
-        осознанно: вне её остаются классовые селекторы (часть классов
-        ``sync.js`` строит в рантайме, например ``.pdf-markup`` и тултипы),
-        ID-селекторы через ``querySelector('#...')`` (пример —
-        ``static/js/sync.js:182``, ``#statusTabs``) и ``getElementById`` с
-        двойными кавычками или шаблонной строкой/конкатенацией
-        (извлекаются только статические одинарные). Новый отсутствующий ID
-        в этих формах тест не поймает, поэтому при добавлении такого
-        селектора в ``sync.js`` нужна ручная сверка с шаблонами.
-        """
-        lookup = static_dom_ids(self.js)
-        self.assertIn('publicationBlockedBanner', lookup)
-        missing = lookup - template_id_attributes()
-        self.assertFalse(
-            KNOWN_MISSING_DOM_IDS,
-            msg='известных отсутствующих ID быть не должно: запись '
-                'удаляется вместе с исправлением',
-        )
-        self.assertEqual(
-            missing, set(),
-            msg='sync.js ищет ID, которых нет в шаблонах; исправьте шаблон, '
-                'а не добавляйте запись в KNOWN_MISSING_DOM_IDS',
-        )
 
     def test_status_tokens_cover_every_issue_status(self):
         css = read_text(TOKENS_CSS)
