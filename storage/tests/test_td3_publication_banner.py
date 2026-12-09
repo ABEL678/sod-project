@@ -54,12 +54,24 @@ class PublicationBannerContractTests(SimpleTestCase):
 
         Клиентский набор открытых равен серверному (включая ``DISCUSSION``);
         счётчик пишется в ``[data-open-issues-count]``, ``d-none`` — по нулю
-        или при активном переопределении ГИПа.
+        или при активном переопределении ГИПа. В одном условии ``if``
+        обязаны быть обе проверки: открытый статус из ``openStatuses`` и
+        ``data-blocking="1"``; удаление любой из них валит тест.
         """
         body = function_body(self.js, 'function refreshPublicationBanner()')
         counted = string_items(array_body(body, 'const openStatuses'))
         self.assertEqual(set(counted), set(ACTIVE_ISSUE_STATUSES))
-        self.assertIn("row.dataset.blocking === '1'", body)
+        counting_guard = re.search(
+            r"if\s*\(\s*openStatuses\.indexOf\(row\.dataset\.status\)\s*"
+            r"!==\s*-1\s*&&\s*row\.dataset\.blocking\s*===\s*'1'\s*\)",
+            body,
+        )
+        self.assertIsNotNone(
+            counting_guard,
+            msg='счётчик обязан учитывать и блокирующий флаг, и '
+                'принадлежность статуса клиентскому набору открытых '
+                'статусов openStatuses',
+        )
         self.assertIn(
             "banner.querySelector('[data-open-issues-count]')", body,
         )
@@ -108,7 +120,10 @@ class PublicationBannerContractTests(SimpleTestCase):
         и JS-``ruPlural``) остаются, поэтому согласованность закреплена
         матрицей чисел 1/2/5/11/12/14/21 на обеих сторонах. Правило JS
         извлекается из исходника (пороговые значения) и исполняется здесь
-        на Python — расхождение порогов с сервером валит тест.
+        на Python — расхождение порогов с сервером валит тест. Порядок
+        ветвей тоже контракт: ``11–14`` раньше ``mod10 === 1``, а
+        ``mod10 === 1`` раньше ``2–4``; проверка идёт по позициям
+        извлечённых фрагментов, поэтому перестановка ветвей валит тест.
         """
         body = function_body(self.js, 'function refreshPublicationBanner()')
         js_match = re.search(
@@ -140,11 +155,11 @@ class PublicationBannerContractTests(SimpleTestCase):
             self.js, 'function ruPlural(number, one, few, many)',
         )
         many_range = re.search(
-            r'mod100 >= (\d+) && mod100 <= (\d+)', helper,
+            r'mod100\s*>=\s*(\d+)\s*&&\s*mod100\s*<=\s*(\d+)', helper,
         )
-        one_case = re.search(r'mod10 === (\d+)', helper)
+        one_case = re.search(r'mod10\s*===\s*(\d+)', helper)
         few_range = re.search(
-            r'mod10 >= (\d+) && mod10 <= (\d+)', helper,
+            r'mod10\s*>=\s*(\d+)\s*&&\s*mod10\s*<=\s*(\d+)', helper,
         )
         self.assertIsNotNone(many_range, msg='нет порога 11–14 в ruPlural')
         self.assertIsNotNone(one_case, msg='нет условия mod10 === 1')
@@ -155,11 +170,26 @@ class PublicationBannerContractTests(SimpleTestCase):
         self.assertEqual((many_low, many_high), (11, 14))
         self.assertEqual(one_mod, 1)
         self.assertEqual((few_low, few_high), (2, 4))
-        self.assertIn('mod10 === 1', helper)
-        self.assertIn('mod10 >= 2 && mod10 <= 4', helper)
+
+        # Порядок ветвей — часть контракта: 11–14 проверяется раньше
+        # mod10 === 1, а mod10 === 1 — раньше 2–4. Позиции берутся у
+        # извлечённых фрагментов, а не у номеров строк, поэтому проверка
+        # не ломается от переформатирования, но падает от перестановки.
+        self.assertLess(
+            many_range.start(), one_case.start(),
+            msg='ветвь 11–14 должна проверяться раньше mod10 === 1',
+        )
+        self.assertLess(
+            one_case.start(), few_range.start(),
+            msg='ветвь mod10 === 1 должна проверяться раньше 2–4',
+        )
 
         def js_ru_plural(number):
-            """Правило JS, исполненное по извлечённым из исходника порогам."""
+            """Правило JS, исполненное по извлечённым из исходника порогам.
+
+            Порядок ветвей — тот же, что в ``sync.js``: 11–14, затем
+            ``mod10 === 1``, затем 2–4.
+            """
             mod100 = abs(int(number)) % 100
             if many_low <= mod100 <= many_high:
                 return js_forms[2]
@@ -251,7 +281,7 @@ class PublicationBannerContractTests(SimpleTestCase):
         осознанно: вне её остаются классовые селекторы (часть классов
         ``sync.js`` строит в рантайме, например ``.pdf-markup`` и тултипы),
         ID-селекторы через ``querySelector('#...')`` (пример —
-        ``static/js/sync.js:182``, ``#statusTabs``) и ``getElementById`` с
+        ``static/js/sync.js:219``, ``#statusTabs``) и ``getElementById`` с
         двойными кавычками или шаблонной строкой/конкатенацией
         (извлекаются только статические одинарные). Новый отсутствующий ID
         в этих формах тест не поймает, поэтому при добавлении такого
