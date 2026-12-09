@@ -38,14 +38,14 @@
 |---|---|---|---|---|---|
 | 1 | `POST /feedback/submit/` | `S.SubmitFeedbackView` | `ok`, `id` | `ok`, `errors` — 400/403/429 | `static/js/feedback.js:139-185` |
 | 2 | `POST /feedback/<id>/status/` | `S.FeedbackStatusUpdateView` | `ok`, `id`, `status`, `status_display`, `status_class` | `ok`, `errors` — 400/403 | `static/js/feedback.js:243-272` |
-| 3 | `POST /documents/<id>/share/` | `S.DocumentShareLinkView` | `token`, `url`, `expires_at` | `error` — 403 | `static/js/app.js:1313-1399` |
-| 4 | `POST /documents/<id>/share/revoke/` | `S.DocumentShareRevokeView` | `status` | `status`, `error` — 403 | `static/js/app.js:1413-1434` |
+| 3 | `POST /documents/<id>/share/` | `S.DocumentShareLinkView` | `token`, `url`, `expires_at` | `error` — 403 | `static/js/app.js:1322-1408` |
+| 4 | `POST /documents/<id>/share/revoke/` | `S.DocumentShareRevokeView` | `status` | `status`, `error` — 403 | `static/js/app.js:1422-1443` |
 | 5 | `POST /documents/<id>/move/` | `S.DocumentMoveView` | `status`, `document_id`, `folder_id`, `section_id` | `status`, `error` — 400/403 | `static/js/app.js:940-950,1205-1206` |
-| 6 | `POST /documents/<id>/workflow/` | `S.DocumentWorkflowView` | `status`, `document_id`, `zone_code`, `zone_name`, `status_code`, `status_display`, `suitability_code`, `suitability_display`, `internal_status`, `internal_display`, `open_issues`, `message`, `actions` | `status`, `error` — 400/403 | `static/js/app.js:2092-2114`; `storage/adapters/templates/storage/document_detail.html:804-819` |
-| 7 | `POST /documents/<id>/internal-status/` | `S.DocumentInternalStatusView` | те же 13 ключей, что № 6 | `status`, `error` — 400/403 | `static/js/app.js:2092-2114` (URL из `actions[].url`), `document_detail.html:804-819` |
-| 8 | `POST /documents/<id>/delete/` | `S.DocumentDeleteView` | `status`, `document_id` | `status`, `error` — 400/403 | `static/js/app.js:1465-1471` |
-| 9 | `POST /folders/<id>/move/` | `S.FolderMoveView` | `status`, `folder_id`, `parent_id`, `section_id` | `status`, `error` — 400/403 | `static/js/app.js:2428-2443` |
-| 10 | `POST /projects/<id>/folders/reorder/` | `S.FolderReorderView` | `status`, `updated` | `status`, `error` — 403 | `static/js/app.js:2588-2597` |
+| 6 | `POST /documents/<id>/workflow/` | `S.DocumentWorkflowView` | `status`, `document_id`, `zone_code`, `zone_name`, `status_code`, `status_display`, `suitability_code`, `suitability_display`, `internal_status`, `internal_display`, `open_issues`, `message`, `actions` | `status`, `error` — 400/403 | `static/js/app.js:2101-2123`; `storage/adapters/templates/storage/document_detail.html:770-809` |
+| 7 | `POST /documents/<id>/internal-status/` | `S.DocumentInternalStatusView` | те же 13 ключей, что № 6 | `status`, `error` — 400/403 | `static/js/app.js:2101-2123` (URL из `actions[].url`), `document_detail.html:770-809` |
+| 8 | `POST /documents/<id>/delete/` | `S.DocumentDeleteView` | `status`, `document_id` | `status`, `error` — 400/403 | `static/js/app.js:1474-1480` |
+| 9 | `POST /folders/<id>/move/` | `S.FolderMoveView` | `status`, `folder_id`, `parent_id`, `section_id` | `status`, `error` — 400/403 | `static/js/app.js:2437-2452` |
+| 10 | `POST /projects/<id>/folders/reorder/` | `S.FolderReorderView` | `status`, `updated` | `status`, `error` — 403 | `static/js/app.js:2597-2606` |
 | 11 | `POST /projects/<id>/upload-ajax/` | `S.DocumentUploadAjaxView` | `status`, `version` + заголовок `X-Document-Id` | `error` — 400/403/404 | `static/js/app.js:510-519` |
 | 12 | `GET /projects/<id>/folders/suggest/` | `S.FolderSuggestView` | `suggested_code`, `suggested_name` | HTML 403 | потребителя в JS нет: форма `_folder_create_form.html` заполняется сервером |
 | 13 | `GET /palette/` | `S.PaletteSearchView` | `projects`, `documents`, `issues` | HTML/redirect (вход) | `static/js/palette.js:89-113` |
@@ -65,7 +65,7 @@
 ### 2.1. Вложенные структуры, которые читает фронт
 
 - `actions[]` в ответах № 6/7: `code`, `label`, `icon`, `kind`, `url`
-  (`app.js:2140-2148` собирает кнопки из `code`/`label`/`url`).
+  (`app.js:2149-2158` собирает кнопки из `code`/`label`/`url`).
 - `issue` в ответе № 15 — 24 ключа `_issue_payload()`:
   `id`, `page_number`, `x_ratio`, `y_ratio`, `x1_ratio`, `y1_ratio`,
   `x2_ratio`, `y2_ratio`, `status`, `status_label`, `is_blocking`,
@@ -128,7 +128,10 @@ lastDocumentId = response.headers.get('X-Document-Id') || data.document_id;
 `{status, version}` + заголовок `X-Document-Id`). В `handleFiles(files, extra)`
 id читается **только** из заголовка; если заголовка нет, файл попадает в
 `errors` с текстом «Сервер не вернул идентификатор документа: <имя>» и перехода
-на карточку не происходит (ошибка видна пользователю через `setUploadStatus`).
+на карточку не происходит. Ошибка видна через `setUploadStatus`, но только при
+одиночной загрузке: при мультивыборе, если хотя бы один файл получил
+`X-Document-Id`, страница сразу уходит на карточку (`app.js:529-535` после
+`setUploadStatus` в `app.js:526-528`) и сообщение может остаться незамеченным.
 Закреплено тестами `UploadAjaxHeaderContractTests` в
 `storage/tests/test_td3_js_critical.py` (чтение только из заголовка, отсутствие
 `data.document_id` в теле функции, ветка ошибки при пустом заголовке).
@@ -151,7 +154,7 @@ id читается **только** из заголовка; если заго�
 минимальный вариант, а не вложенный `{error: {code, message}}`, потому что
 фронт читает `data.error` как **строку** в пяти местах вне объёма пилота
 (`static/js/app.js:949,1480,2116,2449` и
-`storage/adapters/templates/storage/document_detail.html:792-796`): вложенная
+`storage/adapters/templates/storage/document_detail.html:792-798`): вложенная
 форма сломала бы этих потребителей и потребовала бы правки шаблона.
 Добавленный `code` даёт машинную дискриминацию без правок потребителей,
 `status` сохраняется как в успешном конверте. Детали, таблица по всем 20
@@ -181,6 +184,18 @@ id читается **только** из заголовка; если заго�
 № 19 (`notifications/read`) при чужом id — HTML 404. Фронт вызывает их только
 из авторизованных страниц, поэтому регрессии нет; если появится внешний
 потребитель — потребуется JSON-конверт ошибки (кандидат в ТД-5).
+
+**Граница пилота (№ 5–10).** JSON-конверт покрывает только ветви
+`PermissionDenied`/`ValidationError`/`ValueError`: при `get_object_or_404`
+пилотные вьюхи отдают **HTML 404**, а при анонимном/просроченном POST
+`LoginRequiredMixin` — **302 на вход** (`storage/adapters/views/documents.py`).
+Фронт вызывает `response.json()`, получает `SyntaxError` и показывает сырой
+`Unexpected token '<'…` при DnD-перемещении (`app.js:960-962`), «Сеть
+недоступна» — при workflow (`app.js:2125-2127`), общий текст — при
+перемещении папки (`app.js:2456-2457`). Это известная граница шага
+`refactor/json-errors`, не регресс (до шага поведение было таким же);
+кандидат следующего шага — перехват `Http404` и ответ `{status, error, code}`
+с кодом `not_found` (404), см. §5.2.
 
 ## 5. Форматы ошибок
 
@@ -221,7 +236,7 @@ id читается **только** из заголовка; если заго�
 
 `error` — человекочитаемая непустая строка (её и только её читают
 существующие потребители: `static/js/app.js:949,1480,2116,2449`,
-`storage/adapters/templates/storage/document_detail.html:792-796`).
+`storage/adapters/templates/storage/document_detail.html:792-798`).
 `status` сохраняется как в конверте успеха, чтобы не менять разбор на фронте.
 
 ### 5.2. Бэклог (в этом шаге не тронуто)
@@ -233,6 +248,11 @@ id читается **только** из заголовка; если заго�
   её разбирает `static/js/feedback.js:139-185,243-272`, унификация не начата;
 - HTML/redirect без JSON-ошибки (№ 12, 13, 19) — потребителя в JS нет,
   формат не определён;
+- **граница пилота (№ 5–10):** на части путей вместо JSON-конверта —
+  HTML 404 (`get_object_or_404`) и 302 на вход (`LoginRequiredMixin`),
+  из-за чего фронт показывает `Unexpected token '<'…` / «Сеть недоступна»
+  (`app.js:960-962,2125-2127,2456-2457`); не регресс шага, детали — §4.5,
+  перевод на `_json_error` — следующий шаг;
 - № 4 (`share/revoke`) и № 15 (`issues/create`) остаются `{status, error}`:
   они той же формы, что пилот, но в объём пилота не входили — кандидаты
   следующего шага (перевод — механическая замена на `_json_error`).
