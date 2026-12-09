@@ -19,9 +19,19 @@
 * договорённости между файлами — имена CSS-переменных статусов, набор
   открытых статусов, событие ``issue:status-changed``, опциональные хуки
   ``updateIssueCounters``/``statusGroup``/``openIssueCard``/``showIssueList``
-  сверяются с их фактическими определениями в Python/шаблоне;
+  сверяются с их фактическими определениями в Python/шаблоне, а ID,
+  которые ``sync.js`` ищет в DOM, — с разметкой шаблонов;
+* ветки исходника — guard метода и origin в ``fetch``, удаление старых
+  кэшей на ``activate``, guard ``!pdfDocument`` и фолбэк числа страниц
+  извлекаются как ветвления и проверяются на наличие, порядок и условие;
 * серверная сторона — где инвариант проверяется запросом (``/sw.js``,
   приём JSON-тела смены статуса, редирект комментария), предпочтён запрос.
+
+Известные расхождения клиента с сервером/шаблонами не чинятся в этом шаге
+(правки ``static/js/*`` вне ТД-3), а фиксируются явными множествами рядом с
+тестами: ``KNOWN_OPEN_STATUS_DIVERGENCES`` (``DISCUSSION``) и
+``KNOWN_MISSING_DOM_IDS`` (``#publicationBlockedBanner``). Новое расхождение
+валит тест; исправление требует удалить запись из множества.
 
 Контрактные ассерты самих JSON-ответов не дублируются: их держит
 ``storage/tests/test_json_contracts.py`` (ТД-2), здесь используются только
@@ -29,12 +39,12 @@
 
 Без браузера не проверяемы (остаток, зафиксирован в отчёте шага): DOM/canvas
 рендеринг, ``IntersectionObserver``, мини-карта, сравнение версий, drag
-слайдера, lifecycle service worker (install/activate/fetch), реальные
-fetch-запросы и офлайн-кэш.
+слайдера, ``devicePixelRatio``-масштабирование, фактическое исполнение
+lifecycle service worker (установка, активация, перехват запросов),
+реальные fetch-запросы и офлайн-кэш.
 """
 
 import importlib.util
-import json
 import re
 from pathlib import Path
 
@@ -43,6 +53,9 @@ from django.urls import reverse
 
 from issues.models import Issue
 from issues.services import ACTIVE_ISSUE_STATUSES
+from storage.domain.outcomes import (
+    ACTIVE_ISSUE_STATUSES as DOMAIN_ACTIVE_ISSUE_STATUSES,
+)
 from storage.tests.test_json_contracts import JsonContractTestBase
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +67,20 @@ SW_BYPASS_JS = 'static/js/sw-bypass-list.js'
 DOCUMENT_DETAIL_HTML = 'storage/adapters/templates/storage/document_detail.html'
 TOKENS_CSS = 'static/design-tokens/tokens.css'
 SW_GENERATOR = 'scripts/build_design_tokens.py'
+
+TEMPLATE_DIRS = (
+    'ai_checks/templates',
+    'external_api/templates',
+    'help/templates',
+    'issues/templates',
+    'mail/templates',
+    'storage/adapters/templates',
+)
+
+# Известные расхождения клиента с сервером/шаблонами (фиксируются, не чинятся:
+# правки static/js/* вне шага ТД-3). Запись удаляется вместе с исправлением.
+KNOWN_OPEN_STATUS_DIVERGENCES = frozenset({'DISCUSSION'})
+KNOWN_MISSING_DOM_IDS = frozenset({'publicationBlockedBanner'})
 
 
 def read_text(relative_path):
@@ -106,6 +133,28 @@ def load_sw_generator():
 
 def parse_bypass_file(source):
     return string_items(array_body(source, 'self.SOD_SW_BYPASS'))
+
+
+def static_dom_ids(source):
+    """ID, которые скрипт ищет как статическую строку (без конкатенации)."""
+    ids = set()
+    for match in re.finditer(r"document\.getElementById\('([^']+)'\)", source):
+        if source[match.end():].lstrip().startswith('+'):
+            continue
+        ids.add(match.group(1))
+    return ids
+
+
+def template_id_attributes():
+    """Множество ``id="..."`` по шаблонам приложений из ``TEMPLATE_DIRS``."""
+    ids = set()
+    for directory in TEMPLATE_DIRS:
+        for path in sorted((PROJECT_ROOT / directory).rglob('*.html')):
+            ids |= set(re.findall(
+                r'id="([A-Za-z0-9_-]+)"',
+                path.read_text(encoding='utf-8'),
+            ))
+    return ids
 
 
 class ServiceWorkerBypassListTests(SimpleTestCase):
@@ -188,6 +237,86 @@ class ServiceWorkerBypassListTests(SimpleTestCase):
         sw = read_text(SW_JS)
         self.assertRegex(sw, r'url\.search\.length > 0')
         self.assertRegex(sw, r'url\.pathname\.startsWith\(prefix\)')
+
+
+class ServiceWorkerLifecycleGuardTests(SimpleTestCase):
+    """Ветки ``sw.js``, проверяемые без браузера: guards fetch и очистка кэшей."""
+
+    def setUp(self):
+        self.sw = read_text(SW_JS)
+
+    def test_non_get_requests_are_not_intercepted(self):
+        """sw.js:100 — не-GET запрос выходит из обработчика до любых веток.
+
+        Ассерт ловит удаление guard и инверсию условия: пропуск POST/PUT в
+        кэш-стратегию service worker'а — регресс (данные формы отдавались бы
+        из кэша как статика).
+        """
+        fetch = function_body(
+            self.sw, "self.addEventListener('fetch', function (event)",
+        )
+        guard = re.search(
+            r"if \(request\.method !== 'GET'\) \{([^}]*)\}", fetch,
+        )
+        self.assertIsNotNone(guard, msg='нет guard метода в fetch')
+        self.assertRegex(
+            guard.group(1), r'\breturn\b',
+            msg='guard не-GET не выходит из обработчика',
+        )
+        self.assertLess(
+            fetch.index("request.method !== 'GET'"),
+            fetch.index('event.respondWith'),
+            msg='guard не-GET должен стоять до кэш-веток',
+        )
+
+    def test_cross_origin_requests_are_not_intercepted(self):
+        """sw.js:104 — чужой origin выходит из обработчика до кэш-веток.
+
+        Удаление/инверсия условия означало бы, что service worker отвечает
+        на запросы других origin (в т.ч. отдаёт им ``/offline/``).
+        """
+        fetch = function_body(
+            self.sw, "self.addEventListener('fetch', function (event)",
+        )
+        guard = re.search(
+            r"if \(url\.origin !== self\.location\.origin\) \{([^}]*)\}", fetch,
+        )
+        self.assertIsNotNone(guard, msg='нет guard origin в fetch')
+        self.assertRegex(
+            guard.group(1), r'\breturn\b',
+            msg='guard origin не выходит из обработчика',
+        )
+        self.assertLess(
+            fetch.index('url.origin !== self.location.origin'),
+            fetch.index('event.respondWith'),
+            msg='guard origin должен стоять до кэш-веток',
+        )
+
+    def test_activate_deletes_every_cache_except_current(self):
+        """sw.js:80-96 — на activate удаляются все кэши, кроме CACHE_NAME.
+
+        Регресс утечки кэша (волна 3): если фильтр убрать или инвертировать,
+        от старых версий останутся кэши, и клиент может получить устаревшую
+        статику после обновления service worker'а.
+        """
+        activate = function_body(
+            self.sw, "self.addEventListener('activate', function (event)",
+        )
+        self.assertIn('caches.keys()', activate)
+        stale = re.search(
+            r'\.filter\(function \(key\) \{\s*return key !== CACHE_NAME;\s*\}\)',
+            activate,
+        )
+        self.assertIsNotNone(
+            stale, msg='нет фильтра «все кэши, кроме текущего»',
+        )
+        self.assertIn('.map(function (key) {', activate)
+        self.assertRegex(activate, r'return caches\.delete\(key\);')
+        self.assertLess(
+            activate.index('caches.keys()'),
+            activate.index('caches.delete(key)'),
+        )
+        self.assertIn('self.clients.claim()', activate)
 
 
 class ServiceWorkerEndpointTests(TestCase):
@@ -359,6 +488,43 @@ class PdfViewerPageTests(SimpleTestCase):
             self.assertGreaterEqual(angle, 0)
             self.assertLess(angle, 360)
 
+    def test_render_page_without_document_is_a_noop(self):
+        """pdf_viewer.js:999-1002 и :984 — без документа нет исключения и мусора.
+
+        ``renderPage`` обязан выйти до чтения ``numPages``/записи
+        ``currentPage`` (guard ``if (!pdfDocument)``); ``updatePageControls``
+        берёт общее число страниц из фолбэка ``1``, поэтому не выставляет
+        невалидный номер (0/NaN). Удаление guard или фолбэка, а также
+        инверсия условия валят тест.
+        """
+        render = function_body(self.js, 'function renderPage(pageNumber)')
+        guard = re.search(r'if \(!pdfDocument\) \{\s*return;\s*\}', render)
+        self.assertIsNotNone(guard, msg='нет guard !pdfDocument в renderPage')
+        guard_start = render.index('if (!pdfDocument)')
+        self.assertLess(
+            guard_start, render.index('currentPage ='),
+            msg='currentPage меняется до проверки документа',
+        )
+        self.assertLess(
+            guard_start, render.index('pdfDocument.numPages'),
+            msg='numPages читается до проверки документа',
+        )
+
+        controls = function_body(self.js, 'function updatePageControls()')
+        fallback = re.search(
+            r'const total = pdfDocument \? pdfDocument\.numPages : 1;',
+            controls,
+        )
+        self.assertIsNotNone(
+            fallback, msg='нет фолбэка общего числа страниц (ожидается 1)',
+        )
+        self.assertIn(
+            'Math.min(Math.max(1, Number(currentPage) || 1), total)',
+            controls,
+        )
+        self.assertNotIn('total = 0', controls)
+        self.assertNotIn('total = NaN', controls)
+
 
 class SyncFileContractTests(SimpleTestCase):
     """``sync.js``: разбор ответов, навигация и договорённости с вьювером."""
@@ -469,15 +635,81 @@ class SyncFileContractTests(SimpleTestCase):
         self.assertLess(counters, dispatch)
         self.assertLess(dispatch, banner_call)
 
-    def test_counted_open_statuses_are_backend_open_statuses(self):
-        body = array_body(self.js, 'const openStatuses')
-        counted = string_items(body)
-        self.assertTrue(counted)
+    def test_counted_open_statuses_match_backend_open_statuses(self):
+        """Клиентские открытые статусы совпадают с серверными минус известное расхождение.
+
+        Известное расхождение ровно одно — ``DISCUSSION``. Он открыт на
+        сервере (``issues/services.py:37``, ``storage/domain/outcomes.py:12``;
+        оба модуля обязаны совпадать между собой), но отсутствует в
+        ``const openStatuses`` в ``static/js/sync.js:133``, поэтому плашка
+        блокировки публикации спор не считает открытым.
+
+        Проверка строгая: удаление любого статуса из клиентского списка или
+        добавление лишнего валит тест, а не проходит как подмножество.
+
+        При исправлении ``sync.js`` запись из множества известных расхождений
+        удаляется, иначе тест продолжит закреплять дефект. Код ``static/js/*``
+        в шаге ТД-3 не менялся — расхождение только зафиксировано.
+        """
         valid = {code for code, _ in Issue.STATUS_CHOICES}
-        self.assertLessEqual(set(counted), valid)
-        # Серверное множество «открытых» — надмножество: DISCUSSION открыт
-        # в реестре, но баннер публикации его не считает (см. отчёт шага).
-        self.assertLessEqual(set(counted), set(ACTIVE_ISSUE_STATUSES))
+        counted = set(string_items(array_body(self.js, 'const openStatuses')))
+        server = set(ACTIVE_ISSUE_STATUSES)
+        self.assertTrue(counted)
+        self.assertLessEqual(counted, valid)
+        self.assertEqual(
+            set(DOMAIN_ACTIVE_ISSUE_STATUSES), server,
+            msg='серверные наборы открытых статусов разошлись: '
+                'issues/services.py:37 vs storage/domain/outcomes.py:12',
+        )
+        self.assertLessEqual(
+            KNOWN_OPEN_STATUS_DIVERGENCES, server,
+            msg='известное расхождение должно быть открытым на сервере',
+        )
+        self.assertEqual(
+            KNOWN_OPEN_STATUS_DIVERGENCES & counted, set(),
+            msg='клиент уже содержит известное расхождение — запись устарела, '
+                'удалите её из KNOWN_OPEN_STATUS_DIVERGENCES',
+        )
+        self.assertEqual(
+            counted ^ server, set(KNOWN_OPEN_STATUS_DIVERGENCES),
+            msg='клиентский список открытых статусов отстал/опередил сервер '
+                'сверх известного расхождения; при исправлении sync.js '
+                'обновите KNOWN_OPEN_STATUS_DIVERGENCES',
+        )
+        self.assertEqual(
+            server - counted, set(KNOWN_OPEN_STATUS_DIVERGENCES),
+            msg='набор известных расхождений не совпадает с фактическим',
+        )
+
+    def test_dom_ids_looked_up_by_sync_exist_in_templates(self):
+        """ID, которые ``sync.js`` ищет в DOM, объявлены в шаблонах.
+
+        Известное отсутствие ровно одно: ``#publicationBlockedBanner``.
+        ``static/js/sync.js:129`` ищет его через ``getElementById``, но
+        ``id="publicationBlockedBanner"`` нет ни в одном шаблоне, включая
+        панель замечаний
+        ``storage/adapters/templates/storage/document_detail.html:530-620``
+        (там есть ``#statusTabs``, ``.issue-row`` и ``#detail``, но не баннер).
+        Поэтому ``refreshPublicationBanner`` выходит на первой строке и
+        плашка не обновляется.
+
+        Новый отсутствующий ID валит тест. При исправлении (id добавлен в
+        шаблон) запись из множества известных отсутствующих удаляется, иначе
+        тест продолжит закреплять дефект.
+
+        Классовые селекторы здесь не сверяются: часть классов создаётся в
+        рантайме (``.pdf-markup`` и тултипы строит JS), а ID обязан быть в
+        серверной разметке.
+        """
+        lookup = static_dom_ids(self.js)
+        self.assertIn('publicationBlockedBanner', lookup)
+        missing = lookup - template_id_attributes()
+        self.assertEqual(
+            missing, KNOWN_MISSING_DOM_IDS,
+            msg='набор отсутствующих в шаблонах ID не совпадает с известным; '
+                'при исправлении sync.js/шаблона обновите '
+                'KNOWN_MISSING_DOM_IDS',
+        )
 
     def test_status_tokens_cover_every_issue_status(self):
         css = read_text(TOKENS_CSS)
@@ -494,22 +726,14 @@ class SyncFileContractTests(SimpleTestCase):
 
 
 class SyncBackendHandshakeTests(JsonContractTestBase):
-    """Тело, которое отправляет sync.js, принимается реальными эндпоинтами.
+    """Ответы эндпоинтов, на которые опирается ``sync.js``.
 
-    Точные наборы ключей ответов закреплены в ``test_json_contracts.py``
-    (ТД-2); здесь проверяется только стыковка с клиентом.
+    Точные наборы ключей закреплены в ``test_json_contracts.py`` (ТД-2):
+    ``IssueStatusContractTests.test_success_shape`` уже проверяет приём
+    тела смены статуса, поэтому здесь этот запрос не дублируется. Новое —
+    ответ комментария: ``sync.js`` проверяет только ``response.ok`` и не
+    парсит тело, значит сервер обязан отвечать редиректом, а не JSON.
     """
-
-    def test_status_payload_shape_is_accepted(self):
-        issue = self._make_issue()
-        self.client.force_login(self.gip)
-        response = self.client.post(
-            reverse('issues:issue_status', args=[issue.pk]),
-            data=json.dumps({'status': 'IN_PROGRESS'}),
-            content_type='application/json',
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['status'], 'ok')
 
     def test_comment_post_redirects_instead_of_json(self):
         issue = self._make_issue()
