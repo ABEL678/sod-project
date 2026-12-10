@@ -67,6 +67,18 @@
 
 ## Журнал (Changelog)
 
+### 10.12.2026 — Шаг `chore/test-hashers`: быстрый хешер паролей в тестовой сессии (ускорение сьюта)
+
+**Ветка `f01-cycle-frame` (HEAD `27cd1b2`), ветка не менялась. Коммит — в отчёте Координатору; git-команд, изменяющих состояние, не выполнялось** (пушит и коммитит владелец). Модели, миграции, шаблоны, бизнес-логика и `sod_core/settings.py` **не менялись**; новых зависимостей нет.
+
+1. **Причина.** `PASSWORD_HASHERS` в проекте не переопределялся нигде — Django 6.1.2 хеширует PBKDF2 (1 500 000 итераций): **1,237 с на один пароль**, за прогон создаётся ≈ 8 260 паролей → ≈ 170 мин только на хеширование.
+2. **Решение.** Пин в тестовом раннере: `sod_core/test_runner.py` — `TEST_PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']`, `pin_password_hashers()` (устанавливает `settings.PASSWORD_HASHERS` в памяти процесса и сбрасывает кеши `get_hashers`/`get_hashers_by_algorithm`), вызов из `pin_test_settings()` в `SodDiscoverRunner.setup_test_environment()` и в `init_worker` воркеров `--parallel`. Выбор места: раннер уже подключён как `TEST_RUNNER` (settings.py:518), поэтому ускорение получают и локальные прогоны, и CI (`tests.yml` → `manage.py test --parallel 4`); `settings.py` остаётся без переопределения, прод-поведение меняется только внутри `manage.py test`. Отдельный модуль настроек не понадобился — новых точек входа не возникло.
+3. **Замеры (сняты по прямому указанию владельца; правило «замеры не снимать» относится к фоновым бенчмаркам, здесь — целевой замер задачи).** Один и тот же набор модулей, `--keepdb`, последовательно, время самого прогона Django (Ran N tests in …): `mail.tests.test_transport` 4 теста **23,6 → 0,3 с**; `storage.tests.test_company_management` 15 тестов **43,0 → 0,6 с**; `waves.tests.test_wave_services` 38 тестов **193,9 → 3,5 с**; сумма **260,5 → 4,4 с** (все OK, счёт тестов тот же — ни один тест не снят и не ослаблен). Дополнительно: `storage.tests.test_audit6` 12,9 → 0,3 с, `storage.tests.test_demo_command` 18,2 → 2,9 с.
+4. **Оценка полного прогона:** ≈ 170 мин чистого PBKDF2 убираются; остаётся логика тестов и создание тестовой БД — ориентир **≈ 8–15 мин** вместо ≈ 3 ч (укладывается в `timeout-minutes: 30` CI).
+5. **Аутентификация.** Модули про логин/пароли/права зелёные: `sod_core.tests.test_env_settings` (28 OK), `storage.tests.test_user_profile` (16 OK), `mail.tests.test_admin_menu` (9 OK), `help.tests.test_views` (7 OK). В `sod_core.tests.test_env_settings` добавлен `PasswordHashersPinTests`: пин активен в тестовой сессии, `make_password`/`check_password` работают (`md5$…`), и модуль `settings.py` по-прежнему **не** определяет `PASSWORD_HASHERS` (прод остаётся на PBKDF2).
+6. **Проверки.** `manage.py check` — 0 issues; `makemigrations --check --dry-run` — «No changes detected». `--parallel 4` в песочнице не запускается (named pipes, `WinError 5`) — ветка `init_worker` вычитана кодом, не исполнена.
+7. **Известное ограничение окружения (не регресс шага).** 7 тестов, пишущих файлы, в песочнице падают по `PermissionError` на `media\documents\...` и `%TEMP%`: `storage.tests.test_audit6` (2), `storage.tests.test_demo_command` (5), `storage.tests.test_services` (4). Набор ошибок при отключённом пине **тот же** (сверено прогоном до/после) — это запрет записи в песочнице, а не хешеры; вне песочницы и в CI проходят.
+
 ### 10.12.2026 — Пакет Ф0.1 «Каркас цикла» (веха Ф0): приложение `waves`, связь заданий с циклом, роль «Руководитель группы»
 
 **Ветка `f01-cycle-frame` (от `main` = `afff093`). Пуш не выполнялся** (пушит владелец). Коммит — в отчёте Координатору. Модели `Document` и `Issue` **не менялись**. Новых зависимостей нет.

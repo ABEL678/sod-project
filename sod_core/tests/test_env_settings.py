@@ -279,3 +279,44 @@ class SecureFlagsSessionTests(SimpleTestCase):
         self.assertTrue(module.SECURE_SSL_REDIRECT)
         self.assertTrue(module.SESSION_COOKIE_SECURE)
         self.assertTrue(module.CSRF_COOKIE_SECURE)
+
+
+class PasswordHashersPinTests(SimpleTestCase):
+    """Быстрый хешер паролей — пин тестового раннера, а не настройка.
+
+    PBKDF2 (Django по умолчанию, 1 500 000 итераций) даёт ≈ 1,2 с на пароль;
+    сьют создаёт тысячи пользователей. Раннер сужает ``PASSWORD_HASHERS`` до
+    ``MD5PasswordHasher`` только в памяти процесса тестовой сессии, поэтому
+    аутентификация проверяется как обычно, а прод-настройки не меняются.
+    """
+
+    def test_hashers_pinned_by_test_runner(self):
+        self.assertEqual(
+            list(settings.PASSWORD_HASHERS), test_runner.TEST_PASSWORD_HASHERS,
+        )
+        self.assertEqual(
+            list(settings.PASSWORD_HASHERS)[0],
+            'django.contrib.auth.hashers.MD5PasswordHasher',
+        )
+
+    def test_password_hashing_still_works_under_test_hashers(self):
+        from django.contrib.auth.hashers import check_password, make_password
+
+        encoded = make_password('Sod-Test-Pass-1')
+        self.assertTrue(encoded.startswith('md5$'))
+        self.assertTrue(check_password('Sod-Test-Pass-1', encoded))
+        self.assertFalse(check_password('wrong-pass', encoded))
+
+    def test_settings_module_keeps_django_default_hashers(self):
+        """settings.py хешеры не переопределяет — прод остаётся на PBKDF2."""
+        settings_path = Path(settings.BASE_DIR) / 'sod_core' / 'settings.py'
+        spec = importlib.util.spec_from_file_location(
+            'sod_core_settings_hashers_probe', settings_path,
+        )
+        module = importlib.util.module_from_spec(spec)
+        probe_env = {'DJANGO_DEBUG': 'True'}
+        if not os.environ.get('POSTGRES_DB'):
+            probe_env['POSTGRES_DB'] = 'settings-probe'
+        with mock.patch.dict(os.environ, probe_env):
+            spec.loader.exec_module(module)
+        self.assertFalse(hasattr(module, 'PASSWORD_HASHERS'))

@@ -17,9 +17,18 @@ CI проекта и локальный профиль ``.env.example`` выст
   (``DJANGO_SECURE_*`` уже ``False``), а ``pin_secure_flags()`` после
   инициализации воркера страхует forkserver-сценарий.
 
-Прод-ветки ``sod_core/settings.py`` не меняются: значения по умолчанию и
-парсинг ``env_bool`` прежние, нейтрализация подключается только через
-``TEST_RUNNER``.
+Второй пин того же раннера — ``pin_password_hashers()``: в тестовой сессии
+``PASSWORD_HASHERS`` сужается до штатного ``MD5PasswordHasher``. PBKDF2
+(по умолчанию в Django 6.1 — 1 500 000 итераций) считает один пароль ≈ 1,2 с,
+а сьют создаёт тысячи пользователей; на проверяемую логику это время не
+влияет, поэтому в тестах хешер заменяется на быстрый. Сброс кешей
+``get_hashers``/``get_hashers_by_algorithm`` нужен потому, что Django кеширует
+экземпляры хешеров на процесс.
+
+Прод-ветки ``sod_core/settings.py`` не меняются: значения по умолчанию,
+парсинг ``env_bool`` и ``PASSWORD_HASHERS`` из Django остаются штатными, вся
+нейтрализация подключается только через ``TEST_RUNNER`` (``manage.py test``),
+который приложение в проде не использует.
 """
 
 from __future__ import annotations
@@ -27,6 +36,7 @@ from __future__ import annotations
 import os
 
 from django.conf import settings
+from django.contrib.auth import hashers
 from django.test.runner import DiscoverRunner, ParallelTestSuite, _init_worker
 
 # Значения для тестовой сессии (как в CI проекта).
@@ -34,6 +44,10 @@ SECURE_FLAGS = {
     'DJANGO_SECURE_SSL_REDIRECT': 'False',
     'DJANGO_SECURE_COOKIES': 'False',
 }
+
+# Штатный быстрый хешер Django. Тестам важна проверка пароля, а не
+# криптостойкость хранения: PBKDF2 в прод-настройках остаётся нетронутым.
+TEST_PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 
 
 def pin_secure_flags() -> None:
@@ -44,16 +58,31 @@ def pin_secure_flags() -> None:
     settings.CSRF_COOKIE_SECURE = False
 
 
-def _init_worker_with_secure_flags(counter, *args, **kwargs):
-    """Инициализация воркера ``--parallel``: флаги после импорта settings."""
-    _init_worker(counter, *args, **kwargs)
+def pin_password_hashers() -> None:
+    """Сужает ``PASSWORD_HASHERS`` до MD5 на время тестовой сессии."""
+    settings.PASSWORD_HASHERS = list(TEST_PASSWORD_HASHERS)
+    # Django кеширует хешеры на процесс (functools.lru_cache): без сброса
+    # первый же вызов вернул бы PBKDF2, построенный до пина.
+    hashers.get_hashers.cache_clear()
+    hashers.get_hashers_by_algorithm.cache_clear()
+
+
+def pin_test_settings() -> None:
+    """Все пины тестовой сессии: HTTP-флаги и быстрый хешер паролей."""
     pin_secure_flags()
+    pin_password_hashers()
+
+
+def _init_worker_with_test_settings(counter, *args, **kwargs):
+    """Инициализация воркера ``--parallel``: пины после импорта settings."""
+    _init_worker(counter, *args, **kwargs)
+    pin_test_settings()
 
 
 class SodParallelTestSuite(ParallelTestSuite):
     """Параллельный сьют: каждый воркер работает с нейтральными флагами."""
 
-    init_worker = _init_worker_with_secure_flags
+    init_worker = _init_worker_with_test_settings
 
 
 class SodDiscoverRunner(DiscoverRunner):
@@ -62,5 +91,5 @@ class SodDiscoverRunner(DiscoverRunner):
     parallel_test_suite = SodParallelTestSuite
 
     def setup_test_environment(self, **kwargs):
-        pin_secure_flags()
+        pin_test_settings()
         super().setup_test_environment(**kwargs)
