@@ -13,9 +13,9 @@ media/
 staticfiles/
 .cache/
 
-# Service / audit artifacts (not part of the product)
+# Service artifacts (не часть продукта). Отчёты приёмки аудита ПИШУТСЯ в docs/audit/
+# и хранятся в репозитории — доказательная база приёмки (HARNESS_RULES.md п.6).
 .kilo/
-docs/audit/
 docs/*AUDIT*.md
 audit-history-*.zip
 
