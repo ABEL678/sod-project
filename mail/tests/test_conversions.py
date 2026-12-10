@@ -367,6 +367,61 @@ class ConversionViewTests(MailTestBase):
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse('mail:outgoing_card', args=[OutgoingEmail.objects.latest('pk').pk]), response.url)
 
+    def test_draft_prepared_by_admin_sent_by_gip(self):
+        """Разделение «готовит / отправляет»: черновик — оператору почты,
+        отправка — ГИП/РО (``can_convert_email`` vs ``can_assign_email``).
+
+        Пока ``pdo`` была жива, разрыв был между ПДО и ГИПом; после её
+        удаления разрыв держится на администраторе: он готовит черновик,
+        но ни кнопки, ни POST отправки у него нет (403), отправляет ГИП.
+        """
+        forward_url = reverse('mail:email_forward', args=[self.email.pk])
+        # 1) Администратор готовит черновик «Fwd:» — право конвертации есть.
+        self.client.force_login(self.admin_user)
+        prepared = self.client.post(
+            forward_url,
+            {'recipient': 'colleague@example.ru', 'comment': ''},
+        )
+        self.assertEqual(prepared.status_code, 302)
+        admin_draft = OutgoingEmail.objects.latest('pk')
+        self.assertEqual(admin_draft.created_by, self.admin_user)
+        self.assertEqual(admin_draft.status, OutgoingEmail.Status.DRAFT)
+        # 2) Отправка администратору недоступна: ни кнопки, ни POST.
+        card = self.client.get(
+            reverse('mail:outgoing_card', args=[admin_draft.pk]),
+        )
+        self.assertEqual(card.status_code, 200)
+        self.assertNotContains(card, 'data-role="outgoing-send"')
+        denied = self.client.post(
+            reverse('mail:outgoing_send', args=[admin_draft.pk]),
+        )
+        self.assertEqual(denied.status_code, 403)
+        admin_draft.refresh_from_db()
+        self.assertEqual(admin_draft.status, OutgoingEmail.Status.DRAFT)
+        # 3) ГИП и готовит, и отправляет.
+        self.client.force_login(self.gip)
+        prepared = self.client.post(
+            forward_url,
+            {'recipient': 'manager@example.ru', 'comment': ''},
+        )
+        self.assertEqual(prepared.status_code, 302)
+        gip_draft = OutgoingEmail.objects.latest('pk')
+        self.assertContains(
+            self.client.get(reverse('mail:outgoing_card', args=[gip_draft.pk])),
+            'data-role="outgoing-send"',
+        )
+        with mock.patch(
+            'mail.domain.services.default_transport',
+            return_value=NullTransport(),
+        ):
+            sent = self.client.post(
+                reverse('mail:outgoing_send', args=[gip_draft.pk]),
+            )
+        self.assertEqual(sent.status_code, 302)
+        gip_draft.refresh_from_db()
+        self.assertEqual(gip_draft.status, OutgoingEmail.Status.SENT)
+        self.assert_ish_no(gip_draft.registered_no)
+
     def test_task_reply_action_and_outgoing_card(self):
         """Критерий P3 (UI): из задания «Ответить письмом» → черновик «Re:»
         → карточка исходящего → отправка ГИПом → «ИСХ-YY-N»."""

@@ -3250,19 +3250,23 @@ def set_mail_task_status(user: User, task_id: int, status: str) -> MailTask:
 
 
 def can_view_object_dossier(user: User, project: Project) -> bool:
-    """Досье объекта: владелец ящика, ответственный задания, оператор
-    почты/админ.
+    """Досье объекта: владелец ящика, ответственный задания, администратор.
 
-    Роли не придумываются: используется существующая роль admin (третья
-    группа — ответственные заданий по объекту); суперюзер — по конвенции
-    ядра. Чужой объект/компания — отказ.
+    Роли не придумываются: безусловный гейт — существующая роль admin
+    (конвенция ядра: администратор видит всё в своей компании);
+    суперюзер — по той же конвенции. ГИП и руководитель отдела попадают
+    в досье только по прежним основаниям — как владелец ящика, из
+    которого пришло подтверждённое письмо объекта, или как ответственный
+    задания по нему (ниже). Удаление роли ``pdo`` (10.12.2026) круг лиц,
+    видящих досье, не меняет: это не «операторская» проверка.
+    Чужой объект/компания — отказ.
     """
     if user.is_superuser:
         return True
     company = get_mail_company(user)
     if company is None or project.company_id != company.pk:
         return False
-    if _profile_role(user) in ('gip', 'manager', 'admin'):
+    if _profile_role(user) == 'admin':
         return True
     # Владелец ящика — если из его ящика есть подтверждённое письмо объекта.
     if IncomingEmail.objects.filter(
@@ -3338,7 +3342,7 @@ def object_dossier(user: User, project_id: int) -> dict:
     if project is None:
         raise ValueError('Объект не найден')
     if not can_view_object_dossier(user, project):
-        raise PermissionDenied('Досье объекта доступно владельцу ящика, ответственным заданий и оператору почты/администратору')
+        raise PermissionDenied('Досье объекта доступно владельцу ящика, ответственным заданий и администратору')
     include_orphaned = bool(
         user.is_superuser or _profile_role(user) == 'admin'
     )

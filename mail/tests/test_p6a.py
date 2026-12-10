@@ -534,10 +534,11 @@ class DossierAndTasksTests(P6aBase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_dossier_open_for_owner_assignee_and_operator(self):
+    def test_dossier_open_for_owner_assignee_and_admin(self):
         confirmed = self._confirmed_task(assignee_id=self.developer.pk)
         url = reverse('mail:object_dossier', args=[self.object.pk])
-        for user in (self.gip, self.developer, self.mail_operator, self.admin_user):
+        # Владелец ящика (ГИП), ответственный задания (разработчик) и админ.
+        for user in (self.gip, self.developer, self.admin_user):
             self.client.force_login(user)
             response = self.client.get(url)
             self.assertEqual(response.status_code, 200, user.username)
@@ -545,6 +546,24 @@ class DossierAndTasksTests(P6aBase):
         content = self.client.get(url).content.decode()
         self.assertIn(self.object.code, content)
         self.assertIn(confirmed.task.title[:20], content)
+
+    def test_dossier_closed_for_gip_without_mailbox_or_task(self):
+        """F1 (аудит 10.12.2026): досье не открывается «по роли ГИП/РО».
+
+        ГИП, который не владеет ящиком объекта и не ответственный по его
+        заданиям, получает 403 — удаление роли ``pdo`` не расширяло круг
+        лиц, видящих досье. Руководитель отдела (``manager``) — так же.
+        """
+        self._confirmed_task(assignee_id=self.developer.pk)
+        url = reverse('mail:object_dossier', args=[self.object.pk])
+        stranger_gip = self._user('mail-gip-2', 'gip', self.company)
+        for user in (stranger_gip, self.mail_operator):
+            self.client.force_login(user)
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 403, user.username)
+        # Контроль: тот же объект у ГИПа-владельца ящика — открыт.
+        self.client.force_login(self.gip)
+        self.assertEqual(self.client.get(url).status_code, 200)
 
     def test_dossier_shows_only_confirmed_emails_and_overdue_highlight(self):
         unconfirmed = self._import(message_id='<unconfirmed@example.ru>')

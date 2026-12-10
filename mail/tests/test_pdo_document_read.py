@@ -7,7 +7,8 @@
 
 - оператор почты открывает карточку документа, созданного из письма;
 - чтение оператора не зависит от наличия связи с письмом (узкого
-  предиката В6 больше нет);
+  предиката В6 больше нет), но идёт по матрице ядра: руководитель видит
+  документы компании, разработчик — только при членстве в проекте;
 - документ чужой компании по-прежнему недоступен;
 - редактирование оператору-руководителю не выдаётся;
 - реестр документов и предикат чтения согласованы.
@@ -23,7 +24,7 @@ from mail.domain.services import (
     register_email_document,
 )
 from mail.tests.base import MailTestBase
-from storage.domain.models import Section
+from storage.domain.models import ProjectMembership, Section
 from storage.domain.services import (
     check_read_permission,
     check_write_permission,
@@ -56,8 +57,16 @@ class MailOperatorDocumentReadTests(MailTestBase):
     def test_operator_cannot_edit_section(self):
         self.assertFalse(check_write_permission(self.mail_operator, self.section))
 
-    def test_document_without_email_link_is_readable_for_operator(self):
-        """Узкого предиката В6 (только письма своей компании) больше нет."""
+    def test_document_without_email_link_read_by_core_matrix(self):
+        """Узкого предиката В6 (только письма своей компании) больше нет.
+
+        Документ вне почтового контура читается по общей матрице ядра
+        (``storage/domain/services/permissions.py:159``): оператор почты
+        (руководитель) видит документы компании, разработчик — только в
+        проектах, где он участник с ролью gip/developer. Поэтому тест
+        различает, кто документ видит и кто нет, а не повторяет «руководитель
+        видит документы своей компании».
+        """
         version = upload_document(
             user=self.admin_user,
             project=self.project,
@@ -68,18 +77,37 @@ class MailOperatorDocumentReadTests(MailTestBase):
             reason_text='Тест: документ вне почтового контура',
         )
         unlinked = version.document
+        card_url = reverse('storage:document_detail', args=[unlinked.pk])
+        # Оператор почты (руководитель) — читает по матрице ядра.
         self.assertTrue(check_read_permission(self.mail_operator, unlinked))
-        self.client.force_login(self.mail_operator)
-        response = self.client.get(
-            reverse('storage:document_detail', args=[unlinked.pk]),
-        )
-        self.assertEqual(response.status_code, 200)
         self.assertIn(
             unlinked.pk,
-            set(
-                get_readable_documents(self.mail_operator)
-                .values_list('pk', flat=True),
-            ),
+            set(get_readable_documents(self.mail_operator)
+                .values_list('pk', flat=True)),
+        )
+        self.client.force_login(self.mail_operator)
+        self.assertEqual(self.client.get(card_url).status_code, 200)
+        # Разработчик вне проекта — документ не видит (ни предикат, ни карточка).
+        self.assertFalse(check_read_permission(self.developer, unlinked))
+        self.assertNotIn(
+            unlinked.pk,
+            set(get_readable_documents(self.developer)
+                .values_list('pk', flat=True)),
+        )
+        self.client.force_login(self.developer)
+        self.assertIn(
+            self.client.get(card_url).status_code, (403, 404),
+        )
+        # Разработчик — участник проекта: право появляется (членство).
+        ProjectMembership.objects.create(
+            project=self.project, user=self.developer,
+            role_in_project='developer',
+        )
+        self.assertTrue(check_read_permission(self.developer, unlinked))
+        self.assertIn(
+            unlinked.pk,
+            set(get_readable_documents(self.developer)
+                .values_list('pk', flat=True)),
         )
 
     def test_other_company_document_denied(self):
