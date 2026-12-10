@@ -55,6 +55,7 @@ from storage.domain.services import (
     update_issue_status,
     upload_document,
 )
+from waves.domain.models import Wave, WaveStatusLog
 
 
 User = get_user_model()
@@ -711,9 +712,56 @@ class Command(BaseCommand):
                 f'Не удалось удалить старый демо-проект: {exc}'
             ) from exc
 
+        # Инвариант «физически удаляется только цикл из «Планируется»»
+        # (waves.domain.models, сигнал pre_delete) соблюдается буквально:
+        # живые циклы демо-проекта сначала возвращаются в «Планируется»
+        # с записью в журнал статусов, иначе --reset падал бы трейсбеком.
+        self._replan_waves_for_removal(project, maintainer)
+
         # Hard delete нужен, потому что create_project() восстанавливает
         # мягко удалённый проект с тем же шифром и не разворачивает шаблон.
         project.delete()
+
+    def _replan_waves_for_removal(
+        self,
+        project: Project,
+        maintainer: User,
+    ) -> None:
+        """Возвращает живые циклы демо-проекта в «Планируется».
+
+        ``--reset`` пересоздаёт демо-данные целиком: проект удаляется
+        физически, вместе с ним уходят и его циклы. Удалить «живой» цикл
+        (``in_progress``/``review``/``closed``) нельзя — сигнал
+        ``pre_delete`` отказывает (инвариант Ф0.1). Из двух вариантов
+        выбран перевод в «Планируется» перед пересозданием, а не отказ
+        команде: демо-данные одноразовые, а ``--reset`` — единственный
+        штатный способ пересоздать dev-базу (``AGENTS.md``, «Наполнение
+        dev-базы»). Переход не делается молча: в ``WaveStatusLog``
+        пишется запись с прежним статусом, автором и причиной, поэтому
+        журнал цикла не теряется без следа.
+        """
+        live_waves = list(
+            Wave.objects.filter(project=project)
+            .exclude(status=Wave.Status.PLANNED)
+        )
+        for wave in live_waves:
+            WaveStatusLog.objects.create(
+                wave=wave,
+                old_status=wave.status,
+                new_status=Wave.Status.PLANNED,
+                changed_by=maintainer,
+                comment=(
+                    'Пересоздание демо-проекта (--reset): цикл возвращён '
+                    'в «Планируется» перед удалением проекта'
+                ),
+            )
+        if live_waves:
+            # update() минует save()-guard смены статуса: это не
+            # бизнес-переход, а подготовка демо-данных к удалению;
+            # журнал уже записан выше.
+            Wave.objects.filter(
+                pk__in=[wave.pk for wave in live_waves],
+            ).update(status=Wave.Status.PLANNED)
 
     # ------------------------------------------------------------------
     # Создание файлов и сущностей

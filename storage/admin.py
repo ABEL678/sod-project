@@ -1,4 +1,23 @@
-from django.contrib import admin
+"""Админка storage: регистрация моделей и защита каскадного удаления.
+
+Проект и компания удаляются каскадом, в который попадают циклы работ
+(``Wave.project`` — CASCADE). Если в проекте есть цикл вне статуса
+«Планируется», сигнал ``pre_delete`` контура циклов
+(``waves.domain.models._block_non_planned_wave_delete``) отклоняет
+удаление ``ValidationError``. Django эту ошибку в админке **не ловит**
+(``ModelAdmin.delete_view``/``delete_queryset`` вызывают удаление без
+обработки), поэтому её перехват — здесь: пользователь видит объяснение,
+а не HTTP 500 с трейсбеком (правка по повторному аудиту Ф0.1).
+"""
+
+from django.contrib import admin, messages
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.http import HttpResponseRedirect
+from django.urls import reverse
+
+from waves.domain.models import Wave, WaveStatusLog
+
 from .domain.models import (
     ChangeSetEntry,
     ChangePermissionOriginal,
@@ -10,19 +29,127 @@ from .domain.models import (
     DesignTaskChecklistItem,
 )
 
+# Отказ при каскадном удалении: пользователь видит текст, а не 500.
+CASCADE_DELETE_BLOCKED = (
+    'Удаление отменено: в проекте есть циклы вне статуса «Планируется». '
+    'Сначала завершите их или снимите с планирования — '
+    'проект удаляется каскадом только с плановыми циклами.'
+)
+
+# В админке цикла удаление выключено по политике (снятие — только
+# сервисом remove_planned_cycle, журнал append-only). Django из-за этого
+# считает, что пользователь «не имеет прав» удалить цикл каскадом, и
+# `perms_needed` блокировал бы удаление любого проекта с циклами — в том
+# числе законный каскад, где все циклы «Планируется». Каскад закрыт своей
+# проверкой (`_blocking_waves`) и сигналом `pre_delete`, поэтому эти две
+# записи из `perms_needed` убираются.
+CASCADE_PERM_LABELS = frozenset({
+    Wave._meta.verbose_name,
+    WaveStatusLog._meta.verbose_name,
+})
+
+
+def _non_planned_waves(lookup: str, ids: list[int]) -> list[Wave]:
+    """Циклы, которые блокируют каскадное удаление проекта/компании."""
+    return list(
+        Wave.objects.filter(**{lookup: ids})
+        .exclude(status=Wave.Status.PLANNED)
+        .select_related('project')
+    )
+
+
+class WaveCascadeGuardMixin(admin.ModelAdmin):
+    """Не даёт удалить проект/компанию с «живым» циклом без объяснения.
+
+    Два уровня, оба проверяемых тестами:
+
+    1. ``get_deleted_objects`` — штатная точка Django: непустой
+       ``protected`` показывает страницу отказа и **не выполняет**
+       POST-удаление (``delete_view``, ``delete_selected``). Работает и
+       для штучного, и для массового удаления, в том числе при
+       открытии страницы подтверждения. Плюс снимается ложный
+       ``perms_needed`` по циклу (см. ``CASCADE_PERM_LABELS``), иначе
+       законный каскад с плановыми циклами был бы запрещён.
+    2. ``delete_model``/``delete_queryset`` — страховка от гонки
+       (статус цикла изменился между страницей и подтверждением):
+       доменное исключение перехватывается и показывается сообщением.
+       Удаление обёрнуто в ``atomic()`` (savepoint), иначе отказ
+       сигнала помечает текущую транзакцию на откат.
+    """
+
+    #: ORM-путь от модели админки к ``Wave`` (каскад), например
+    #: ``project_id__in`` или ``project__company_id__in``.
+    cascade_wave_lookup = ''
+
+    def _blocking_waves(self, objs) -> list[Wave]:
+        ids = [obj.pk for obj in objs]
+        if not ids or not self.cascade_wave_lookup:
+            return []
+        return _non_planned_waves(self.cascade_wave_lookup, ids)
+
+    def get_deleted_objects(self, objs, request):
+        deleted_objects, model_count, perms_needed, protected = (
+            super().get_deleted_objects(objs, request)
+        )
+        perms_needed = {
+            label for label in perms_needed
+            if label not in CASCADE_PERM_LABELS
+        }
+        if not protected:
+            waves = self._blocking_waves(objs)
+            if waves:
+                listed = '; '.join(str(wave) for wave in waves)
+                protected = [
+                    f'Циклы вне статуса «Планируется»: {listed}. '
+                    'Проект (компания) удаляется каскадом только с '
+                    'плановыми циклами — сначала завершите их или снимите '
+                    'с планирования.',
+                ]
+        return deleted_objects, model_count, perms_needed, protected
+
+    def delete_model(self, request, obj):
+        try:
+            with transaction.atomic():
+                super().delete_model(request, obj)
+        except ValidationError:
+            request.wave_cascade_blocked = True
+            self.message_user(request, CASCADE_DELETE_BLOCKED, messages.ERROR)
+
+    def delete_queryset(self, request, queryset):
+        try:
+            with transaction.atomic():
+                super().delete_queryset(request, queryset)
+        except ValidationError:
+            self.message_user(request, CASCADE_DELETE_BLOCKED, messages.ERROR)
+
+    def response_delete(self, request, obj_display, obj_id):
+        # После отказа никакого «удалено успешно»: delete_view всё равно
+        # вызвал бы response_delete, а объект остался на месте.
+        if getattr(request, 'wave_cascade_blocked', False):
+            opts = self.opts
+            return HttpResponseRedirect(
+                reverse(
+                    f'{self.admin_site.name}:{opts.app_label}_{opts.model_name}_changelist'
+                )
+            )
+        return super().response_delete(request, obj_display, obj_id)
+
 
 @admin.register(Company)
-class CompanyAdmin(admin.ModelAdmin):
+class CompanyAdmin(WaveCascadeGuardMixin):
     list_display = ('name', 'created_at')
     search_fields = ('name',)
     exclude = ('created_at',)
+    # Компания → проекты → циклы.
+    cascade_wave_lookup = 'project__company_id__in'
 
 
 @admin.register(Project)
-class ProjectAdmin(admin.ModelAdmin):
+class ProjectAdmin(WaveCascadeGuardMixin):
     list_display = ('code', 'name', 'company', 'customer', 'status', 'gip')
     list_filter = ('company', 'status')
     search_fields = ('code', 'name')
+    cascade_wave_lookup = 'project_id__in'
 
 
 @admin.register(Customer)

@@ -16,28 +16,10 @@ from django.dispatch import receiver
 
 from storage.domain.models import Project, User
 
-# Текст отказа — один для всех путей удаления (модель, queryset, сигнал).
+# Текст отказа — один на все пути удаления (единственный сторож — сигнал).
 NON_PLANNED_DELETE_ERROR = (
     'Снять с планирования можно только цикл в статусе «Планируется»'
 )
-
-
-class WaveQuerySet(models.QuerySet):
-    """Удаление циклов пачкой — только для статуса «Планируется».
-
-    ``QuerySet.delete()`` (массовое действие админки «Удалить выбранные»,
-    ``.filter(...).delete()`` из shell) не вызывает ``Model.delete()``,
-    поэтому проверка статуса продублирована здесь. Проверка идёт **до**
-    удаления и до коллектора: при отказе транзакция остаётся рабочей.
-    Каскад от ``Project.delete()`` этот путь тоже не проходит — его
-    закрывает сигнал ``pre_delete`` ниже.
-    """
-
-    def delete(self):
-        blocked = self.exclude(status=Wave.Status.PLANNED).first()
-        if blocked is not None:
-            raise ValidationError(NON_PLANNED_DELETE_ERROR)
-        return super().delete()
 
 
 class Wave(models.Model):
@@ -46,9 +28,12 @@ class Wave(models.Model):
     ``number`` уникален внутри проекта (порядковый номер цикла);
     ``goal`` обязателен: цикл без цели не стартует (инвариант сервиса
     ``start_cycle``, проверяется повторно).
-    """
 
-    objects = WaveQuerySet.as_manager()
+    Физическое удаление допустимо только из «Планируется»; сторож —
+    сигнал ``pre_delete`` ниже (``Model.delete()`` не перекрывается:
+    ``QuerySet.delete()`` и каскад родителя его не вызывают, и второй
+    сторож был бы непроверяемым дублем).
+    """
 
     class Status(models.TextChoices):
         PLANNED = 'planned', 'Планируется'
@@ -134,26 +119,37 @@ class Wave(models.Model):
                 )
         super().save(*args, **kwargs)
 
-    def delete(self, *args, **kwargs):
-        """Физическое удаление допустимо только из «Планируется»."""
-        if self.status != self.Status.PLANNED:
-            raise ValidationError(NON_PLANNED_DELETE_ERROR)
-        return super().delete(*args, **kwargs)
-
 
 @receiver(pre_delete, sender=Wave, dispatch_uid='waves_block_non_planned_delete')
 def _block_non_planned_wave_delete(sender, instance, **kwargs):
-    """Запрет удаления цикла не из «Планируется» для всех путей удаления.
+    """Запрет удаления цикла не из «Планируется» — единственная точка.
 
-    ``Wave.delete()`` перекрывает только прямой вызов экземпляра:
-    ``QuerySet.delete()`` (массовое удаление и штатное действие админки
-    «Удалить выбранные») и каскад от ``Project.delete()`` идут через
-    коллектор Django и метод модели **не вызывают**. ``pre_delete``
-    коллектор отправляет для каждого удаляемого объекта до SQL-DELETE,
-    поэтому проверка здесь закрывает и queryset-удаление, и каскад;
-    при отказе транзакция откатывается целиком.
+    ``QuerySet.delete()`` (массовое действие админки «Удалить
+    выбранные», ``.filter(...).delete()``) и каскад от
+    ``Project.delete()``/``Company.delete()`` идут через коллектор
+    Django и ``Model.delete()`` **не вызывают**. Коллектор отправляет
+    ``pre_delete`` для каждого объекта до SQL-DELETE и внутри
+    транзакции удаления, поэтому проверка здесь закрывает все
+    ORM-пути, включая прямой вызов ``Collector.delete()``.
+
+    Статус перечитывается из БД под блокировкой строки: инстанс в
+    памяти мог устареть (цикл запущен параллельным запросом), и
+    проверка по ``instance.status`` пропустила бы удаление «живого»
+    цикла (TOCTOU). Отсутствующая строка тоже считается расхождением.
+
+    Отказ приходит изнутри транзакции удаления: если вызов сделан
+    внутри ``atomic()`` и ошибка перехватывается, транзакция уже
+    помечена на откат — вызывающий код должен обернуть удаление в
+    собственный ``atomic()`` (savepoint), как это делают админка
+    ``storage.admin`` и команда ``create_demo_project``.
     """
-    if instance.status != Wave.Status.PLANNED:
+    current = (
+        Wave.objects.select_for_update()
+        .filter(pk=instance.pk)
+        .values_list('status', flat=True)
+        .first()
+    )
+    if current != Wave.Status.PLANNED:
         raise ValidationError(NON_PLANNED_DELETE_ERROR)
 
 

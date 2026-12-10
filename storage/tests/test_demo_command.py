@@ -1,5 +1,6 @@
 import shutil
 import tempfile
+from datetime import date
 from io import StringIO
 
 from django.contrib.auth import get_user_model
@@ -18,9 +19,11 @@ from storage.domain.models import (
     UserProfile,
 )
 from storage.management.commands.create_demo_project import (
+    Command,
     DEMO_CODE,
     DEMO_PASSWORD,
 )
+from waves.domain.models import Wave, WaveStatusLog
 
 
 User = get_user_model()
@@ -119,6 +122,50 @@ class CreateDemoProjectTests(TestCase):
         self.assertFalse(Project.objects.filter(pk=old_pk).exists())
         self.assertEqual(Document.objects.filter(project=project).count(), 4)
         self.assertEqual(Issue.objects.filter(document__project=project).count(), 6)
+
+    def _live_wave(self, project):
+        """Цикл вне статуса «Планируется» — как после работы в UI."""
+        gip = User.objects.get(username='demo_gip')
+        return Wave.objects.create(
+            project=project,
+            number=1,
+            goal='Демо-цикл, запущенный в интерфейсе',
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 5),
+            status=Wave.Status.IN_PROGRESS,
+            created_by=gip,
+        )
+
+    def test_reset_removes_project_with_live_wave(self):
+        """--reset работает и после запуска цикла (правка по повторному аудиту)."""
+        self._run()
+        old = Project.objects.get(code=DEMO_CODE)
+        wave = self._live_wave(old)
+
+        self._run(reset=True)
+
+        new = Project.objects.get(code=DEMO_CODE)
+        self.assertNotEqual(new.pk, old.pk)
+        self.assertFalse(Project.objects.filter(pk=old.pk).exists())
+        self.assertFalse(Wave.objects.filter(pk=wave.pk).exists())
+        self.assertEqual(Wave.objects.filter(project=new).count(), 0)
+
+    def test_replan_waves_logs_status_change_before_removal(self):
+        """Перевод в «Планируется» не молчит: прежний статус остаётся в журнале."""
+        self._run()
+        project = Project.objects.get(code=DEMO_CODE)
+        wave = self._live_wave(project)
+        maintainer = User.objects.get(username='demo_gip')
+
+        Command()._replan_waves_for_removal(project, maintainer)
+
+        wave.refresh_from_db()
+        self.assertEqual(wave.status, Wave.Status.PLANNED)
+        log = WaveStatusLog.objects.get(wave=wave)
+        self.assertEqual(log.old_status, Wave.Status.IN_PROGRESS)
+        self.assertEqual(log.new_status, Wave.Status.PLANNED)
+        self.assertEqual(log.changed_by_id, maintainer.pk)
+        self.assertIn('--reset', log.comment)
 
     def test_company_id_and_user_username_are_used(self):
         company = Company.objects.create(name='Тестовая компания')

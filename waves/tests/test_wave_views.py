@@ -10,12 +10,14 @@ HTMX-форму создания (успех, пустая цель, HX-Redirect
 
 from datetime import date
 
+from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.test import TestCase
+from django.test import RequestFactory, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
+from storage.admin import CASCADE_DELETE_BLOCKED
 from storage.domain.models import (
     Company,
     Project,
@@ -454,6 +456,13 @@ class AdminDeleteProtectionTests(WaveViewTestBase):
     def test_delete_selected_action_does_not_delete_wave(self):
         self._login(self.admin)
         wave = self._started_wave()
+        request = RequestFactory().get('/admin/waves/wave/')
+        request.user = self.admin
+        # Действия без права 'delete' Django не отдаёт вовсе.
+        self.assertNotIn(
+            'delete_selected',
+            admin.site._registry[Wave].get_actions(request),
+        )
         response = self.client.post(
             reverse('admin:waves_wave_changelist'),
             {
@@ -463,9 +472,7 @@ class AdminDeleteProtectionTests(WaveViewTestBase):
                 'post': 'yes',
             },
         )
-        # Действие недоступно: чейнджлист перерисовывается, цикла не
-        # касается (Django скрывает действия без права 'delete').
-        self.assertIn(response.status_code, (200, 302, 403))
+        self.assertNotEqual(response.status_code, 500)
         self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
 
     def test_status_log_cannot_be_deleted(self):
@@ -498,3 +505,109 @@ class AdminDeleteProtectionTests(WaveViewTestBase):
             },
         )
         self.assertTrue(WaveStatusLog.objects.filter(pk=log.pk).exists())
+
+
+class ProjectCascadeAdminTests(WaveViewTestBase):
+    """Каскад проекта/компании с «живым» циклом: отказ вместо 500.
+
+    Правка по повторному аудиту Ф0.1. Два слоя админки ``storage.admin``:
+
+    1. ``get_deleted_objects`` — страница отказа вместо подтверждения
+       (и штучное, и массовое удаление);
+    2. ``delete_model``/``delete_queryset`` — перехват доменного
+       ``ValidationError`` с сообщением (страховка от гонки статусов).
+    """
+
+    def _started_wave(self):
+        from waves.domain.services import start_cycle
+
+        wave = self._wave()
+        start_cycle(self.gip, wave)
+        return wave
+
+    def _request(self):
+        from django.contrib.messages.storage.fallback import FallbackStorage
+
+        request = RequestFactory().post('/admin/')
+        request.user = self.admin
+        request.session = self.client.session
+        request._messages = FallbackStorage(request)
+        return request
+
+    def _project_admin(self):
+        return admin.site._registry[Project]
+
+    def test_project_delete_page_explains_blocking_cycles(self):
+        self._login(self.admin)
+        self._started_wave()
+        response = self.client.get(
+            reverse('admin:storage_project_delete', args=[self.project.pk]),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Циклы вне статуса «Планируется»')
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+
+    def test_project_delete_post_blocked_without_500(self):
+        self._login(self.admin)
+        wave = self._started_wave()
+        response = self.client.post(
+            reverse('admin:storage_project_delete', args=[self.project.pk]),
+            {'post': 'yes'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Циклы вне статуса «Планируется»')
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_company_delete_post_blocked_without_500(self):
+        self._login(self.admin)
+        self._started_wave()
+        response = self.client.post(
+            reverse('admin:storage_company_delete', args=[self.company.pk]),
+            {'post': 'yes'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Циклы вне статуса «Планируется»')
+        self.assertTrue(Company.objects.filter(pk=self.company.pk).exists())
+
+    def test_project_delete_allowed_for_planned_wave(self):
+        """Законный сценарий: проект с плановым циклом удаляется."""
+        self._login(self.admin)
+        self._wave()
+        response = self.client.post(
+            reverse('admin:storage_project_delete', args=[self.project.pk]),
+            {'post': 'yes'},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(Project.objects.filter(pk=self.project.pk).exists())
+
+    def test_delete_model_reports_error_instead_of_raising(self):
+        """Страховка: статус изменился между страницей и подтверждением."""
+        self._started_wave()
+        model_admin = self._project_admin()
+        request = self._request()
+        model_admin.delete_model(request, self.project)
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+        # И никакого «удалено успешно»: response_delete уводит на список,
+        # поэтому в очереди сообщений остаётся только отказ.
+        response = model_admin.response_delete(
+            request, str(self.project), self.project.pk,
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            [str(message) for message in request._messages],
+            [CASCADE_DELETE_BLOCKED],
+        )
+
+    def test_delete_queryset_reports_error_instead_of_raising(self):
+        self._started_wave()
+        model_admin = self._project_admin()
+        request = self._request()
+        model_admin.delete_queryset(
+            request, Project.objects.filter(pk=self.project.pk),
+        )
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+        self.assertEqual(
+            [str(message) for message in request._messages],
+            [CASCADE_DELETE_BLOCKED],
+        )

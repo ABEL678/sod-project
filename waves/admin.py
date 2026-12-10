@@ -12,7 +12,6 @@
 """
 
 from django.contrib import admin
-from django.contrib.admin.options import ActionLocation
 
 from waves.domain.models import Wave, WaveStatusLog
 
@@ -37,18 +36,9 @@ class WaveAdmin(admin.ModelAdmin):
         # Снятие с планирования — только сервис remove_planned_cycle:
         # админка удаляет без проверки статуса и без записи в PROGRESS.md.
         # ``has_delete_permission`` отключает и карточку удаления, и
-        # массовое действие delete_selected (Django скрывает действия
-        # без права 'delete').
+        # массовое действие: Django сам скрывает ``delete_selected`` без
+        # права ``delete`` (явный ``get_actions``-pop был бы дублем).
         return False
-
-    def get_actions(self, request, action_location=ActionLocation.CHANGE_LIST):
-        # Явный второй слой: даже если массовое удаление появится из
-        # стороннего источника действий, у цикла его не будет.
-        actions = super().get_actions(
-            request, action_location=action_location,
-        )
-        actions.pop('delete_selected', None)
-        return actions
 
 
 @admin.register(WaveStatusLog)

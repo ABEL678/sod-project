@@ -361,7 +361,10 @@ class StatusMachineTests(WaveServiceTestBase):
         ):
             remove_planned_cycle(self.gip, wave)
         with self.assertRaises(ValidationError):
-            wave.delete()
+            # Savepoint: отказ приходит из транзакции удаления, поэтому
+            # без atomic() тестовая транзакция была бы помечена на откат.
+            with transaction.atomic():
+                wave.delete()
 
     def test_bulk_delete_rejected_for_non_planned(self):
         """Массовое удаление (QuerySet.delete) не сносит цикл вне planned."""
@@ -371,13 +374,49 @@ class StatusMachineTests(WaveServiceTestBase):
             ValidationError,
             'Снять с планирования можно только цикл в статусе «Планируется»',
         ):
-            Wave.objects.filter(pk=wave.pk).delete()
+            with transaction.atomic():
+                Wave.objects.filter(pk=wave.pk).delete()
         self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_bulk_delete_mixed_status_deletes_nothing(self):
+        """Смешанный набор статусов: отказ целиком, плановый цикл цел."""
+        planned = self._wave('Плановый цикл')
+        started = self._wave('Запущенный цикл')
+        start_cycle(self.gip, started)
+        with self.assertRaises(ValidationError):
+            with transaction.atomic():
+                Wave.objects.filter(
+                    pk__in=[planned.pk, started.pk],
+                ).delete()
+        self.assertTrue(Wave.objects.filter(pk=planned.pk).exists())
+        self.assertTrue(Wave.objects.filter(pk=started.pk).exists())
 
     def test_bulk_delete_allowed_for_planned(self):
         wave = self._wave()
         Wave.objects.filter(pk=wave.pk).delete()
         self.assertFalse(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_stale_status_refreshed_from_db(self):
+        """TOCTOU: статус в памяти устарел — решает статус в БД.
+
+        Инстанс прочитан в planned, параллельный запрос запустил цикл.
+        Проверка по ``instance.status`` пропустила бы удаление «живого»
+        цикла; сигнал перечитывает статус под блокировкой строки.
+        """
+        wave = self._wave()
+        stale = Wave.objects.get(pk=wave.pk)
+        self.assertEqual(stale.status, Wave.Status.PLANNED)
+        # Обходим save()-guard: имитация параллельного start_cycle.
+        Wave.objects.filter(pk=wave.pk).update(
+            status=Wave.Status.IN_PROGRESS,
+        )
+        with self.assertRaisesMessage(
+            ValidationError,
+            'Снять с планирования можно только цикл в статусе «Планируется»',
+        ):
+            with transaction.atomic():
+                stale.delete()
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
 
     def test_cascade_project_delete_rejected_for_non_planned(self):
         """Каскад от Project.delete() тоже упирается в guard (pre_delete)."""
@@ -406,6 +445,26 @@ class StatusMachineTests(WaveServiceTestBase):
                 cascade_project.delete()
         self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
         self.assertTrue(Project.objects.filter(pk=cascade_project.pk).exists())
+
+    def test_cascade_project_delete_allowed_for_planned(self):
+        """Законный сценарий: каскад проекта, где все циклы в planned."""
+        cascade_project = Project.objects.create(
+            company=self.company,
+            code='WAVE-CASCADE-OK',
+            name='Проект с плановым циклом',
+            status='active',
+            created_by=self.gip,
+        )
+        ProjectMembership.objects.create(
+            project=cascade_project, user=self.gip, role_in_project='gip',
+        )
+        wave = create_wave(
+            self.gip, cascade_project, 'Цель планового цикла',
+            start_date=TODAY, end_date=date(2026, 12, 14),
+        )
+        cascade_project.delete()
+        self.assertFalse(Wave.objects.filter(pk=wave.pk).exists())
+        self.assertFalse(Project.objects.filter(pk=cascade_project.pk).exists())
 
     def test_remove_planned_returns_progress_data(self):
         wave = self._wave()
