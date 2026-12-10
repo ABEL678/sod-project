@@ -35,6 +35,8 @@ TEMPLATE_DIRS = (
     'issues/templates',
     'mail/templates',
     'storage/adapters/templates',
+    # Веха Ф0: шаблоны контура циклов (waves/templates/waves/*.html).
+    'waves/templates',
 )
 
 # URLConf, подключённые в sod_core/urls.py (корневые include('') и под
@@ -43,6 +45,8 @@ TEMPLATE_DIRS = (
 APP_URLCONFS = (
     'issues.urls',
     'storage.adapters.urls',
+    # Веха Ф0: контур циклов подключён в sod_core/urls.py:31.
+    'waves.adapters.urls',
     'external_api.ui_urls',
     'external_api.urls',
     'mail.adapters.urls',
