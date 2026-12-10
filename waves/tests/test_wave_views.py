@@ -415,3 +415,86 @@ class AdminRoleTests(WaveViewTestBase):
         response = self.client.get(reverse('admin:storage_userprofile_add'))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Руководитель группы')
+
+
+class AdminDeleteProtectionTests(WaveViewTestBase):
+    """Удаление цикла и журнала статусов закрыто в админке (MAJOR аудита).
+
+    Инвариант «физическое удаление только из planned» проверяется на
+    двух путях админки: карточка удаления (Model.delete) и массовое
+    действие delete_selected (QuerySet.delete).
+    """
+
+    def _started_wave(self):
+        from waves.domain.services import start_cycle
+
+        wave = self._wave()
+        start_cycle(self.gip, wave)
+        return wave
+
+    def test_wave_delete_view_forbidden(self):
+        self._login(self.admin)
+        wave = self._started_wave()
+        response = self.client.get(
+            reverse('admin:waves_wave_delete', args=[wave.pk]),
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_wave_delete_forbidden_even_for_planned(self):
+        """Снятие с планирования — только сервис (запись в PROGRESS.md)."""
+        self._login(self.admin)
+        wave = self._wave()
+        response = self.client.get(
+            reverse('admin:waves_wave_delete', args=[wave.pk]),
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_delete_selected_action_does_not_delete_wave(self):
+        self._login(self.admin)
+        wave = self._started_wave()
+        response = self.client.post(
+            reverse('admin:waves_wave_changelist'),
+            {
+                'action': 'delete_selected',
+                '_selected_action': [str(wave.pk)],
+                'index': '0',
+                'post': 'yes',
+            },
+        )
+        # Действие недоступно: чейнджлист перерисовывается, цикла не
+        # касается (Django скрывает действия без права 'delete').
+        self.assertIn(response.status_code, (200, 302, 403))
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_status_log_cannot_be_deleted(self):
+        wave = self._wave()
+        from waves.domain.services import start_cycle
+
+        start_cycle(self.gip, wave)
+        log = WaveStatusLog.objects.get(wave=wave)
+        self._login(self.admin)
+        response = self.client.get(
+            reverse('admin:waves_wavestatuslog_delete', args=[log.pk]),
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(WaveStatusLog.objects.filter(pk=log.pk).exists())
+
+    def test_status_log_bulk_delete_leaves_logs(self):
+        wave = self._wave()
+        from waves.domain.services import start_cycle
+
+        start_cycle(self.gip, wave)
+        log = WaveStatusLog.objects.get(wave=wave)
+        self._login(self.admin)
+        self.client.post(
+            reverse('admin:waves_wavestatuslog_changelist'),
+            {
+                'action': 'delete_selected',
+                '_selected_action': [str(log.pk)],
+                'index': '0',
+                'post': 'yes',
+            },
+        )
+        self.assertTrue(WaveStatusLog.objects.filter(pk=log.pk).exists())

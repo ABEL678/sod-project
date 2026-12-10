@@ -174,12 +174,23 @@ class VorItemAdmin(admin.ModelAdmin):
 
 @admin.register(DesignTask)
 class DesignTaskAdmin(admin.ModelAdmin):
+    """Задание: поле «Цикл» только для чтения.
+
+    Привязку задания к циклу выполняет сервис
+    ``waves.domain.services.assign_task``: он проверяет права правки
+    задания, совпадение проекта и статус цикла (planned / in_progress).
+    Правка ``wave`` в админке обошла бы эти инварианты (цикл чужого
+    проекта, цикл в review/closed) — поле показывается, но не
+    редактируется.
+    """
+
     list_display = (
         'id', 'title', 'project', 'source_section', 'target_section',
         'author', 'assignee', 'status', 'priority', 'due_date', 'created_at',
     )
     list_filter = ('project', 'status', 'priority')
     search_fields = ('title', 'description', 'external_id')
+    readonly_fields = ('wave',)
     list_select_related = (
         'project', 'source_section', 'target_section', 'author',
         'assignee', 'template',

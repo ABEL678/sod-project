@@ -11,8 +11,33 @@
 
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 
 from storage.domain.models import Project, User
+
+# Текст отказа — один для всех путей удаления (модель, queryset, сигнал).
+NON_PLANNED_DELETE_ERROR = (
+    'Снять с планирования можно только цикл в статусе «Планируется»'
+)
+
+
+class WaveQuerySet(models.QuerySet):
+    """Удаление циклов пачкой — только для статуса «Планируется».
+
+    ``QuerySet.delete()`` (массовое действие админки «Удалить выбранные»,
+    ``.filter(...).delete()`` из shell) не вызывает ``Model.delete()``,
+    поэтому проверка статуса продублирована здесь. Проверка идёт **до**
+    удаления и до коллектора: при отказе транзакция остаётся рабочей.
+    Каскад от ``Project.delete()`` этот путь тоже не проходит — его
+    закрывает сигнал ``pre_delete`` ниже.
+    """
+
+    def delete(self):
+        blocked = self.exclude(status=Wave.Status.PLANNED).first()
+        if blocked is not None:
+            raise ValidationError(NON_PLANNED_DELETE_ERROR)
+        return super().delete()
 
 
 class Wave(models.Model):
@@ -22,6 +47,8 @@ class Wave(models.Model):
     ``goal`` обязателен: цикл без цели не стартует (инвариант сервиса
     ``start_cycle``, проверяется повторно).
     """
+
+    objects = WaveQuerySet.as_manager()
 
     class Status(models.TextChoices):
         PLANNED = 'planned', 'Планируется'
@@ -110,11 +137,24 @@ class Wave(models.Model):
     def delete(self, *args, **kwargs):
         """Физическое удаление допустимо только из «Планируется»."""
         if self.status != self.Status.PLANNED:
-            raise ValidationError(
-                'Снять с планирования можно только цикл в статусе '
-                '«Планируется»'
-            )
+            raise ValidationError(NON_PLANNED_DELETE_ERROR)
         return super().delete(*args, **kwargs)
+
+
+@receiver(pre_delete, sender=Wave, dispatch_uid='waves_block_non_planned_delete')
+def _block_non_planned_wave_delete(sender, instance, **kwargs):
+    """Запрет удаления цикла не из «Планируется» для всех путей удаления.
+
+    ``Wave.delete()`` перекрывает только прямой вызов экземпляра:
+    ``QuerySet.delete()`` (массовое удаление и штатное действие админки
+    «Удалить выбранные») и каскад от ``Project.delete()`` идут через
+    коллектор Django и метод модели **не вызывают**. ``pre_delete``
+    коллектор отправляет для каждого удаляемого объекта до SQL-DELETE,
+    поэтому проверка здесь закрывает и queryset-удаление, и каскад;
+    при отказе транзакция откатывается целиком.
+    """
+    if instance.status != Wave.Status.PLANNED:
+        raise ValidationError(NON_PLANNED_DELETE_ERROR)
 
 
 class WaveStatusLog(models.Model):

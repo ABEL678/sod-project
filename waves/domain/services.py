@@ -24,7 +24,7 @@
 import logging
 
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Max
 from django.utils import timezone
 
@@ -134,14 +134,21 @@ def is_section_leader(user: User, project: Project, section: Section) -> bool:
     """Хелпер прав: пользователь — руководитель группы раздела проекта.
 
     Используется всеми проверками роли (Ф0.2: приёмка работ, задания
-    своего раздела). Назначение живёт в ``SectionAssignment``; роль
-    профиля сама по себе прав на конкретный раздел не даёт.
+    своего раздела). Право складывается из двух условий сразу, как в
+    ``storage.domain.services.check_write_permission``:
+    роль профиля ``group_leader`` **и** назначение ``SectionAssignment``
+    на пару (проект × раздел). Ни одно из условий по отдельности прав
+    не даёт: назначение на раздел без роли флагом прав не считается,
+    а роль без назначения не действует ни в одном разделе.
     """
     if user is None or not user.is_authenticated:
         return False
     if project is None or section is None:
         return False
     if section.project_id != project.pk:
+        return False
+    profile = _profile(user)
+    if profile is None or profile.role != 'group_leader':
         return False
     return section.section_assignments.filter(user=user).exists()
 
@@ -239,8 +246,12 @@ def _log_status_change(
 def _active_overlap_warning(project: Project, start_date, end_date, exclude_pk=None):
     """Предупреждение о пересечении дат с активным циклом (не блокирует).
 
-    Активные циклы — «Планируется» и «В работе». Пересечение полуинтервалов
-    дат: цикл A пересекается с B, если A.start <= B.end и A.end >= B.start.
+    Активные циклы — «Планируется» и «В работе». Интервалы дат
+    считаются **включительно** (замкнутые отрезки): цикл A пересекается
+    с B, если A.start <= B.end и A.end >= B.start, то есть общий день
+    на границе — уже пересечение (08–14 и 14–20 предупредят, 08–14 и
+    15–20 — нет). Спека §2.1 длину интервала не оговаривает, поэтому
+    поведение оставлено как есть, а формулировка приведена к факту.
     """
     overlaps = Wave.objects.filter(
         project=project,
@@ -260,6 +271,26 @@ def _active_overlap_warning(project: Project, start_date, end_date, exclude_pk=N
     )
 
 
+def _allocate_wave_number(project: Project) -> int:
+    """Номер нового цикла: ``max(number) + 1`` под блокировкой проекта.
+
+    ``select_for_update()`` по строке проекта сериализует выдачу
+    номеров: два одновременных ``create_wave`` одного проекта встают в
+    очередь на этой строке и получают разные номера, а не нарушение
+    ``uniq_wave_number_per_project``. Вызывать только внутри
+    ``transaction.atomic()`` — иначе PostgreSQL снимает блокировку сразу
+    (и выдаёт предупреждение).
+    """
+    Project.objects.select_for_update().filter(pk=project.pk).exists()
+    last_number = (
+        Wave.objects.filter(project=project).aggregate(
+            last=Max('number'),
+        )['last']
+        or 0
+    )
+    return last_number + 1
+
+
 def create_wave(
     user: User,
     project: Project,
@@ -270,31 +301,36 @@ def create_wave(
     """Создание цикла в статусе «Планируется» (спека 4.0, §2.1).
 
     Инварианты: цель непустая (после strip), end_date >= start_date,
-    номер = max(project)+1. Возвращает Wave; предупреждение о
-    пересечении дат с активным циклом кладётся в транзиентный атрибут
-    ``wave.date_overlap_notice`` (None — пересечения нет): сигнатура
-    ``-> Wave`` сохранена, а предупреждение не блокирует создание.
+    номер = max(project)+1 (выдача под блокировкой строки проекта).
+    Возвращает Wave; предупреждение о пересечении дат с активным
+    циклом кладётся в транзиентный атрибут ``wave.date_overlap_notice``
+    (None — пересечения нет): сигнатура ``-> Wave`` сохранена, а
+    предупреждение не блокирует создание.
     """
     _ensure_can_manage(user, project)
     cleaned_goal = _validate_goal(goal)
     _validate_dates(start_date, end_date)
 
     with transaction.atomic():
-        last_number = (
-            Wave.objects.filter(project=project).aggregate(
-                last=Max('number'),
-            )['last']
-            or 0
-        )
-        wave = Wave.objects.create(
-            project=project,
-            number=last_number + 1,
-            goal=cleaned_goal,
-            start_date=start_date,
-            end_date=end_date,
-            status=Wave.Status.PLANNED,
-            created_by=user,
-        )
+        number = _allocate_wave_number(project)
+        try:
+            # Вложенный atomic (= SAVEPOINT): конфликт номера откатывает
+            # только вставку, а не транзакцию целиком.
+            with transaction.atomic():
+                wave = Wave.objects.create(
+                    project=project,
+                    number=number,
+                    goal=cleaned_goal,
+                    start_date=start_date,
+                    end_date=end_date,
+                    status=Wave.Status.PLANNED,
+                    created_by=user,
+                )
+        except IntegrityError as exc:
+            raise ValueError(
+                'Номер цикла уже занят другим циклом проекта — '
+                'повторите создание'
+            ) from exc
         notice = _active_overlap_warning(
             project, start_date, end_date, exclude_pk=wave.pk,
         )
@@ -499,9 +535,16 @@ def assign_section_leader(
     Заменяет существующее назначение на раздел (один руководитель на
     раздел — UniqueConstraint(project, section)). ``is_gap`` — вариант
     подписи «ГАП», допустим только для раздела АР. Руководителем может
-    быть участник проекта; штатная роль профиля ``group_leader`` —
-    отдельный атрибут (админ назначает её в профиле), назначение на
-    раздел прав на другие разделы не даёт.
+    быть участник проекта.
+
+    **Права даёт только пара «роль + назначение».** Назначение на
+    раздел само по себе прав не даёт: если у пользователя роль профиля
+    не ``group_leader`` (или роль снята), ни ``is_section_leader``, ни
+    ``check_write_permission`` прав не подтвердят — назначение
+    останется зафиксированным участником без прав (например, его мог
+    создать администратор через админку в обход сервиса). Роль
+    ``group_leader`` назначается в профиле администратором; назначение
+    на раздел не расширяет права на другие разделы проекта.
     """
     from storage.domain.models import SectionAssignment
 

@@ -9,11 +9,14 @@ is_section_leader и матрицу прав роли «Руководитель
 """
 
 from datetime import date
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import connection, transaction
 from django.db.utils import IntegrityError
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from storage.domain.models import (
     Company,
@@ -220,6 +223,53 @@ class CreateWaveTests(WaveServiceTestBase):
         )
         self.assertIsNone(far.date_overlap_notice)
 
+    def test_overlap_shared_boundary_day_flagged(self):
+        """Интервалы включительно: общий день на границе — пересечение."""
+        self._wave()  # 08.12–14.12
+        touching = self._wave(
+            'Общий день на границе',
+            start_date=date(2026, 12, 14),
+            end_date=date(2026, 12, 20),
+        )
+        self.assertIn('№1', touching.date_overlap_notice)
+
+    def test_overlap_adjacent_days_not_flagged(self):
+        """Интервалы включительно: смежные интервалы не пересекаются."""
+        self._wave()  # 08.12–14.12
+        adjacent = self._wave(
+            'Соседний интервал',
+            start_date=date(2026, 12, 15),
+            end_date=date(2026, 12, 20),
+        )
+        self.assertIsNone(adjacent.date_overlap_notice)
+
+    def test_numbering_locks_project_row(self):
+        """Нумерация выдаётся под SELECT … FOR UPDATE строки проекта."""
+        with CaptureQueriesContext(connection) as queries:
+            self._wave()
+        lock_sql = [
+            query['sql'] for query in queries.captured_queries
+            if 'FOR UPDATE' in query['sql'].upper()
+        ]
+        self.assertTrue(
+            any('storage_project' in sql for sql in lock_sql),
+            f'Блокировка строки проекта не бралась: {lock_sql}',
+        )
+
+    def test_number_conflict_reports_clear_error(self):
+        """Гонка номеров даёт ValueError, а не IntegrityError из БД."""
+        existing = self._wave()
+        with mock.patch(
+            'waves.domain.services._allocate_wave_number',
+            return_value=existing.number,
+        ):
+            with self.assertRaisesMessage(
+                ValueError,
+                'Номер цикла уже занят другим циклом проекта',
+            ):
+                self._wave('Конфликт номера')
+        self.assertEqual(Wave.objects.count(), 1)
+
 
 class StatusMachineTests(WaveServiceTestBase):
 
@@ -312,6 +362,50 @@ class StatusMachineTests(WaveServiceTestBase):
             remove_planned_cycle(self.gip, wave)
         with self.assertRaises(ValidationError):
             wave.delete()
+
+    def test_bulk_delete_rejected_for_non_planned(self):
+        """Массовое удаление (QuerySet.delete) не сносит цикл вне planned."""
+        wave = self._wave()
+        start_cycle(self.gip, wave)
+        with self.assertRaisesMessage(
+            ValidationError,
+            'Снять с планирования можно только цикл в статусе «Планируется»',
+        ):
+            Wave.objects.filter(pk=wave.pk).delete()
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_bulk_delete_allowed_for_planned(self):
+        wave = self._wave()
+        Wave.objects.filter(pk=wave.pk).delete()
+        self.assertFalse(Wave.objects.filter(pk=wave.pk).exists())
+
+    def test_cascade_project_delete_rejected_for_non_planned(self):
+        """Каскад от Project.delete() тоже упирается в guard (pre_delete)."""
+        cascade_project = Project.objects.create(
+            company=self.company,
+            code='WAVE-CASCADE',
+            name='Проект с активным циклом',
+            status='active',
+            created_by=self.gip,
+        )
+        ProjectMembership.objects.create(
+            project=cascade_project, user=self.gip, role_in_project='gip',
+        )
+        wave = create_wave(
+            self.gip, cascade_project, 'Цель каскадного цикла',
+            start_date=TODAY, end_date=date(2026, 12, 14),
+        )
+        start_cycle(self.gip, wave)
+        with self.assertRaisesMessage(
+            ValidationError,
+            'Снять с планирования можно только цикл в статусе «Планируется»',
+        ):
+            # Savepoint: откат после отказа оставляет тестовую транзакцию
+            # рабочей для проверки состояния.
+            with transaction.atomic():
+                cascade_project.delete()
+        self.assertTrue(Wave.objects.filter(pk=wave.pk).exists())
+        self.assertTrue(Project.objects.filter(pk=cascade_project.pk).exists())
 
     def test_remove_planned_returns_progress_data(self):
         wave = self._wave()
@@ -499,6 +593,32 @@ class SectionLeaderTests(WaveServiceTestBase):
         self.assertFalse(
             remove_section_leader(self.gip, self.project, self.section_ar),
         )
+
+    def test_assignment_without_group_leader_role_grants_nothing(self):
+        """Назначение на раздел без роли прав не даёт (флаг = права).
+
+        Админка позволяет создать SectionAssignment любому участнику,
+        минуя сервис. Такой участник не должен выглядеть руководителем:
+        is_section_leader и check_write_permission отвечают согласованно.
+        """
+        developer = User.objects.create_user('leader_no_role', password='pass')
+        self._profile(developer, 'developer')
+        ProjectMembership.objects.create(
+            project=self.project, user=developer, role_in_project='developer',
+        )
+        assign_section_leader(
+            self.gip, self.project, self.section_ar, developer,
+        )
+        self.assertTrue(
+            SectionAssignment.objects.filter(
+                project=self.project, section=self.section_ar,
+                user=developer,
+            ).exists(),
+        )
+        self.assertFalse(
+            is_section_leader(developer, self.project, self.section_ar),
+        )
+        self.assertFalse(check_write_permission(developer, self.section_ar))
 
     def test_group_leader_has_no_rights_without_assignment(self):
         self.assertFalse(
