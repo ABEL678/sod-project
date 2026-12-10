@@ -41,7 +41,10 @@ class MailTestBase(TestCase):
         self.admin_user = self._user('mail-admin', 'admin', self.company)
         self.customer = self._user('mail-cust', 'customer', self.company)
         self.viewer = self._user('mail-view', 'viewer', self.company)
-        self.pdo = self._user('mail-pdo', 'pdo', self.company)
+        # Оператор почты: выделенной роли в системе нет (роль pdo удалена
+        # 10.12.2026), контур ведут ГИП/руководитель/админ. Отдельная
+        # учётка нужна, чтобы не путать её с self.manager в проверках.
+        self.mail_operator = self._user('mail-operator', 'manager', self.company)
         self.other_gip = self._user('mail-b-gip', 'gip', self.other_company)
 
         self.account = EmailAccount.objects.create(

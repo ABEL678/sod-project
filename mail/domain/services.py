@@ -13,7 +13,7 @@
   «Перенаправить» — этап P-3;
 - P-5: подсказка LLM-сортировки (отдельный модуль
   ``mail.domain.classify``), очередь «Подтвердить» и бейдж-счётчик,
-  дашборд ПДО (три метрики), постановка новых писем в очередь
+  дашборд почты (три метрики), постановка новых писем в очередь
   классификации из цикла сбора.
 
 Отложено в P-2 (Спека P2): ImapSmtpAdapter, Celery-задача fetch_mail_all,
@@ -68,30 +68,26 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Роли и права (Спека P1: «просмотр реестра — все штатные; привязка
-# проекта/исполнителя — ГИП, РО; смена категории — ГИП, РО, инженер ПДО;
-# „спам“ — ПДО»).
+# проекта/исполнителя — ГИП, РО; смена категории и „спам“ — операторы
+# почты: ГИП, руководитель, администратор»).
 #
-# P-1.2 (решение владельца от 02.12.2026): роль pdo («Инженер ПДО»)
-# введена в UserProfile.ROLE_CHOICES (миграция storage 0053). Временная
-# связка ролей («ГИП, РО, админ») удалена; прежние роли
-# своих прав не теряют — скоуп «категория» и «спам» расширен до
-# (pdo, gip, manager, admin). Отклонение от Спеки P1 по «спам»
-# (ожидалось «только ПДО») зафиксировано в отчёте P-1.2; Спека не
-# правилась (расхождение Спека↔код — только в отчёт).
+# Выделенной роли оператора почты в системе нет (решение владельца
+# 10.12.2026): почтовый контур ведёт каждый сотрудник самостоятельно,
+# поэтому роль pdo («Инженер ПДО») удалена из UserProfile.ROLE_CHOICES.
 # ---------------------------------------------------------------------------
 
 # Штатные роли (ТЗ 2.4, таблица 2: администратор, ГИП, руководитель
-# отдела, инженер, нормоконтролёр, сметчик, инженер ПДО, наблюдатель).
+# отдела, инженер, нормоконтролёр, сметчик, наблюдатель).
 # Сметчика в коде ядра нет; customer/contractor — внешние (не штатные)
 # и в реестр почты не допускаются.
 STAFF_ROLES = (
-    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'pdo', 'viewer',
+    'admin', 'manager', 'gip', 'developer', 'checker', 'normocontrol', 'viewer',
 )
 # Привязка проекта/исполнителя: ГИП и руководитель отдела.
 MAIL_ASSIGN_ROLES = ('gip', 'manager')
-# Смена категории и «спам»/восстановление: инженер ПДО + прежний скоуп
-# P-1 («ГИП, РО, админ» прав не теряют — решение владельца, P-1.2).
-MAIL_PDO_ROLES = ('pdo', 'gip', 'manager', 'admin')
+# Роли оператора почты: смена категории, «спам»/восстановление,
+# ручной сбор, конвертации и дашборд почты. ГИП, руководитель, админ.
+MAIL_OPERATOR_ROLES = ('gip', 'manager', 'admin')
 
 # ─── P-2: лимиты и пороги цикла сбора (Спека P2, чек-лист P-2) ───
 # Лимит писем за цикл соблюдается в адаптере (FETCH_CYCLE_LIMIT); здесь —
@@ -249,38 +245,37 @@ def can_assign_email(user: User) -> bool:
 
 
 def can_change_category(user: User) -> bool:
-    """Смена категории — инженер ПДО, ГИП, РО, админ.
+    """Смена категории — оператор почты: ГИП, руководитель, администратор.
 
-    Скоуп P-1 («ГИП, РО, админ») сохранён целиком, роль pdo добавлена
-    к нему (решение владельца, P-1.2).
+    Скоуп P-1 («ГИП, РО, админ») сохранён целиком; выделенная роль
+    оператора почты удалена из системы (решение владельца 10.12.2026).
     """
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_ROLES
+    return _profile_role(user) in MAIL_OPERATOR_ROLES
 
 
 def can_mark_spam(user: User) -> bool:
-    """«Спам»/восстановление — инженер ПДО, ГИП, РО, админ.
+    """«Спам»/восстановление — оператор почты: ГИП, руководитель, админ.
 
-    Спека P1 ожидала после введения роли ПДО «только ПДО»; решение
-    владельца (P-1.2): прежние роли прав не теряют, pdo добавляется
-    к скоупу. Отклонение зафиксировано в отчёте P-1.2.
+    Скоуп P-1 («ГИП, РО, админ») сохранён целиком (решение владельца
+    10.12.2026: отдельная роль оператора почты не нужна).
     """
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_ROLES
+    return _profile_role(user) in MAIL_OPERATOR_ROLES
 
 
 def can_fetch_mail(user: User) -> bool:
-    """Ручной (аварийный) сбор — роль ПДО (Спека P2).
+    """Ручной (аварийный) сбор — оператор почты (Спека P2).
 
-    Скоуп — MAIL_PDO_ROLES (pdo, gip, manager, admin): ПДО — основной
-    рабочий оператор почты; ГИП/РО/админ прав не теряют (решение
-    владельца P-1.2; фактическое поведение админа зафиксировано в
-    отчёте P-2 — чек-лист §3.1 «доступ admin — по конвенции ядра»)."""
+    Скоуп — MAIL_OPERATOR_ROLES (gip, manager, admin): ГИП, руководитель
+    и администратор ведут почтовый контур; фактическое поведение админа
+    зафиксировано в отчёте P-2 — чек-лист §3.1 «доступ admin — по
+    конвенции ядра»."""
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_ROLES
+    return _profile_role(user) in MAIL_OPERATOR_ROLES
 
 
 def can_view_mail_menu(user: User) -> bool:
@@ -288,14 +283,15 @@ def can_view_mail_menu(user: User) -> bool:
 
     Видимость пункта уже доступа к реестру (``can_view_mail_registry``:
     все штатные роли открывают /mail/ по прямой ссылке — поведение не
-    меняется). Меню показываем инженеру ПДО, ГИПу, РО и админу —
-    скоуп MAIL_PDO_ROLES (суперюзер — по конвенции ядра) с компанией
-    профиля: без неё реестр отдаёт 403 и пункт был бы «мёртвым».
+    меняется). Меню показываем оператору почты — ГИПу, руководителю и
+    админу — скоуп MAIL_OPERATOR_ROLES (суперюзер — по конвенции ядра)
+    с компанией профиля: без неё реестр отдаёт 403 и пункт был бы
+    «мёртвым».
     """
     if user.is_superuser:
         return True
     return (
-        _profile_role(user) in MAIL_PDO_ROLES
+        _profile_role(user) in MAIL_OPERATOR_ROLES
         and get_mail_company(user) is not None
     )
 
@@ -309,8 +305,8 @@ def visible_emails(user: User):
     P-6a (гибридная привязка): письмо, заведённое через ящик сотрудника
     (``mailbox`` заполнен), до подтверждения привязки владельцем видно
     ТОЛЬКО владельцу ящика. После подтверждения — владельцу,
-    ответственным заданий по объекту и операционным ролям почты
-    (MAIL_PDO_ROLES).
+    ответственным заданий по объекту и операторам почты
+    (MAIL_OPERATOR_ROLES).
 
     P-7а-fix (аудит В-1): письма без ящика делятся на два вида:
 
@@ -343,7 +339,7 @@ def visible_emails(user: User):
         if role == 'admin':
             # Администратор видит и осиротевшие ручные письма.
             visible = Q(mailbox__isnull=True) | own | confirmed
-        elif role in MAIL_PDO_ROLES:
+        elif role in MAIL_OPERATOR_ROLES:
             # Ответственный задания видит подтверждённые письма объекта,
             # по которому у него есть задание (досье объекта).
             visible = legacy | own | confirmed
@@ -956,7 +952,7 @@ def set_email_category(
     category: str,
     confidence: float | None = None,
 ) -> IncomingEmail:
-    """Смена/подтверждение категории — MAIL_PDO_ROLES (скоуп P-1.2).
+    """Смена/подтверждение категории — MAIL_OPERATOR_ROLES.
 
     Ручное подтверждение категории по правилу P5 переводит письмо из
     ``new`` в ``classified``; категория SPAM скрывает письмо (статус
@@ -968,7 +964,7 @@ def set_email_category(
     прежнее подтверждение сбрасывается (аудит п. 25).
     """
     if not can_change_category(user):
-        raise PermissionDenied('Смена категории — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Смена категории — право оператора почты: ГИП, руководитель, администратор')
     email = _get_company_email(user, email_id)
     if not category_is_active(category):
         raise ValueError(f'Неизвестная категория: {category}')
@@ -1143,7 +1139,7 @@ def mail_category_manual_stats(
 
 
 # ---------------------------------------------------------------------------
-# P-5: очередь «Подтвердить», бейдж-счётчик и дашборд ПДО (Спека P5, В14)
+# P-5: очередь «Подтвердить», бейдж-счётчик и дашборд почты (Спека P5, В14)
 #
 # Очередь «Подтвердить» — письма с подсказкой LLM без подтверждения
 # человеком (category_confirmed_at пуст). Счётчик бейджа у пункта меню
@@ -1151,7 +1147,7 @@ def mail_category_manual_stats(
 # pending_confirmation_filter), без выборки писем.
 # ---------------------------------------------------------------------------
 
-# Периоды дашборда ПДО — 7 и 30 дней (Спека P5: селектор).
+# Периоды дашборда почты — 7 и 30 дней (Спека P5: селектор).
 MAIL_DASHBOARD_PERIODS = (7, 30)
 MAIL_DASHBOARD_DEFAULT_PERIOD = 7
 # Планка «доля писем без ручной правки категории» — ориентир ≥ 70 %.
@@ -1169,11 +1165,11 @@ MAIL_OVERDUE_EXCLUDED_STATUSES = (
 )
 
 
-def can_view_pdo_dashboard(user: User) -> bool:
-    """Дашборд ПДО — операционные роли контура (MAIL_PDO_ROLES)."""
+def can_view_mail_dashboard(user: User) -> bool:
+    """Дашборд почты — операционные роли контура (MAIL_OPERATOR_ROLES)."""
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_ROLES
+    return _profile_role(user) in MAIL_OPERATOR_ROLES
 
 
 def pending_confirmation_emails(company: Company, *, only_ids: bool = False):
@@ -1238,7 +1234,7 @@ def mail_dashboard_metrics(
     company: Company,
     days: int = MAIL_DASHBOARD_DEFAULT_PERIOD,
 ) -> dict:
-    """Три метрики дашборда ПДО за период (Спека P5, В14).
+    """Три метрики дашборда почты за период (Спека P5, В14).
 
     - объём входящей за период (7/30 дней);
     - доля писем без ручной правки категории (mail_category_manual_stats;
@@ -1296,10 +1292,10 @@ def change_status(user: User, email_id: int, new_status: str) -> IncomingEmail:
 
 
 def mark_email_as_spam(user: User, email_id: int) -> IncomingEmail:
-    """«Спам» — скрыть из общих списков (восстановимо; право ПДО,
-    ГИП/РО/админ — решение владельца, P-1.2)."""
+    """«Спам» — скрыть из общих списков (восстановимо; право оператора
+    почты — ГИП/руководитель/админ, решение владельца 10.12.2026)."""
     if not can_mark_spam(user):
-        raise PermissionDenied('Пометка «Спам» — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Пометка «Спам» — право оператора почты: ГИП, руководитель, администратор')
     email = _get_company_email(user, email_id)
     if email.status == IncomingEmail.Status.SPAM:
         return email
@@ -1314,7 +1310,7 @@ def restore_email_from_spam(user: User, email_id: int) -> IncomingEmail:
     Письмо возвращается в classified, если категория известна, иначе в new.
     """
     if not can_mark_spam(user):
-        raise PermissionDenied('Восстановление из спама — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Восстановление из спама — право оператора почты: ГИП, руководитель, администратор')
     email = _get_company_email(user, email_id)
     if email.status != IncomingEmail.Status.SPAM:
         raise ValueError('Письмо не в спаме')
@@ -1417,7 +1413,7 @@ def _bulk_visible_emails(user: User, email_ids) -> tuple[dict[int, IncomingEmail
 def bulk_mark_spam(user: User, email_ids) -> BulkMailResult:
     """Массово «Разметить спамом» (M-4-UI-3).
 
-    Право — ``can_mark_spam`` (pdo/gip/manager/admin). Выборка
+    Право — ``can_mark_spam`` (gip/manager/admin). Выборка
     проверяется построчно через ``visible_emails``; чужие id молча
     игнорируются. Одна транзакция и один UPDATE на все разрешённые
     письма: частичный успех недопустим. Идемпотентно — уже скрытые
@@ -1425,7 +1421,7 @@ def bulk_mark_spam(user: User, email_ids) -> BulkMailResult:
     """
     if not can_mark_spam(user):
         raise PermissionDenied(
-            'Массовая пометка «Спам» — право инженера ПДО, ГИПа, РО и админа',
+            'Массовая пометка «Спам» — право оператора почты: ГИП, руководитель, администратор',
         )
     found, inaccessible = _bulk_visible_emails(user, email_ids)
     result = BulkMailResult(
@@ -1642,8 +1638,8 @@ def overdue_email_ids(user: User, within_days: int | None = None) -> list[int]:
 # ---------------------------------------------------------------------------
 # P-3 (Спека P3): конвертации «Создать задание / Зарегистрировать документ /
 # Перенаправить» вместо заглушек 501; ответы «Re:» из задания; статусы
-# in_task/registered. Право — MAIL_PDO_ROLES (действия инженера ПДО;
-# ГИП/РО/админ прав не теряют — решение владельца P-1.2). Исходные статусы
+# in_task/registered. Право — MAIL_OPERATOR_ROLES (действия оператора почты;
+# ГИП/руководитель/админ). Исходные статусы
 # конвертаций — CONVERSION_SOURCE_STATUSES: archived/spam — терминальные,
 # конвертациям недоступны (правило 2 Спеки, схема §10.3 ARCHITECTURE.md).
 # Один к одному «письмо → несколько заданий» разрешено (EmailTaskLink —
@@ -1659,14 +1655,14 @@ CONVERSION_SOURCE_STATUSES = frozenset({
 
 
 def can_convert_email(user: User) -> bool:
-    """Конвертации письма и черновики ответов — MAIL_PDO_ROLES.
+    """Конвертации письма и черновики ответов — MAIL_OPERATOR_ROLES.
 
-    Спека P3 описывает действия инженера ПДО; отправка письма — по-прежнему
-    can_assign_email (ГИП/РО), черновик может готовить ПДО.
+    Спека P3 описывает действия оператора почты; отправка письма — по-прежнему
+    can_assign_email (ГИП/РО), черновик может готовить оператор почты.
     """
     if user.is_superuser:
         return True
-    return _profile_role(user) in MAIL_PDO_ROLES
+    return _profile_role(user) in MAIL_OPERATOR_ROLES
 
 
 def _mark_converted(email: IncomingEmail, new_status: str) -> None:
@@ -1714,13 +1710,13 @@ def create_task_from_email(
 
     Почему не storage.create_task: там проверяется write-доступ
     инициатора к разделу-источнику (developer/gip), а конвертацию
-    выполняет инженер ПДО — секционных прав у него по модели прав ядра
-    нет (Спека P3 назначает действие ПДО). Право проверяется здесь
+    выполняет оператор почты — секционных прав у него по модели прав ядра
+    нет (Спека P3 назначает действие оператору почты). Право проверяется здесь
     (can_convert_email) + мультитенантность; отклонение зафиксировано
     в отчёте P-3.
     """
     if not can_convert_email(user):
-        raise PermissionDenied('Конвертация письма в задание — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Конвертация письма в задание — право оператора почты: ГИП, руководитель, администратор')
     email = _get_company_email(user, email_id)
     title = (title or '').strip()
     description = (description or '').strip()
@@ -1813,13 +1809,13 @@ def register_email_document(
     Документ один: первое вложение задаёт шифр (пустой → ГОСТ-генерация),
     остальные — версии того же документа.
 
-    skip_section_write_check/skip_zone_check: у инженера ПДО нет
-    секционных/зонных прав ядра (действие назначено ПДО Спекой P3);
+    skip_section_write_check/skip_zone_check: у оператора почты нет
+    секционных/зонных прав ядра (действие назначено оператору почты Спекой P3);
     компенсирующие проверки — can_convert_email, мультитенантность письма
     и раздела, валидация файлов upload_document. Отклонение — в отчёте P-3.
     """
     if not can_convert_email(user):
-        raise PermissionDenied('Регистрация документа из письма — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Регистрация документа из письма — право оператора почты: ГИП, руководитель, администратор')
     email = _get_company_email(user, email_id)
     attachments = list(email.attachments.order_by('pk'))
     if not attachments:
@@ -1885,7 +1881,7 @@ def forward_email(user: User, email_id: int, *, recipient: str, comment: str = '
     (send_outgoing_email, право ГИП/РО), статус письма не меняется.
     """
     if not can_convert_email(user):
-        raise PermissionDenied('Перенаправление письма — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Перенаправление письма — право оператора почты: ГИП, руководитель, администратор')
     email = _get_company_email(user, email_id)
     to_addresses = _validate_addresses([recipient], 'Кому')
     if not to_addresses:
@@ -1919,7 +1915,7 @@ def reply_to_task(user: User, task_id: int, body_text: str = '') -> OutgoingEmai
     related_object — задание. Отправка — send_outgoing_email (ГИП/РО).
     """
     if not can_convert_email(user):
-        raise PermissionDenied('Ответ письмом — право инженера ПДО, ГИПа, РО и админа')
+        raise PermissionDenied('Ответ письмом — право оператора почты: ГИП, руководитель, администратор')
     link = (
         EmailTaskLink.objects
         .select_related('incoming_email', 'task')
@@ -1981,7 +1977,7 @@ MAIL_IMPORT_MAX_BYTES = 25 * 1024 * 1024
 
 # Писатель задачи по умолчанию — адресат письма, если он сотрудник
 # системы (В-правило P-6a: «по умолчанию — адресат письма»).
-MAIL_TASK_MANAGE_ROLES = MAIL_PDO_ROLES
+MAIL_TASK_MANAGE_ROLES = MAIL_OPERATOR_ROLES
 
 
 @dataclass
@@ -3254,9 +3250,10 @@ def set_mail_task_status(user: User, task_id: int, status: str) -> MailTask:
 
 
 def can_view_object_dossier(user: User, project: Project) -> bool:
-    """Досье объекта: владелец ящика, ответственный задания, ПДО/админ.
+    """Досье объекта: владелец ящика, ответственный задания, оператор
+    почты/админ.
 
-    Роли не придумываются: используются существующие pdo и admin (третья
+    Роли не придумываются: используется существующая роль admin (третья
     группа — ответственные заданий по объекту); суперюзер — по конвенции
     ядра. Чужой объект/компания — отказ.
     """
@@ -3265,7 +3262,7 @@ def can_view_object_dossier(user: User, project: Project) -> bool:
     company = get_mail_company(user)
     if company is None or project.company_id != company.pk:
         return False
-    if _profile_role(user) in ('pdo', 'admin'):
+    if _profile_role(user) in ('gip', 'manager', 'admin'):
         return True
     # Владелец ящика — если из его ящика есть подтверждённое письмо объекта.
     if IncomingEmail.objects.filter(
@@ -3341,7 +3338,7 @@ def object_dossier(user: User, project_id: int) -> dict:
     if project is None:
         raise ValueError('Объект не найден')
     if not can_view_object_dossier(user, project):
-        raise PermissionDenied('Досье объекта доступно владельцу ящика, ответственным заданий и ПДО/администратору')
+        raise PermissionDenied('Досье объекта доступно владельцу ящика, ответственным заданий и оператору почты/администратору')
     include_orphaned = bool(
         user.is_superuser or _profile_role(user) == 'admin'
     )

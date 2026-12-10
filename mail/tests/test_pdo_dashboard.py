@@ -1,13 +1,16 @@
-"""P-5: дашборд ПДО — три метрики, периоды, права, компания.
+"""P-5: дашборд почты — три метрики, периоды, права, компания.
 
 Проверяется:
 - метрики: объём входящей за период, доля писем без ручной правки
   категории (планка ≥ 70 % — ориентир), просроченная отработка
   (due_date < сегодня вне in_task/registered/archived);
 - селектор периода 7/30 дней;
-- права: pdo/gip/manager/admin — да, developer/viewer/customer — нет;
+- права: оператор почты (gip/manager/admin) — да, developer/viewer/
+  customer — нет (роль pdo удалена 10.12.2026);
 - разграничение по компании;
 - контрольный набор писем в метрики не входит.
+
+Имя файла историческое (тесты P-5); экран называется «Дашборд почты».
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from mail.adapters.fake_classify import FakeMailClassifyProvider
 from mail.domain.models import IncomingEmail
 from mail.domain.services import (
     MAIL_DASHBOARD_PERIODS,
-    can_view_pdo_dashboard,
+    can_view_mail_dashboard,
     mail_dashboard_metrics,
     pending_confirmation_count,
     set_email_category,
@@ -87,7 +90,7 @@ class DashboardBase(MailTestBase):
                 }]),
             )
         if category:
-            set_email_category(self.pdo, email.pk, category)
+            set_email_category(self.mail_operator, email.pk, category)
         email.refresh_from_db()
         return email
 
@@ -158,7 +161,7 @@ class DashboardViewTests(DashboardBase):
     """HTTP: селектор периода, права ролей, разграничение по компании."""
 
     def test_dashboard_renders_three_metrics(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.get(reverse('mail:dashboard'))
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, 'mail/dashboard.html')
@@ -187,21 +190,21 @@ class DashboardViewTests(DashboardBase):
         self.assertEqual(broken.context['days'], 7)
 
     def test_dashboard_rights(self):
-        for user in (self.pdo, self.gip, self.manager, self.admin_user):
-            self.assertTrue(can_view_pdo_dashboard(user), user.username)
+        for user in (self.mail_operator, self.gip, self.manager, self.admin_user):
+            self.assertTrue(can_view_mail_dashboard(user), user.username)
             self.client.force_login(user)
             response = self.client.get(reverse('mail:dashboard'))
             self.assertEqual(response.status_code, 200, user.username)
 
     def test_dashboard_forbidden_for_other_roles(self):
         for user in (self.developer, self.viewer, self.customer):
-            self.assertFalse(can_view_pdo_dashboard(user), user.username)
+            self.assertFalse(can_view_mail_dashboard(user), user.username)
             self.client.force_login(user)
             response = self.client.get(reverse('mail:dashboard'))
             self.assertEqual(response.status_code, 403, user.username)
 
     def test_dashboard_link_visible_only_for_operational_roles(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         content = self.client.get(reverse('mail:inbox')).content.decode()
         self.assertIn('mail-dashboard-link', content)
         self.client.force_login(self.developer)

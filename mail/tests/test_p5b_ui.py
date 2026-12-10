@@ -39,7 +39,7 @@ class CategoryConfidenceValidationTests(MailTestBase):
 
     def test_confidence_accepts_dot_and_comma(self):
         """0.1 и 0,1 сохраняются одинаково (нормализация разделителя)."""
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         for index, value in enumerate(('0.1', '0,1')):
             email, response = self._post_confidence(value)
             self.assertEqual(response.status_code, 200, value)
@@ -48,7 +48,7 @@ class CategoryConfidenceValidationTests(MailTestBase):
 
     def test_invalid_confidence_banner_is_human_readable(self):
         """Ошибка — «Уверенность — число от 0 до 1», без float()/ValueError."""
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         for value in ('abc', '1,5', '2', '0,1,2'):
             email, response = self._post_confidence(value)
             content = response.content.decode()
@@ -82,7 +82,7 @@ class RegistryCategoryDisplayTests(MailTestBase):
             sort_order=1,
         )
         email, _ = self._create_email('mid-p5b-cat-title@example.ru')
-        set_email_category(self.pdo, email.pk, 'CUSTOM_UI')
+        set_email_category(self.mail_operator, email.pk, 'CUSTOM_UI')
 
         self.client.force_login(self.developer)
         response = self.client.get(reverse('mail:inbox'))
@@ -130,7 +130,7 @@ class DashboardUiPolishTests(MailTestBase):
     """Пункты 4–5 приёмки: пустые состояния и служебные субтитры."""
 
     def test_empty_dashboard_explains_and_offers_actions(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.get(reverse('mail:dashboard'))
         self.assertEqual(response.status_code, 200)
         content = response.content.decode()
@@ -146,7 +146,7 @@ class DashboardUiPolishTests(MailTestBase):
         self.assertNotIn('metric-manual-share-value', content)
 
     def test_dashboard_has_no_service_subtitle_k10(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         content = self.client.get(reverse('mail:dashboard')).content.decode()
         self.assertNotIn('Почтовый контур', content)
         self.assertNotIn('К10', content)
@@ -185,7 +185,7 @@ class ControlSetLabelsTests(MailTestBase):
 
     def test_card_label_control_set_with_russian_gold_title(self):
         email = self._control_email()
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         content = self.client.get(
             reverse('mail:email_card', args=[email.pk]),
         ).content.decode()

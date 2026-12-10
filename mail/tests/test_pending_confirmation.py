@@ -4,11 +4,11 @@
 - очередь = письма с подсказкой LLM без подтверждения человеком
   (архив/спам, контрольный набор и чужая компания не входят);
 - фильтр «требует подтверждения» в реестре и признак в строке списка;
-- бейдж-счётчик у пункта меню «Почта» — только роли MAIL_PDO_ROLES,
+- бейдж-счётчик у пункта меню «Почта» — только роли MAIL_OPERATOR_ROLES,
   число писем своей компании;
 - карточка: подсказка + «Подтвердить» (пишет category_confirmed_by/at
   через set_email_category) + «Выбрать другую» из справочника БД;
-- права: pdo/gip/manager/admin подтверждают, developer/viewer/customer —
+- права: оператор почты (gip/manager/admin) подтверждает, developer/viewer/customer —
   нет; «Запросить подсказку» только ставит письмо в очередь.
 """
 
@@ -44,7 +44,7 @@ class PendingQueueBase(MailTestBase):
 
         self.confirmed, _ = self._create_email('mid-pend-conf@example.ru')
         self._hint(self.confirmed)
-        set_email_category(self.pdo, self.confirmed.pk, 'INFO')
+        set_email_category(self.mail_operator, self.confirmed.pk, 'INFO')
 
         self.plain, _ = self._create_email('mid-pend-plain@example.ru')
 
@@ -144,14 +144,14 @@ class PendingQueueViewsTests(PendingQueueBase):
         )
 
     def test_topbar_badge_only_for_mail_roles(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.get(reverse('storage:project_list'))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context['mail_pending_count'], 1)
         self.assertTrue(response.context['can_view_mail_menu'])
         self.assertIn('mail-pending-badge', response.content.decode())
 
-        # developer — штатная роль, но вне MAIL_PDO_ROLES: меню нет,
+        # developer — штатная роль, но вне MAIL_OPERATOR_ROLES: меню нет,
         # бейджа нет, COUNT не выполняется.
         self.client.force_login(self.developer)
         response = self.client.get(reverse('storage:project_list'))
@@ -160,7 +160,7 @@ class PendingQueueViewsTests(PendingQueueBase):
         self.assertNotIn('mail-pending-badge', response.content.decode())
 
     def test_card_shows_hint_and_confirm_buttons(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.get(
             reverse('mail:email_card', args=[self.hinted.pk]),
         )
@@ -176,14 +176,14 @@ class PendingQueueViewsTests(PendingQueueBase):
 
     def test_confirm_sets_confirmed_fields_and_leaves_queue(self):
         url = reverse('mail:email_category', args=[self.hinted.pk])
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.post(
             url, {'category': 'IRD_REQUEST', 'category_confidence': '0.85'},
         )
         self.assertEqual(response.status_code, 302)
         self.hinted.refresh_from_db()
         self.assertEqual(self.hinted.category, 'IRD_REQUEST')
-        self.assertEqual(self.hinted.category_confirmed_by, self.pdo)
+        self.assertEqual(self.hinted.category_confirmed_by, self.mail_operator)
         self.assertIsNotNone(self.hinted.category_confirmed_at)
         self.assertEqual(self.hinted.status, IncomingEmail.Status.CLASSIFIED)
         # Подсказка не стирается — видна история решения модели.
@@ -202,7 +202,7 @@ class PendingQueueViewsTests(PendingQueueBase):
 
     def test_operational_roles_can_confirm(self):
         for index, user in enumerate(
-            (self.pdo, self.gip, self.manager, self.admin_user),
+            (self.mail_operator, self.gip, self.manager, self.admin_user),
         ):
             email, _ = self._create_email(f'mid-pend-role-{index}@example.ru')
             self._hint(email)
@@ -229,7 +229,7 @@ class PendingQueueViewsTests(PendingQueueBase):
 
     def test_classify_now_enqueues_without_llm_call(self):
         url = reverse('mail:email_classify', args=[self.plain.pk])
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.post(url)
         self.assertEqual(response.status_code, 302)
         self.plain.refresh_from_db()

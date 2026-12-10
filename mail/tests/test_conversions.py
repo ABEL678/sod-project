@@ -31,7 +31,7 @@ from mail.tests.base import MailTestBase
 
 
 class CreateTaskFromEmailTests(MailTestBase):
-    """«Создать задание»: pdo+, регресс прежних ролей, отказ внешних."""
+    """«Создать задание»: оператор почты, регресс прежних ролей, отказ внешних."""
 
     def _args(self, **overrides):
         defaults = dict(
@@ -48,11 +48,11 @@ class CreateTaskFromEmailTests(MailTestBase):
         super().setUp()
         self.email, _ = self._create_email('mid-conv-1@example.ru')
 
-    def test_pdo_creates_task_and_status_in_task(self):
-        task, email = create_task_from_email(self.pdo, self.email.pk, **self._args())
+    def test_operator_creates_task_and_status_in_task(self):
+        task, email = create_task_from_email(self.mail_operator, self.email.pk, **self._args())
         self.assertEqual(task.status, DesignTask.Status.DRAFT)
         self.assertEqual(task.project, self.project)
-        self.assertEqual(task.author, self.pdo)
+        self.assertEqual(task.author, self.mail_operator)
         # Письмо — источник (EmailTaskLink), статус in_task.
         self.assertTrue(
             EmailTaskLink.objects.filter(incoming_email=self.email, task=task).exists(),
@@ -63,7 +63,7 @@ class CreateTaskFromEmailTests(MailTestBase):
     def test_task_inherits_email_project_and_assignee(self):
         assign_email(self.gip, self.email.pk, project_id=self.project.pk, assignee_id=self.developer.pk)
         task, _ = create_task_from_email(
-            self.pdo, self.email.pk,
+            self.mail_operator, self.email.pk,
             **self._args(assignee_id=self.developer.pk, due_date=self.tomorrow()),
         )
         self.assertEqual(task.project_id, self.project.pk)
@@ -72,9 +72,9 @@ class CreateTaskFromEmailTests(MailTestBase):
 
     def test_one_email_several_tasks_allowed(self):
         """Один к одному: письмо → несколько заданий (Спека P3)."""
-        first, _ = create_task_from_email(self.pdo, self.email.pk, **self._args())
+        first, _ = create_task_from_email(self.mail_operator, self.email.pk, **self._args())
         second, _ = create_task_from_email(
-            self.pdo, self.email.pk,
+            self.mail_operator, self.email.pk,
             **self._args(title='Второе задание из того же письма'),
         )
         self.assertNotEqual(first.pk, second.pk)
@@ -105,11 +105,11 @@ class CreateTaskFromEmailTests(MailTestBase):
         self.email.status = IncomingEmail.Status.ARCHIVED
         self.email.save()
         with self.assertRaises(ValueError):
-            create_task_from_email(self.pdo, self.email.pk, **self._args())
+            create_task_from_email(self.mail_operator, self.email.pk, **self._args())
         self.email.status = IncomingEmail.Status.SPAM
         self.email.save()
         with self.assertRaises(ValueError):
-            create_task_from_email(self.pdo, self.email.pk, **self._args())
+            create_task_from_email(self.mail_operator, self.email.pk, **self._args())
 
     def test_sections_must_belong_to_project(self):
         other_section = self.section.__class__.objects.create(
@@ -117,15 +117,15 @@ class CreateTaskFromEmailTests(MailTestBase):
         )
         with self.assertRaises(ValueError):
             create_task_from_email(
-                self.pdo, self.email.pk,
+                self.mail_operator, self.email.pk,
                 **self._args(source_section_id=other_section.pk),
             )
 
     def test_title_and_description_required(self):
         with self.assertRaises(ValueError):
-            create_task_from_email(self.pdo, self.email.pk, **self._args(title=''))
+            create_task_from_email(self.mail_operator, self.email.pk, **self._args(title=''))
         with self.assertRaises(ValueError):
-            create_task_from_email(self.pdo, self.email.pk, **self._args(description='  '))
+            create_task_from_email(self.mail_operator, self.email.pk, **self._args(description='  '))
 
 
 class RegisterDocumentFromEmailTests(MailTestBase):
@@ -141,9 +141,9 @@ class RegisterDocumentFromEmailTests(MailTestBase):
             ],
         )
 
-    def test_pdo_registers_document_with_versions(self):
+    def test_operator_registers_document_with_versions(self):
         document, email = register_email_document(
-            self.pdo, self.email.pk, section_id=self.section.pk,
+            self.mail_operator, self.email.pk, section_id=self.section.pk,
             name='Входящий пакет от заказчика',
         )
         self.assertEqual(document.name, 'Входящий пакет от заказчика')
@@ -160,13 +160,12 @@ class RegisterDocumentFromEmailTests(MailTestBase):
 
     def test_document_traceable_from_mail_card(self):
         """Прослеживаемость: документ виден в блоке «Связи» карточки
-        письма (редирект после регистрации — в карточку письма; карточка
-        документа ядра для pdo может быть закрыта check_read_permission —
-        расхождение зафиксировано в отчёте P-3, решение за владельцем)."""
+        письма (редирект после регистрации — в карточку письма;
+        прослеживаемость через блок «Связи»)."""
         document, _ = register_email_document(
-            self.pdo, self.email.pk, section_id=self.section.pk,
+            self.mail_operator, self.email.pk, section_id=self.section.pk,
         )
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         page = self.client.get(reverse('mail:email_card', args=[self.email.pk]))
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, reverse('storage:document_detail', args=[document.pk]))
@@ -194,7 +193,7 @@ class RegisterDocumentFromEmailTests(MailTestBase):
     def test_email_without_attachments_refused(self):
         email, _ = self._create_email('mid-noatt@example.ru', attachments=[])
         with self.assertRaises(ValueError):
-            register_email_document(self.pdo, email.pk, section_id=self.section.pk)
+            register_email_document(self.mail_operator, email.pk, section_id=self.section.pk)
 
     def test_section_of_other_company_refused(self):
         other_section = self.section.__class__.objects.create(
@@ -202,7 +201,7 @@ class RegisterDocumentFromEmailTests(MailTestBase):
         )
         with self.assertRaises(ValueError):
             register_email_document(
-                self.pdo, self.email.pk, section_id=other_section.pk,
+                self.mail_operator, self.email.pk, section_id=other_section.pk,
             )
 
 
@@ -213,9 +212,9 @@ class ForwardEmailTests(MailTestBase):
         super().setUp()
         self.email, _ = self._create_email('mid-fwd-1@example.ru')
 
-    def test_pdo_creates_forward_draft(self):
+    def test_operator_creates_forward_draft(self):
         draft = forward_email(
-            self.pdo, self.email.pk,
+            self.mail_operator, self.email.pk,
             recipient='colleague@example.ru',
             comment='Прошу взглянуть',
         )
@@ -233,7 +232,7 @@ class ForwardEmailTests(MailTestBase):
 
     def test_invalid_recipient_refused(self):
         with self.assertRaises(ValueError):
-            forward_email(self.pdo, self.email.pk, recipient='not-an-address')
+            forward_email(self.mail_operator, self.email.pk, recipient='not-an-address')
 
     def test_developer_refused(self):
         with self.assertRaises(PermissionDenied):
@@ -246,7 +245,7 @@ class ReplyToTaskTests(MailTestBase):
     def setUp(self):
         super().setUp()
         self.email, _ = self._create_email('mid-reply-1@example.ru')
-        self.task, _ = create_task_from_email(self.pdo, self.email.pk, **dict(
+        self.task, _ = create_task_from_email(self.mail_operator, self.email.pk, **dict(
             project_id=self.project.pk,
             source_section_id=self.section.pk,
             target_section_id=self.section.pk,
@@ -254,8 +253,8 @@ class ReplyToTaskTests(MailTestBase):
             description='Описание',
         ))
 
-    def test_pdo_creates_re_draft_to_sender(self):
-        draft = reply_to_task(self.pdo, self.task.pk, body_text='Ответ: ГПЗУ направляем.')
+    def test_operator_creates_re_draft_to_sender(self):
+        draft = reply_to_task(self.mail_operator, self.task.pk, body_text='Ответ: ГПЗУ направляем.')
         self.assertEqual(draft.status, OutgoingEmail.Status.DRAFT)
         self.assertEqual(draft.subject, 'Re: Запрос исходных данных')
         self.assertEqual(draft.to_addresses, [self.email.sender_email])
@@ -266,13 +265,13 @@ class ReplyToTaskTests(MailTestBase):
     def test_re_prefix_not_doubled(self):
         self.email.subject = 'Re: уже ответ'
         self.email.save()
-        draft = reply_to_task(self.pdo, self.task.pk)
+        draft = reply_to_task(self.mail_operator, self.task.pk)
         self.assertEqual(draft.subject, 'Re: уже ответ')
 
     def test_task_without_email_source_refused(self):
         orphan_task = self._make_task('Задание без письма')
         with self.assertRaises(ValueError):
-            reply_to_task(self.pdo, orphan_task.pk)
+            reply_to_task(self.mail_operator, orphan_task.pk)
 
     def test_developer_refused(self):
         with self.assertRaises(PermissionDenied):
@@ -282,7 +281,7 @@ class ReplyToTaskTests(MailTestBase):
         """Критерий P3: письмо → два задания → ответ исх. письмом,
         все связи прослеживаются из реестра и из задания."""
         second_task, _ = create_task_from_email(
-            self.pdo, self.email.pk,
+            self.mail_operator, self.email.pk,
             project_id=self.project.pk,
             source_section_id=self.section.pk,
             target_section_id=self.section.pk,
@@ -319,7 +318,7 @@ class ConversionViewTests(MailTestBase):
         }
 
     def test_create_task_form_prefilled_and_post(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         form = self.client.get(reverse('mail:email_create_task', args=[self.email.pk]))
         self.assertEqual(form.status_code, 200)
         # Предзаполнение: тема → название (Спека P3 п. 1).
@@ -340,7 +339,7 @@ class ConversionViewTests(MailTestBase):
         self.assertEqual(response.status_code, 403)
 
     def test_register_document_form_and_redirect(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         form = self.client.get(reverse('mail:email_register_document', args=[self.email.pk]))
         self.assertEqual(form.status_code, 200)
         response = self.client.post(
@@ -360,7 +359,7 @@ class ConversionViewTests(MailTestBase):
         )
 
     def test_forward_form_creates_outgoing_draft(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.post(
             reverse('mail:email_forward', args=[self.email.pk]),
             {'recipient': 'colleague@example.ru', 'comment': ''},
@@ -372,7 +371,7 @@ class ConversionViewTests(MailTestBase):
         """Критерий P3 (UI): из задания «Ответить письмом» → черновик «Re:»
         → карточка исходящего → отправка ГИПом → «ИСХ-YY-N»."""
         create_task_from_email(
-            self.pdo, self.email.pk,
+            self.mail_operator, self.email.pk,
             project_id=self.project.pk,
             source_section_id=self.section.pk,
             target_section_id=self.section.pk,
@@ -381,7 +380,7 @@ class ConversionViewTests(MailTestBase):
         )
         task = self.email.task_links.first().task
         # «Источники» на карточке задания + право ответа.
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         detail = self.client.get(reverse('storage:task_detail', args=[self.project.pk, task.pk]))
         self.assertEqual(detail.status_code, 200)
         self.assertContains(detail, 'data-role="task-email-sources"')
@@ -395,7 +394,13 @@ class ConversionViewTests(MailTestBase):
         draft = OutgoingEmail.objects.latest('pk')
         self.assertEqual(draft.subject, 'Re: Запрос исходных данных')
         self.assertEqual(draft.related_object.pk, task.pk)
-        # Карточка исходящего: pdo видит черновик без кнопки отправки.
+        # Карточка исходящего: оператор почты (руководитель) видит черновик
+        # с кнопкой отправки — отправка в скоупе ГИП/РО (`can_assign_email`).
+        card = self.client.get(reverse('mail:outgoing_card', args=[draft.pk]))
+        self.assertEqual(card.status_code, 200)
+        self.assertContains(card, 'data-role="outgoing-send"')
+        # Разработчик черновик видит, но кнопки отправки у него нет.
+        self.client.force_login(self.developer)
         card = self.client.get(reverse('mail:outgoing_card', args=[draft.pk]))
         self.assertEqual(card.status_code, 200)
         self.assertNotContains(card, 'data-role="outgoing-send"')
@@ -420,8 +425,8 @@ class ConversionViewTests(MailTestBase):
         self.assertEqual(response.status_code, 404)
 
     def test_card_conversion_buttons_gated(self):
-        """Кнопки конвертаций в карточке письма — только MAIL_PDO_ROLES."""
-        self.client.force_login(self.pdo)
+        """Кнопки конвертаций в карточке письма — только MAIL_OPERATOR_ROLES."""
+        self.client.force_login(self.mail_operator)
         page = self.client.get(reverse('mail:email_card', args=[self.email.pk]))
         self.assertContains(page, 'data-role="mail-create-task"')
         self.client.force_login(self.developer)

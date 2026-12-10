@@ -213,7 +213,7 @@ class CleanupIdempotencyTests(CleanupBase):
 
 class CleanupScopeTests(CleanupBase):
     def test_mailbox_option_limits_scope(self):
-        other_mailbox = self._mailbox(self.pdo, 'cleanup-pdo@a.example.ru')
+        other_mailbox = self._mailbox(self.mail_operator, 'cleanup-operator@a.example.ru')
         own = self._email('cleanup-scope-own@example.ru')
         other = self._email(
             'cleanup-scope-other@example.ru',

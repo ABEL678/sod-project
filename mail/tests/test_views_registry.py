@@ -151,7 +151,7 @@ class EmailCardTests(MailTestBase):
         self.assertIn(email.attachments.first().sha256[:12], content)
         self.assertIn(reverse('mail:email_create_task', args=[email.pk]), content)
         # P-5: блок подсказки LLM на месте, запрос подсказки доступен роли
-        # MAIL_PDO_ROLES (вместо заглушки «этап P-5»).
+        # MAIL_OPERATOR_ROLES (вместо заглушки «этап P-5»).
         self.assertIn('mail-llm-hint', content)
         self.assertIn('mail-classify-request', content)
         self.assertIn(reverse('mail:email_classify', args=[email.pk]), content)
@@ -199,7 +199,7 @@ class EmailCardTests(MailTestBase):
 
     def test_conversion_actions_denied_for_non_converters(self):
         """P-3: заглушки 501 заменены реальными формами; developer
-        (вне MAIL_PDO_ROLES) получает 403 на все три конвертации."""
+        (вне MAIL_OPERATOR_ROLES) получает 403 на все три конвертации."""
         email, _ = self._create_email('mid-stub@example.ru')
         self.client.force_login(self.developer)
         for url_name in ('email_create_task', 'email_register_document', 'email_forward'):

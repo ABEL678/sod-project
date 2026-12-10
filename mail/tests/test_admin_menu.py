@@ -4,7 +4,7 @@
 - все 7 моделей mail зарегистрированы в django.contrib.admin;
 - у EmailAccount в админке нет модельного поля secret (только write-only
   secret_raw), токен и открытый пароль не попадают в HTML;
-- пункт меню «Почта» виден ПДО/ГИПу/РО/админу/суперюзеру и скрыт для
+- пункт меню «Почта» виден оператору почты (ГИП/РО/админ)/суперюзеру и скрыт для
   остальных ролей (developer/viewer/customer) — по флагу контекст-
   процессора mail.context_processors.mail_menu.
 """
@@ -146,7 +146,7 @@ class MailMenuTests(MailTestBase):
     MENU_URL = reverse('mail:inbox')
 
     def test_menu_predicate_roles(self):
-        for user in (self.pdo, self.gip, self.manager, self.admin_user):
+        for user in (self.mail_operator, self.gip, self.manager, self.admin_user):
             self.assertTrue(can_view_mail_menu(user), user.username)
         for user in (self.developer, self.viewer, self.customer):
             self.assertFalse(can_view_mail_menu(user), user.username)

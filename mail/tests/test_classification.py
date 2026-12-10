@@ -235,11 +235,11 @@ class ClassificationServiceTests(MailTestBase):
         self.assertIsNone(email.category)
         self.assertEqual(email.status, IncomingEmail.Status.NEW)
         # Человек подтверждает SPAM — только теперь письмо скрывается.
-        set_email_category(self.pdo, email.pk, 'SPAM')
+        set_email_category(self.mail_operator, email.pk, 'SPAM')
         email.refresh_from_db()
         self.assertEqual(email.status, IncomingEmail.Status.SPAM)
         self.assertEqual(email.category, 'SPAM')
-        self.assertEqual(email.category_confirmed_by, self.pdo)
+        self.assertEqual(email.category_confirmed_by, self.mail_operator)
 
     def test_provider_error_is_journaled_and_email_kept(self):
         email, _ = self._create_email('mid-p5-error@example.ru')

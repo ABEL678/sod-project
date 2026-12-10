@@ -334,8 +334,8 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'issues.context_processors.notifications_badges',
-                # Волна P: пункт меню «Почта» — только роли контура
-                # (ПДО, ГИП, РО, админ; mail.domain.services).
+                # Волна P: пункт меню «Почта» — только операторы почты
+                # (ГИП, руководитель, админ; mail.domain.services).
                 'mail.context_processors.mail_menu',
                 # Этап 19: флаг для UI ИИ-контура (панель «Проверить»)
                 'ai_checks.context_processors.ai_checks',

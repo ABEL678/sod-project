@@ -38,7 +38,7 @@ class CreateTaskAttachmentTests(MailTestBase):
         return defaults
 
     def test_default_tick_only_link_no_files(self):
-        task, _ = create_task_from_email(self.pdo, self.email.pk, **self._args())
+        task, _ = create_task_from_email(self.mail_operator, self.email.pk, **self._args())
         self.assertTrue(
             EmailTaskLink.objects.filter(
                 incoming_email=self.email, task=task,
@@ -57,7 +57,7 @@ class CreateTaskAttachmentTests(MailTestBase):
             for attachment in self.email.attachments.all()
         }
         task, _ = create_task_from_email(
-            self.pdo, self.email.pk, **self._args(copy_attachments=True),
+            self.mail_operator, self.email.pk, **self._args(copy_attachments=True),
         )
         self.assertEqual(task.attachments.count(), 2)
         self.assertEqual(
@@ -87,7 +87,7 @@ class CreateTaskAttachmentTests(MailTestBase):
         )
 
     def test_view_checkbox_posts_copy(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         data = {
             'project_id': str(self.project.pk),
             'source_section_id': str(self.section.pk),
@@ -107,7 +107,7 @@ class CreateTaskAttachmentTests(MailTestBase):
         self.assertEqual(task.attachments.count(), 2)
 
     def test_view_checkbox_off_posts_only_link(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         data = {
             'project_id': str(self.project.pk),
             'source_section_id': str(self.section.pk),

@@ -57,8 +57,8 @@ class ForeignUnconfirmedAccessTests(P6aBase):
             user.username,
         )
 
-    def test_pdo_cannot_get_foreign_unconfirmed_email(self):
-        self._assert_card_denied(self.pdo)
+    def test_operator_cannot_get_foreign_unconfirmed_email(self):
+        self._assert_card_denied(self.mail_operator)
 
     def test_gip_cannot_get_foreign_unconfirmed_email(self):
         self._assert_card_denied(self.other_gip)
@@ -66,9 +66,9 @@ class ForeignUnconfirmedAccessTests(P6aBase):
     def test_manager_cannot_get_foreign_unconfirmed_email(self):
         self._assert_card_denied(self.manager)
 
-    def test_pdo_cannot_change_foreign_unconfirmed_category(self):
+    def test_operator_cannot_change_foreign_unconfirmed_category(self):
         email = self._foreign_email()
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.post(
             reverse('mail:email_category', args=[email.pk]),
             {'category': 'INFO'},

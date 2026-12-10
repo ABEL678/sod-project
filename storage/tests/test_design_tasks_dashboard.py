@@ -52,7 +52,7 @@ User = get_user_model()
 # не зависит.
 # +1 — P-5: бейдж-счётчик очереди «Подтвердить» у пункта меню «Почта»
 # (mail.context_processors.mail_menu, один COUNT на страницу для ролей
-# MAIL_PDO_ROLES; для gip-страницы дашборда запрос выполняется).
+# MAIL_OPERATOR_ROLES; для gip-страницы дашборда запрос выполняется).
 DASHBOARD_PAGE_QUERIES = 24
 
 

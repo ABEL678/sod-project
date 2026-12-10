@@ -116,7 +116,7 @@
             </a>
         {% endif %}
 
-        {# Волна P: пункт «Почта» — только роли контура (ПДО, ГИП, РО, админ) #}
+        {# Волна P: пункт «Почта» — только операторы почты (ГИП, руководитель, админ) #}
         {% if can_view_mail_menu %}
             <a href="{% url 'mail:inbox' %}"
                class="btn btn-sm btn-outline-secondary position-relative topbar-action-desktop"

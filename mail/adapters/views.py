@@ -49,7 +49,7 @@ from mail.domain.services import (
     can_mark_spam,
     can_manage_mail_task,
     can_view_mail_registry,
-    can_view_pdo_dashboard,
+    can_view_mail_dashboard,
     category_choices,
     category_titles,
     check_mailbox_connection,
@@ -103,10 +103,10 @@ def _mail_context_flags(user) -> dict:
         'can_mark_spam': can_mark_spam(user),
         'can_fetch_mail': can_fetch_mail(user),
         # P-3: конвертации «Создать задание / Зарегистрировать документ /
-        # Перенаправить» и черновики ответов — MAIL_PDO_ROLES.
+        # Перенаправить» и черновики ответов — MAIL_OPERATOR_ROLES.
         'can_convert_email': can_convert_email(user),
-        # P-5: дашборд ПДО — те же операционные роли (MAIL_PDO_ROLES).
-        'can_view_pdo_dashboard': can_view_pdo_dashboard(user),
+        # P-5: дашборд почты — те же роли оператора почты.
+        'can_view_mail_dashboard': can_view_mail_dashboard(user),
     }
 
 
@@ -184,7 +184,7 @@ def _get_visible_email(user, email_id: int) -> IncomingEmail:
     """Письмо из видимого реестра или 404 (чужие письма не видны).
 
     P-7а-fix (аудит К-1): никакого fallback «по компании» больше нет.
-    Даже роли pdo/gip/manager/admin получают письмо только через
+    Даже роли gip/manager/admin получают письмо только через
     ``visible_emails``; чужое неподтверждённое письмо (``mailbox``
     заполнен, владелец другой) недоступно ни в карточке, ни в
     POST-действиях. Legacy-письма P-2 и письма без ящика разрешает
@@ -325,9 +325,9 @@ class MailInboxView(MailAccessMixin, TemplateView):
 
 
 class MailDashboardView(MailAccessMixin, TemplateView):
-    """Дашборд ПДО (P-5, Спека P5/В14): три метрики, без графиков.
+    """Дашборд почты (P-5, Спека P5/В14): три метрики, без графиков.
 
-    Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin). Период — селектор
+    Роли — MAIL_OPERATOR_ROLES (gip/manager/admin). Период — селектор
     7/30 дней (GET ``period``). Метрики: объём входящей за период,
     доля писем без ручной правки категории (планка ≥ 70 % — ориентир),
     просроченная отработка. Разграничение по компании пользователя.
@@ -336,13 +336,13 @@ class MailDashboardView(MailAccessMixin, TemplateView):
     template_name = 'mail/dashboard.html'
 
     def get_context_data(self, **kwargs):
-        if not can_view_pdo_dashboard(self.request.user):
+        if not can_view_mail_dashboard(self.request.user):
             raise PermissionDenied(
-                'Дашборд ПДО — право инженера ПДО, ГИПа, РО и админа',
+                'Дашборд почты — право оператора почты: ГИП, руководитель, администратор',
             )
         company = get_mail_company(self.request.user)
         if company is None:
-            raise PermissionDenied('Нет компании для дашборда ПДО')
+            raise PermissionDenied('Нет компании для дашборда почты')
         period_raw = (self.request.GET.get('period') or '').strip()
         try:
             days = int(period_raw)
@@ -360,7 +360,7 @@ class MailDashboardView(MailAccessMixin, TemplateView):
 
 
 class MailFetchNowView(MailAccessMixin, View):
-    """Ручной (аварийный) сбор почты — роль ПДО (Спека P2).
+    """Ручной (аварийный) сбор почты — оператор почты (Спека P2).
 
     POST /mail/fetch/ — синхронный цикл по активным ящикам компании
     пользователя (force=True — без учёта poll_interval, лок действует);
@@ -370,7 +370,7 @@ class MailFetchNowView(MailAccessMixin, View):
 
     def post(self, request):
         if not can_fetch_mail(request.user):
-            raise PermissionDenied('Ручной сбор почты — право инженера ПДО, ГИПа, РО и админа')
+            raise PermissionDenied('Ручной сбор почты — право оператора почты: ГИП, руководитель, администратор')
         company = get_mail_company(request.user)
         reports = fetch_mail_all(company=company, force=True)
         fetched = sum(report.get('fetched', 0) for report in reports)
@@ -522,7 +522,7 @@ class MailClassifyNowView(MailEmailActionMixin, View):
 
     Классификация в запросе НЕ выполняется (LLM ≤ 30 с): письмо
     помечается в очереди, разбор — Celery Beat
-    (``mail.tasks.classify_queued_emails``). Право — MAIL_PDO_ROLES
+    (``mail.tasks.classify_queued_emails``). Право — MAIL_OPERATOR_ROLES
     (``can_change_category``): подсказку запрашивает оператор почты.
     """
 
@@ -531,7 +531,7 @@ class MailClassifyNowView(MailEmailActionMixin, View):
     def run_action(self, request, email):
         if not can_change_category(request.user):
             raise PermissionDenied(
-                'Запрос LLM-подсказки — право инженера ПДО, ГИПа, РО и админа',
+                'Запрос LLM-подсказки — право оператора почты: ГИП, руководитель, администратор',
             )
         if (
             email.suggested_category
@@ -715,7 +715,7 @@ class MailCreateTaskFormView(_MailConversionContextMixin, View):
     """
 
     template_name = 'mail/email_create_task_form.html'
-    permission_message = 'Конвертация письма в задание — право инженера ПДО, ГИПа, РО и админа'
+    permission_message = 'Конвертация письма в задание — право оператора почты: ГИП, руководитель, администратор'
 
     def _context(self, email, errors=None, form_data=None):
         company = email.company
@@ -811,7 +811,7 @@ class MailRegisterDocumentFormView(_MailConversionContextMixin, View):
     EmailDocumentLink, письмо → registered."""
 
     template_name = 'mail/email_register_document_form.html'
-    permission_message = 'Регистрация документа из письма — право инженера ПДО, ГИПа, РО и админа'
+    permission_message = 'Регистрация документа из письма — право оператора почты: ГИП, руководитель, администратор'
 
     def _context(self, email, errors=None, form_data=None):
         default_data = {
@@ -866,9 +866,8 @@ class MailRegisterDocumentFormView(_MailConversionContextMixin, View):
             'Связь — в блоке «Связи» карточки письма.',
         )
         # Редирект — в карточку письма (прослеживаемость через блок
-        # «Связи»): карточка документа ядра для pdo может быть закрыта
-        # check_read_permission (матрица чтения ядра не включает pdo —
-        # расхождение зафиксировано в отчёте P-3, решение за владельцем).
+        # «Связи»): оператор почты (ГИП/руководитель/админ) читает
+        # карточку документа ядра по своей роли.
         return redirect(reverse('mail:email_card', args=[converted.pk]))
 
 
@@ -877,7 +876,7 @@ class MailForwardFormView(_MailConversionContextMixin, View):
     письма; отправка — отдельное действие с правом ГИП/РО."""
 
     template_name = 'mail/email_forward_form.html'
-    permission_message = 'Перенаправление письма — право инженера ПДО, ГИПа, РО и админа'
+    permission_message = 'Перенаправление письма — право оператора почты: ГИП, руководитель, администратор'
 
     def get(self, request, email_id: int):
         email = self._guard(request, email_id)
@@ -1439,7 +1438,7 @@ class MailObjectDossierView(MailAccessMixin, TemplateView):
     """Досье объекта (P-6a, п. 6): подтверждённые письма и задания.
 
     Права — существующие роли: владелец ящика (письма объекта из его
-    ящика), ответственный задания по объекту, pdo/admin; посторонний
+    ящика), ответственный задания по объекту, оператор почты/admin; посторонний
     получает 403 (PermissionDenied).
     """
 

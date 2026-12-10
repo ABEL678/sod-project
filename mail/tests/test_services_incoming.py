@@ -171,7 +171,7 @@ class VisibilityAndRightsTests(MailTestBase):
             assign_email(self.gip, email.pk, assignee_id=self.customer.pk)
 
     def test_category_rights_and_new_to_classified_flow(self):
-        """Категория — ГИП/РО/админ (временно, без роли ПДО); new → classified."""
+        """Категория — ГИП/РО/админ (оператор почты); new → classified."""
         email, _ = self._create_email('mid-k1@example.ru')
         self.assertTrue(can_change_category(self.admin_user))
         self.assertFalse(can_change_category(self.developer))
@@ -186,7 +186,7 @@ class VisibilityAndRightsTests(MailTestBase):
             set_email_category(self.gip, email.pk, 'UNKNOWN_CODE')
 
     def test_spam_rights_restore_keeps_category(self):
-        """«Спам» — ПДО (временно ГИП/РО/админ); восстановление обратимо."""
+        """«Спам» — оператор почты (ГИП/РО/админ); восстановление обратимо."""
         email, _ = self._create_email('mid-s2@example.ru')
         self.assertTrue(can_mark_spam(self.gip))
         self.assertFalse(can_mark_spam(self.developer))

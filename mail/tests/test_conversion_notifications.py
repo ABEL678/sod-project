@@ -30,7 +30,7 @@ class ConversionNotificationInvariantTests(MailTestBase):
 
     def _convert(self):
         return create_task_from_email(
-            self.pdo,
+            self.mail_operator,
             self.email.pk,
             project_id=self.project.pk,
             source_section_id=self.section.pk,
@@ -60,9 +60,9 @@ class ConversionNotificationInvariantTests(MailTestBase):
         task, _ = self._convert()
         self.assertEqual(Notification.objects.count(), 0)
 
-        # Автор задания — инициатор конвертации (ПДО), исполнитель получает
+        # Автор задания — инициатор конвертации (оператор почты), исполнитель получает
         # одно уведомление о выдаче.
-        issue_task(self.pdo, task)
+        issue_task(self.mail_operator, task)
 
         notifications = Notification.objects.filter(
             recipient=self.developer, verb='assigned', url__contains=f'/{task.pk}/',
@@ -73,5 +73,5 @@ class ConversionNotificationInvariantTests(MailTestBase):
         # Второй выдачи того же задания нет — второго уведомления о том же
         # факте тоже нет (инвариант «один факт — один уведомитель»).
         with self.assertRaises(ValueError):
-            issue_task(self.pdo, task)
+            issue_task(self.mail_operator, task)
         self.assertEqual(Notification.objects.count(), 1)

@@ -55,7 +55,7 @@ class RegisterDocumentPreservesEmailFilesTests(MailTestBase):
         original_pks = [row[0] for row in before]
 
         document, email = register_email_document(
-            self.pdo, self.email.pk, section_id=self.section.pk,
+            self.mail_operator, self.email.pk, section_id=self.section.pk,
             name='Входящий пакет от заказчика',
         )
 

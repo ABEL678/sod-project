@@ -86,7 +86,7 @@ class EmailCategoryConfigurableTests(MailTestBase):
         self.assertTrue(category_is_active('PROJECT_DOCS'))
         self.assertIn('PROJECT_DOCS', active_category_codes())
         email, _ = self._create_email('mid-cat-new@example.ru')
-        set_email_category(self.pdo, email.pk, 'PROJECT_DOCS')
+        set_email_category(self.mail_operator, email.pk, 'PROJECT_DOCS')
         email.refresh_from_db()
         self.assertEqual(email.category, 'PROJECT_DOCS')
         self.assertEqual(email.status, IncomingEmail.Status.CLASSIFIED)
@@ -99,12 +99,12 @@ class EmailCategoryConfigurableTests(MailTestBase):
         self.assertNotIn('INFO', active_category_codes())
         email, _ = self._create_email('mid-cat-off@example.ru')
         with self.assertRaises(ValueError):
-            set_email_category(self.pdo, email.pk, 'INFO')
+            set_email_category(self.mail_operator, email.pk, 'INFO')
 
     def test_unknown_category_fails_in_service_and_model(self):
         email, _ = self._create_email('mid-cat-unknown@example.ru')
         with self.assertRaises(ValueError):
-            set_email_category(self.pdo, email.pk, 'NO_SUCH_CATEGORY')
+            set_email_category(self.mail_operator, email.pk, 'NO_SUCH_CATEGORY')
         email.category = 'NO_SUCH_CATEGORY'
         with self.assertRaises(ValidationError):
             email.full_clean()
@@ -113,7 +113,7 @@ class EmailCategoryConfigurableTests(MailTestBase):
         EmailCategory.objects.create(
             code='PROJECT_DOCS', title='Документация проекта', sort_order=45,
         )
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         inbox = self.client.get(reverse('mail:inbox'))
         self.assertEqual(inbox.status_code, 200)
         self.assertContains(inbox, 'PROJECT_DOCS')
@@ -137,7 +137,7 @@ class EmailCategoryAdminTests(MailTestBase):
 
     def test_used_category_cannot_be_deleted(self):
         email, _ = self._create_email('mid-cat-used@example.ru')
-        set_email_category(self.pdo, email.pk, 'INFO')
+        set_email_category(self.mail_operator, email.pk, 'INFO')
         category = EmailCategory.objects.get(code='INFO')
         self.client.force_login(self.superuser)
         response = self.client.post(

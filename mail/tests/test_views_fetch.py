@@ -1,4 +1,4 @@
-"""P-2: UI сбора — кнопка ручного сбора (роль ПДО) и бейдж останова.
+"""P-2: UI сбора — кнопка ручного сбора (оператор почты) и бейдж останова.
 
 HTTP-путь проверяется целиком (урок P-1.1: без HTTP-теста дефект
 проходит мимо): права, отчёт в messages, бейдж на странице реестра,
@@ -41,12 +41,12 @@ class ManualFetchViewTests(MailTestBase):
         ):
             return self.client.post(reverse('mail:fetch_now'))
 
-    def test_pdo_can_fetch_and_sees_report(self):
+    def test_operator_can_fetch_and_sees_report(self):
         with mock.patch(
             'mail.domain.services.default_transport',
             return_value=WatermarkTransport(inbox=[self._raw()], last_seen_uid='9', uidvalidity='42'),
         ):
-            response = self._post(self.pdo)
+            response = self._post(self.mail_operator)
         self.assertEqual(response.status_code, 302)
         follow = self.client.get(reverse('mail:inbox'))
         self.assertEqual(follow.status_code, 200)
@@ -83,7 +83,7 @@ class ManualFetchViewTests(MailTestBase):
             NullTransport, 'fetch_new',
             side_effect=MailConnectionError('IMAP down'),
         ):
-            response = self._post(self.pdo)
+            response = self._post(self.mail_operator)
         self.assertEqual(response.status_code, 302)
         follow = self.client.get(reverse('mail:inbox'))
         self.assertContains(follow, 'Сбор остановлен')
@@ -92,15 +92,15 @@ class ManualFetchViewTests(MailTestBase):
 
 
 class FetchButtonVisibilityTests(MailTestBase):
-    """Кнопка на странице «Почта» — видна ПДО (и ГИП/РО/админ),
+    """Кнопка на странице «Почта» — видна оператору почты (ГИП/РО/админ),
     скрыта у developer/customer (чек-лист §3.1)."""
 
     def _page(self, user):
         self.client.force_login(user)
         return self.client.get(reverse('mail:inbox'))
 
-    def test_button_visible_for_pdo(self):
-        response = self._page(self.pdo)
+    def test_button_visible_for_operator(self):
+        response = self._page(self.mail_operator)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'data-role="mail-fetch-now"')
 
@@ -121,9 +121,9 @@ class StalledBadgeViewTests(MailTestBase):
             last_error='MailConnectionError: IMAP down',
         )
 
-    def test_badge_shown_for_pdo(self):
+    def test_badge_shown_for_operator(self):
         self._stall()
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.get(reverse('mail:inbox'))
         self.assertEqual(response.status_code, 200)  # реестр не 500
         self.assertContains(response, 'data-role="mail-stalled-badge"')
@@ -133,7 +133,7 @@ class StalledBadgeViewTests(MailTestBase):
         self.assertNotContains(response, 's3cret')
 
     def test_no_badge_when_healthy(self):
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.get(reverse('mail:inbox'))
         self.assertNotContains(response, 'data-role="mail-stalled-badge"')
 

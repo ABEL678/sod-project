@@ -42,7 +42,7 @@ class MailClassificationJournalTests(MailTestBase):
             prompt_tokens=900,
             completion_tokens=40,
             prompt_version='email_classify/v1',
-            user=self.pdo,
+            user=self.mail_operator,
         )
         email.refresh_from_db()
         self.assertEqual(email.llm_run_id, run.pk)
@@ -74,13 +74,13 @@ class CategoryConfirmationTests(MailTestBase):
         self.email, _ = self._create_email('mid-confirm-1@example.ru')
 
     def test_manual_change_sets_confirmed_fields(self):
-        set_email_category(self.pdo, self.email.pk, 'IRD_REQUEST', confidence=0.8)
+        set_email_category(self.mail_operator, self.email.pk, 'IRD_REQUEST', confidence=0.8)
         self.email.refresh_from_db()
-        self.assertEqual(self.email.category_confirmed_by, self.pdo)
+        self.assertEqual(self.email.category_confirmed_by, self.mail_operator)
         self.assertIsNotNone(self.email.category_confirmed_at)
 
     def test_reset_helper_clears_confirmed_fields(self):
-        set_email_category(self.pdo, self.email.pk, 'INFO')
+        set_email_category(self.mail_operator, self.email.pk, 'INFO')
         self.email.refresh_from_db()
         self.assertIsNotNone(self.email.category_confirmed_by)
         reset_category_confirmation(self.email)
@@ -89,7 +89,7 @@ class CategoryConfirmationTests(MailTestBase):
         self.assertIsNone(self.email.category_confirmed_at)
 
     def test_confirmation_refreshed_by_another_human(self):
-        set_email_category(self.pdo, self.email.pk, 'INFO')
+        set_email_category(self.mail_operator, self.email.pk, 'INFO')
         self.email.refresh_from_db()
         first_at = self.email.category_confirmed_at
         set_email_category(self.gip, self.email.pk, 'INFO')
@@ -98,7 +98,7 @@ class CategoryConfirmationTests(MailTestBase):
         self.assertGreaterEqual(self.email.category_confirmed_at, first_at)
 
     def test_category_change_resets_previous_confirmation(self):
-        set_email_category(self.pdo, self.email.pk, 'INFO')
+        set_email_category(self.mail_operator, self.email.pk, 'INFO')
         set_email_category(self.gip, self.email.pk, 'CONTRACT')
         self.email.refresh_from_db()
         # Прежнее подтверждение не «переезжает» на новую категорию:
@@ -107,7 +107,7 @@ class CategoryConfirmationTests(MailTestBase):
         self.assertEqual(self.email.category, 'CONTRACT')
 
     def test_model_application_clears_confirmation(self):
-        set_email_category(self.pdo, self.email.pk, 'INFO')
+        set_email_category(self.mail_operator, self.email.pk, 'INFO')
         run = record_mail_classification(
             self.email, provider='local-vllm', model='qwen2.5-7b',
         )
@@ -146,7 +146,7 @@ class ManualCategoryShareTests(MailTestBase):
         self.manual, _ = self._create_email('mid-share-manual@example.ru')
         self.model, _ = self._create_email('mid-share-model@example.ru')
         self.uncategorized, _ = self._create_email('mid-share-none@example.ru')
-        set_email_category(self.pdo, self.manual.pk, 'INFO')
+        set_email_category(self.mail_operator, self.manual.pk, 'INFO')
         run = record_mail_classification(
             self.model, provider='local-vllm', model='qwen2.5-7b',
         )

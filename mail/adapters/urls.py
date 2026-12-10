@@ -10,9 +10,9 @@ app_name = 'mail'
 urlpatterns = [
     # P-1: реестр «Почта» — список с фильтрами и HTMX-перегрузкой.
     path('', views.MailInboxView.as_view(), name='inbox'),
-    # P-5: дашборд ПДО — три метрики (MAIL_PDO_ROLES, период 7/30 дней).
+    # P-5: дашборд почты — три метрики (MAIL_OPERATOR_ROLES, период 7/30 дней).
     path('dashboard/', views.MailDashboardView.as_view(), name='dashboard'),
-    # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
+    # P-2: ручной (аварийный) сбор — оператор почты (Спека P2).
     path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
     # M-4-UI-3: массовые действия над таблицей реестра/очереди — только
     # POST + CSRF, построчная проверка visible_emails, лимит 200 id.

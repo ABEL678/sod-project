@@ -1,8 +1,18 @@
-"""Часть В (решение В6 / Р7): право pdo на чтение карточек документов.
+"""Чтение карточек документов оператором почты (бывшая часть В / В6).
 
-pdo читает документы, созданные из писем ЕГО компании (связь
-EmailDocumentLink → IncomingEmail → account.company). Остальные правила
-чтения не меняются; редактирование pdo по-прежнему запрещено.
+Роль ``pdo`` с узким правилом «читает только документы, созданные из
+писем ЕГО компании» удалена 10.12.2026: оператор почты — это ГИП,
+руководитель или администратор, и они читают документы компании по
+общей матрице прав ядра. Поэтому здесь проверяется, что:
+
+- оператор почты открывает карточку документа, созданного из письма;
+- чтение оператора не зависит от наличия связи с письмом (узкого
+  предиката В6 больше нет);
+- документ чужой компании по-прежнему недоступен;
+- редактирование оператору-руководителю не выдаётся;
+- реестр документов и предикат чтения согласованы.
+
+Имя файла историческое (тесты P-3, решение В6).
 """
 
 from django.core.files.base import ContentFile
@@ -22,31 +32,32 @@ from storage.domain.services import (
 )
 
 
-class PdoDocumentReadTests(MailTestBase):
+class MailOperatorDocumentReadTests(MailTestBase):
     """Предикат чтения, карточка документа и согласованность реестра."""
 
     def setUp(self):
         super().setUp()
-        self.email, _ = self._create_email('mid-pdo-doc@example.ru')
+        self.email, _ = self._create_email('mid-operator-doc@example.ru')
         self.document, _ = register_email_document(
-            self.pdo, self.email.pk, section_id=self.section.pk,
+            self.mail_operator, self.email.pk, section_id=self.section.pk,
             name='Пакет из письма',
         )
 
-    def test_predicate_allows_pdo_for_own_email_document(self):
-        self.assertTrue(check_read_permission(self.pdo, self.document))
+    def test_predicate_allows_operator_for_email_document(self):
+        self.assertTrue(check_read_permission(self.mail_operator, self.document))
 
-    def test_pdo_opens_document_card(self):
-        self.client.force_login(self.pdo)
+    def test_operator_opens_document_card(self):
+        self.client.force_login(self.mail_operator)
         response = self.client.get(
             reverse('storage:document_detail', args=[self.document.pk]),
         )
         self.assertEqual(response.status_code, 200)
 
-    def test_pdo_still_cannot_edit(self):
-        self.assertFalse(check_write_permission(self.pdo, self.section))
+    def test_operator_cannot_edit_section(self):
+        self.assertFalse(check_write_permission(self.mail_operator, self.section))
 
-    def test_document_without_email_link_denied(self):
+    def test_document_without_email_link_is_readable_for_operator(self):
+        """Узкого предиката В6 (только письма своей компании) больше нет."""
         version = upload_document(
             user=self.admin_user,
             project=self.project,
@@ -57,15 +68,18 @@ class PdoDocumentReadTests(MailTestBase):
             reason_text='Тест: документ вне почтового контура',
         )
         unlinked = version.document
-        self.assertFalse(check_read_permission(self.pdo, unlinked))
-        self.client.force_login(self.pdo)
+        self.assertTrue(check_read_permission(self.mail_operator, unlinked))
+        self.client.force_login(self.mail_operator)
         response = self.client.get(
             reverse('storage:document_detail', args=[unlinked.pk]),
         )
-        self.assertEqual(response.status_code, 403)
-        self.assertNotIn(
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
             unlinked.pk,
-            set(get_readable_documents(self.pdo).values_list('pk', flat=True)),
+            set(
+                get_readable_documents(self.mail_operator)
+                .values_list('pk', flat=True),
+            ),
         )
 
     def test_other_company_document_denied(self):
@@ -74,13 +88,15 @@ class PdoDocumentReadTests(MailTestBase):
         )
         other_email, _ = create_incoming_email(
             self.other_account,
-            self._raw('mid-pdo-doc-b@example.ru'),
+            self._raw('mid-operator-doc-b@example.ru'),
         )
         other_document, _ = register_email_document(
             self.other_gip, other_email.pk, section_id=other_section.pk,
         )
-        self.assertFalse(check_read_permission(self.pdo, other_document))
-        self.client.force_login(self.pdo)
+        self.assertFalse(
+            check_read_permission(self.mail_operator, other_document),
+        )
+        self.client.force_login(self.mail_operator)
         response = self.client.get(
             reverse('storage:document_detail', args=[other_document.pk]),
         )
@@ -88,5 +104,7 @@ class PdoDocumentReadTests(MailTestBase):
         self.assertIn(response.status_code, (403, 404))
 
     def test_registry_listing_contains_own_email_document(self):
-        ids = set(get_readable_documents(self.pdo).values_list('pk', flat=True))
+        ids = set(
+            get_readable_documents(self.mail_operator).values_list('pk', flat=True),
+        )
         self.assertIn(self.document.pk, ids)

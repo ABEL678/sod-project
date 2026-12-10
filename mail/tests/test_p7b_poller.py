@@ -544,7 +544,7 @@ class PollerResilienceTests(PollerBase):
         poll_mailbox(self.mailbox.pk, transport=transport, classify=False)
         email = IncomingEmail.objects.get(message_id='<p7b-vis@example.ru>')
         self.assertIn(email, list(visible_emails(self.gip)))
-        self.assertNotIn(email, list(visible_emails(self.pdo)))
+        self.assertNotIn(email, list(visible_emails(self.mail_operator)))
         self.assertNotIn(email, list(visible_emails(self.manager)))
 
         confirm_email_binding(
@@ -555,7 +555,7 @@ class PollerResilienceTests(PollerBase):
         )
         email.refresh_from_db()
         self.assertIsNotNone(email.binding_confirmed_at)
-        self.assertIn(email, list(visible_emails(self.pdo)))
+        self.assertIn(email, list(visible_emails(self.mail_operator)))
 
     def test_poll_all_skips_locked_and_not_due(self):
         class _Locked:

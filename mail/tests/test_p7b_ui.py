@@ -169,11 +169,11 @@ class ImportForeignDuplicateMessageTests(P6aBase):
 
     def test_foreign_duplicate_message_is_rendered(self):
         owner_email = self._import().email
-        self.client.force_login(self.pdo)
+        self.client.force_login(self.mail_operator)
         response = self.client.post(
             reverse('mail:import_eml'),
             {
-                'mailbox_id': str(self.pdo_mailbox.pk),
+                'mailbox_id': str(self.mail_operator_mailbox.pk),
                 'eml': SimpleUploadedFile(
                     'dup.eml',
                     build_eml(message_id='<p6a-1@example.ru>'),

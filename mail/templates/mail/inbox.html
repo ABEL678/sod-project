@@ -4,7 +4,7 @@
 P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
 писем с фильтрами. HTMX: форма фильтров перегружает только список
 (#mail-list), рендер — mail/_inbox_table.html.
-P-5: ссылки на дашборд ПДО и очередь «Подтвердить» (бейдж-счётчик —
+P-5: ссылки на дашборд почты и очередь «Подтвердить» (бейдж-счётчик —
 контекст-процессор mail.context_processors.mail_menu).
 {% endcomment %}
 {% block title %}Почта — Stream-CAD{% endblock %}
@@ -109,10 +109,10 @@ P-5: ссылки на дашборд ПДО и очередь «Подтвер�
       {# М-4-UI-2а-fix: кнопки действий — плотный ряд без лишних отступов. #}
       {# М-4-UI-2а-fix-2: ряд кнопок по левому краю (ms-auto убран). #}
       <div class="d-flex align-items-center flex-wrap mail-actions">
-        {% if can_view_pdo_dashboard %}
+        {% if can_view_mail_dashboard %}
           <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
              href="{% url 'mail:dashboard' %}">
-            <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
+            <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд почты
           </a>
         {% endif %}
         <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"

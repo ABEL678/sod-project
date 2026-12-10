@@ -11,7 +11,7 @@
   письма попадают; чужие неподтверждённые письма не видны;
 - подтверждение привязки: письмо открывается в досье объекта, создаётся
   задание только для TASK_REQUEST, срок из эвристики/формы, просрочка;
-- права досье: владелец ящика, ответственный задания, ПДО/админ; чужой — 403;
+- права досье: владелец ящика, ответственный задания, оператор почты/админ; чужой — 403;
 - «мои задания» и смена статуса задания;
 - вьюха завоза .eml (успех, битый файл — 400, дубль) и management-команда.
 """
@@ -192,10 +192,10 @@ class P6aBase(MailTestBase):
             email='gip@a.example.ru',
             display_name='ГИП',
         )
-        self.pdo_mailbox = Mailbox.objects.create(
+        self.mail_operator_mailbox = Mailbox.objects.create(
             company=self.company,
-            user=self.pdo,
-            email='pdo@a.example.ru',
+            user=self.mail_operator,
+            email='operator@a.example.ru',
         )
 
     def _import(
@@ -306,9 +306,9 @@ class ImportServiceTests(P6aBase):
         )
         foreign = self._import(
             message_id='<q-foreign@example.ru>',
-            user=self.pdo,
-            mailbox=self.pdo_mailbox,
-            to='pdo@a.example.ru',
+            user=self.mail_operator,
+            mailbox=self.mail_operator_mailbox,
+            to='operator@a.example.ru',
             provider=FakeMailClassifyProvider(),
         )
         own_ids = set(
@@ -416,9 +416,9 @@ class BindingServiceTests(P6aBase):
         self.assertIn(email.pk, [item.pk for item in dossier['emails']])
         self.assertEqual(confirmed.task, None)
         # Подтверждённое письмо видно ответственному по объекту? Пока он
-        # не назначен — нет; ПДО видит (операционная роль).
+        # не назначен — нет; оператор почты видит (операционная роль).
         self.assertIn(email.pk, set(
-            visible_emails(self.pdo).values_list('pk', flat=True),
+            visible_emails(self.mail_operator).values_list('pk', flat=True),
         ))
 
     def test_task_created_for_task_request_with_due_from_text(self):
@@ -499,9 +499,9 @@ class BindingServiceTests(P6aBase):
     def test_confirmation_denied_for_non_owner(self):
         result = self._import(
             message_id='<denied@example.ru>',
-            user=self.pdo,
-            mailbox=self.pdo_mailbox,
-            to='pdo@a.example.ru',
+            user=self.mail_operator,
+            mailbox=self.mail_operator_mailbox,
+            to='operator@a.example.ru',
         )
         with self.assertRaises(PermissionDenied):
             confirm_email_binding(
@@ -534,10 +534,10 @@ class DossierAndTasksTests(P6aBase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_dossier_open_for_owner_assignee_and_pdo(self):
+    def test_dossier_open_for_owner_assignee_and_operator(self):
         confirmed = self._confirmed_task(assignee_id=self.developer.pk)
         url = reverse('mail:object_dossier', args=[self.object.pk])
-        for user in (self.gip, self.developer, self.pdo, self.admin_user):
+        for user in (self.gip, self.developer, self.mail_operator, self.admin_user):
             self.client.force_login(user)
             response = self.client.get(url)
             self.assertEqual(response.status_code, 200, user.username)
