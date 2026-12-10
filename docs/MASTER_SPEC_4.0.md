@@ -118,7 +118,7 @@
 
 | Модель / поле | Решение |
 |---|---|
-| Приложение | Новое приложение `waves/` (рядом с `storage`, `issues`, `mail`); миграция 0001 — **запланирована в Ф0.1**, в коде отсутствует (проверено по перечню миграций на 06.12.2026) |
+| Приложение | Новое приложение `waves/` (рядом с `storage`, `issues`, `mail`); миграция `waves.0001_initial` — **реализована в пакете Ф0.1**, ветка `f01-cycle-frame` (вместе с `storage.0054_designtask_wave_sectionassignment`); исторический факт: на 06.12.2026 миграций в коде не было (сверено по перечню на дату планирования) — созданы пакетом Ф0.1. Статус актуализирован 10.12.2026 |
 | `Wave` (цикл работ) | `project` FK(Project, CASCADE, related_name='waves'); `number` PositiveIntegerField, UniqueConstraint(project, number); `goal` CharField(500) — обязательное, «цель одной фразой»; `start_date`, `end_date` DateField; `status` CharField(20, choices: `planned` Планируется / `in_progress` В работе / `review` На ревью / `closed` Завершён, default `planned`, db_index); `created_by` FK(User, PROTECT); `created_at`, `updated_at` |
 | Индексы Wave | (project, status), (project, start_date) |
 | `WaveStatusLog` (журнал статусов цикла) | `wave` FK(CASCADE, related_name='status_logs'); `old_status`, `new_status` CharField(20); `changed_by` FK(User, PROTECT); `comment` Text(blank); `created_at` — по образцу DesignTaskStatusLog |
