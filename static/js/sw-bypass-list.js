@@ -40,5 +40,6 @@
         '/rvi/',
         '/sections/',
         '/tasks/',
+        '/waves/',
     ];
 })();
