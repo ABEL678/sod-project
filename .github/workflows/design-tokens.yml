@@ -5,7 +5,21 @@ name: design-tokens
 # CI не даёт им разъехаться: если кто-то правил сгенерированный файл руками
 # (или забыл перегенерировать после правки tokens.json) — сборка падает.
 on:
+  # push — без фильтра по веткам: проверка нужна на любой рабочей ветке
+  # (f0*, feat/**, fix/** и т.д.), а не только на main/p2.
   push:
+    paths:
+      - 'static/design-tokens/**'
+      - 'static/js/design-tokens.js'
+      - 'storage/domain/design_colors.py'
+      - 'scripts/build_design_tokens.py'
+      - 'static/js/sw-bypass-list.js'
+      - 'sod_core/urls.py'
+      - '.github/workflows/design-tokens.yml'
+  # pull_request — тот же набор путей, любая базовая ветка: дрейф должен
+  # ловиться до мержа (месячный красный design-tokens в f01-cycle-frame
+  # всплывал только после пуша, потому что PR-триггера не было вовсе).
+  pull_request:
     paths:
       - 'static/design-tokens/**'
       - 'static/js/design-tokens.js'
