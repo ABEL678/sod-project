@@ -85,7 +85,14 @@ class _ProjectContextMixin:
         # M3 (план §4.2): вкладка «Матрица заданий» — гейт can_view_all_tasks
         # (ГИП/админ), не-ГИП получает откат на documents (прецедент §3.1).
         can_view_matrix = can_view_all_tasks(user, project)
+        # Ф0.1 (ТЗ 4.0, R1): вкладка «Циклы» — участникам проекта, кроме
+        # заказчика (заказчик не видит вкладку и карточки вовсе).
+        from waves.domain.services import can_view_cycles
+
+        can_view_cycles_flag = can_view_cycles(user, project)
         allowed_tabs = ('tasks', 'rfi', 'issues')
+        if can_view_cycles_flag:
+            allowed_tabs += ('cycles',)
         if can_view_matrix:
             allowed_tabs += ('matrix',)
         if can_manage_participants:
@@ -407,6 +414,14 @@ class _ProjectContextMixin:
         if active_tab == 'matrix':
             context.update(self._get_matrix_context(project))
         context['can_view_matrix'] = can_view_matrix
+
+        # Ф0.1: контекст вкладки «Циклы» — список с аннотированными
+        # счётчиками заданий (без N+1), права создания — сервис.
+        if active_tab == 'cycles':
+            from waves.adapters.tab import cycles_tab_context
+
+            context.update(cycles_tab_context(user, project))
+        context['can_view_cycles'] = can_view_cycles_flag
 
         if active_tab == 'rfi':
             from storage.domain.services import _rfi_can_create

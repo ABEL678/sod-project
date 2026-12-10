@@ -84,6 +84,9 @@ INSTALLED_APPS = [
     'rest_framework',
     'storage',
     'issues',
+    # Веха Ф0 (ТЗ 4.0, R1/R22): контур циклов работ — приложение waves.
+    # Зависит от storage (Project, Section, DesignTask.wave).
+    'waves',
     'external_api',
     # Волна P, P-1 (Спека 3.0): почтовый контур К10 — реестр писем.
     # Транспорт IMAP/SMTP — этап P-2 (порт mail.ports.MailTransport).

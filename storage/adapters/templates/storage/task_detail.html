@@ -117,6 +117,54 @@
         </div>
 
         <div class="col-lg-4">
+            {# Ф0.1 (ТЗ 4.0, R1): поле «Цикл». Заказчику блок не виден. #}
+            {% if can_view_cycles %}
+                <div class="card shadow-sm mb-3" data-role="task-wave-field">
+                    <div class="card-header fw-semibold">
+                        <i class="bi bi-arrow-repeat me-2" aria-hidden="true"></i>Цикл
+                    </div>
+                    <div class="card-body">
+                        <div class="small mb-2">
+                            {% if task.wave %}
+                                <a href="{% url 'waves:wave_detail' task.wave.pk %}"
+                                   class="text-decoration-none"
+                                   data-role="task-wave-link">Цикл №{{ task.wave.number }}</a>
+                                <span class="badge text-bg-light border">{{ task.wave.get_status_display }}</span>
+                                <div class="text-muted mt-1">{{ task.wave.goal|truncatechars:120 }}</div>
+                            {% else %}
+                                <span class="text-muted" data-role="task-wave-empty">без цикла</span>
+                            {% endif %}
+                        </div>
+                        {% if can_assign_wave %}
+                            <form method="post"
+                                  action="{% url 'waves:task_wave' project.pk task.pk %}"
+                                  data-role="task-wave-form">
+                                {% csrf_token %}
+                                <label class="form-label small mb-1" for="taskWaveSelect">Цикл задания</label>
+                                <div class="d-flex gap-1">
+                                    <select id="taskWaveSelect" name="wave"
+                                            class="form-select form-select-sm"
+                                            data-role="task-wave-select">
+                                        <option value="0">— без цикла —</option>
+                                        {% for wave in wave_options %}
+                                            <option value="{{ wave.pk }}"{% if task.wave_id == wave.pk %} selected{% endif %}>
+                                                №{{ wave.number }} — {{ wave.goal|truncatechars:40 }}
+                                            </option>
+                                        {% endfor %}
+                                    </select>
+                                    <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap">
+                                        Сохранить
+                                    </button>
+                                </div>
+                                <div class="form-text">
+                                    Привязать можно к циклу «Планируется» или «В работе».
+                                </div>
+                            </form>
+                        {% endif %}
+                    </div>
+                </div>
+            {% endif %}
+
             {# Панель действий (спека 4.3): видимость — по роли и статусу, #}
             {# матрица переходов и условия проверяет update_task_status. #}
             {% if can_start_work or can_hold or can_resume or can_complete or can_send_review or can_review or can_cancel %}

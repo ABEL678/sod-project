@@ -26,6 +26,9 @@ urlpatterns = [
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
     path('', include('issues.urls')),
     path('', include('storage.adapters.urls')),
+    # Веха Ф0 (ТЗ 4.0, R1): контур циклов — вкладка проекта «Циклы»
+    # (?tab=cycles живёт в ProjectDetailView), форма цикла и карточка.
+    path('', include('waves.adapters.urls')),
     path('', include('external_api.ui_urls')),
     path('api/v1/', include('external_api.urls')),
     # Волна P, P-1 (Спека 3.0): реестр «Почта», карточка письма,

@@ -247,6 +247,17 @@
             Задания
             {% if tasks %}<span class="badge text-bg-light border">{{ tasks|length }}</span>{% endif %}
         </a>
+        {% if can_view_cycles %}
+        {# Ф0.1 (ТЗ 4.0, R1): вкладка «Циклы». Заказчику не показывается. #}
+        <a class="app-tab {% if active_tab == 'cycles' %}active{% endif %}"
+           href="{% url 'storage:project_detail' project.pk %}?tab=cycles"
+           role="tab"
+           data-role="cycles-tab"
+           aria-selected="{% if active_tab == 'cycles' %}true{% else %}false{% endif %}">
+            <i class="bi bi-arrow-repeat" aria-hidden="true"></i>
+            Циклы
+        </a>
+        {% endif %}
         {% if can_view_matrix %}
         <a class="app-tab {% if active_tab == 'matrix' %}active{% endif %}"
            href="{% url 'storage:project_detail' project.pk %}?tab=matrix"
@@ -683,6 +694,8 @@
                     {% include 'storage/_tasks_matrix.html' %}
                 {% elif active_tab == 'rfi' %}
                     {% include 'storage/_rfi_tab.html' %}
+                {% elif active_tab == 'cycles' and can_view_cycles %}
+                    {% include 'waves/_cycles_tab.html' %}
                 {% elif active_tab == 'issues' %}
                     {% include 'issues/_issues_panel.html' %}
                 {% endif %}

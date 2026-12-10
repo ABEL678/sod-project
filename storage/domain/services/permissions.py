@@ -14,11 +14,39 @@ from storage.domain.services.access import (
 )
 
 
+def _assigned_section_ids(user: User, project: Project) -> frozenset[int]:
+    """Разделы проекта, на которые пользователь назначен руководителем группы.
+
+    Назначение живёт в ``waves.SectionAssignment`` (проект × раздел) и
+    даёт права только в рамках этого раздела. Импорт приложения waves —
+    локальный: storage не должен грузить контур циклов при импорте
+    домена (порядок загрузки приложений). Набор кэшируется на инстансе
+    пользователя на время запроса; сервисы назначения сбрасывают кэш.
+    """
+    cache = getattr(user, '_sod_assigned_sections_cache', None)
+    if cache is None:
+        cache = {}
+        user._sod_assigned_sections_cache = cache
+    key = project.pk
+    if key not in cache:
+        from storage.domain.models import SectionAssignment
+
+        cache[key] = frozenset(
+            SectionAssignment.objects.filter(
+                project=project, user=user,
+            ).values_list('section_id', flat=True)
+        )
+    return cache[key]
+
+
 def check_write_permission(user: User, section: Section) -> bool:
     """Проверка права на запись в раздел.
 
     - admin — всегда может писать в своей компании.
     - gip — может писать только в свои проекты (через Project.gip или ProjectMembership).
+    - group_leader — только разделы, на которые назначен руководителем
+      группы (SectionAssignment проекта); назначение даёт права лишь в
+      рамках пары (проект × раздел).
     - developer — может писать только в разрешенные разделы (allowed_sections).
     - contractor — может писать только в выданные разделы (allowed_sections).
     - checker, normocontrol, customer, viewer — только чтение.
@@ -43,6 +71,9 @@ def check_write_permission(user: User, section: Section) -> bool:
 
     if role == 'gip':
         return _is_project_gip(user, section.project)
+
+    if role == 'group_leader':
+        return section.pk in _assigned_section_ids(user, section.project)
 
     if role in ('developer', 'contractor'):
         return section.pk in _allowed_section_ids(user, profile)
@@ -111,6 +142,11 @@ def check_zone_permission(
         if project is None:
             return False
         return _is_project_gip(user, project)
+    if profile.role == 'group_leader':
+        # Руководитель группы пишет в WIP только назначенных ему разделов.
+        if project is None or section is None:
+            return False
+        return section.pk in _assigned_section_ids(user, project)
     if profile.role in ('developer', 'contractor'):
         # Разработчик и смежник пишут в WIP только в выданные разделы
         if section is not None:
@@ -155,6 +191,11 @@ def check_read_permission(user: User, document: Document) -> bool:
         return project.memberships.filter(
             user=user, role_in_project__in=('gip', 'developer')
         ).exists()
+
+    if role == 'group_leader':
+        # Руководитель группы читает в проектах, где он участник; границы
+        # записи задаёт назначение на раздел (check_write_permission).
+        return project.memberships.filter(user=user).exists()
 
     if role in ('checker', 'normocontrol', 'customer', 'viewer', 'manager'):
         return True
@@ -229,6 +270,10 @@ def get_readable_documents(user: User, project: Project | None = None):
             project__memberships__user=user,
             project__memberships__role_in_project__in=('gip', 'developer'),
         ).distinct()
+    if role == 'group_leader':
+        # Чтение — проекты, где пользователь участник (границы записи —
+        # назначение на раздел, check_write_permission).
+        return qs.filter(project__memberships__user=user).distinct()
     if role == 'contractor':
         return qs
     if role == 'pdo':

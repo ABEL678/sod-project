@@ -504,6 +504,21 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
 
         checklist_items = list(task.checklist_items.order_by('id'))
 
+        # Ф0.1 (ТЗ 4.0, R1): поле «Цикл» в карточке задания. Список
+        # доступных циклов и права привязки — сервисы waves; заказчику
+        # циклы недоступны, поэтому блок не собирается вовсе.
+        from waves.domain.services import (
+            can_assign_task_wave,
+            can_view_cycles,
+            waves_for_task_assignment,
+        )
+
+        task_cycles_visible = can_view_cycles(user, task.project)
+        wave_options = (
+            list(waves_for_task_assignment(task.project))
+            if task_cycles_visible else []
+        )
+
         # P-3 (Спека P3 п. 3): блок «Источники» — письма-источники задания
         # (EmailTaskLink) и черновик ответа «Re: …». Импорт на уровне
         # функции: storage не зависит от mail на уровне модуля.
@@ -542,6 +557,13 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
             'email_sources': email_sources,
             'can_reply_email': bool(email_sources) and can_convert_email(user),
             'reply_subject': reply_subject,
+            # Ф0.1: блок «Цикл» карточки задания.
+            'can_view_cycles': task_cycles_visible,
+            'can_assign_wave': (
+                task_cycles_visible
+                and can_assign_task_wave(user, task)
+            ),
+            'wave_options': wave_options,
         }
         context.update(flags)
         return render(request, self.template_name, context)

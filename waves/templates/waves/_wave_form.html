@@ -1,0 +1,76 @@
+{% comment %}
+HTMX-фрагмент формы цикла (веха Ф0, пакет Ф0.1, спека 4.0 §2.1 п. 5).
+
+Цель — одно предложение, обязательна; счётчик 500 символов; даты
+календарём. Форма возвращается в тело модала #waveCreateModalBody при
+ошибках (200, чтобы htmx подменил фрагмент) и при первом открытии.
+Успешный POST отвечает HX-Redirect на вкладку «Циклы».
+{% endcomment %}
+<form method="post"
+      action="{% url 'waves:wave_create' project.pk %}"
+      hx-post="{% url 'waves:wave_create' project.pk %}"
+      hx-target="#waveCreateModalBody"
+      hx-swap="innerHTML"
+      data-role="wave-form">
+    {% csrf_token %}
+
+    {% if errors %}
+        <div class="alert alert-danger" role="alert" data-role="wave-form-errors">
+            <ul class="mb-0 ps-3">
+                {% for error in errors %}
+                    <li>{{ error }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    {% endif %}
+
+    <div class="mb-3">
+        <label class="form-label fw-semibold" for="waveGoal">Цель цикла</label>
+        <textarea class="form-control"
+                  id="waveGoal"
+                  name="goal"
+                  rows="3"
+                  maxlength="500"
+                  required
+                  data-role="wave-goal"
+                  placeholder="Например: довести ПД раздела АР до предъявления: шифровка и штампы"
+                  oninput="var el = document.getElementById('waveGoalCounter'); if (el) { el.textContent = this.value.length + '/500'; }">{{ form_data.goal }}</textarea>
+        <div class="form-text d-flex justify-content-between gap-2">
+            <span>Цель — одно предложение: какой комплект и зачем предъявляем.</span>
+            <span class="cde-tnum" id="waveGoalCounter" data-role="wave-goal-counter">{{ form_data.goal|length }}/500</span>
+        </div>
+    </div>
+
+    <div class="row g-2 mb-3">
+        <div class="col-sm-6">
+            <label class="form-label" for="waveStart">Дата начала</label>
+            <input type="date"
+                   class="form-control"
+                   id="waveStart"
+                   name="start_date"
+                   value="{{ form_data.start_date }}"
+                   data-role="wave-start"
+                   required>
+        </div>
+        <div class="col-sm-6">
+            <label class="form-label" for="waveEnd">Дата окончания</label>
+            <input type="date"
+                   class="form-control"
+                   id="waveEnd"
+                   name="end_date"
+                   value="{{ form_data.end_date }}"
+                   data-role="wave-end"
+                   required>
+        </div>
+    </div>
+
+    <div class="d-flex justify-content-end gap-2">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
+            Отмена
+        </button>
+        <button type="submit" class="btn btn-primary" data-role="wave-submit">
+            <i class="bi bi-check2 me-1" aria-hidden="true"></i>
+            Создать цикл
+        </button>
+    </div>
+</form>

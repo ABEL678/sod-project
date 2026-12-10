@@ -4,6 +4,7 @@ from .domain.models import (
     ChangePermissionOriginal,
     ChangePermissionOriginalRegistry,
     Company, Customer, Project, Section, Document, DocumentVersion, UserProfile, ProjectMembership,
+    SectionAssignment,
     DocumentView, Specification, VorItem,
     DesignTask, DesignTaskStatusLog, DesignTaskAttachment, TaskTemplate,
     DesignTaskChecklistItem,
@@ -124,6 +125,23 @@ class UserProfileAdmin(admin.ModelAdmin):
 class ProjectMembershipAdmin(admin.ModelAdmin):
     list_display = ('project', 'user', 'role_in_project')
     list_filter = ('project', 'role_in_project')
+
+
+@admin.register(SectionAssignment)
+class SectionAssignmentAdmin(admin.ModelAdmin):
+    """Руководитель группы на разделе (Ф0.1, ТЗ 4.0 R22).
+
+    Черновой путь назначения до UI Ф0.2: администратор выбирает проект,
+    раздел и участника. ``is_gap`` (подпись «ГАП») допустим только для
+    раздела АР — проверка в сервисе assign_section_leader; админка
+    показывает флажок для всех разделов, поэтому назначение ГАП здесь
+    делать не следует (UI Ф0.2 ограничит выбор).
+    """
+
+    list_display = ('project', 'section', 'user', 'is_gap', 'created_by', 'created_at')
+    list_filter = ('project', 'is_gap')
+    search_fields = ('user__username', 'section__code')
+    list_select_related = ('project', 'section', 'user', 'created_by')
 
 
 @admin.register(DocumentView)

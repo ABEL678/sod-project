@@ -1,0 +1,220 @@
+{% extends 'storage/base.html' %}
+
+{% comment %}
+Карточка цикла (веха Ф0, пакет Ф0.1, спека 4.0 §2.1 п. 5).
+
+Минимум: цель, даты, статус, блок «Комплект работ» (привязанные
+задания со статусами), заглушки «Комплекты» и «Протоколы» (Ф0.2/Ф0.3),
+кнопки смены статуса по матрице (start → review → close, снятие с
+планирования только из planned). Все переходы — POST в сервисы.
+{% endcomment %}
+
+{% block title %}Цикл №{{ wave.number }} — {{ project.name }} — Stream-CAD{% endblock %}
+
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_project=project topbar_title="Цикл" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5" data-role="wave-card">
+    {% if messages %}
+        <div class="flash-stack mb-3" data-role="wave-messages">
+            {% for message in messages %}
+                <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} mb-0">{{ message }}</div>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <a href="{% url 'storage:project_detail' project.pk %}?tab=cycles"
+               class="small text-decoration-none">← К циклам проекта</a>
+            <h1 class="h4 mb-1">
+                Цикл №{{ wave.number }}
+                <span class="badge {{ status_badge }} align-middle" data-role="wave-status">{{ wave.get_status_display }}</span>
+            </h1>
+            <div class="text-muted small cde-tnum" data-role="wave-dates">
+                {{ wave.start_date|date:"d.m.Y" }} — {{ wave.end_date|date:"d.m.Y" }}
+                · создал {{ wave.created_by.get_full_name|default:wave.created_by.username }}
+            </div>
+        </div>
+        <a href="{% url 'storage:project_detail' project.pk %}?tab=cycles"
+           class="btn btn-sm btn-outline-secondary">← К циклам</a>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-lg-8">
+            <div class="card shadow-sm mb-3">
+                <div class="card-header fw-semibold">
+                    <i class="bi bi-bullseye me-2" aria-hidden="true"></i>Цель цикла
+                </div>
+                <div class="card-body" data-role="wave-goal" style="white-space: pre-line;">{{ wave.goal }}</div>
+            </div>
+
+            <div class="card shadow-sm mb-3">
+                <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+                    <span>
+                        <i class="bi bi-list-check me-2" aria-hidden="true"></i>Комплект работ
+                    </span>
+                    <span class="badge text-bg-light border" data-role="wave-tasks-total">{{ tasks|length }}</span>
+                </div>
+                <div class="card-body p-0">
+                    {% if tasks %}
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0" data-role="wave-tasks">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Задание</th>
+                                        <th>Раздел</th>
+                                        <th>Исполнитель</th>
+                                        <th>Срок</th>
+                                        <th>Статус</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for task in tasks %}
+                                        <tr data-role="wave-task-row">
+                                            <td>
+                                                <a href="{% url 'storage:task_detail' project.pk task.pk %}"
+                                                   class="text-decoration-none">{{ task.title }}</a>
+                                            </td>
+                                            <td class="small text-nowrap">
+                                                <span class="badge text-bg-light border">{{ task.source_section.code }}</span>
+                                                <i class="bi bi-arrow-right" aria-hidden="true"></i>
+                                                <span class="badge text-bg-light border">{{ task.target_section.code }}</span>
+                                            </td>
+                                            <td class="small">
+                                                {% if task.assignee %}{{ task.assignee.get_full_name|default:task.assignee.username }}{% else %}—{% endif %}
+                                            </td>
+                                            <td class="small cde-tnum">
+                                                {% if task.due_date %}{{ task.due_date|date:"d.m.Y" }}{% else %}—{% endif %}
+                                            </td>
+                                            <td>
+                                                <span class="badge {{ task.status_badge }}" data-role="wave-task-status">{{ task.get_status_display }}</span>
+                                            </td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="p-4 text-center text-muted small" data-role="wave-tasks-empty">
+                            В цикле пока нет заданий — привяжите задание полем «Цикл» в его карточке.
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="card shadow-sm mb-3" data-role="wave-increments-placeholder">
+                <div class="card-header fw-semibold">
+                    <i class="bi bi-box-seam me-2" aria-hidden="true"></i>Комплекты
+                </div>
+                <div class="card-body text-muted small">
+                    Появятся в Ф0.2: предъявляемый комплект и контроль готовности.
+                </div>
+            </div>
+
+            <div class="card shadow-sm mb-3" data-role="wave-records-placeholder">
+                <div class="card-header fw-semibold">
+                    <i class="bi bi-journal-text me-2" aria-hidden="true"></i>Протоколы
+                </div>
+                <div class="card-body text-muted small">
+                    Появятся в Ф0.3: протокол предъявления и исходы по комплектам.
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            {% if can_manage_wave and wave_actions %}
+                <div class="card shadow-sm mb-3">
+                    <div class="card-header fw-semibold">
+                        <i class="bi bi-lightning-charge me-2" aria-hidden="true"></i>Действия
+                    </div>
+                    <div class="card-body d-grid gap-2" data-role="wave-actions">
+                        {% for action in wave_actions %}
+                            {% if action.action == 'close' %}
+                                <form method="post"
+                                      action="{% url 'waves:wave_status' wave.pk %}"
+                                      class="border rounded p-2 bg-light"
+                                      data-role="wave-action-close">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="close">
+                                    <label class="form-label small mb-1" for="closeWaveComment">
+                                        Завершить цикл — комментарий (незакрытые задания фиксируются фактом)
+                                    </label>
+                                    <textarea class="form-control form-control-sm mb-2"
+                                              id="closeWaveComment" name="comment" rows="2"
+                                              placeholder="Например: 2 задания переносим в следующий цикл"></textarea>
+                                    <button type="submit" class="btn btn-sm {{ action.css }} w-100">
+                                        <i class="bi bi-check2-all me-1" aria-hidden="true"></i>{{ action.label }}
+                                    </button>
+                                </form>
+                            {% elif action.action == 'remove' %}
+                                <form method="post"
+                                      action="{% url 'waves:wave_status' wave.pk %}"
+                                      data-role="wave-action-remove">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="remove">
+                                    <button type="submit" class="btn btn-sm {{ action.css }} w-100">
+                                        <i class="bi bi-x-circle me-1" aria-hidden="true"></i>{{ action.label }}
+                                    </button>
+                                </form>
+                            {% else %}
+                                <form method="post"
+                                      action="{% url 'waves:wave_status' wave.pk %}"
+                                      data-role="wave-action-{{ action.action }}">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="action" value="{{ action.action }}">
+                                    <button type="submit" class="btn btn-sm {{ action.css }} w-100">
+                                        <i class="bi bi-arrow-right-circle me-1" aria-hidden="true"></i>{{ action.label }}
+                                    </button>
+                                </form>
+                            {% endif %}
+                        {% endfor %}
+                    </div>
+                </div>
+            {% endif %}
+
+            <div class="card shadow-sm mb-3">
+                <div class="card-header fw-semibold">
+                    <i class="bi bi-clock-history me-2" aria-hidden="true"></i>История статусов
+                </div>
+                <div class="card-body">
+                    {% if status_logs %}
+                        <ul class="list-group list-group-flush small" data-role="wave-history">
+                            {% for log in status_logs %}
+                                <li class="list-group-item px-0">
+                                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
+                                        <span>
+                                            <span class="badge {{ log.old_badge }}">{{ log.old_label }}</span>
+                                            <i class="bi bi-arrow-right mx-1" aria-hidden="true"></i>
+                                            <span class="badge {{ log.new_badge }}">{{ log.new_label }}</span>
+                                        </span>
+                                        <span class="text-muted">{{ log.created_at|date:"d.m.Y H:i" }}</span>
+                                    </div>
+                                    <div class="text-muted mt-1">
+                                        {{ log.changed_by.get_full_name|default:log.changed_by.username }}
+                                    </div>
+                                    {% if log.comment %}
+                                        <div class="mt-1 border-start ps-2">{{ log.comment }}</div>
+                                    {% endif %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <p class="text-muted small mb-0" data-role="wave-history-empty">
+                            Записей нет — история появится после первого перехода статуса.
+                        </p>
+                    {% endif %}
+                </div>
+            </div>
+
+            <p class="small text-muted">
+                <i class="bi bi-shield-check me-1" aria-hidden="true"></i>
+                Переходы статусов выполняются сервисами контура циклов;
+                кнопки видны только для действий, доступных текущему статусу.
+            </p>
+        </div>
+    </div>
+</main>
+{% endblock %}

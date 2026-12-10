@@ -1466,6 +1466,11 @@ class UserProfile(models.Model):
         ('admin', 'Администратор'),
         ('manager', 'Руководитель'),
         ('gip', 'ГИП'),
+        # Ф0.1 (ТЗ 4.0, R22): штатная роль «Руководитель группы» —
+        # руководитель группы исполнителей со стороны дисциплины
+        # проектирования. Права на конкретный раздел даёт назначение
+        # SectionAssignment (проект × раздел), а не роль сама по себе.
+        ('group_leader', 'Руководитель группы'),
         ('developer', 'Разработчик'),
         ('checker', 'Проверяющий'),
         ('normocontrol', 'Нормоконтроль'),
@@ -1521,6 +1526,95 @@ class ProjectMembership(models.Model):
 
     def __str__(self):
         return f'{self.user.username} - {self.project.code} ({self.role_in_project})'
+
+
+class SectionAssignment(models.Model):
+    """Руководитель группы на разделе проекта (веха Ф0, ТЗ 4.0 R22).
+
+    Проектное назначение: один руководитель на раздел проекта
+    (UniqueConstraint(project, section)). Роль профиля ``group_leader``
+    сама по себе прав на раздел не даёт — действует только назначение
+    в рамках пары (проект × раздел).
+
+    ``is_gap`` — вариант подписи «ГАП» для раздела АР (архитектурные
+    решения); для других разделов недопустим (проверка сервиса
+    ``assign_section_leader``; кросс-табличную проверку кода раздела
+    БД-ограничением не выразить).
+
+    Три обязанности руководителя группы (решение владельца): выдача
+    замечаний, подготовка человеко-часов по своей группе/дисциплине,
+    согласование заданий смежникам. В Ф0.1 фиксируется модель и
+    назначение; интерфейсы обязанностей — Ф0.2–Ф0.3 (см.
+    ARCHITECTURE.md, раздел о роли).
+    """
+
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name='section_assignments',
+        verbose_name="Проект",
+    )
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.PROTECT,
+        related_name='section_assignments',
+        verbose_name="Раздел",
+    )
+    user = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='section_assignments',
+        verbose_name="Руководитель группы",
+    )
+    is_gap = models.BooleanField(
+        default=False,
+        verbose_name="Подпись «ГАП»",
+        help_text="Допустима только для раздела АР",
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='created_section_assignments',
+        verbose_name="Назначил",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Дата создания")
+
+    class Meta:
+        verbose_name = "Руководитель группы раздела"
+        verbose_name_plural = "Руководители групп разделов"
+        constraints = [
+            # Один руководитель на раздел проекта.
+            models.UniqueConstraint(
+                fields=['project', 'section'],
+                name='uniq_section_leader_per_section',
+            ),
+        ]
+
+    def __str__(self):
+        suffix = ' (ГАП)' if self.is_gap else ''
+        return f'{self.project.code}/{self.section.code}: {self.user.username}{suffix}'
+
+    def _validate_gap(self):
+        if self.is_gap and self.section_id is not None:
+            code = (self.section.code or '').strip().upper()
+            if code != 'АР':
+                raise ValidationError(
+                    'Подпись ГАП допустима только для раздела АР'
+                )
+
+    def clean(self):
+        super().clean()
+        self._validate_gap()
+
+    def save(self, *args, **kwargs):
+        """«ГАП» — только для раздела АР (защита и от админки).
+
+        Основная проверка — сервис ``assign_section_leader``; модельный
+        guard закрывает прямой путь через админку и shell, чтобы флаг
+        не оказался на разделе другой дисциплины.
+        """
+        self._validate_gap()
+        super().save(*args, **kwargs)
 
 
 class DocumentView(models.Model):
@@ -1810,6 +1904,19 @@ class DesignTask(models.Model):
         on_delete=models.CASCADE,
         related_name='design_tasks',
         verbose_name="Проект",
+    )
+    # Ф0.1 (ТЗ 4.0, R1): цикл работ проекта. SET_NULL — снятие цикла с
+    # планирования (физическое удаление допустимо только в planned) не
+    # удаляет задания, а открепляет их; привязка — только сервисом
+    # waves.domain.services.assign_task.
+    wave = models.ForeignKey(
+        'waves.Wave',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_index=True,
+        related_name='design_tasks',
+        verbose_name="Цикл",
     )
     # PROTECT по спеке 2.1: раздел с историей заданий нельзя молча удалить;
     # раздел удаляется только после снятия зависимостей.

@@ -346,6 +346,7 @@ class ProjectDetailView(LoginRequiredMixin, _ProjectContextMixin, CottonTableVie
             # рендерится без htmx (обычные ссылки, как «Участники»).
             if self.request.GET.get('tab') in (
                     'ai-search', 'ai-report', 'ai-kb', 'tasks', 'matrix',
+                    'cycles',
             ):
                 return [self.template_name]
             return ['storage/_documents_panel.html']

@@ -1,8 +1,12 @@
 # ARCHITECTURE.md — СОД для проектной компании
 
-**Версия:** 1.20
-**Дата:** 2026-12-09
+**Версия:** 1.21
+**Дата:** 2026-12-10
 **Статус:** Принято, обязательно к соблюдению при генерации кода. 1.7 — решение владельца от 27.11.2026: размещение (папка) и этап жизненного цикла — независимые атрибуты документа; перетаскивание меняет только размещение. 1.8 — решение владельца от 27.11.2026 (вариант 1): повторная загрузка версии не меняет этап жизненного цикла; этап меняется только через `transition_document_zone()`. 1.9 — решение владельца от 27.11.2026: копирование документов СОД→СОД отсутствует (документ един и живёт один жизненный цикл; download — выгрузка, не копия); термин «зона» в пользовательских строках UI заменён на «этап». 1.10 — W4-3: формат обозначения РВИ «N-YY», печатные формы 9/9а и 10, аннулирование РВИ. 1.11 — волна P, этап P-1 (Спека 3.0): почтовый контур К10 — приложение `mail/`, модели EmailAccount / IncomingEmail / EmailAttachment / OutgoingEmail / EmailTaskLink / EmailDocumentLink / EmailNumberRegistry, порт MailTransport + NullTransport, реестр «Почта» с фильтрами и карточка письма (раздел 10). 1.12 — правка по аудиту 08.12.2026: численность организации — 300 штатных специалистов (решение №1 ред. 4 ТЗ 3.0); норматив сведён к единому изданию ГОСТ Р 21.101; режим Harness (AGENTS.md 1.2) в §1. 1.13 — указание владельца 08.12.2026: единое издание норматива — ГОСТ Р 21.101-2026 (актуальное издание). 1.14 — шаг В0.3 (решения владельца А2/А3, 06.12.2026): единый разбор env (`sod_core/env.py`, числовые переменные с логом и фолбэком), fail-closed на заглушку `DJANGO_SECRET_KEY`, профили окружения `.env.example` (локальный HTTP) / `.env.production.example` (боевой), зависимость тестового раннера от приватного `django.test.runner._init_worker` и триггеры CI `main`/`p2` — новый раздел 11; нормативное издание норматива (1.13) не менялось. 1.15 — шаг ТД-1 (08.12.2026): бизнес-логика ядра вынесена из файла `storage/domain/services.py` (8213 строк) в пакет `storage/domain/services/` из 21 тематического модуля с реэкспортом публичного API в `__init__.py`; поведение не менялось (AST-сверка тел функций), §2.1–2.2 и §3.2 приведены к факту; предел размера файла — 800 строк (AGENTS.md 1.4). 1.16 — слияние ветки `refactor/tech-debt-wave` в main 08.12.2026: правило «один файл ≤ 800 строк» и пакет `storage/domain/services/` (шаг ТД-1) объединены с разделами волны 0 — §10.4 (порт MailTransport, P-1) и §11 (окружение, настройки и тестовый контур, В0.3); текст объединён без потери разделов. 1.17 — слияние ветки `fix/wave0-minor` (`4f3d652`) в main 08.12.2026 (шаг В0.3-fix): в §10.4 принесена legacy-семантика сборщика P-2 — полная сверка `UID 1:*` после смены UIDVALIDITY, сброс watermark в `'0'` при пустой выдаче, `IMAP SEARCH SINCE` только у поллера P-7в; fail-closed `DJANGO_SECRET_KEY` дополнен отказом на ключ с префиксом `django-insecure-` и на длину короче 32 символов; пустая переменная у `env_bool` = значение по умолчанию (§11). Записи 1.15 (ТД-1) и 1.16 (слияние `refactor/tech-debt-wave`) сохранены, §10.4 и §11 объединены без задвоений. 1.18 — синхронизация §10 с фактическим контуром К10 после мержа линии `p2`: 10 моделей `mail` (включая Mailbox, MailTask, EmailCategory), роль `pdo` («Инженер ПДО», UserProfile.role), P-2 и P-3 описаны как реализованные (ImapSmtpAdapter, watermark, `smtp_host`/`smtp_port`, MAIL_PDO_ROLES, register_email_document, create_task_from_email, reply_to_task, EmailNumberRegistry), §10.7 переписан под фактический объём и отложенные работы; §6.2 — полный перечень 7 эндпоинтов шлюза (добавлены `tasks/` и `rfis/`); §3.2 — роль `pdo` в UserProfile.role. 1.19 — синхронизация документации после шага ТД-1б (`ac9d8df`): §2.1 — одиночный `storage/adapters/views.py` заменён описанием пакета `storage/adapters/views/` (16 тематических модулей + `__init__.py`, 17 файлов, ни один файл не превышает 800 строк; реэкспорт 136 имён, вызывающие файлы и `urls.py` не менялись); поведение и маршруты не менялись. 1.20 — шаг ТД-2 (09.12.2026): контрактные тесты JSON-ответов `storage`/`issues` — 31 тест в `storage/tests/test_json_contracts.py` закрепляет 17 эндпоинтов, которые читает фронт (`static/js/`): точный состав ключей верхнего уровня и типы значений; формат ошибки (ключ/структура + код) — только там, где есть негативный тест (14 из 17; без него — № 3 и № 19, у № 13 JSON-ветки ошибки нет; на момент ТД-2 негативных тестов было 13 — для № 10 он добавлен шагом `refactor/json-errors`, тестов стало 33); новый документ `docs/JSON_CONTRACTS.md` — инвентаризация 20 JSON-эндпоинтов (75 `JsonResponse`), потребители в JS и найденные расхождения; поведение, маршруты и сериализация ответов не менялись.
+
+**1.21 (10.12.2026, пакет Ф0.1 «Каркас цикла», ветка `f01-cycle-frame`):** контур циклов — новое приложение `waves/` (модель `Wave` с обязательной целью, датами и статусной машиной `planned → in_progress → review → closed`; журнал `WaveStatusLog`; сервисы в `waves/domain/services.py` — единственная точка переходов и прав); связь задания с циклом `DesignTask.wave` (FK `waves.Wave`, `SET_NULL`); роль «Руководитель группы» `group_leader` в `UserProfile.role` (фактический список ролей — **11**: на входе пакета было 10, `group_leader` добавлена этим пакетом; спека 4.0 §2.1 приведена к факту); модель `SectionAssignment` (проект × раздел, один руководитель на раздел, `is_gap` — «ГАП» только для АР); вкладка проекта «Циклы» (`?tab=cycles`) и поле «Цикл» в карточке задания. Миграции: `waves.0001_initial`, `storage.0054_designtask_wave_sectionassignment`. Модели `Document` и `Issue` не менялись.
+
+**1.21.1. Руководитель группы (ТЗ 4.0, R22; решение владельца).** Роль назначается со стороны каждой дисциплины проектирования и участвует в: (1) **выдаче замечаний**; (2) **подготовке человеко-часов по своей группе/дисциплине**; (3) **согласовании заданий смежникам**. В Ф0.1 поставлены модель роли и проектное назначение на раздел: `SectionAssignment` (пара проект × раздел) и хелпер `is_section_leader`; права записи `group_leader` действуют только в назначенных разделах (WIP), чтение — в проектах, где пользователь участник. Интерфейсы обязанностей — **позже**: выдача замечаний и приёмка работ по разделу, задания своего раздела — Ф0.2 (R22-часть 2); согласование заданий смежникам и человеко-часы — после Ф0 (Ф2.1, оценки в нормо-часах). Пустых заглушек в коде нет: обязанности появятся вместе с пакетами, где они реализуются.
 
 ## 1. Контекст
 
@@ -72,6 +76,16 @@ sod_project/
 │   │   └── templates/
 │   └── tests/
 ├── issues/                # замечания и исходные данные
+├── waves/                 # КОНТУР ЦИКЛОВ (веха Ф0, ТЗ 4.0 R1/R22)
+│   ├── domain/
+│   │   ├── models.py      # Wave, WaveStatusLog
+│   │   └── services.py    # create_wave, start_cycle, move_cycle_to_review, close_cycle,
+│   │                      # remove_planned_cycle, assign_task, assign_section_leader,
+│   │                      # remove_section_leader, is_section_leader
+│   ├── adapters/          # вьюхи формы/карточки цикла, urls, контекст вкладки «Циклы»
+│   ├── templates/waves/   # вкладка «Циклы», HTMX-форма, карточка цикла
+│   ├── migrations/        # 0001_initial (Wave, WaveStatusLog)
+│   └── tests/             # сервисы и UI контура циклов
 ├── ai_checks/             # ИИ-контур (Этап 19, версия 1.6): правила, внутренние знания, прогоны проверок
 ├── external_api/          # REST API для экосистемы (ГИП-Ассистент, ВОР-билдер и др.)
 ├── help/                  # вкладка «Помощь»: статьи из docs/help/*.md (без моделей, раздел 9)
@@ -245,13 +259,14 @@ sod_project/
 |---|---|---|
 | user | OneToOne → User | |
 | company | FK → Company, null=True, on_delete=SET_NULL | Компания пользователя |
-| role | CharField(20), choices | admin, manager, gip, developer, checker, normocontrol, pdo, customer, contractor, viewer (10 значений; `pdo` — миграция `storage.0053_alter_userprofile_role`) |
+| role | CharField(20), choices | admin, manager, gip, group_leader, developer, checker, normocontrol, pdo, customer, contractor, viewer (**11 значений**; `group_leader` — миграция `storage.0054_designtask_wave_sectionassignment`, Ф0.1; `pdo` — миграция `storage.0053_alter_userprofile_role`) |
 | allowed_sections | ManyToMany → Section, blank | Разделы, куда можно писать |
 
 **Правила ролей (ГОСТ, T11-ROLES):**
 - admin (Администратор) — всё (в рамках своей компании).
 - manager (Руководитель) — системная роль организации (назначается владельцем/администратором компании): утверждение РВИ, чтение документов организации, создание замечаний.
 - gip (ГИП) — всё в своих проектах.
+- group_leader (Руководитель группы) — штатная роль со стороны дисциплины проектирования (решение владельца, ТЗ 4.0 R22; миграция `storage.0054`): действует **только в рамках назначенных ему разделов** — назначение `SectionAssignment` (проект × раздел), хелпер `is_section_leader`; пишет в WIP назначенных разделов, читает документы проектов, где он участник; создание и смена статусов цикла — нет. Обязанности (выдача замечаний, человеко-часы по группе, согласование заданий смежникам) подключаются в Ф0.2 и позже — см. 1.21.1.
 - developer (Разработчик) — пишет только в allowed_sections (WIP), читает всё в своих проектах.
 - checker (Проверяющий) — только чтение, создаёт и закрывает замечания.
 - normocontrol (Нормоконтроль) — только чтение, создаёт и закрывает замечания.
@@ -609,6 +624,7 @@ sod_project/
 |---|---|---|
 | id | PK | |
 | project | FK → Project, related_name='design_tasks', CASCADE | Проект |
+| wave | FK → `waves.Wave`, null=True, db_index, on_delete=SET_NULL, related_name='design_tasks' | Цикл работ (Ф0.1); привязка — сервис `assign_task`; снятие цикла с планирования открепляет задание, не удаляя его |
 | source_section | FK → Section, related_name='design_tasks_source', PROTECT | Раздел-источник (АР) |
 | target_section | FK → Section, related_name='design_tasks_target', PROTECT | Раздел-цель (КР) |
 | author | FK → User, related_name='issued_design_tasks', PROTECT | Инициатор из отдела-источника (не обязательно ГИП) |
@@ -659,6 +675,47 @@ sod_project/
 
 **Без уникальности:** одно задание может содержать несколько одинаковых пунктов.
 
+#### Wave (цикл работ, приложение `waves`, веха Ф0 / R1)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| project | FK → Project, related_name='waves', CASCADE | Проект |
+| number | PositiveIntegerField | Номер цикла; `UniqueConstraint(project, number)`, выдаёт сервис (= max+1) |
+| goal | CharField(500) | **Обязательная** цель одной фразой: какой комплект и зачем предъявляем; цикл без цели не стартует |
+| start_date / end_date | DateField | Даты цикла; `end_date >= start_date` (инвариант сервиса) |
+| status | CharField(20), choices, default=planned, db_index | planned «Планируется», in_progress «В работе», review «На ревью», closed «Завершён» |
+| created_by | FK → User, PROTECT, related_name='created_waves' | Кто создал |
+| created_at / updated_at | DateTimeField | |
+
+**Индексы:** `(project, status)` — `wave_proj_status_idx`, `(project, start_date)` — `wave_proj_start_idx`.
+
+**Статусная машина:** `planned → in_progress` (запуск; повторная проверка непустой цели и дат), `in_progress → review` (ГИП объявляет комплекты на предъявлении), `review → closed` (незакрытые задания фиксируются фактом в комментарии, не блокируют); снятие с планирования (физическое удаление) — только в `planned`. Все переходы — только сервисы `waves.domain.services`; модель отклоняет прямую смену статуса (`save(allow_status_change=False)` по умолчанию) и удаление не из `planned`.
+
+#### WaveStatusLog (цикл работ, приложение `waves`)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| wave | FK → Wave, related_name='status_logs', CASCADE | Цикл |
+| old_status / new_status | CharField(20) | Значения Wave.Status |
+| changed_by | FK → User, PROTECT | Кто изменил |
+| comment | TextField, blank | Комментарий (при завершении цикла — факт по незакрытым заданиям) |
+| created_at | DateTimeField, auto_now_add | |
+
+По образцу `DesignTaskStatusLog`: записи только добавляются, пишет сервис при каждом переходе.
+
+#### SectionAssignment (руководитель группы на разделе, проектное назначение)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| project | FK → Project, related_name='section_assignments', CASCADE | Проект |
+| section | FK → Section, related_name='section_assignments', PROTECT | Раздел проекта |
+| user | FK → User, related_name='section_assignments', PROTECT | Руководитель группы (участник проекта) |
+| is_gap | BooleanField, default=False | Вариант подписи «ГАП»; **допустим только для раздела АР** (сервис `assign_section_leader` + модельный guard и `clean()`) |
+| created_by | FK → User, PROTECT, related_name='created_section_assignments' | Кто назначил |
+| created_at | DateTimeField, auto_now_add | |
+
+**Уникальность:** `(project, section)` — один руководитель на раздел проекта (`uniq_section_leader_per_section`); повторное назначение заменяет прежнего руководителя. Назначение даёт права только в паре проект × раздел: другие разделы и проекты недоступны (`is_section_leader`, `check_write_permission`).
+
 **Планируется (S3-sync, `docs/S3_SYNC_PLAN.md` §3.3.3; NOT IMPLEMENTED):** в `RfiTask` — поля `cause_design_task` (FK → DesignTask, null=True) и `linked_tasks` (связь «RFI блокирует задания» с DesignTask). Требуется миграция; до неё контракт `rfis.json` выдаёт `null` / `[]`.
 
 ### 3.3. Связи
@@ -675,6 +732,9 @@ Document 1─N DesignTaskAttachment (design_task_attachments, «Задания»
 Company 1─N TaskTemplate (task_templates, «Задания»)
 Project 1─N DesignTask (design_tasks, «Задания»)
 DesignTask 1─N DesignTaskStatusLog / DesignTaskAttachment / DesignTaskChecklistItem
+Project 1─N Wave (waves, «Циклы»); Wave 1─N WaveStatusLog
+Wave 1─N DesignTask (DesignTask.wave, SET_NULL — цикл открепляет задания)
+Project 1─N SectionAssignment; Section 1─1 SectionAssignment (проект × раздел)
 Document 1─N InternalDocument (source_document, ИИ-контур)
 InternalDocument 1─N InternalChunk
 DocumentVersion 1─N CheckRun
@@ -712,6 +772,18 @@ def list_api_tokens(user, company) -> QuerySet[ApiToken]: ... (admin компа�
 def _clear_profile_cache(user) -> None: ... (внутренний хелпер: сбрасывает кэш обратной связи user.userprofile после смены роли/компании, чтобы проверки прав не «залипали»)
 
 def can_view_all_tasks(user: User, project: Project) -> bool: ... — предикат «видит все задания проекта» (только ГИП/админ); тонкая обёртка над `_is_gip_or_admin`, используется сегмент-контролом вкладки «Задания» (Этап 3), чтобы UI и права не расходились.
+
+**Контур циклов (приложение `waves`, веха Ф0 / R1, R22).** Публичный API — `waves/domain/services.py`; вьюхи и шаблоны вызывают только эти функции (переходы статусов и назначения в обход сервисов запрещены моделью):
+
+def create_wave(user, project, goal, start_date, end_date) -> Wave: ... (ГИП/админ; пустая цель/даты → ValueError; номер = max+1; предупреждение о пересечении дат — атрибут `date_overlap_notice`, не блокирует)
+def start_cycle(user, wave) -> Wave: ... (planned → in_progress; повторная проверка цели)
+def move_cycle_to_review(user, wave) -> Wave: ... (in_progress → review)
+def close_cycle(user, wave, comment='') -> list[DesignTask]: ... (review → closed; возвращает незакрытые задания, не блокирует)
+def remove_planned_cycle(user, wave) -> dict: ... (только planned; физическое удаление; данные для PROGRESS.md)
+def assign_task(user, design_task, wave) -> DesignTask: ... (права правки задания; wave в том же проекте и в planned/in_progress; wave=None — открепить)
+def assign_section_leader(user, project, section, target, is_gap=False) -> SectionAssignment: ... (ГИП/админ; target — участник; is_gap только АР; заменяет прежнее назначение)
+def remove_section_leader(user, project, section) -> bool: ...
+def is_section_leader(user, project, section) -> bool: ... (хелпер прав роли; назначение только в паре проект × раздел)
 
 **Management-команда:** `python manage.py backfill_profiles [--company ID] [--dry-run]` — создаёт `UserProfile` существующим пользователям без профиля (сигнал `create_user_profile` покрывает только новых), опционально привязывает к компании; роли не перезаписывает, идемпотентна.
 

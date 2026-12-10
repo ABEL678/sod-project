@@ -1,0 +1,82 @@
+{% comment %}
+Вкладка проекта «Циклы» (веха Ф0, пакет Ф0.1, спека 4.0 §2.1 п. 5).
+
+Список циклов: статус-чип цветом, даты, цель, счётчик заданий;
+кнопка «Новый цикл» (gip/admin) открывает HTMX-модал с формой.
+Пустое состояние — призыв сформулировать цель первой фразой.
+Заказчик вкладку не видит вовсе (гейт can_view_cycles в карточке).
+{% endcomment %}
+<div class="toolbar" data-role="cycles-toolbar">
+    <span class="fw-semibold">Циклы работ</span>
+    <span class="badge text-bg-light border" data-role="waves-count">{{ waves_count }}</span>
+    <span class="toolbar-spacer"></span>
+    {% if can_create_wave %}
+        <button type="button"
+                class="btn btn-sm btn-primary"
+                data-role="wave-create"
+                hx-get="{% url 'waves:wave_create' project.pk %}"
+                hx-target="#waveCreateModalBody"
+                hx-swap="innerHTML"
+                data-bs-toggle="modal"
+                data-bs-target="#waveCreateModal">
+            <i class="bi bi-plus-lg" aria-hidden="true"></i>
+            Новый цикл
+        </button>
+    {% endif %}
+</div>
+
+{% if waves %}
+    <ul class="list-group shadow-sm" data-role="waves-list">
+        {% for wave in waves %}
+            <li class="list-group-item" data-role="wave-row">
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                    <a href="{% url 'waves:wave_detail' wave.pk %}"
+                       class="fw-semibold text-decoration-none"
+                       data-role="wave-link">
+                        Цикл №{{ wave.number }}
+                    </a>
+                    <span class="badge {{ wave.status_badge }}" data-role="wave-status-chip">{{ wave.get_status_display }}</span>
+                    <span class="text-muted small cde-tnum">
+                        {{ wave.start_date|date:"d.m.Y" }} — {{ wave.end_date|date:"d.m.Y" }}
+                    </span>
+                    <span class="badge text-bg-light border" data-role="wave-tasks-count">
+                        заданий: {{ wave.tasks_count }}
+                    </span>
+                </div>
+                <div class="small" data-role="wave-goal-text">{{ wave.goal }}</div>
+            </li>
+        {% endfor %}
+    </ul>
+{% else %}
+    <div class="text-center text-muted py-5" data-role="waves-empty">
+        <i class="bi bi-arrow-repeat fs-1 d-block mb-2" aria-hidden="true"></i>
+        <div class="fw-semibold">Циклов ещё нет</div>
+        <div class="small">
+            Создайте первый цикл и сформулируйте его цель одной фразой.
+        </div>
+        {% if not can_create_wave %}
+            <div class="small mt-2">
+                Создать цикл может ГИП проекта или администратор.
+            </div>
+        {% endif %}
+    </div>
+{% endif %}
+
+{% comment %}HTMX-модал «Новый цикл»: тело подгружается из waves:_wave_form.{% endcomment %}
+<div class="modal fade" id="waveCreateModal" tabindex="-1"
+     aria-labelledby="waveCreateModalTitle" aria-hidden="true"
+     data-role="wave-modal">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="waveCreateModalTitle">Новый цикл</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"
+                        aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body" id="waveCreateModalBody"
+                 data-role="wave-form-container">
+                <p class="text-muted small mb-0">Загрузка формы…</p>
+            </div>
+        </div>
+    </div>
+</div>
