@@ -55,7 +55,7 @@ from storage.domain.services import (
     update_issue_status,
     upload_document,
 )
-from waves.domain.models import Wave, WaveStatusLog
+from waves.domain.models import Increment, Wave, WaveStatusLog
 
 
 User = get_user_model()
@@ -718,9 +718,33 @@ class Command(BaseCommand):
         # с записью в журнал статусов, иначе --reset падал бы трейсбеком.
         self._replan_waves_for_removal(project, maintainer)
 
+        # Комплекты держат цикл через PROTECT (Increment.wave, спека §2.2):
+        # пока они есть, удаление цикла — ProtectedError, а вместе с циклом
+        # ушёл бы и проект. Комплекты демо-данных одноразовые, поэтому
+        # удаляются до проекта (состав, пункты гейта и журнал статусов
+        # уходят каскадом по своим FK).
+        self._drop_increments_for_removal(project)
+
         # Hard delete нужен, потому что create_project() восстанавливает
         # мягко удалённый проект с тем же шифром и не разворачивает шаблон.
         project.delete()
+
+    def _drop_increments_for_removal(self, project: Project) -> None:
+        """Удаляет комплекты демо-проекта перед физическим удалением.
+
+        ``Increment.wave`` — ``PROTECT``, поэтому цикл с комплектом не
+        удаляется, а ``project.delete()`` каскадом удаляет циклы: без этой
+        подготовки ``--reset`` падал бы необработанным ``ProtectedError``
+        (тот же дефект, что чинится в ``remove_planned_cycle``). Порядок
+        один: комплекты → циклы остаются без ссылок → проект.
+        """
+        deleted, _ = Increment.objects.filter(project=project).delete()
+        if deleted:
+            self.stdout.write(
+                self.style.NOTICE(
+                    f'Удалено объектов комплектов: {deleted}'
+                )
+            )
 
     def _replan_waves_for_removal(
         self,

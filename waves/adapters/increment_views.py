@@ -186,15 +186,27 @@ class IncrementDetailView(LoginRequiredMixin, View):
         user = request.user
         items = list(increments.increment_items(increment))
         dod_items = list(increments.increment_dod_items(increment))
+        # Права пунктов гейта считаются один раз на карточку: матрица
+        # прав по виду пункта одинакова для всех пунктов, а каждый
+        # вызов предиката без предрасчёта ходил в БД за доступом.
+        rights = increments.close_dod_item_rights(user, increment.project)
         for dod_item in dod_items:
-            dod_item.can_close = increments.can_close_dod_item(user, dod_item)
+            dod_item.can_close = increments.can_close_dod_item(
+                user, dod_item, rights=rights,
+            )
             dod_item.permission_error = (
                 increments.close_dod_item_permission_error(dod_item)
             )
-        progress_done, progress_total = increments.increment_progress(increment)
+        # Прогресс и число открытых пунктов — из уже загруженного списка
+        # (сервисные агрегаты дали бы ещё два запроса на те же данные).
+        progress_total = len(dod_items)
+        progress_done = sum(1 for dod_item in dod_items if dod_item.is_done)
+        open_required = sum(
+            1 for dod_item in dod_items
+            if dod_item.is_required and not dod_item.is_done
+        )
         can_manage = increments.can_manage_increments(user, increment.project)
         is_draft = increment.status == Increment.Status.DRAFT
-        open_required = increments.open_required_dod_items(increment).count()
 
         status_logs = list(
             increment.status_logs.select_related('changed_by'),
@@ -218,7 +230,7 @@ class IncrementDetailView(LoginRequiredMixin, View):
             'open_required': open_required,
             # Текст отказа «Готов» — из домена (require_dod_complete), чтобы
             # UI и сервис говорили одинаково (критерий §7.2).
-            'ready_refusal': _ready_refusal(increment),
+            'ready_refusal': _ready_refusal(open_required, progress_total),
             'can_manage_increment': can_manage,
             'is_draft': is_draft,
             'status_badge': increments.INCREMENT_STATUS_BADGES.get(
@@ -233,18 +245,18 @@ class IncrementDetailView(LoginRequiredMixin, View):
         })
 
 
-def _ready_refusal(increment) -> str:
-    """Текст отказа «Готов» при незакрытом гейте (пустая строка — можно).
+def _ready_refusal(open_required, items_total) -> str:
+    """Текст отказа «Готов» при неполном комплекте (пустая строка — можно).
 
     "Готов" дополнительно требует непустой состав, поэтому проверяются
-    оба условия сервиса ``mark_ready``; текст берётся у домена как есть.
+    оба условия сервиса ``mark_ready``. Оба числа уже посчитаны на
+    карточке, повторных агрегатов здесь нет; текст отказа берётся у
+    домена, чтобы UI и сервис говорили одинаково.
     """
-    try:
-        if not increment.items.exists():
-            return increments.EMPTY_COMPOSITION_ERROR
-        increments.require_dod_complete(increment)
-    except ValueError as exc:
-        return str(exc)
+    if not items_total:
+        return increments.EMPTY_COMPOSITION_ERROR
+    if open_required:
+        return increments.dod_incomplete_error(open_required)
     return ''
 
 

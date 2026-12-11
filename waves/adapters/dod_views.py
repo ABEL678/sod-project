@@ -17,6 +17,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views import View
 
 from storage.domain.models import Section
+from storage.domain.services import get_accessible_projects
 
 from waves.adapters.common import form_error_status
 from waves.domain import dod
@@ -36,13 +37,26 @@ def _guard(request):
         raise PermissionDenied(dod.MANAGE_TEMPLATES_ERROR)
 
 
-def _parse_items(post, rows):
+def _accessible_sections(user):
+    """Разделы проектов, доступных пользователю (граница компании).
+
+    Страница шаблонов — ГИП или админ, но и они не видят разделы чужих
+    компаний: шифры проектов другой компании в форме — утечка имён.
+    """
+    return Section.objects.filter(
+        project__in=get_accessible_projects(user),
+    ).order_by('project__code', 'order', 'code')
+
+
+def _parse_items(post, rows, user):
     """Пункты шаблона из полей формы: ``label_N``/``kind_N``/``section_N``.
 
     Пустая подпись — строка пропускается (пустые строки формы не
     считаются пунктами). ``order`` — номер строки, раздел читается только
-    для вида «Готовность раздела» (проверку делает домен).
+    для вида «Готовность раздела» и только из числа доступных
+    пользователю (подставленный чужой раздел игнорируется).
     """
+    sections = _accessible_sections(user)
     items = []
     for row in range(1, rows + 1):
         label = (post.get(f'label_{row}') or '').strip()
@@ -52,7 +66,7 @@ def _parse_items(post, rows):
         raw_section = (post.get(f'section_{row}') or '').strip()
         section = None
         if raw_section.isdigit() and kind == DoDKind.SECTION_READINESS:
-            section = Section.objects.filter(pk=int(raw_section)).first()
+            section = sections.filter(pk=int(raw_section)).first()
         items.append({
             'label': label,
             'kind': kind,
@@ -108,7 +122,7 @@ def _form_context(request, template=None, form_data=None, errors=None,
         'item_rows': item_rows,
         'kind_choices': DoDKind.choices,
         'scope_choices': DoDTemplateScope.choices,
-        'sections': Section.objects.order_by('project__code', 'order', 'code'),
+        'sections': _accessible_sections(request.user),
         'form_data': form_data or {
             'name': template.name if template else '',
             'scope': template.scope if template else DoDTemplateScope.PD,
@@ -163,7 +177,7 @@ class DoDTemplateCreateView(LoginRequiredMixin, View):
     def post(self, request):
         _guard(request)
         rows = _rows_for(None)
-        items = _parse_items(request.POST, rows)
+        items = _parse_items(request.POST, rows, request.user)
         form_data = {
             'name': request.POST.get('name', ''),
             'scope': request.POST.get('scope') or DoDTemplateScope.PD,
@@ -217,7 +231,7 @@ class DoDTemplateEditView(LoginRequiredMixin, View):
         _guard(request)
         template = get_object_or_404(DoDTemplate, pk=pk)
         rows = _rows_for(template)
-        items = _parse_items(request.POST, rows)
+        items = _parse_items(request.POST, rows, request.user)
         form_data = {
             'name': request.POST.get('name', ''),
             'scope': request.POST.get('scope') or template.scope,

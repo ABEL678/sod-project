@@ -479,8 +479,10 @@
                             <label class="form-label small text-muted mb-1" for="sectionLeaderSection">Раздел</label>
                             <select class="form-select form-select-sm" id="sectionLeaderSection" name="section"
                                     data-role="section-leader-section">
-                                {% for section in leader_sections %}
+                                {% for section in leader_free_sections %}
                                     <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
+                                {% empty %}
+                                    <option value="" disabled>Все разделы уже закреплены</option>
                                 {% endfor %}
                             </select>
                         </div>

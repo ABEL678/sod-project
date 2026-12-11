@@ -43,7 +43,6 @@ from waves.domain.models import (
 from waves.domain.services import (
     can_manage_cycles,
     can_view_cycles,
-    is_section_leader,
 )
 
 logger = logging.getLogger(__name__)
@@ -151,41 +150,92 @@ def close_dod_item_permission_error(dod_item: DoDItem) -> str:
     return f'Пункт закрывается ролью: {label}'
 
 
-def can_close_dod_item(user: User, dod_item: DoDItem) -> bool:
+def close_dod_item_rights(user: User, project: Project) -> dict:
+    """Предрасчёт прав для пунктов гейта — по одному разу на запрос.
+
+    ``can_close_dod_item`` сам по себе ходит в БД за доступом к проекту,
+    правом просмотра комплектов, членством ГИПа и назначениями
+    руководителя группы. В карточке комплекта он вызывается на каждый
+    пункт (7–10 пунктов гейта), т.е. давал ~20 запросов на карточку.
+    Вьюха считает права один раз и передаёт результат в предикат —
+    матрица прав при этом не меняется, меняется только число запросов.
+    """
+    rights = {
+        'role': None,
+        'is_admin': False,
+        'is_project_gip': False,
+        'can_manage': False,
+        'has_access': False,
+        'can_view': False,
+        'leader_section_ids': frozenset(),
+    }
+    if user is None or not user.is_authenticated or project is None:
+        return rights
+    rights.update(
+        role=_role(user),
+        is_admin=_is_admin(user),
+        is_project_gip=_is_project_gip(user, project),
+        can_manage=can_manage_increments(user, project),
+        has_access=_has_project_access(user, project),
+        can_view=can_view_increments(user, project),
+    )
+    if rights['role'] == 'group_leader':
+        from storage.domain.models import SectionAssignment
+
+        rights['leader_section_ids'] = frozenset(
+            SectionAssignment.objects.filter(
+                user=user, section__project=project,
+            ).values_list('section_id', flat=True)
+        )
+    return rights
+
+
+def can_close_dod_item(
+    user: User,
+    dod_item: DoDItem,
+    rights: dict | None = None,
+) -> bool:
     """Может ли пользователь закрыть пункт гейта — по виду пункта.
 
     Матрица (спека §3): normocontrol → нормоконтроль; internal_check →
     проверяющий; gip_sign → ГИП проекта; section_readiness →
     руководитель группы этого раздела (или ГИП/админ); completeness,
     xml_check, custom → проверяющий/нормоконтроль/ГИП/админ.
+
+    ``rights`` — предрасчитанный результат ``close_dod_item_rights``
+    (карточка комплекта считает его один раз на все пункты). Без него
+    права считаются здесь же — цикл «запрос на пункт» остаётся только
+    у единичных вызовов (``set_dod_item``).
     """
     if user is None or not user.is_authenticated or dod_item is None:
         return False
     increment = dod_item.increment
-    if not _has_project_access(user, increment.project):
+    if rights is None:
+        rights = close_dod_item_rights(user, increment.project)
+    if not rights['has_access']:
         return False
-    if not can_view_increments(user, increment.project):
+    if not rights['can_view']:
         return False
 
     kind = dod_item.kind
-    role = _role(user)
+    role = rights['role']
     if kind == DoDKind.NORMOCONTROL:
         return role == 'normocontrol'
     if kind == DoDKind.INTERNAL_CHECK:
         return role == 'checker'
     if kind == DoDKind.GIP_SIGN:
-        return _is_project_gip(user, increment.project)
+        return rights['is_project_gip']
     if kind == DoDKind.SECTION_READINESS:
-        if can_manage_increments(user, increment.project):
+        if rights['can_manage']:
             return True
-        return is_section_leader(user, increment.project, dod_item.section)
+        return dod_item.section_id in rights['leader_section_ids']
     # completeness, xml_check, custom
-    if _is_admin(user):
+    if rights['is_admin']:
         return True
     if role in ('normocontrol', 'checker'):
         return True
     if role == 'gip':
-        return _is_project_gip(user, increment.project)
+        return rights['is_project_gip']
     return False
 
 
@@ -261,6 +311,11 @@ def _plural_item(count: int) -> str:
     return 'пунктов'
 
 
+def dod_incomplete_error(count: int) -> str:
+    """Текст отказа «Контроль готовности не закрыт: N пунктов» (спека §4)."""
+    return f'Контроль готовности не закрыт: {count} {_plural_item(count)}'
+
+
 def require_dod_complete(increment: Increment) -> None:
     """Гейт готовности: незакрытые обязательные пункты → ``ValueError``.
 
@@ -269,9 +324,7 @@ def require_dod_complete(increment: Increment) -> None:
     """
     count = open_required_dod_items(increment).count()
     if count:
-        raise ValueError(
-            f'Контроль готовности не закрыт: {count} {_plural_item(count)}'
-        )
+        raise ValueError(dod_incomplete_error(count))
 
 
 def increment_issues(increment: Increment):

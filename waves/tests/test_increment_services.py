@@ -5,7 +5,9 @@
 права сборки и запрет прямого статуса, add_item/remove_item только в
 «Черновике» и пересборку пунктов готовности, гейт «Готов» (отказ при
 незакрытых обязательных пунктах), негативы ролей (заказчик не видит
-комплекты), удаление черновика и счётчики без N+1.
+комплекты), удаление черновика и счётчики без N+1, инварианты
+``PROTECT`` (версия документа в составе и цикл с комплектом не
+удаляются — с внятным отказом вместо 500).
 
 Матрица прав закрытия пунктов по виду и «Замечания комплекта» —
 ``test_increment_gate_rights``.
@@ -15,6 +17,7 @@ from datetime import date
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models.deletion import ProtectedError
 
 from storage.domain.models import (
     Document,
@@ -30,6 +33,7 @@ from waves.domain.models import (
     Increment,
     IncrementItem,
     IncrementStatusLog,
+    Wave,
 )
 from waves.domain.services import create_wave, move_cycle_to_review, start_cycle
 from waves.tests.increment_base import TODAY, IncrementTestBase
@@ -475,3 +479,42 @@ class IncrementUniqueConstraintTests(IncrementTestBase):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 duplicate.save()
+
+
+class IncrementProtectInvariantTests(IncrementTestBase):
+    """Инварианты ``PROTECT`` вокруг комплекта (спека §2.2 п. 3).
+
+    Два «жёстких» FK пакета: ``IncrementItem.document_version`` и
+    ``Increment.wave``. Раньше они держались только декларацией модели:
+    снятие цикла с комплектом давало необработанный ``ProtectedError``
+    (500 на штатном сценарии Ф0.1/Ф0.2).
+    """
+
+    def test_version_in_composition_cannot_be_deleted(self):
+        invoice_version = self.version_ar
+        self._increment(versions=[invoice_version])
+        with self.assertRaises(ProtectedError):
+            with transaction.atomic():
+                invoice_version.delete()
+        self.assertTrue(
+            DocumentVersion.objects.filter(pk=invoice_version.pk).exists(),
+        )
+
+    def test_cycle_with_increment_is_not_removed_into_planning(self):
+        from waves.domain.services import remove_planned_cycle
+
+        increment = self._increment()
+        with self.assertRaisesMessage(
+            ValueError, 'в нём есть предъявляемые комплекты',
+        ):
+            remove_planned_cycle(self.gip, self.wave)
+        # Отказ ничего не удалил: и цикл, и комплект на месте.
+        self.assertTrue(Wave.objects.filter(pk=self.wave.pk).exists())
+        self.assertTrue(Increment.objects.filter(pk=increment.pk).exists())
+
+    def test_empty_cycle_is_removed_into_planning(self):
+        from waves.domain.services import remove_planned_cycle
+
+        data = remove_planned_cycle(self.gip, self.wave)
+        self.assertEqual(data['detached_tasks'], 0)
+        self.assertFalse(Wave.objects.filter(pk=self.wave.pk).exists())

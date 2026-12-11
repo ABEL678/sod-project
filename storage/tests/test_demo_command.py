@@ -6,6 +6,8 @@ from io import StringIO
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import transaction
+from django.db.models.deletion import ProtectedError
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
@@ -23,7 +25,7 @@ from storage.management.commands.create_demo_project import (
     DEMO_CODE,
     DEMO_PASSWORD,
 )
-from waves.domain.models import Wave, WaveStatusLog
+from waves.domain.models import Increment, Wave, WaveStatusLog
 
 
 User = get_user_model()
@@ -167,6 +169,47 @@ class CreateDemoProjectTests(TestCase):
         self.assertEqual(log.changed_by_id, maintainer.pk)
         self.assertIn('--reset', log.comment)
 
+    def _planned_wave_with_increment(self, project):
+        """Цикл «Планируется» с комплектом — `Increment.wave` PROTECT."""
+        gip = User.objects.get(username='demo_gip')
+        wave = Wave.objects.create(
+            project=project,
+            number=1,
+            goal='Демо-цикл с предъявляемым комплектом',
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 5),
+            status=Wave.Status.PLANNED,
+            created_by=gip,
+        )
+        increment = Increment.objects.create(
+            project=project,
+            wave=wave,
+            number=1,
+            name='Демо-комплект',
+            created_by=gip,
+        )
+        return wave, increment
+
+    def test_reset_removes_project_with_increment(self):
+        """--reset работает и когда у планового цикла есть комплект.
+
+        ``Increment.wave`` — ``PROTECT``: без подготовки комплектов
+        `project.delete()` каскадом удалял бы цикл и падал
+        необработанным ``ProtectedError`` (правка по аудиту Ф0.2).
+        """
+        self._run()
+        old = Project.objects.get(code=DEMO_CODE)
+        wave, increment = self._planned_wave_with_increment(old)
+
+        self._run(reset=True)
+
+        new = Project.objects.get(code=DEMO_CODE)
+        self.assertNotEqual(new.pk, old.pk)
+        self.assertFalse(Project.objects.filter(pk=old.pk).exists())
+        self.assertFalse(Wave.objects.filter(pk=wave.pk).exists())
+        self.assertFalse(Increment.objects.filter(pk=increment.pk).exists())
+        self.assertEqual(Increment.objects.filter(project=new).count(), 0)
+
     def test_company_id_and_user_username_are_used(self):
         company = Company.objects.create(name='Тестовая компания')
         admin = User.objects.create_user('owner_admin', password='secret')
@@ -209,3 +252,58 @@ class CreateDemoProjectTests(TestCase):
         # Разделы ПД (ПЗ, ПЗУ) в РД-пресете не разворачиваются.
         for pd_code in ('ПЗ', 'ПЗУ', 'ИОС', 'ТБЭ'):
             self.assertFalse(Section.objects.filter(project=project, code=pd_code).exists())
+
+
+class DemoIncrementRemovalTests(TestCase):
+    """Подготовка `--reset` к PROTECT «Increment.wave» (правка по аудиту Ф0.2).
+
+    Файлы здесь не пишутся: проверяется порядок удаления (комплекты →
+    проект), из-за которого без подготовки `project.delete()` падал
+    необработанным `ProtectedError`.
+    """
+
+    def setUp(self):
+        self.company = Company.objects.create(name='Компания --reset')
+        self.gip = User.objects.create_user('reset_gip', password='pass')
+        UserProfile.objects.update_or_create(
+            user=self.gip,
+            defaults={'role': 'gip', 'company': self.company},
+        )
+        self.project = Project.objects.create(
+            company=self.company,
+            code='RESET-1',
+            name='Проект --reset',
+            status='active',
+            created_by=self.gip,
+        )
+        self.wave = Wave.objects.create(
+            project=self.project,
+            number=1,
+            goal='Цикл с предъявляемым комплектом',
+            start_date=date(2026, 12, 1),
+            end_date=date(2026, 12, 5),
+            status=Wave.Status.PLANNED,
+            created_by=self.gip,
+        )
+        self.increment = Increment.objects.create(
+            project=self.project,
+            wave=self.wave,
+            number=1,
+            name='Демо-комплект',
+            created_by=self.gip,
+        )
+
+    def _command(self):
+        return Command(stdout=StringIO(), stderr=StringIO())
+
+    def test_increment_protects_project_deletion(self):
+        with self.assertRaises(ProtectedError):
+            with transaction.atomic():
+                self.project.delete()
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+
+    def test_cleanup_drops_increments_and_project_is_removed(self):
+        self._command()._drop_increments_for_removal(self.project)
+        self.assertFalse(Increment.objects.filter(pk=self.increment.pk).exists())
+        self.project.delete()
+        self.assertFalse(Project.objects.filter(pk=self.project.pk).exists())

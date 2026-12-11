@@ -26,6 +26,7 @@ import logging
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 from storage.domain.models import DesignTask, Project, Section, User
@@ -425,6 +426,11 @@ def remove_planned_cycle(user: User, wave: Wave) -> dict:
     разрешено только в planned, факт фиксируется в журнале проекта).
     Привязанные задания открепляются (FK SET_NULL) — их число входит
     в возвращаемые данные.
+
+    ``Increment.wave`` — ``PROTECT`` (спека §2.2): комплект ссылается на
+    цикл, поэтому цикл с комплектами физически не удаляется. Вместо
+    ``ProtectedError`` → 500 сервис отдаёт ``ValueError`` с текстом «что
+    мешает и что делать» — вьюха показывает его сообщением.
     """
     _ensure_can_manage(user, wave.project)
     _ensure_transition(
@@ -432,6 +438,13 @@ def remove_planned_cycle(user: User, wave: Wave) -> dict:
         Wave.Status.PLANNED,
         'Снять с планирования можно только цикл в статусе «Планируется»',
     )
+    increments_count = wave.increments.count()
+    if increments_count:
+        raise ValueError(
+            f'Снять цикл с планирования нельзя: в нём есть предъявляемые '
+            f'комплекты ({increments_count}). Удалите черновики комплектов '
+            'или оставьте цикл в работе.'
+        )
     data = {
         'project': wave.project.code,
         'number': wave.number,
@@ -442,8 +455,16 @@ def remove_planned_cycle(user: User, wave: Wave) -> dict:
         'removed_at': timezone.now().isoformat(timespec='seconds'),
     }
     wave_pk = wave.pk
-    with transaction.atomic():
-        wave.delete()
+    try:
+        with transaction.atomic():
+            wave.delete()
+    except ProtectedError as exc:
+        # Вторая линия защиты: PROTECT может сработать и на связи, о
+        # которой сервис не знает (новый FK на цикл из другого пакета).
+        raise ValueError(
+            'Снять цикл с планирования нельзя: на него ссылаются '
+            'связанные объекты. Удалите их и повторите снятие.'
+        ) from exc
     logger.info(
         "remove_planned_cycle: user=%s wave=%s project=%s number=%s",
         user.pk, wave_pk, data['project'], data['number'],

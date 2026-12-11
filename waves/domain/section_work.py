@@ -109,9 +109,18 @@ def my_sections(user: User, project: Project):
     """Разделы проекта, где пользователь — руководитель группы.
 
     Основа блока «Мои разделы» и фильтра «задания моего раздела» в UI.
-    Пустой набор у роли без назначений: роль без назначения прав не даёт.
+    Право складывается из пары «роль профиля ``group_leader`` +
+    назначение на раздел» — та же доктрина, что в
+    ``waves.domain.services.is_section_leader`` и в
+    ``storage.domain.services.permissions``: назначение без роли прав не
+    даёт, роль без назначения не действует ни в одном разделе. Иначе
+    фильтр ``?mine=1`` отдавал бы задания раздела в обход ACL вкладки
+    «Задания» (``list_tasks`` в режиме ``incoming``).
     """
     if user is None or not user.is_authenticated or project is None:
+        return Section.objects.none()
+    profile = _profile(user)
+    if profile is None or profile.role != 'group_leader':
         return Section.objects.none()
     return Section.objects.filter(
         project=project, section_assignments__user=user,
