@@ -20,6 +20,7 @@ from storage.domain.models import (
     ProjectMembership,
     Section,
 )
+from storage.domain.stages import STAGE_CODES
 from storage.domain.services import (
     can_archive_project,
     can_create_project,
@@ -68,6 +69,12 @@ class ProjectListView(LoginRequiredMixin, ListView):
         context['can_create_project'] = can_create_project(user)
         context['project_status_choices'] = Project.STATUS_CHOICES
         context['stage_choices'] = Project.STAGE_CHOICES
+        # Канонические коды стадий — для ветки «значение вне перечня» в форме
+        # редактирования (M3 аудита С15): строка с legacy-значением (например,
+        # `P` до применения миграции 0057) показывает его выбранным, иначе
+        # браузер показал бы «Не указана», а сохранение карточки обнулило бы
+        # стадию (`ProjectEditView` передаёт stage всегда).
+        context['stage_codes'] = STAGE_CODES
         context['object_type_choices'] = Project.OBJECT_TYPE_CHOICES
         projects = list(context['projects'])
         for project in projects:

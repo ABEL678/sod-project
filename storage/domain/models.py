@@ -63,12 +63,14 @@ class Project(models.Model):
     # Стадии проекта: единый перечень ПП / ПД / РД (контракт спайна ред. 2.3,
     # §1.3). Значения и нормализация legacy-алиаса `P` → `PD` — в
     # `storage.domain.stages`: единственная точка, где решается, что означает
-    # стадия на границе (матрица пресетов, шаблон, вывод К0-a).
+    # стадия на границе (матрица пресетов, шаблон, вывод К0-a). Второго входа
+    # к нормализации у модели нет: `Project.normalize_stage` удалён (m2 аудита
+    # С15) — вызывается `storage.domain.stages.normalize_stage()` /
+    # `ensure_known_stage()`.
     STAGE_PP = _stages.STAGE_PP
     STAGE_PD = _stages.STAGE_PD
     STAGE_RD = _stages.STAGE_RD
     STAGE_CHOICES = _stages.STAGE_CHOICES
-    normalize_stage = staticmethod(_stages.normalize_stage)
     OBJECT_TYPE_CHOICES = [
         ('residential', 'Жилой'),
         ('public', 'Общественный'),

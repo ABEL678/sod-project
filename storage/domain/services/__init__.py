@@ -329,7 +329,10 @@ from storage.domain.services.issues import (
 
 from storage.domain.services.section_selection import (
     ALL_SECTIONS,
+    PRESET_SCOPES_BY_STAGE,
     PRESET_STAGES_BY_SCOPE,
+    allowed_deploy_scopes,
+    ensure_scope_allowed,
     is_all_sections,
     normalize_selected_section_codes,
     normalize_template_selected_codes,

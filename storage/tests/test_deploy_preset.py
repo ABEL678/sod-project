@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from storage.domain.models import Company, Folder, Project, Section
+from storage.domain.project_templates import PRESETS
 from storage.domain.services import (
     create_project,
     deploy_preset_to_project,
@@ -151,3 +152,38 @@ class DeployPresetToProjectTests(TestCase):
         project = self._make_project('DEP-SCOPE')
         with self.assertRaises(ValueError):
             deploy_preset_to_project(self.user, project, 'bogus')
+
+    def test_pp_project_rejects_full_scope(self):
+        """ПП + ``full`` — отказ домена, разворачивания не происходит (M4).
+
+        Та же проверка (``ensure_scope_allowed``), что и при создании проекта:
+        область ``'full'`` означает ПД+РД, а РД-части у ПП-проекта нет (§1.3).
+        Отказ приходит до любых записей, доступные области ПП — ``'pd'`` и
+        ``'rd'`` по отдельности.
+        """
+        project = create_project(
+            company=self.company,
+            code='DEP-PP-FULL',
+            name='ПП + full',
+            customer_id=None,
+            created_by=self.user,
+            base_code='2345-12',
+            stage=Project.STAGE_PP,
+            object_type='residential',
+        )
+        before = self._snapshot(project)
+
+        with self.assertRaises(ValueError) as caught:
+            deploy_preset_to_project(self.user, project, 'full')
+
+        self.assertIn('full', str(caught.exception))
+        self.assertEqual(self._snapshot(project), before, 'отказ изменил структуру')
+
+        deploy_preset_to_project(self.user, project, 'pd')
+        self.assertEqual(
+            set(
+                project.sections.exclude(code='COMMON').values_list('code', flat=True)
+            ),
+            {item['mark'] for item in PRESETS[(Project.STAGE_PP, 'residential')]},
+            'у ПП разворачивается ПП-пресет (5 кодов), а не ПД',
+        )

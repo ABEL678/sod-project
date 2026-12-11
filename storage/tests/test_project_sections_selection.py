@@ -245,6 +245,32 @@ class ProjectSectionsFormTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Неизвестный тип объекта')
 
+    def test_fragment_refuses_full_scope_for_pp_stage(self):
+        """ПП + ``full`` в фрагменте формы — отказ домена, чекбоксов нет (M4).
+
+        ``full`` означает ПД+РД, а РД-части у ПП-проекта нет: тот же
+        ``ensure_scope_allowed``, что и на записи, не даёт форме предложить
+        недопустимый набор.
+        """
+        response = self.client.get(
+            self.url,
+            {'object_type': 'residential', 'deploy_scope': 'full', 'stage': 'PP'},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'full')
+        self.assertNotContains(response, 'name="sections"')
+
+    def test_fragment_pp_stage_lists_pp_preset(self):
+        """Стадия ``PP`` в фрагменте: набор — пять кодов ПП-пресета (§1.3.1)."""
+        response = self.client.get(
+            self.url,
+            {'object_type': 'residential', 'deploy_scope': 'pd', 'stage': 'PP'},
+        )
+        self.assertEqual(response.status_code, 200)
+        for code in ('ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС'):
+            self.assertContains(response, f'value="{code}"')
+        self.assertNotContains(response, 'value="ПОС"')
+
 
 class ProjectCreateFormSelectionTests(TestCase):
     """Форма создания проекта: галочки, отказы и идемпотентность."""

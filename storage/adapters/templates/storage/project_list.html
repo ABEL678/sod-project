@@ -207,10 +207,16 @@
                                     <label class="form-label small" for="projectStage{{ project.pk }}">Стадия</label>
                                     <select class="form-select form-select-sm" id="projectStage{{ project.pk }}" name="stage">
                                         <option value="">Не указана</option>
+                                        {% if project.stage and project.stage not in stage_codes %}
+                                            <option value="{{ project.stage }}" selected>{{ project.stage }} (legacy, вне перечня)</option>
+                                        {% endif %}
                                         {% for value, label in stage_choices %}
                                             <option value="{{ value }}"{% if project.stage == value %} selected{% endif %}>{{ label }}</option>
                                         {% endfor %}
                                     </select>
+                                    {% if project.stage and project.stage not in stage_codes %}
+                                        <div class="form-text text-warning">Стадия вне перечня: сохранение карточки нормализует известный legacy-код (P → ПД) или отклонит неизвестное значение — молча обнулить стадию нельзя.</div>
+                                    {% endif %}
                                 </div>
                                 <div class="col-12">
                                     <label class="form-label small" for="projectGip{{ project.pk }}">ГИП</label>

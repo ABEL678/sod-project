@@ -35,6 +35,7 @@ from storage.domain.services.access import (
 )
 from storage.domain.services.folders import _folder_full_code
 from storage.domain.services.project_structure import _ensure_project_zones
+from storage.domain.stages import ensure_known_stage
 
 
 def resolve_customer_name(company: Company, name: str | None) -> Customer | None:
@@ -92,6 +93,11 @@ def create_project(
 
     Создатель по умолчанию — ГИП. Создатель и ГИП должны принадлежать компании,
     если они не superuser.
+
+    Стадия проходит :func:`storage.domain.stages.ensure_known_stage`: legacy
+    ``P`` нормализуется до ``PD``, неизвестное значение (``EP``/``ЭП``/``p``…)
+    отвергается ``ValueError`` **до** записи в базу — и при создании, и в
+    ветке восстановления из корзины.
     """
     actor = created_by or gip
     if actor is None:
@@ -105,6 +111,11 @@ def create_project(
     name = (name or '').strip()
     if not code or not name:
         raise ValueError("Шифр и название проекта обязательны")
+
+    # Стадия: сначала нормализация (legacy `P` → `PD`), затем проверка перечня
+    # (§1.3). Валидация стоит до любых записей, поэтому отказ не оставляет
+    # после себя ни проекта, ни восстановленной карточки.
+    stage = ensure_known_stage(stage) or None
 
     if not _check_company_access(actor, company.pk):
         raise PermissionDenied("Нет прав на создание проекта в этой компании")
@@ -171,7 +182,7 @@ def create_project(
             customer_org=_customer_in_company(company, customer_id),
             status='active',
             created_by=actor,
-            stage=stage or None,
+            stage=stage,
             object_type=object_type or None,
         )
         if gip is not None:
@@ -241,6 +252,12 @@ def update_project(
     """Обновляет карточку проекта с проверкой прав.
 
     customer_id: id карточки заказчика; None — снять заказчика; _UNSET — не менять.
+
+    Стадия проходит ту же пару «нормализация → проверка перечня», что и при
+    создании (:func:`storage.domain.stages.ensure_known_stage`): legacy ``P``
+    сохраняется как ``PD``, ``EP``/``ЭП``/``p``/``XX`` — ``ValueError`` с
+    фактическим значением. Смена стадии у развёрнутого проекта разрешена и
+    состав разделов не пересобирает (см. ``docs/ARCHITECTURE.md``).
     """
     if not can_edit_project(user, project):
         raise PermissionDenied("Нет прав на редактирование проекта")
@@ -284,9 +301,7 @@ def update_project(
         update_fields.append('status')
 
     if stage is not _UNSET:
-        stage = stage or None
-        if stage is not None and stage not in dict(Project.STAGE_CHOICES):
-            raise ValueError("Неверная стадия проекта")
+        stage = ensure_known_stage(stage) or None
         if stage != project.stage:
             project.stage = stage
             update_fields.append('stage')

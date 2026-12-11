@@ -25,13 +25,23 @@
 
 ``elidable=False``: миграция значений не сворачивается при squash — иначе
 данные остались бы в старом коде ``P``.
+
+Откат при наличии строк ``stage='PP'`` ничего не переносит, но пишет
+``warning`` в лог миграции (m5 аудита С15): иначе деградация данных была бы
+тихой.
 """
 
+import logging
+
 from django.db import migrations, models
+
+logger = logging.getLogger(__name__)
 
 #: Старое и новое значение кода ПД.
 LEGACY_STAGE_CODE = 'P'
 STAGE_CODE = 'PD'
+#: Стадия, у которой нет до-миграционного эквивалента.
+PP_STAGE_CODE = 'PP'
 
 
 def _rename_stage(apps, source, target):
@@ -52,8 +62,26 @@ def reverse_rename_pd_to_p(apps, schema_editor):
     ``NULL`` не трогаются. Возврат затрагивает все строки с ``PD``, включая
     созданные после миграции: соответствие «строка ↔ момент создания» в
     значениях не хранится, поэтому «те же строки» здесь — все строки ПД.
+
+    Данные ``PP`` не переносятся (откат в «нет стадии» уничтожил бы факт
+    стадии проекта), но тихой деградации нет: если такие строки есть, откат
+    пишет ``warning`` в лог миграции — после возврата модели к перечню без
+    ``PP`` они читаются как неизвестное значение (m5 аудита С15).
     """
     _rename_stage(apps, STAGE_CODE, LEGACY_STAGE_CODE)
+    Project = apps.get_model('storage', 'Project')
+    pp_rows = Project.objects.filter(stage=PP_STAGE_CODE).count()
+    if pp_rows:
+        logger.warning(
+            'Откат 0057 (%s → %s): в проектах осталось строк со стадией %r — %d. '
+            'До-миграционного эквивалента у неё нет, данные не переносятся; '
+            'после отката такие проекты читаются как «стадия вне перечня».',
+            STAGE_CODE,
+            LEGACY_STAGE_CODE,
+            PP_STAGE_CODE,
+            pp_rows,
+            extra={'migration': 'storage.0057', 'pp_projects': pp_rows},
+        )
 
 
 class Migration(migrations.Migration):

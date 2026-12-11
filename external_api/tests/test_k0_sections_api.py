@@ -202,6 +202,46 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         # Пресета у проекта нет — раздел не может быть «из предустановки».
         self.assertEqual(row["origin"], "manual")
 
+    def test_project_stage_is_empty_string_without_stage(self):
+        """Проект без стадии и без типа объекта: ``project_stage = ""`` (M6.5).
+
+        Зафиксировано текущее поведение (``normalize_stage(None) or ''``), а не
+        изменено: различение «стадия не задана» и «неизвестная стадия»
+        (``null`` вместо ``""``, как у ``object_type``) — отдельный шаг вне
+        пакета С15 (i2 аудита).
+        """
+        project = Project.objects.create(
+            company=self.company,
+            code="K0-NOSTAGE",
+            name="Проект без стадии",
+            status="active",
+            stage=None,
+            object_type=None,
+            created_by=self.admin,
+        )
+        Section.objects.create(
+            project=project,
+            code="ПЗ",
+            name="Раздел ПЗ",
+            order=1,
+        )
+
+        response = self._get(
+            SECTIONS_URL.format(code=project.code),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["project_stage"], "")
+        self.assertIsNone(data["object_type"])
+        self.assertIsNone(data["preset_key"])
+        self.assertEqual(
+            [row["origin"] for row in data["sections"]],
+            ["manual"],
+            "у проекта без пары «стадия + тип» пресета нет",
+        )
+
     def test_sections_sorted_by_order_then_code(self):
         self._section("КЖ", order=3)
         self._section("АР", order=1)
@@ -481,6 +521,20 @@ class PresetSnapshotApiTests(K0ApiTestCase):
                 )
                 self.assertEqual(response.status_code, 404)
                 self.assertEqual(response.json()["code"], "not_found")
+
+    def test_pp_with_unknown_object_type_returns_404(self):
+        """Пара ``PP`` + неизвестный тип объекта — ``404 not_found`` (M6.4).
+
+        К0-b адресуется парой: стадия ``PP`` существует, но пары с таким
+        типом объекта в матрице нет, поэтому отказ, а не пустой пресет.
+        """
+        response = self._get(
+            PRESET_URL.format(stage="PP", object_type="unknown"),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "not_found")
 
     def test_scope_is_required(self):
         response = self._get(

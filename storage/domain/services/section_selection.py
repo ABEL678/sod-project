@@ -7,6 +7,9 @@
 * какие разделы входят в набор (для чекбоксов формы создания проекта);
 * допустим ли пользовательский выбор (пустой выбор и посторонние коды —
   отказ с внятным сообщением);
+* допустима ли пара «область разворачивания × стадия проекта»: у стадии ПП
+  области ``'full'`` (ПД+РД) нет — единственная проверка
+  :func:`ensure_scope_allowed`;
 * что значит «выбор не передан» — ``ALL_SECTIONS``/``None``, то есть весь
   набор (обратная совместимость вызовов из команд и тестов).
 """
@@ -55,8 +58,50 @@ PRESET_STAGES_BY_SCOPE = {
     'full': (STAGE_PD, STAGE_RD),
 }
 
+#: Области разворачивания, допустимые для стадии проекта (ключи — весь перечень
+#: ``STAGE_CODES``). У стадии ПП области «ПД+РД» нет: РД-структура у проекта,
+#: не дошедшего до ПД, противоречит порядку жизненного цикла ПП → ПД → РД
+#: (§1.3), поэтому ``'full'`` для ПП отвергается доменом (решение владельца
+#: по M4 аудита С15). Неизвестная стадия в этот словарь не попадает — за отказ
+#: на ней отвечает валидатор записи ``stages.ensure_known_stage``.
+PRESET_SCOPES_BY_STAGE = dict.fromkeys(STAGE_CODES, PRESET_SCOPES)
+PRESET_SCOPES_BY_STAGE[STAGE_PP] = tuple(
+    scope for scope in PRESET_SCOPES if scope != 'full'
+)
+
 _STAGE_LABELS = STAGE_LABELS
 _OBJECT_TYPES = frozenset(value for value, _ in Project.OBJECT_TYPE_CHOICES)
+
+
+def allowed_deploy_scopes(stage: str | None = None) -> tuple[str, ...]:
+    """Области разворачивания, допустимые для проекта стадии ``stage``.
+
+    ``stage=None`` (стадия неизвестна — форма выбора разделов до создания
+    проекта) — весь перечень ``PRESET_SCOPES``: сужение до стадии делает
+    :func:`ensure_scope_allowed` в точке, где стадия уже известна.
+    """
+    return PRESET_SCOPES_BY_STAGE.get(normalize_stage(stage), PRESET_SCOPES)
+
+
+def ensure_scope_allowed(deploy_scope: str, stage: str | None = None) -> None:
+    """Проверяет пару «область разворачивания × стадия проекта».
+
+    Единственная проверка этой пары: её вызывают и создание проекта
+    (``create_project_from_template``), и развёртывание пресета в
+    существующий проект (``deploy_preset_to_project``), поэтому отказ
+    одинаков во всех точках. ``'full'`` (ПД+РД) для проекта стадии ПП —
+    ``ValueError``: РД-часть у ПП-проекта не предусмотрена (§1.3).
+    """
+    if deploy_scope not in PRESET_SCOPES:
+        raise ValueError(f'Неизвестная область разворачивания: {deploy_scope!r}')
+    allowed = allowed_deploy_scopes(stage)
+    if deploy_scope in allowed:
+        return
+    raise ValueError(
+        f'Область разворачивания {deploy_scope!r} недопустима для проекта '
+        f'стадии {normalize_stage(stage)!r}: у стадии ПП нет РД-части '
+        f'(допустимо: {", ".join(allowed)})'
+    )
 
 
 def preset_stages(deploy_scope: str, stage: str | None = None) -> tuple[str, ...]:

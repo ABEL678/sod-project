@@ -29,6 +29,7 @@ from storage.domain.services import (
     archive_project,
     can_create_project,
     create_customer,
+    ensure_scope_allowed,
     list_customers,
     can_manage_project_participants,
     create_folder,
@@ -159,6 +160,14 @@ class ProjectSectionsFormView(LoginRequiredMixin, TemplateView):
     Набор — пара «стадия (состав) × тип объекта»; при смене любого из двух
     селектов формы список перерисовывается без перезагрузки страницы, поэтому
     введённые шифр/название не теряются. Все разделы отмечены по умолчанию.
+
+    ``stage`` (необязательный GET-параметр) — стадия проекта: если она
+    передана, набор берётся по ней (у ПП — ПП-пресет), а пара «область ×
+    стадия» проверяется тем же доменным правилом, что и запись
+    (`ensure_scope_allowed`): ``'full'`` для ПП — отказ, список не строится.
+    Форма создания стадию не собирает (её задаёт область разворачивания),
+    поэтому PP через неё недостижим; параметр нужен, чтобы фрагмент не
+    предлагал недопустимый набор, когда стадия станет частью формы.
     """
 
     template_name = 'storage/_project_sections.html'
@@ -167,8 +176,10 @@ class ProjectSectionsFormView(LoginRequiredMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         object_type = (self.request.GET.get('object_type') or '').strip() or None
         deploy_scope = (self.request.GET.get('deploy_scope') or 'rd').strip()
+        stage = (self.request.GET.get('stage') or '').strip() or None
         try:
-            choices = scope_section_choices(object_type, deploy_scope)
+            ensure_scope_allowed(deploy_scope, stage)
+            choices = scope_section_choices(object_type, deploy_scope, stage)
         except ValueError as exc:
             choices = ()
             context['selection_error'] = str(exc)
@@ -176,6 +187,7 @@ class ProjectSectionsFormView(LoginRequiredMixin, TemplateView):
             'section_choices': choices,
             'object_type': object_type,
             'deploy_scope': deploy_scope,
+            'stage': stage or '',
         })
         return context
 

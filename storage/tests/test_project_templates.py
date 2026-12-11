@@ -316,6 +316,86 @@ class ProjectTemplateTests(TestCase):
             'в ПП-проекте РД-часть не разворачивается',
         )
 
+    def test_pp_project_rejects_full_deploy_scope(self):
+        """ПП + ``deploy_scope='full'`` — отказ домена (решение владельца, M4).
+
+        Область ``'full'`` (ПД+РД) у проекта стадии ПП запрещена: РД-структура
+        у проекта, не дошедшего до ПД, противоречит порядку жизненного цикла
+        ПП → ПД → РД (§1.3). Отказ приходит до создания проекта; части ``'pd'``
+        и ``'rd'`` по отдельности остаются доступными.
+        """
+        with self.assertRaises(ValueError) as caught:
+            create_project_from_template(
+                company=self.company,
+                code='T-PP-FULL',
+                name='ПП + full',
+                customer_id=None,
+                gip=None,
+                created_by=self.user,
+                template_key=None,
+                base_code='2345-12',
+                stage=STAGE_PP,
+                object_type='residential',
+                deploy_scope='full',
+            )
+        self.assertIn('full', str(caught.exception))
+        self.assertIn(STAGE_PP, str(caught.exception))
+        self.assertFalse(
+            Project.objects.filter(code='T-PP-FULL').exists(),
+            'отказ области не должен создавать проект',
+        )
+
+        rd_project = create_project_from_template(
+            company=self.company,
+            code='T-PP-RD',
+            name='ПП + rd',
+            customer_id=None,
+            gip=None,
+            created_by=self.user,
+            template_key=None,
+            base_code='2345-12',
+            stage=STAGE_PP,
+            object_type='residential',
+            deploy_scope='rd',
+        )
+        self.assertEqual(rd_project.stage, STAGE_PP)
+        self.assertEqual(
+            set(
+                rd_project.sections.exclude(code='COMMON')
+                .values_list('code', flat=True)
+            ),
+            {item['mark'] for item in PRESETS[(STAGE_RD, 'residential')]},
+            'у ПП доступна РД-часть как отдельная область',
+        )
+
+    def test_unknown_stage_rejected_on_create_from_template(self):
+        """Стадия вне перечня на пути создания — ``ValueError`` (M2).
+
+        ``create_project_from_template`` нормализовал стадию, но не проверял
+        перечень; теперь проверка одна — ``stages.ensure_known_stage`` внутри
+        ``create_project``, поэтому проект не создаётся.
+        """
+        for stage in ('EP', 'ЭП', 'p', 'XX'):
+            with self.subTest(stage=stage):
+                with self.assertRaises(ValueError) as caught:
+                    create_project_from_template(
+                        company=self.company,
+                        code=f'T-BAD-STAGE-{stage}',
+                        name='Плохая стадия',
+                        customer_id=None,
+                        gip=None,
+                        created_by=self.user,
+                        template_key=None,
+                        base_code='2345-12',
+                        stage=stage,
+                        object_type='residential',
+                        deploy_scope='rd',
+                    )
+                self.assertIn(stage, str(caught.exception))
+                self.assertFalse(
+                    Project.objects.filter(code=f'T-BAD-STAGE-{stage}').exists()
+                )
+
     def test_create_project_without_template(self):
         """Без шаблона: 0 разделов, 3 суперпапки."""
         project = create_project_from_template(
@@ -544,6 +624,29 @@ class LegacyStageAliasTests(TestCase):
         self.assertEqual(normalize_stage(STAGE_RD), STAGE_RD)
         self.assertEqual(normalize_stage(None), '')
         self.assertEqual(normalize_stage(''), '')
+
+    def test_legacy_alias_normalized_on_create_from_template(self):
+        """``create_project_from_template(stage='P')`` пишет в базу ``PD``.
+
+        M2 аудита С15: нормализация была, проверки перечня не было; теперь
+        оба шага делает ``stages.ensure_known_stage`` в ``create_project``.
+        """
+        project = create_project_from_template(
+            company=self.company,
+            code='LEGACY-WRITE',
+            name='Запись legacy-кода',
+            customer_id=None,
+            gip=None,
+            created_by=self.user,
+            template_key=None,
+            base_code='2345-12',
+            stage='P',
+            object_type='residential',
+            deploy_scope='pd',
+        )
+        project.refresh_from_db()
+        self.assertEqual(project.stage, STAGE_PD)
+        self.assertNotEqual(project.stage, 'P')
 
     def test_legacy_stage_uses_pd_template(self):
         """``TEMPLATE_BY_STAGE`` отвечает ПД-шаблоном и для legacy ``P``."""

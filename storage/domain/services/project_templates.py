@@ -35,6 +35,7 @@ from storage.domain.services.projects import create_project, create_section
 from storage.domain.services.section_selection import (
     ALL_SECTIONS,
     PRESET_SCOPES,
+    ensure_scope_allowed,
     preset_stages,
     resolve_scope_selection,
     resolve_template_selection,
@@ -60,9 +61,15 @@ def create_project_from_template(
     """Создаёт проект и, при необходимости, разделы/папки из шаблона.
 
     Если template_key пуст и object_type указан — разворачиваются пресеты
-    PRESETS по deploy_scope: 'pd' — П-пресет, 'rd' — РД-пресет,
-    'full' — оба (П под ПД, РД под РД). stage проекта: 'pd' → П, иначе РД.
+    PRESETS по deploy_scope: 'pd' — ПД-пресет, 'rd' — РД-пресет,
+    'full' — оба (ПД в ПД-ветке, РД в РД-ветке). Стадию ПД-части задаёт
+    стадия проекта (см. ``preset_stages``); без стадии её задаёт область:
+    'pd' → ПД, иначе РД.
     Если object_type не указан — прежний путь только по template_key.
+
+    ``deploy_scope`` проверяется доменом (``ensure_scope_allowed``): 'full'
+    (ПД+РД) для проекта стадии ПП — ``ValueError``, потому что РД-части у
+    ПП-проекта нет (§1.3). Проверка стоит до создания проекта.
 
     ``section_codes`` — коды разделов, отмеченные пользователем в форме
     создания (пустой набор и посторонний код — ``ValueError`` до создания
@@ -78,12 +85,17 @@ def create_project_from_template(
         raise PermissionDenied("Нет прав на создание проекта")
 
     # Стадия проекта: legacy-алиас `P` приводится к `PD` (§1.3, правило 4) —
-    # в базу неканоническое значение не пишется. Без стадии её задаёт область
-    # разворачивания: 'pd' → ПД, иначе РД.
+    # в базу неканоническое значение не пишется (перечень проверяет
+    # `create_project` через `stages.ensure_known_stage`). Без стадии её
+    # задаёт область разворачивания: 'pd' → ПД, иначе РД.
     if stage is None:
         stage = STAGE_PD if deploy_scope == 'pd' else STAGE_RD
     else:
         stage = normalize_stage(stage)
+
+    # Пара «область × стадия»: 'full' для ПП отвергается (решение владельца
+    # по M4) — одной проверкой здесь и в `deploy_preset_to_project`.
+    ensure_scope_allowed(deploy_scope, stage)
 
     template = PROJECT_TEMPLATES.get(template_key)
     # Выбор пользователя проверяем до создания проекта: посторонний код или
@@ -198,10 +210,11 @@ def _populate_presets(
     ``selected_codes`` — разделы, отмеченные пользователем в форме создания:
     на каждой стадии создаются только те коды пресета, что входят в выбор
     (``ALL_SECTIONS`` — весь пресет). Для каждой стадии из области — свой
-    пресет в своей корневой папке (ПД для ПП и ПД, РД для РД; стадию ПД-части
+    пресет в своей корневой папке (ПД-пресет для ПП и ПД — у ПП это ПП-пресет
+    из пяти кодов, у ПД — ПД-пресет; РД-пресет для РД; стадию ПД-части
     задаёт стадия проекта, см. ``preset_stages``). Разделы создаются
     только при отсутствии (get_or_create), переименования существующих
-    разделов не выполняются. Пресет РД с кодом, уже созданным пресетом П
+    разделов не выполняются. Пресет РД с кодом, уже созданным ПД/ПП-пресетом
     (например, ЭОМ), не дублирует раздел: коды уникальны в проекте.
     """
     selected = resolve_scope_selection(
@@ -366,9 +379,12 @@ def deploy_preset_to_project(
 ) -> list[dict]:
     """Разворачивает пресет (stage, object_type) в существующий проект.
 
-    deploy_scope: 'pd' — только ПД, 'rd' — только РД, 'full' — ПД и РД.
+    deploy_scope: 'pd' — только ПД-часть, 'rd' — только РД, 'full' — обе.
     ПД-часть берёт пресет стадии проекта: у проекта ПП разворачивается
-    ПП-пресет (5 кодов) по той же ПД-ветке структуры.
+    ПП-пресет (5 кодов) по той же ПД-ветке структуры. Пара «область × стадия»
+    проверяется доменом (``ensure_scope_allowed``): 'full' для проекта стадии
+    ПП — ``ValueError`` (РД-части у ПП-проекта нет, §1.3), отказ приходит до
+    любых записей.
     Только создаёт недостающее: существующие разделы и папки не переименовываются
     и не дублируются, повторный вызов на том же проекте возвращает пустой список.
     Возвращает список созданных сущностей (для лога): dict с ключами
@@ -382,6 +398,7 @@ def deploy_preset_to_project(
         raise ValueError("Проект находится в корзине")
     if not project.object_type:
         raise ValueError("У проекта не указан тип объекта (object_type)")
+    ensure_scope_allowed(deploy_scope, project.stage)
     for stage in preset_stages(deploy_scope, project.stage):
         if (stage, project.object_type) not in PRESETS:
             raise ValueError(
