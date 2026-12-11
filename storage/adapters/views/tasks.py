@@ -565,6 +565,12 @@ class TaskDetailView(LoginRequiredMixin, _DesignTaskCardMixin, View):
             ),
             'wave_options': wave_options,
         }
+        # Ф0.2 (спека 4.0 §2.2 п. 5): блок «Приёмка работы» — кнопки
+        # «Принять работу» (руководитель группы раздела-цели, ГИП, админ)
+        # и «Назначить исполнителя» (руководитель раздела-источника).
+        from waves.adapters.section_views import task_section_work_context
+
+        context.update(task_section_work_context(user, task))
         context.update(flags)
         return render(request, self.template_name, context)
 

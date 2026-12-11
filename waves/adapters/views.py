@@ -4,6 +4,12 @@
 здесь только доступ к объектам, разбор ввода и сообщения. Вкладка
 «Циклы» рендерится в карточке проекта (storage.ProjectDetailView), её
 контекст собирает ``waves.adapters.tab``.
+
+Пакет Ф0.2: карточка цикла показывает реальный блок «Комплекты»
+(список комплектов цикла с прогрессом гейта) — вьюхи комплекта живут в
+``waves.adapters.increment_views``, шаблонов — в
+``waves.adapters.dod_views``, руководителя группы — в
+``waves.adapters.section_views``.
 """
 
 from datetime import date
@@ -11,14 +17,19 @@ from datetime import date
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views import View
 
 from storage.domain.models import DesignTask
-from storage.domain.services import get_accessible_projects
 
+from waves.adapters.common import (
+    form_error_status,
+    htmx_redirect,
+    parse_date,
+    project_or_404,
+)
+from waves.domain import dod, increments
 from waves.domain.models import Wave
 from waves.domain.services import (
     WAVE_STATUS_BADGES,
@@ -51,32 +62,6 @@ WAVE_ACTIONS_BY_STATUS = {
 }
 
 
-def _project_or_404(user, project_id):
-    """Проект только из доступных пользователю (чужая компания → 404)."""
-    return get_object_or_404(
-        get_accessible_projects(user), pk=project_id,
-    )
-
-
-def _htmx_redirect(request, url):
-    """После успешного POST: HTMX получает 204 + HX-Redirect (без modal)."""
-    if getattr(request, 'htmx', False):
-        response = HttpResponse(status=204)
-        response['HX-Redirect'] = url
-        return response
-    return redirect(url)
-
-
-def _parse_date(raw, field_label):
-    raw = (raw or '').strip()
-    if not raw:
-        raise ValueError(f'Укажите {field_label}')
-    try:
-        return date.fromisoformat(raw)
-    except ValueError:
-        raise ValueError(f'Некорректная дата: {field_label}') from None
-
-
 class WaveCreateView(LoginRequiredMixin, View):
     """HTMX-форма «Новый цикл» (GET — фрагмент, POST — создание).
 
@@ -100,7 +85,7 @@ class WaveCreateView(LoginRequiredMixin, View):
         }
 
     def get(self, request, project_id):
-        project = _project_or_404(request.user, project_id)
+        project = project_or_404(request.user, project_id)
         if not can_view_cycles(request.user, project):
             raise PermissionDenied('Циклы проекта вам недоступны')
         if not can_manage_cycles(request.user, project):
@@ -112,7 +97,7 @@ class WaveCreateView(LoginRequiredMixin, View):
         )
 
     def post(self, request, project_id):
-        project = _project_or_404(request.user, project_id)
+        project = project_or_404(request.user, project_id)
         if not can_view_cycles(request.user, project):
             raise PermissionDenied('Циклы проекта вам недоступны')
         if not can_manage_cycles(request.user, project):
@@ -128,8 +113,8 @@ class WaveCreateView(LoginRequiredMixin, View):
         errors = []
         start_date = end_date = None
         try:
-            start_date = _parse_date(form_data['start_date'], 'дату начала')
-            end_date = _parse_date(form_data['end_date'], 'дату окончания')
+            start_date = parse_date(form_data['start_date'], 'дату начала')
+            end_date = parse_date(form_data['end_date'], 'дату окончания')
         except ValueError as exc:
             errors.append(str(exc))
 
@@ -147,14 +132,13 @@ class WaveCreateView(LoginRequiredMixin, View):
                 errors.append(str(exc))
 
         if errors:
-            status = 200 if getattr(request, 'htmx', False) else 400
             return render(
                 request,
                 self.template_name,
                 self._context(
                     request, project, form_data=form_data, errors=errors,
                 ),
-                status=status,
+                status=form_error_status(request),
             )
 
         messages.success(
@@ -164,7 +148,7 @@ class WaveCreateView(LoginRequiredMixin, View):
         notice = getattr(wave, 'date_overlap_notice', None)
         if notice:
             messages.warning(request, notice)
-        return _htmx_redirect(
+        return htmx_redirect(
             request,
             reverse('storage:project_detail', args=[project.pk])
             + '?tab=cycles',
@@ -172,10 +156,12 @@ class WaveCreateView(LoginRequiredMixin, View):
 
 
 class WaveDetailView(LoginRequiredMixin, View):
-    """Карточка цикла: цель, даты, статус, «Комплект работ», заглушки.
+    """Карточка цикла: цель, даты, статус, «Комплект работ», «Комплекты».
 
-    Блоки «Комплекты» и «Протоколы» — заглушки: появятся в Ф0.2/Ф0.3.
-    Заказчик карточку не видит (403).
+    Пакет Ф0.2: блок «Комплекты» — реальный список комплектов цикла
+    (статус-чип, имя, прогресс гейта «3/7») с кнопкой «Новый комплект».
+    Блок «Протоколы» остаётся заглушкой Ф0.3. Заказчик карточку не
+    видит (403).
     """
 
     template_name = 'waves/wave_detail.html'
@@ -232,6 +218,20 @@ class WaveDetailView(LoginRequiredMixin, View):
             ),
             'can_manage_wave': can_manage,
             'wave_actions': actions,
+            # Ф0.2: блок «Комплекты» (прогресс гейта — аннотациями, без N+1).
+            'increments': list(increments.list_wave_increments(wave)),
+            'can_manage_increments': increments.can_manage_increments(
+                request.user, wave.project,
+            ),
+            'can_create_increment': (
+                increments.can_manage_increments(request.user, wave.project)
+                and wave.status in (
+                    Wave.Status.PLANNED, Wave.Status.IN_PROGRESS,
+                )
+            ),
+            'can_manage_dod_templates': dod.can_manage_dod_templates(
+                request.user,
+            ),
         })
 
 
@@ -300,7 +300,7 @@ class TaskWaveAssignView(LoginRequiredMixin, View):
     """
 
     def post(self, request, project_id, task_id):
-        project = _project_or_404(request.user, project_id)
+        project = project_or_404(request.user, project_id)
         task = get_object_or_404(
             DesignTask.objects.filter(project=project), pk=task_id,
         )

@@ -396,6 +396,14 @@ class _ProjectContextMixin:
         if can_manage_participants:
             context['participants'] = list_project_participants(user, project)
             context['membership_role_choices'] = ProjectMembership.ROLE_IN_PROJECT_CHOICES
+            # Ф0.2 (спека 4.0 §2.2 п. 5): блок «Руководители разделов» на
+            # странице «Участники проекта» — таблица раздел × руководитель ×
+            # «подпись ГАП» и форма назначения (сервисы Ф0.1). Права —
+            # can_manage_cycles (ГИП/админ проекта); вкладка и так только
+            # для них, но блок перепроверяет право сам.
+            from waves.adapters.section_views import section_leaders_context
+
+            context.update(section_leaders_context(user, project))
 
         if active_tab == 'trash':
             context['trash'] = get_trash(user, project)
@@ -523,6 +531,20 @@ class _ProjectContextMixin:
 
         tasks = list(list_tasks(project, user, role_filter))
 
+        # Ф0.2 (спека 4.0 §2.2 п. 5): фильтр «задания моего раздела» —
+        # задания, где раздел пользователя участвует как источник или цель
+        # (руководитель группы ведёт работы своего раздела в обе стороны).
+        # Основа — сервис section_tasks: он сам ограничивает выборку
+        # назначенными разделами и проектом. Пересечение с list_tasks не
+        # годится: руководитель группы не ГИП, и list_tasks отдаёт ему
+        # только назначенные лично задания (role_filter='incoming').
+        from waves.domain import section_work
+
+        has_my_sections = section_work.has_section_assignments(user, project)
+        mine_filter = self.request.GET.get('mine') == '1' and has_my_sections
+        if mine_filter:
+            tasks = list(section_work.section_tasks(user, project))
+
         # Фильтры отображения (статус / приоритет / срок). Правила
         # просрочки — как в task_summary_for_gip: терминальные статусы
         # (ACCEPTED, CANCELLED) просроченными не считаются.
@@ -611,6 +633,10 @@ class _ProjectContextMixin:
             'can_issue_task': _can_issue_task(user, project),
             # Этап 6 (спека 4.4): вход на дашборд ГИПа из тулбара вкладки.
             'can_view_all_tasks': can_view_all,
+            # Ф0.2: фильтр «задания моего раздела» для руководителя группы.
+            'has_section_assignments': has_my_sections,
+            'task_mine_filter': mine_filter,
+            'my_leader_sections': list(section_work.my_sections(user, project)),
         }
 
     def _get_issues_context(self, user, project):

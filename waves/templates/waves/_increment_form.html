@@ -1,0 +1,95 @@
+{% comment %}
+HTMX-фрагмент формы сборки комплекта (пакет Ф0.2, спека 4.0 §2.2 п. 5).
+
+Название комплекта и состав — чекбоксы версий документов проекта с
+поиском по шифру/названию. Состав ссылается на версии, а не копирует их:
+взятая версия остаётся той же при последующих загрузках документа.
+Форма возвращается в тело модала #incrementCreateModalBody при ошибках
+(200, чтобы htmx подменил фрагмент) и при первом открытии.
+{% endcomment %}
+<div data-role="increment-form">
+    {% if errors %}
+        <div class="alert alert-danger" role="alert" data-role="increment-form-errors">
+            <ul class="mb-0 ps-3">
+                {% for error in errors %}
+                    <li>{{ error }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+    {% endif %}
+
+    {# Поиск по проекту: GET-фрагмент, поле названия переносится hx-include. #}
+    <form hx-get="{% url 'waves:increment_create' wave.pk %}"
+          hx-target="#incrementCreateModalBody"
+          hx-swap="innerHTML"
+          hx-include="#incrementName"
+          class="d-flex gap-2 align-items-end mb-3"
+          data-role="increment-version-search">
+        <div class="flex-grow-1">
+            <label class="form-label small text-muted mb-1" for="incrementQuery">Поиск версий по проекту</label>
+            <input type="search" class="form-control form-control-sm"
+                   id="incrementQuery" name="q" value="{{ query }}"
+                   placeholder="Шифр или название документа">
+        </div>
+        <button type="submit" class="btn btn-sm btn-outline-secondary">Найти</button>
+    </form>
+
+    <form method="post"
+          action="{% url 'waves:increment_create' wave.pk %}"
+          hx-post="{% url 'waves:increment_create' wave.pk %}"
+          hx-target="#incrementCreateModalBody"
+          hx-swap="innerHTML"
+          data-role="increment-form-form">
+        {% csrf_token %}
+
+        <div class="mb-3">
+            <label class="form-label fw-semibold" for="incrementName">Название комплекта</label>
+            <input type="text" class="form-control" id="incrementName" name="name"
+                   maxlength="255" required
+                   data-role="increment-name"
+                   placeholder="Например: ПД АР — предъявление №1"
+                   value="{{ form_data.name }}">
+        </div>
+
+        <div class="mb-2 fw-semibold small">Состав комплекта</div>
+        {% if versions %}
+            <div class="border rounded p-2 mb-3" style="max-height: 18rem; overflow-y: auto;"
+                 data-role="increment-version-list">
+                {% for version in versions %}
+                    <div class="form-check" data-role="increment-version-row">
+                        <input class="form-check-input" type="checkbox"
+                               name="version_ids" value="{{ version.pk }}"
+                               id="incVersion{{ version.pk }}"
+                               data-role="increment-version-checkbox"
+                               {% if version.is_selected %}checked{% endif %}>
+                        <label class="form-check-label small" for="incVersion{{ version.pk }}">
+                            <span class="badge text-bg-light border">{{ version.document.section.code }}</span>
+                            <span class="fw-semibold">{{ version.document.code }}</span>
+                            — {{ version.document.name }}
+                            <span class="text-muted">· версия {{ version.version_number }} от {{ version.uploaded_at|date:"d.m.Y" }}</span>
+                        </label>
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="alert alert-warning py-2 px-3 small" data-role="increment-versions-empty">
+                По этому запросу версий нет — измените поиск. Комплект собирается
+                из существующих версий документов проекта.
+            </div>
+        {% endif %}
+
+        <div class="d-flex justify-content-end gap-2">
+            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
+                Отмена
+            </button>
+            <button type="submit" class="btn btn-primary" data-role="increment-submit">
+                <i class="bi bi-check2 me-1" aria-hidden="true"></i>
+                Собрать комплект
+            </button>
+        </div>
+        <div class="form-text">
+            Чек-лист контроля готовности создаётся из активного шаблона
+            (страница «Шаблоны контроля готовности»).
+        </div>
+    </form>
+</div>

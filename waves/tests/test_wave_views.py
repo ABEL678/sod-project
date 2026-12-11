@@ -314,7 +314,8 @@ class WaveDetailTests(WaveViewTestBase):
         self.assertContains(response, 'data-role="wave-goal"')
         self.assertContains(response, 'data-role="wave-tasks"')
         self.assertContains(response, 'Шифровка листов')
-        self.assertContains(response, 'data-role="wave-increments-placeholder"')
+        # Ф0.2 заменил заглушку «Комплекты» реальным блоком (§2.2 п. 5).
+        self.assertContains(response, 'data-role="wave-increments"')
         self.assertContains(response, 'data-role="wave-records-placeholder"')
         self.assertContains(response, 'data-role="wave-actions"')
 

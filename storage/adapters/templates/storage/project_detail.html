@@ -406,6 +406,105 @@
                         </tbody>
                     </table>
                 </div>
+
+                {% comment %}
+                Ф0.2 (спека 4.0 §2.2 п. 5): блок «Руководители разделов».
+                Таблица раздел × руководитель × «подпись ГАП», назначение и
+                снятие — POST в сервисы Ф0.1 (assign_section_leader /
+                remove_section_leader). Виден только ГИП/админу проекта.
+                {% endcomment %}
+                {% if can_manage_section_leaders %}
+                    <div class="toolbar mt-4" data-role="section-leaders-toolbar">
+                        <span class="fw-semibold">
+                            <i class="bi bi-people me-2" aria-hidden="true"></i>Руководители разделов
+                        </span>
+                        <span class="badge text-bg-light border" data-role="section-leaders-count">{{ leaders_count }}</span>
+                        <span class="toolbar-spacer"></span>
+                        <span class="text-muted small">
+                            Права руководителя действуют только в назначенном разделе
+                        </span>
+                    </div>
+
+                    {% if section_leaders %}
+                        <div class="table-responsive" data-role="section-leaders-table">
+                            <table class="table table-hover align-middle mb-2">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Раздел</th>
+                                        <th>Руководитель</th>
+                                        <th>Подпись ГАП</th>
+                                        <th class="text-end">Действие</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for assignment in section_leaders %}
+                                        <tr data-role="section-leader-row">
+                                            <td>
+                                                <span class="badge text-bg-light border">{{ assignment.section.code }}</span>
+                                                {{ assignment.section.name }}
+                                            </td>
+                                            <td>{{ assignment.user.get_full_name|default:assignment.user.username }}</td>
+                                            <td>
+                                                {% if assignment.is_gap %}
+                                                    <span class="badge text-bg-info" data-role="section-leader-gap">ГАП</span>
+                                                {% else %}
+                                                    <span class="text-muted">—</span>
+                                                {% endif %}
+                                            </td>
+                                            <td class="text-end">
+                                                <form method="post"
+                                                      action="{% url 'waves:section_leader_remove' project.pk assignment.section_id %}"
+                                                      data-role="section-leader-remove">
+                                                    {% csrf_token %}
+                                                    <button type="submit" class="btn btn-sm btn-outline-danger">Снять</button>
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="text-muted small py-3" data-role="section-leaders-empty">
+                            Руководители разделов не назначены
+                        </div>
+                    {% endif %}
+
+                    <form method="post"
+                          action="{% url 'waves:section_leader_assign' project.pk %}"
+                          class="d-flex flex-wrap gap-2 align-items-end mb-4"
+                          data-role="section-leader-assign">
+                        {% csrf_token %}
+                        <div>
+                            <label class="form-label small text-muted mb-1" for="sectionLeaderSection">Раздел</label>
+                            <select class="form-select form-select-sm" id="sectionLeaderSection" name="section"
+                                    data-role="section-leader-section">
+                                {% for section in leader_sections %}
+                                    <option value="{{ section.pk }}">{{ section.code }} — {{ section.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label small text-muted mb-1" for="sectionLeaderUser">Участник</label>
+                            <select class="form-select form-select-sm" id="sectionLeaderUser" name="user"
+                                    data-role="section-leader-user">
+                                {% for candidate in leader_candidates %}
+                                    <option value="{{ candidate.pk }}">{{ candidate.get_full_name|default:candidate.username }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="form-check mb-1">
+                            <input class="form-check-input" type="checkbox" value="1" id="sectionLeaderGap"
+                                   name="is_gap" data-role="section-leader-gap-checkbox">
+                            <label class="form-check-label small" for="sectionLeaderGap">
+                                Подпись ГАП (только раздел {{ gap_section_code }})
+                            </label>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-primary" data-role="section-leader-submit">
+                            <i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Назначить
+                        </button>
+                    </form>
+                {% endif %}
             {% elif active_tab == 'trash' and can_manage_participants %}
                 <div class="toolbar" data-role="trash-toolbar">
                     <span class="fw-semibold"><i class="bi bi-trash3 me-2" aria-hidden="true"></i>Корзина</span>
@@ -539,6 +638,19 @@
                                     {{ segment.label }}
                                 </a>
                             {% endfor %}
+                            {% comment %}
+                            Ф0.2: фильтр «задания моего раздела» — только у
+                            руководителя группы с назначением на раздел.
+                            {% endcomment %}
+                            {% if has_section_assignments %}
+                                <a class="zone-chip {% if task_mine_filter %}is-active{% endif %}"
+                                   href="?tab=tasks&amp;role_filter={{ active_role_filter }}&amp;mine={% if task_mine_filter %}0{% else %}1{% endif %}"
+                                   data-role="task-mine-filter"
+                                   title="Разделы: {% for s in my_leader_sections %}{{ s.code }}{% if not forloop.last %}, {% endif %}{% endfor %}">
+                                    <i class="bi bi-person-check" aria-hidden="true"></i>
+                                    Задания моего раздела
+                                </a>
+                            {% endif %}
                         </nav>
 
                         {# Фильтры (спека 4.1): статус, срок, приоритет — обычная GET-форма. #}
@@ -547,6 +659,9 @@
                               aria-label="Фильтры заданий" data-role="tasks-filters">
                             <input type="hidden" name="tab" value="tasks">
                             <input type="hidden" name="role_filter" value="{{ active_role_filter }}">
+                            {% if task_mine_filter %}
+                                <input type="hidden" name="mine" value="1">
+                            {% endif %}
                             {% if task_source_filter and task_target_filter %}
                                 <input type="hidden" name="task_source" value="{{ task_source_filter }}">
                                 <input type="hidden" name="task_target" value="{{ task_target_filter }}">

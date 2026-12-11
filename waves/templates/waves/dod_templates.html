@@ -1,0 +1,150 @@
+{% extends 'storage/base.html' %}
+
+{% comment %}
+Страница «Шаблоны контроля готовности» (пакет Ф0.2, спека 4.0 §2.2 п. 5).
+
+Список шаблонов с пунктами (вид и обязательность), включение активного
+шаблона и правка пунктов. Правка — ГИП и администратор
+(waves.domain.dod.can_manage_dod_templates); остальным ролям страница
+закрыта (403). Подсказка «Правка шаблона не меняет уже собранные
+комплекты» повторяет правило снимка гейта.
+{% endcomment %}
+
+{% block title %}Шаблоны контроля готовности — Stream-CAD{% endblock %}
+
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Шаблоны контроля готовности" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5" data-role="dod-templates-page">
+    {% if messages %}
+        <div class="flash-stack mb-3" data-role="dod-templates-messages">
+            {% for message in messages %}
+                <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} mb-0">{{ message }}</div>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-1">Шаблоны контроля готовности</h1>
+            <div class="text-muted small">
+                Чек-лист комплекта создаётся снимком активного шаблона при сборке.
+                Правка шаблона не меняет уже собранные комплекты.
+            </div>
+        </div>
+        <button type="button"
+                class="btn btn-sm btn-primary"
+                data-role="dod-template-create"
+                hx-get="{% url 'waves:dod_template_create' %}"
+                hx-target="#dodTemplateFormBody"
+                hx-swap="innerHTML"
+                data-bs-toggle="modal"
+                data-bs-target="#dodTemplateFormModal">
+            <i class="bi bi-plus-lg" aria-hidden="true"></i>
+            Новый шаблон
+        </button>
+    </div>
+
+    <div class="alert alert-light border small" data-role="dod-templates-active-hint">
+        {% if active_template %}
+            Активный шаблон: <span class="fw-semibold" data-role="dod-active-template">{{ active_template.name }}</span>.
+            Комплекты на него опираются при сборке.
+        {% else %}
+            <span data-role="dod-no-active-template">Активного шаблона нет — новые комплекты не собираются,
+            пока шаблон не включён.</span>
+        {% endif %}
+    </div>
+
+    {% if templates %}
+        <ul class="list-group shadow-sm" data-role="dod-templates-list">
+            {% for template in templates %}
+                <li class="list-group-item" data-role="dod-template-row">
+                    <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                        <span class="fw-semibold" data-role="dod-template-name">{{ template.name }}</span>
+                        <span class="badge text-bg-light border">{{ template.get_scope_display }}</span>
+                        {% if template.is_active %}
+                            <span class="badge text-bg-success" data-role="dod-template-active">активный</span>
+                        {% endif %}
+                        <span class="badge text-bg-light border" data-role="dod-template-items-count">
+                            пунктов: {{ template.items_count }}
+                        </span>
+                        <span class="toolbar-spacer ms-auto"></span>
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary"
+                                data-role="dod-template-edit"
+                                hx-get="{% url 'waves:dod_template_edit' template.pk %}"
+                                hx-target="#dodTemplateFormBody"
+                                hx-swap="innerHTML"
+                                data-bs-toggle="modal"
+                                data-bs-target="#dodTemplateFormModal">
+                            <i class="bi bi-pencil me-1" aria-hidden="true"></i>Править
+                        </button>
+                        {% if template.is_active %}
+                            <form method="post"
+                                  action="{% url 'waves:dod_template_deactivate' template.pk %}"
+                                  data-role="dod-template-deactivate">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-outline-secondary">Выключить</button>
+                            </form>
+                        {% else %}
+                            <form method="post"
+                                  action="{% url 'waves:dod_template_activate' template.pk %}"
+                                  data-role="dod-template-activate">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-success">Сделать активным</button>
+                            </form>
+                        {% endif %}
+                    </div>
+                    {% if template.item_list %}
+                        <ul class="list-unstyled small mb-0 ms-2" data-role="dod-template-items">
+                            {% for item in template.item_list %}
+                                <li data-role="dod-template-item">
+                                    <span class="text-muted cde-tnum">{{ item.order }}.</span>
+                                    {{ item.label }}
+                                    <span class="badge text-bg-light border">{{ item.get_kind_display }}</span>
+                                    {% if item.section %}
+                                        <span class="badge text-bg-light border">раздел {{ item.section.code }}</span>
+                                    {% endif %}
+                                    {% if not item.is_required %}
+                                        <span class="badge text-bg-light border">необязательный</span>
+                                    {% endif %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <div class="small text-muted" data-role="dod-template-items-empty">
+                            Пунктов нет — шаблон без чек-листа не соберёт гейт.
+                        </div>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <div class="text-center text-muted py-5" data-role="dod-templates-empty">
+            <i class="bi bi-ui-checks fs-1 d-block mb-2" aria-hidden="true"></i>
+            <div class="fw-semibold">Шаблонов ещё нет</div>
+            <div class="small">Создайте шаблон — и включите его активным.</div>
+        </div>
+    {% endif %}
+
+    {% comment %}HTMX-модал формы шаблона: тело подгружается из waves:_dod_template_form.{% endcomment %}
+    <div class="modal fade" id="dodTemplateFormModal" tabindex="-1"
+         aria-labelledby="dodTemplateFormModalTitle" aria-hidden="true"
+         data-role="dod-template-modal">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="dodTemplateFormModalTitle">Шаблон контроля готовности</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+                </div>
+                <div class="modal-body" id="dodTemplateFormBody"
+                     data-role="dod-template-form-container">
+                    <p class="text-muted small mb-0">Загрузка формы…</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</main>
+{% endblock %}

@@ -1,0 +1,343 @@
+{% extends 'storage/base.html' %}
+
+{% comment %}
+Карточка предъявляемого комплекта (пакет Ф0.2, спека 4.0 §2.2 п. 5).
+
+Блоки: состав (таблица документ/версия/дата/комментарий; «Добавить
+версию» и «Убрать» — только в «Черновике»), чек-лист контроля готовности
+(прогресс, кнопка закрытия пункта активна по правам — матрица
+can_close_dod_item), «Замечания комплекта» (read-only, ссылки в карточки
+документов) и кнопка «Готов» с текстом отказа при незакрытом гейте.
+
+Права и переходы — в домене (waves.domain.increments); шаблон лишь не
+показывает заведомо недоступные кнопки. Заказчику карточка закрыта (403).
+{% endcomment %}
+
+{% block title %}Комплект №{{ increment.number }} — {{ project.name }} — Stream-CAD{% endblock %}
+
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_project=project topbar_title="Комплект" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5" data-role="increment-card">
+    {% if messages %}
+        <div class="flash-stack mb-3" data-role="increment-messages">
+            {% for message in messages %}
+                <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} mb-0">{{ message }}</div>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <a href="{% url 'waves:wave_detail' wave.pk %}" class="small text-decoration-none"
+               data-role="increment-back">← К циклу №{{ wave.number }}</a>
+            <h1 class="h4 mb-1">
+                Комплект №{{ increment.number }} · {{ increment.name }}
+                <span class="badge {{ status_badge }} align-middle" data-role="increment-status">{{ increment.get_status_display }}</span>
+            </h1>
+            <div class="text-muted small">
+                Цикл №{{ wave.number }} · {{ project.code }} ·
+                собрал {{ increment.created_by.get_full_name|default:increment.created_by.username }}
+                · {{ increment.created_at|date:"d.m.Y H:i" }}
+            </div>
+        </div>
+        <div class="d-flex gap-2 flex-wrap">
+            {% if can_manage_increment and is_draft %}
+                <button type="button" class="btn btn-sm btn-outline-danger"
+                        data-role="increment-delete"
+                        data-bs-toggle="modal" data-bs-target="#incrementDeleteModal">
+                    <i class="bi bi-trash3 me-1" aria-hidden="true"></i>Удалить черновик
+                </button>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-lg-8">
+            <div class="card shadow-sm mb-3" data-role="increment-composition">
+                <div class="card-header fw-semibold d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <span>
+                        <i class="bi bi-files me-2" aria-hidden="true"></i>Состав комплекта
+                        <span class="badge text-bg-light border ms-1" data-role="increment-items-count">{{ items|length }}</span>
+                    </span>
+                    {% if not is_draft %}
+                        <span class="small text-muted" data-role="increment-composition-frozen">
+                            Состав зафиксирован: меняется только в «Черновике».
+                        </span>
+                    {% endif %}
+                </div>
+                <div class="card-body p-0">
+                    {% if items %}
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0" data-role="increment-items">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Раздел</th>
+                                        <th>Документ</th>
+                                        <th>Версия</th>
+                                        <th>Загружена</th>
+                                        <th>Комментарий</th>
+                                        {% if can_manage_increment and is_draft %}<th class="text-end">Действие</th>{% endif %}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for item in items %}
+                                        <tr data-role="increment-item-row">
+                                            <td class="small text-nowrap">
+                                                <span class="badge text-bg-light border">{{ item.document_version.document.section.code }}</span>
+                                            </td>
+                                            <td>
+                                                <a href="{% url 'storage:document_detail' item.document_version.document.pk %}"
+                                                   class="text-decoration-none">{{ item.document_version.document.code }}</a>
+                                                <div class="small text-muted">{{ item.document_version.document.name }}</div>
+                                            </td>
+                                            <td class="cde-tnum">{{ item.document_version.version_number }}</td>
+                                            <td class="small cde-tnum">{{ item.document_version.uploaded_at|date:"d.m.Y" }}</td>
+                                            <td class="small text-muted">{{ item.comment|default:"—" }}</td>
+                                            {% if can_manage_increment and is_draft %}
+                                                <td class="text-end">
+                                                    <form method="post"
+                                                          action="{% url 'waves:increment_item_remove' increment.pk item.pk %}"
+                                                          data-role="increment-item-remove">
+                                                        {% csrf_token %}
+                                                        <button type="submit" class="btn btn-sm btn-outline-danger">Убрать</button>
+                                                    </form>
+                                                </td>
+                                            {% endif %}
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="p-4 text-center text-muted small" data-role="increment-items-empty">
+                            В комплекте нет версий документов — состав пуст.
+                        </div>
+                    {% endif %}
+                </div>
+                {% if can_manage_increment and is_draft %}
+                    <div class="card-footer bg-white">
+                        {% if available_versions %}
+                            <form method="post"
+                                  action="{% url 'waves:increment_item_add' increment.pk %}"
+                                  class="d-flex gap-2 align-items-end flex-wrap"
+                                  data-role="increment-item-add">
+                                {% csrf_token %}
+                                <div class="flex-grow-1">
+                                    <label class="form-label small text-muted mb-1" for="incrementAddVersion">Добавить версию</label>
+                                    <select class="form-select form-select-sm" id="incrementAddVersion" name="version_id">
+                                        {% for version in available_versions %}
+                                            <option value="{{ version.pk }}">
+                                                {{ version.document.section.code }} · {{ version.document.code }} — версия {{ version.version_number }}
+                                            </option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <button type="submit" class="btn btn-sm btn-outline-primary">
+                                    <i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Добавить версию
+                                </button>
+                            </form>
+                        {% else %}
+                            <span class="small text-muted" data-role="increment-add-empty">
+                                Все версии документов проекта уже в составе.
+                            </span>
+                        {% endif %}
+                    </div>
+                {% endif %}
+            </div>
+
+            <div class="card shadow-sm mb-3">
+                <div class="card-header fw-semibold d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <span>
+                        <i class="bi bi-check2-square me-2" aria-hidden="true"></i>Замечания комплекта
+                    </span>
+                    <span class="badge text-bg-light border" data-role="increment-issues-count">{{ issues|length }}</span>
+                </div>
+                <div class="card-body">
+                    {% if issues %}
+                        <ul class="list-group list-group-flush small" data-role="increment-issues">
+                            {% for issue in issues %}
+                                <li class="list-group-item px-0" data-role="increment-issue-row">
+                                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
+                                        <span>
+                                            <a href="{% url 'storage:document_detail' issue.document_id %}"
+                                               class="text-decoration-none fw-semibold">{{ issue.document.code }}</a>
+                                            · {{ issue.description|truncatechars:140 }}
+                                        </span>
+                                        <span class="text-muted">{{ issue.get_status_display }}</span>
+                                    </div>
+                                    {% if issue.author %}
+                                        <div class="text-muted mt-1">
+                                            Автор: {{ issue.author.get_full_name|default:issue.author.username }}
+                                            {% if issue.version %}· версия {{ issue.version.version_number }}{% endif %}
+                                            {% if issue.due_date %}· срок {{ issue.due_date|date:"d.m.Y" }}{% endif %}
+                                        </div>
+                                    {% endif %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <p class="text-muted small mb-0" data-role="increment-issues-empty">
+                            Открытых замечаний нет
+                        </p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="card shadow-sm mb-3" data-role="increment-dod">
+                <div class="card-header fw-semibold d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-shield-check me-2" aria-hidden="true"></i>Контроль готовности</span>
+                    <span class="badge text-bg-light border" data-role="increment-progress">{{ progress_done }}/{{ progress_total }}</span>
+                </div>
+                <div class="card-body">
+                    {% if dod_items %}
+                        <ul class="list-group list-group-flush small" data-role="increment-dod-items">
+                            {% for dod_item in dod_items %}
+                                <li class="list-group-item px-0" data-role="increment-dod-item">
+                                    <div class="d-flex justify-content-between align-items-start gap-2">
+                                        <div>
+                                            <div>
+                                                {% if dod_item.is_done %}
+                                                    <i class="bi bi-check-circle-fill me-1" aria-hidden="true"></i>
+                                                {% else %}
+                                                    <i class="bi bi-circle me-1" aria-hidden="true"></i>
+                                                {% endif %}
+                                                {{ dod_item.label }}
+                                                {% if not dod_item.is_required %}
+                                                    <span class="badge text-bg-light border">необязательный</span>
+                                                {% endif %}
+                                            </div>
+                                            {% if dod_item.is_done %}
+                                                <div class="text-muted mt-1">
+                                                    {{ dod_item.done_by.get_full_name|default:dod_item.done_by.username|default:"—" }}
+                                                    · {{ dod_item.done_at|date:"d.m.Y H:i" }}
+                                                </div>
+                                            {% endif %}
+                                            {% if dod_item.comment %}
+                                                <div class="mt-1 border-start ps-2">{{ dod_item.comment }}</div>
+                                            {% endif %}
+                                        </div>
+                                        {% if dod_item.can_close and is_draft %}
+                                            <form method="post"
+                                                  action="{% url 'waves:increment_dod_item' increment.pk dod_item.pk %}"
+                                                  data-role="increment-dod-toggle">
+                                                {% csrf_token %}
+                                                <button type="submit"
+                                                        class="btn btn-sm {% if dod_item.is_done %}btn-outline-secondary{% else %}btn-outline-primary{% endif %} text-nowrap"
+                                                        data-role="increment-dod-button">
+                                                    {% if dod_item.is_done %}Снять{% else %}Закрыть{% endif %}
+                                                </button>
+                                            </form>
+                                        {% elif not dod_item.is_done %}
+                                            <span class="text-muted small text-nowrap"
+                                                  title="{{ dod_item.permission_error }}"
+                                                  data-role="increment-dod-denied">
+                                                {% if not is_draft %}гейт зафиксирован{% else %}не ваша роль{% endif %}
+                                            </span>
+                                        {% endif %}
+                                    </div>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <p class="text-muted small mb-0" data-role="increment-dod-empty">
+                            Пунктов контроля готовности нет — чек-лист не сформирован.
+                        </p>
+                    {% endif %}
+                </div>
+                {% if can_manage_increment %}
+                    <div class="card-footer bg-white">
+                        {% if is_draft %}
+                            {% if ready_refusal %}
+                                <div class="alert alert-warning py-2 px-3 small mb-2" data-role="increment-ready-blocked">
+                                    {{ ready_refusal }}
+                                </div>
+                            {% endif %}
+                            <form method="post"
+                                  action="{% url 'waves:increment_ready' increment.pk %}"
+                                  data-role="increment-ready-form">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-success w-100"
+                                        data-role="increment-ready">
+                                    <i class="bi bi-check2-all me-1" aria-hidden="true"></i>Готов
+                                </button>
+                            </form>
+                        {% else %}
+                            <span class="small text-muted" data-role="increment-ready-done">
+                                Комплект переведён в статус «{{ increment.get_status_display }}».
+                            </span>
+                        {% endif %}
+                    </div>
+                {% endif %}
+            </div>
+
+            <div class="card shadow-sm mb-3">
+                <div class="card-header fw-semibold">
+                    <i class="bi bi-clock-history me-2" aria-hidden="true"></i>История статусов
+                </div>
+                <div class="card-body">
+                    {% if status_logs %}
+                        <ul class="list-group list-group-flush small" data-role="increment-history">
+                            {% for log in status_logs %}
+                                <li class="list-group-item px-0">
+                                    <div class="d-flex justify-content-between flex-wrap gap-1">
+                                        <span>{{ log.old_label }} → {{ log.new_label }}</span>
+                                        <span class="text-muted">{{ log.created_at|date:"d.m.Y H:i" }}</span>
+                                    </div>
+                                    <div class="text-muted mt-1">
+                                        {{ log.changed_by.get_full_name|default:log.changed_by.username }}
+                                    </div>
+                                    {% if log.comment %}
+                                        <div class="mt-1 border-start ps-2">{{ log.comment }}</div>
+                                    {% endif %}
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    {% else %}
+                        <p class="text-muted small mb-0" data-role="increment-history-empty">
+                            Записей нет — история появится после перехода «Готов».
+                        </p>
+                    {% endif %}
+                </div>
+            </div>
+
+            <p class="small text-muted">
+                <i class="bi bi-shield-check me-1" aria-hidden="true"></i>
+                Пункт контроля готовности закрывается только своей ролью; права
+                и переход статуса проверяются на сервере.
+            </p>
+        </div>
+    </div>
+
+    {% if can_manage_increment and is_draft %}
+        <div class="modal fade" id="incrementDeleteModal" tabindex="-1"
+             aria-labelledby="incrementDeleteModalTitle" aria-hidden="true"
+             data-role="increment-delete-modal">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="incrementDeleteModalTitle">Удалить комплект</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+                    </div>
+                    <div class="modal-body small">
+                        Комплект №{{ increment.number }} «{{ increment.name }}» будет удалён
+                        вместе с составом и пунктами контроля готовности.
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Отмена</button>
+                        <form method="post" action="{% url 'waves:increment_delete' increment.pk %}"
+                              data-role="increment-delete-form">
+                            {% csrf_token %}
+                            <button type="submit" class="btn btn-danger">Удалить</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    {% endif %}
+</main>
+{% endblock %}

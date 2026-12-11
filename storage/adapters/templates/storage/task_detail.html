@@ -271,6 +271,62 @@
                 </div>
             {% endif %}
 
+            {# Ф0.2 (спека 4.0 §2.2 п. 5): приёмка работы и исполнитель. #}
+            {# «Принять работу» — руководитель группы раздела-цели, ГИП #}
+            {# или админ (can_accept_section_work) из «Выполнено»/«На #}
+            {# проверке»; «Назначить исполнителя» — руководитель раздела- #}
+            {# источника. Права дублируются сервисами на POST. #}
+            {% if can_accept_work or can_assign_task_assignee %}
+                <div class="card shadow-sm mb-3" data-role="task-section-work">
+                    <div class="card-header fw-semibold">
+                        <i class="bi bi-person-gear me-2" aria-hidden="true"></i>Работа раздела
+                    </div>
+                    <div class="card-body d-grid gap-2">
+                        {% if can_accept_work %}
+                            <form method="post"
+                                  action="{% url 'waves:task_accept' project.pk task.pk %}"
+                                  data-role="task-accept-form">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-success w-100"
+                                        data-role="task-accept-button">
+                                    <i class="bi bi-check2-all me-1" aria-hidden="true"></i>Принять работу
+                                </button>
+                            </form>
+                        {% endif %}
+                        {% if can_assign_task_assignee %}
+                            <form method="post"
+                                  action="{% url 'waves:task_assignee' project.pk task.pk %}"
+                                  data-role="task-assignee-form">
+                                {% csrf_token %}
+                                <label class="form-label small mb-1" for="taskAssigneeSelect">Назначить исполнителя</label>
+                                <div class="d-flex gap-1">
+                                    <select id="taskAssigneeSelect" name="assignee"
+                                            class="form-select form-select-sm"
+                                            data-role="task-assignee-select">
+                                        <option value="0">— без исполнителя —</option>
+                                        {% for candidate in task_assignee_choices %}
+                                            <option value="{{ candidate.pk }}"{% if task.assignee_id == candidate.pk %} selected{% endif %}>
+                                                {{ candidate.get_full_name|default:candidate.username }}
+                                            </option>
+                                        {% endfor %}
+                                    </select>
+                                    <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap"
+                                            data-role="task-assignee-submit">
+                                        Назначить
+                                    </button>
+                                </div>
+                            </form>
+                        {% endif %}
+                        {% if my_sections %}
+                            <div class="small text-muted" data-role="task-my-sections">
+                                Мои разделы:
+                                {% for section in my_sections %}{{ section.code }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                            </div>
+                        {% endif %}
+                    </div>
+                </div>
+            {% endif %}
+
             {# Сводка реквизитов задания #}
             <div class="card shadow-sm mb-3">
                 <div class="card-header fw-semibold"><i class="bi bi-info-circle me-2" aria-hidden="true"></i>Реквизиты</div>

@@ -63,6 +63,24 @@ ACCEPT_WORK_ERROR = (
 CREATE_SECTION_TASK_ERROR = (
     'Создавать задания раздела может руководитель группы этого раздела'
 )
+# Сервис назначения исполнителя в §2.2 п. 4 отсутствует, но кнопка §5
+# («Назначить исполнителя» в карточке задания для руководителя группы)
+# без него недостижима в UI — восполнение пробела спеки, отмечено в
+# отчёте пакета.
+ASSIGNEE_RIGHTS_ERROR = (
+    'Назначать исполнителя может руководитель группы раздела-источника, '
+    'ГИП или администратор'
+)
+ASSIGNEE_FINAL_ERROR = (
+    'У принятого или отменённого задания исполнитель не меняется'
+)
+ASSIGNEE_MEMBER_ERROR = 'Исполнитель должен быть участником проекта'
+
+# Статусы задания, в которых исполнителя уже не назначают.
+ASSIGNEE_LOCKED_STATUSES = (
+    DesignTask.Status.ACCEPTED,
+    DesignTask.Status.CANCELLED,
+)
 
 
 def _profile(user):
@@ -226,3 +244,89 @@ def create_section_task(
         user.pk, task.pk, source_section.code,
     )
     return task
+
+
+# =====================================================================
+# Назначение исполнителя задания (кнопка §5 «Назначить исполнителя»)
+# =====================================================================
+
+
+def can_assign_task_assignee(user: User, design_task: DesignTask) -> bool:
+    """Право назначить исполнителя: руководитель раздела-источника/ГИП/админ.
+
+    Руководитель группы выдаёт работы **от своего раздела** — поэтому
+    право считается по разделу-источнику задания (в отличие от приёмки,
+    которая идёт по разделу-цели: принимает тот, кто работу исполнял).
+    """
+    if user is None or not user.is_authenticated or design_task is None:
+        return False
+    project = design_task.project
+    if _is_gip_or_admin(user, project):
+        return True
+    return is_section_leader(user, project, design_task.source_section)
+
+
+def task_assignee_choices(design_task: DesignTask):
+    """Участники проекта — кандидаты в исполнители (для списка в карточке)."""
+    from django.contrib.auth import get_user_model
+
+    project = design_task.project
+    members = (
+        project.memberships.select_related('user')
+        .order_by('user__last_name', 'user__first_name', 'user__username')
+    )
+    choices = []
+    seen = set()
+    for membership in members:
+        if membership.user_id in seen:
+            continue
+        seen.add(membership.user_id)
+        choices.append(membership.user)
+    gip = project.gip
+    if gip is not None and gip.pk not in seen:
+        choices.append(gip)
+    return choices
+
+
+def assign_task_assignee(
+    user: User,
+    design_task: DesignTask,
+    assignee: User | None,
+) -> DesignTask:
+    """Назначить (или снять) исполнителя задания — кнопка §5.
+
+    Смена исполнителя не является переходом статуса, поэтому журнал
+    ``DesignTaskStatusLog`` не пишется: журнал хранит статусы, а не
+    поля задания (запись «статус → тот же статус» исказила бы историю).
+    Исполнитель получает уведомление (``verb='assigned'``), как при
+    выдаче задания.
+    """
+    if design_task is None:
+        raise ValueError('Задание не найдено')
+    if not can_assign_task_assignee(user, design_task):
+        raise PermissionDenied(ASSIGNEE_RIGHTS_ERROR)
+    if design_task.status in ASSIGNEE_LOCKED_STATUSES:
+        raise ValueError(ASSIGNEE_FINAL_ERROR)
+    if assignee is not None:
+        is_member = design_task.project.memberships.filter(
+            user=assignee,
+        ).exists()
+        if not is_member and design_task.project.gip_id != assignee.pk:
+            raise ValueError(ASSIGNEE_MEMBER_ERROR)
+
+    with transaction.atomic():
+        design_task.assignee = assignee
+        design_task.save(update_fields=['assignee', 'updated_at'])
+        if assignee is not None:
+            _notify_task(
+                design_task,
+                assignee,
+                user,
+                f'Задание #{design_task.pk} назначено вам: {design_task.title}',
+                verb='assigned',
+            )
+    logger.info(
+        "assign_task_assignee: user=%s task=%s assignee=%s",
+        user.pk, design_task.pk, assignee.pk if assignee else None,
+    )
+    return design_task

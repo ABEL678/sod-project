@@ -10,6 +10,14 @@
     <span class="fw-semibold">Циклы работ</span>
     <span class="badge text-bg-light border" data-role="waves-count">{{ waves_count }}</span>
     <span class="toolbar-spacer"></span>
+    {% if can_manage_dod_templates %}
+        <a href="{% url 'waves:dod_template_list' %}"
+           class="btn btn-sm btn-outline-secondary"
+           data-role="dod-templates-link">
+            <i class="bi bi-ui-checks" aria-hidden="true"></i>
+            Шаблоны контроля готовности
+        </a>
+    {% endif %}
     {% if can_create_wave %}
         <button type="button"
                 class="btn btn-sm btn-primary"

@@ -105,12 +105,78 @@
                 </div>
             </div>
 
-            <div class="card shadow-sm mb-3" data-role="wave-increments-placeholder">
-                <div class="card-header fw-semibold">
-                    <i class="bi bi-box-seam me-2" aria-hidden="true"></i>Комплекты
+            <div class="card shadow-sm mb-3" data-role="wave-increments">
+                <div class="card-header fw-semibold d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <span>
+                        <i class="bi bi-box-seam me-2" aria-hidden="true"></i>Комплекты
+                        <span class="badge text-bg-light border ms-1" data-role="wave-increments-total">{{ increments|length }}</span>
+                    </span>
+                    <span class="d-flex gap-2 align-items-center flex-wrap">
+                        {% if can_manage_dod_templates %}
+                            <a href="{% url 'waves:dod_template_list' %}"
+                               class="btn btn-sm btn-outline-secondary"
+                               data-role="dod-templates-link">
+                                <i class="bi bi-ui-checks me-1" aria-hidden="true"></i>Шаблоны контроля готовности
+                            </a>
+                        {% endif %}
+                        {% if can_create_increment %}
+                            <button type="button"
+                                    class="btn btn-sm btn-primary"
+                                    data-role="increment-create"
+                                    hx-get="{% url 'waves:increment_create' wave.pk %}"
+                                    hx-target="#incrementCreateModalBody"
+                                    hx-swap="innerHTML"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#incrementCreateModal">
+                                <i class="bi bi-plus-lg" aria-hidden="true"></i>
+                                Новый комплект
+                            </button>
+                        {% endif %}
+                    </span>
                 </div>
-                <div class="card-body text-muted small">
-                    Появятся в Ф0.2: предъявляемый комплект и контроль готовности.
+                <div class="card-body p-0">
+                    {% if increments %}
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0" data-role="wave-increments-table">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Комплект</th>
+                                        <th>Статус</th>
+                                        <th>Контроль готовности</th>
+                                        <th>Состав</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for increment in increments %}
+                                        <tr data-role="wave-increment-row">
+                                            <td>
+                                                <a href="{% url 'waves:increment_detail' increment.pk %}"
+                                                   class="text-decoration-none"
+                                                   data-role="increment-link">
+                                                    №{{ increment.number }} · {{ increment.name }}
+                                                </a>
+                                            </td>
+                                            <td>
+                                                <span class="badge text-bg-light border" data-role="increment-status">{{ increment.get_status_display }}</span>
+                                            </td>
+                                            <td class="cde-tnum small" data-role="increment-progress">
+                                                {{ increment.dod_done }}/{{ increment.dod_total }}
+                                            </td>
+                                            <td class="cde-tnum small text-muted">{{ increment.items_count }} поз.</td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% else %}
+                        <div class="p-4 text-center text-muted small" data-role="wave-increments-empty">
+                            <i class="bi bi-box-seam fs-5 d-block mb-2" aria-hidden="true"></i>
+                            Комплектов ещё нет — соберите первый из версий документов проекта.
+                            {% if not can_manage_increments %}
+                                <div class="mt-1">Собирать комплекты может ГИП проекта или администратор.</div>
+                            {% endif %}
+                        </div>
+                    {% endif %}
                 </div>
             </div>
 
@@ -216,5 +282,26 @@
             </p>
         </div>
     </div>
+
+    {% if can_create_increment %}
+        {% comment %}HTMX-модал «Новый комплект»: тело подгружается из waves:_increment_form.{% endcomment %}
+        <div class="modal fade" id="incrementCreateModal" tabindex="-1"
+             aria-labelledby="incrementCreateModalTitle" aria-hidden="true"
+             data-role="increment-modal">
+            <div class="modal-dialog modal-dialog-centered modal-lg">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h5 class="modal-title" id="incrementCreateModalTitle">Новый комплект</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"
+                                aria-label="Закрыть"></button>
+                    </div>
+                    <div class="modal-body" id="incrementCreateModalBody"
+                         data-role="increment-form-container">
+                        <p class="text-muted small mb-0">Загрузка формы…</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    {% endif %}
 </main>
 {% endblock %}
