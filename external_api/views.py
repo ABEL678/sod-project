@@ -19,6 +19,11 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from external_api.authentication import ApiTokenAuthentication
+from external_api.exceptions import (
+    NotSupportedError,
+    SnapshotLimitExceeded,
+    error_response,
+)
 from external_api.models import ApiToken
 from external_api.permissions import HasScope
 from external_api.serializers import (
@@ -32,6 +37,10 @@ from external_api.serializers import (
 )
 from storage.domain.models import Company, DesignTask, Project, RfiTask
 from storage.domain.services import (
+    PresetNotFound,
+    SectionSnapshotOverflow,
+    build_preset_snapshot,
+    build_sections_snapshot,
     create_api_token,
     create_project_from_template,
     create_vor_items,
@@ -81,15 +90,17 @@ class ProjectCreateView(APIView):
                 if getattr(exc, "error_dict", None)
                 else {"non_field_errors": exc.messages}
             )
-            return Response({"errors": errors}, status=400)
-        except ValueError as exc:
-            return Response(
-                {"errors": {"non_field_errors": [str(exc)]}},
-                status=400,
+            return error_response(
+                "validation_error",
+                _validation_message(exc),
+                errors=errors,
             )
+        except ValueError as exc:
+            return error_response("validation_error", str(exc))
         except PermissionDenied as exc:
-            return Response(
-                {"errors": {"non_field_errors": [str(exc)]}},
+            return error_response(
+                "forbidden",
+                str(exc),
                 status=403,
             )
 
@@ -106,6 +117,11 @@ class ProjectCreateView(APIView):
             },
             status=201,
         )
+
+
+def _validation_message(exc):
+    """Человеческий текст доменной ValidationError для конверта ошибок."""
+    return "; ".join(str(message) for message in exc.messages) or "Ошибка валидации"
 
 
 def _api_project(request, code):
@@ -157,21 +173,20 @@ class VorCreateView(APIView):
                 if getattr(exc, "error_dict", None)
                 else {"non_field_errors": exc.messages}
             )
-            return Response({"errors": errors}, status=400)
+            return error_response(
+                "validation_error",
+                _validation_message(exc),
+                errors=errors,
+            )
         except IntegrityError:
-            return Response(
-                {
-                    "errors": {
-                        "non_field_errors": [
-                            "Такая строка ВОР уже существует"
-                        ]
-                    }
-                },
-                status=400,
+            return error_response(
+                "validation_error",
+                "Такая строка ВОР уже существует",
             )
         except PermissionDenied as exc:
-            return Response(
-                {"errors": {"non_field_errors": [str(exc)]}},
+            return error_response(
+                "forbidden",
+                str(exc),
                 status=403,
             )
 
@@ -209,15 +224,17 @@ class IssueSyncView(APIView):
                 if getattr(exc, "error_dict", None)
                 else {"non_field_errors": exc.messages}
             )
-            return Response({"errors": errors}, status=400)
-        except ValueError as exc:
-            return Response(
-                {"errors": {"non_field_errors": [str(exc)]}},
-                status=400,
+            return error_response(
+                "validation_error",
+                _validation_message(exc),
+                errors=errors,
             )
+        except ValueError as exc:
+            return error_response("validation_error", str(exc))
         except PermissionDenied as exc:
-            return Response(
-                {"errors": {"non_field_errors": [str(exc)]}},
+            return error_response(
+                "forbidden",
+                str(exc),
                 status=403,
             )
 
@@ -518,3 +535,80 @@ class ApiRfiListView(APIView):
             'summary': summary,
             'rfis': ApiRfiReadSerializer(rfis, many=True).data,
         })
+
+
+class ProjectSectionsView(APIView):
+    """GET /api/v1/projects/<code>/sections/ — К0-a, состав разделов проекта.
+
+    Схема ``k0-sections-v1`` (docs/SPINE_CONTRACTS_K1_K5.md §3.1–3.2).
+    Выдача полная, без пагинации: один снимок = один словарь разделов.
+    """
+
+    authentication_classes = [ApiTokenAuthentication]
+    permission_classes = [IsAuthenticated, HasScope]
+    throttle_classes = [UserRateThrottle]
+    required_scope = ApiToken.Scope.PROJECTS_READ
+
+    def get(self, request, code):
+        project = _api_project(request, code)
+        try:
+            snapshot = build_sections_snapshot(project)
+        except SectionSnapshotOverflow:
+            raise SnapshotLimitExceeded()
+        return Response(snapshot)
+
+
+class SectionPresetView(APIView):
+    """GET /api/v1/section-presets/<stage>/<object_type>/ — К0-b, пресет-образец.
+
+    Схема ``k0-preset-v1`` (§3.3). Пресет адресуется парой, а не стадией:
+    состав зависит от типа объекта.
+    """
+
+    authentication_classes = [ApiTokenAuthentication]
+    permission_classes = [IsAuthenticated, HasScope]
+    throttle_classes = [UserRateThrottle]
+    required_scope = ApiToken.Scope.PROJECTS_READ
+
+    def get(self, request, stage, object_type):
+        try:
+            snapshot = build_preset_snapshot(stage, object_type)
+        except PresetNotFound:
+            raise NotFound(
+                "Пресет для такой пары «стадия + тип объекта» не задан",
+            )
+        return Response(snapshot)
+
+
+class ProjectSpeedView(APIView):
+    """GET /api/v1/projects/<code>/speed/ — К4: источника данных в СОД нет.
+
+    П3 контракта: пустой успешный ответ запрещён — только ``501``
+    ``not_implemented``, пока не появятся Ф2.1/Ф2.2.
+    """
+
+    authentication_classes = [ApiTokenAuthentication]
+    permission_classes = [IsAuthenticated, HasScope]
+    throttle_classes = [UserRateThrottle]
+    required_scope = ApiToken.Scope.TASKS_READ
+
+    def get(self, request, code):
+        _api_project(request, code)
+        raise NotSupportedError()
+
+
+class ProjectPresentationsView(APIView):
+    """GET /api/v1/projects/<code>/presentations/ — К5: источника данных нет.
+
+    П3 контракта: ``501`` ``not_implemented`` до Ф0.3; пустой ``200`` запрещён.
+    """
+
+    authentication_classes = [ApiTokenAuthentication]
+    permission_classes = [IsAuthenticated, HasScope]
+    throttle_classes = [UserRateThrottle]
+    required_scope = ApiToken.Scope.TASKS_READ
+
+    def get(self, request, code):
+        _api_project(request, code)
+        raise NotSupportedError()
+

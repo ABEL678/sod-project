@@ -67,6 +67,20 @@
 
 ## Журнал (Changelog)
 
+### 12.12.2026 — Спайн К0 (этап Э2, СОД-часть): состав разделов, пресеты, единый конверт ошибок
+
+**Ветка `feat/spine-k0` (HEAD до шага — `3cf7399`), ветка не менялась. Коммит — владелец; `git add/commit/push/checkout` не выполнялись.** Миграций нет, модели `Document`/`Issue` и контур `waves/` не тронуты, контракт `docs/SPINE_CONTRACTS_K1_K5.md` не правился.
+
+1. **Стадия.** Э1 (фиксация контракта) закрыт коммитом `3cf7399` документами; его остаток — снятие `PROVISIONAL` и `SPINE_BASE_URL` с `/api/v1` — живёт в репозитории ГИП, вне этой ветки. Первая implementation-стадия СОД по §12 — **Э2 «Основание»**: конверт, К0-a, К0-b, контрактные тесты. Реестр `spine_external_id` (Ф2.3) и миграция `ApiToken.Scope` (С9) в Э2 по объёму шире одного шага и не вводились — миграций на этом шаге нет.
+2. **К0-a.** `GET /api/v1/projects/{code}/sections/` (`external_api/urls.py:26`, вьюха `external_api/views.py:540`), схема `k0-sections-v1`, scope `projects:read`, изоляция по `ApiToken.company`; полная выдача `order asc, code asc`, предел 200 строк → `500 internal_error`.
+3. **К0-b.** `GET /api/v1/section-presets/{stage}/{object_type}/` (`external_api/urls.py:31`, вьюха `external_api/views.py:561`), схема `k0-preset-v1`, scope `projects:read`; пресет адресуется **парой** «стадия + тип объекта» — `Project.object_type` в СОД **есть** (`storage/domain/models.py:110`, миграция `0039_project_object_type`), блокера нет. Неизвестная пара → `404`.
+4. **Домен.** Сборка снимков — `storage/domain/services/spine_sections.py` (канонический JSON, версия факта `schema.<sha256[:12]>`, сортировка, `canonical_mark` из `CANONICAL_MARKS`, пресеты из `PRESETS`); реэкспорт в `storage/domain/services/__init__.py`. Вьюхи тонкие.
+5. **П4 — единый конверт.** `external_api/exceptions.py`: `{status, code, error, details?, errors}` на весь `/api/v1/` (DRF в проекте используется только здесь); коды из §2.3, ключ `errors` — переходное дублирование для 4A–4D на одну редакцию. Ручные отказы 4A/4C (`ProjectCreateView`, `VorCreateView`, `IssueSyncView`) переведены на тот же конверт.
+6. **П3 — честное отсутствие.** К4 `GET /projects/{code}/speed/` и К5 `GET /projects/{code}/presentations/` отвечают `501 not_implemented` после проверки проекта (чужой → `404`); пустой `200` запрещён и закрыт тестами. Полные К4/К5 — Э7, К2/К3 — следующие этапы, не реализованы.
+7. **Пробелы до шага С3 (миграция, обоснована контрактом §3.2, но в этот шаг не входит).** У `Section` нет `state`, `parent_code`, `canonical_mark`, `origin` и времени изменения: снимок отдаёт `state="active"`, `origin` производной («код есть в пресете пары → `preset`, иначе `manual`»), `parent_code=null`, `updated_at` = момент наблюдения факта. Значения задокументированы в докстринге сервиса и в `docs/ARCHITECTURE.md` §6.2.
+8. **Тесты и проверки.** `manage.py check` — 0 issues; `makemigrations --check --dry-run` — «No changes detected»; `manage.py test external_api` — **59 тестов, OK** (24 новых контрактных в `external_api/tests/test_k0_sections_api.py`); `manage.py test storage` — 1139 тестов, провалов кода нет, 360 пре-существующих `PermissionError` на `media/` (песочница не даёт писать вне корня сессии). Новый маршрут попал в `static/js/sw-bypass-list.js` — перегенерён `scripts/build_design_tokens.py` (`--check` зелёный), иначе падал страж `test_td3_js_critical.test_bypass_list_covers_urlconf_without_gaps`.
+9. **Документы.** `docs/ARCHITECTURE.md` 1.25 → 1.26 (§6.2 — маршруты К0, конверт ошибок, пробелы до С3), эта запись. `docs/context/API.md` в репозитории нет — не создавался.
+
 ### 12.12.2026 — Контракт спайна: редакция 2.1 утверждена владельцем и заменила редакцию 1
 
 **Ветка `f02-cycle-readiness` (HEAD `fcdbedd`), ветка не менялась. Коммит — владелец; `git add/commit/push/checkout` не выполнялись.** Правки — только документы: код, тесты и модели не тронуты, миграций нет.

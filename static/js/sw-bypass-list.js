@@ -40,6 +40,7 @@
         '/rag/',
         '/report/',
         '/rvi/',
+        '/section-presets/',
         '/sections/',
         '/tasks/',
         '/waves/',

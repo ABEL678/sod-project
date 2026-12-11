@@ -6,6 +6,10 @@ from external_api.views import (
     IssuePendingView,
     IssueSyncView,
     ProjectCreateView,
+    ProjectPresentationsView,
+    ProjectSectionsView,
+    ProjectSpeedView,
+    SectionPresetView,
     SpecificationListView,
     VorCreateView,
 )
@@ -15,6 +19,18 @@ urlpatterns = [
         "projects/",
         ProjectCreateView.as_view(),
         name="api_project_create",
+    ),
+    # К0 спайна (SPINE_CONTRACTS_K1_K5 §3): актуальный состав разделов и
+    # дефолтный пресет-образец по паре «стадия + тип объекта».
+    path(
+        "projects/<str:code>/sections/",
+        ProjectSectionsView.as_view(),
+        name="api_project_sections",
+    ),
+    path(
+        "section-presets/<str:stage>/<str:object_type>/",
+        SectionPresetView.as_view(),
+        name="api_section_preset",
     ),
     path(
         "projects/<str:code>/specifications/",
@@ -45,5 +61,16 @@ urlpatterns = [
         "projects/<str:code>/rfis/",
         ApiRfiListView.as_view(),
         name="api_project_rfis",
+    ),
+    # К4/К5: источников данных в СОД нет — явный 501 not_implemented (П3).
+    path(
+        "projects/<str:code>/speed/",
+        ProjectSpeedView.as_view(),
+        name="api_project_speed",
+    ),
+    path(
+        "projects/<str:code>/presentations/",
+        ProjectPresentationsView.as_view(),
+        name="api_project_presentations",
     ),
 ]

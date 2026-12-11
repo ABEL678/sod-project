@@ -432,3 +432,23 @@ from storage.domain.services.rfi import (
     send_rfi,
     upload_rfi_document,
 )
+
+from storage.domain.services.spine_sections import (
+    MAX_SNAPSHOT_SECTIONS,
+    ORIGIN_MANUAL,
+    ORIGIN_PRESET,
+    SCHEMA_PRESET,
+    SCHEMA_SECTIONS,
+    STATE_ACTIVE,
+    STATE_ARCHIVED,
+    PresetNotFound,
+    SectionSnapshotOverflow,
+    build_preset_snapshot,
+    build_preset_row,
+    build_section_row,
+    build_sections_snapshot,
+    canonical_json,
+    canonical_mark,
+    iso_z,
+    preset_key,
+)

@@ -1,0 +1,480 @@
+"""Контрактные тесты К0 спайна (k0-sections-v1 / k0-preset-v1).
+
+Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md`` ред. 2.1, §2.2 (конверт
+ошибок), §2.3 (П3), §3.1–3.3 (К0-a и К0-b), §9 (С10). Тесты проверяют форму
+ответа, обязательные поля, изоляцию по компании, scope и негативы.
+"""
+
+import hashlib
+import re
+
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import TestCase
+
+from external_api.models import ApiToken
+from storage.domain.models import Company, Project, Section, UserProfile
+from storage.domain.project_templates import CANONICAL_MARKS, PRESETS
+
+User = get_user_model()
+
+SECTIONS_URL = "/api/v1/projects/{code}/sections/"
+PRESET_URL = "/api/v1/section-presets/{stage}/{object_type}/"
+SPEED_URL = "/api/v1/projects/{code}/speed/"
+PRESENTATIONS_URL = "/api/v1/projects/{code}/presentations/"
+
+SECTIONS_VERSION_RE = re.compile(r"^k0-sections-v1\.[0-9a-f]{12}$")
+PRESET_VERSION_RE = re.compile(r"^k0-preset-v1\.[0-9a-f]{12}$")
+ZULU_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
+
+
+class K0ApiTestCase(TestCase):
+    """Общая обвязка: две компании, проект П-стадии и токены."""
+
+    def setUp(self):
+        cache.clear()
+        self.company = Company.objects.create(name="Компания К0")
+        self.admin = User.objects.create_user("k0-admin", password="pass")
+        UserProfile.objects.update_or_create(
+            user=self.admin,
+            defaults={"role": "admin", "company": self.company},
+        )
+        self.project = Project.objects.create(
+            company=self.company,
+            code="K0-01",
+            name="Проект К0",
+            status="active",
+            stage=Project.STAGE_P,
+            object_type="residential",
+            created_by=self.admin,
+        )
+
+        self.foreign_company = Company.objects.create(name="Чужая К0")
+        self.foreign_admin = User.objects.create_user("k0-foreign", password="pass")
+        UserProfile.objects.update_or_create(
+            user=self.foreign_admin,
+            defaults={"role": "admin", "company": self.foreign_company},
+        )
+        self.foreign_project = Project.objects.create(
+            company=self.foreign_company,
+            code="K0-FOREIGN",
+            name="Чужой проект",
+            status="active",
+            stage=Project.STAGE_P,
+            object_type="residential",
+            created_by=self.foreign_admin,
+        )
+
+        self.read_token, self.read_raw = self._make_token(
+            ApiToken.Scope.PROJECTS_READ,
+        )
+        self.narrow_token, self.narrow_raw = self._make_token(
+            ApiToken.Scope.ISSUES_READ,
+        )
+
+    def _make_token(self, scope):
+        raw = f"k0-{scope}-{self.admin.pk}-secret"
+        token = ApiToken.objects.create(
+            company=self.company,
+            name=f"К0 {scope}",
+            token_prefix=raw[:8],
+            token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+            scopes=[scope],
+            created_by=self.admin,
+        )
+        return token, raw
+
+    def _get(self, url, raw=None):
+        headers = {}
+        if raw is not None:
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {raw}"
+        return self.client.get(url, **headers)
+
+    def _section(self, code, name=None, order=1):
+        return Section.objects.create(
+            project=self.project,
+            code=code,
+            name=name or f"Раздел {code}",
+            order=order,
+        )
+
+
+class SectionsSnapshotApiTests(K0ApiTestCase):
+    """К0-a: актуальный состав разделов проекта (§3.1–3.2)."""
+
+    def test_snapshot_required_fields_and_types(self):
+        self._section("АР", order=1)
+
+        response = self._get(SECTIONS_URL.format(code=self.project.code), self.read_raw)
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        for field in (
+            "schema_version",
+            "project_code",
+            "project_stage",
+            "object_type",
+            "preset_key",
+            "payload_version",
+            "generated_at",
+            "sections",
+        ):
+            self.assertIn(field, data, msg=field)
+
+        self.assertEqual(data["schema_version"], "k0-sections-v1")
+        self.assertEqual(data["project_code"], "K0-01")
+        self.assertEqual(data["project_stage"], "P")
+        self.assertEqual(data["object_type"], "residential")
+        self.assertEqual(data["preset_key"], "P:residential")
+        self.assertRegex(data["payload_version"], SECTIONS_VERSION_RE)
+        self.assertRegex(data["generated_at"], ZULU_RE)
+        self.assertIsInstance(data["sections"], list)
+        self.assertEqual(len(data["sections"]), 1)
+
+        row = data["sections"][0]
+        for field in (
+            "code",
+            "name",
+            "order",
+            "state",
+            "origin",
+            "payload_version",
+            "updated_at",
+        ):
+            self.assertIn(field, row, msg=field)
+        self.assertLessEqual(len(row["code"]), 20)
+        self.assertLessEqual(len(row["name"]), 255)
+        self.assertIsInstance(row["order"], int)
+        self.assertIn(row["state"], ("active", "archived"))
+        self.assertIn(row["origin"], ("preset", "manual"))
+        self.assertRegex(row["payload_version"], SECTIONS_VERSION_RE)
+        self.assertRegex(row["updated_at"], ZULU_RE)
+        self.assertIsNone(row["parent_code"])
+        self.assertIsNone(row["full_code"])
+
+    def test_sections_sorted_by_order_then_code(self):
+        self._section("КЖ", order=3)
+        self._section("АР", order=1)
+        self._section("КМ", order=1)
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+
+        self.assertEqual(
+            [(row["order"], row["code"]) for row in data["sections"]],
+            [(1, "АР"), (1, "КМ"), (3, "КЖ")],
+        )
+
+    def test_origin_reports_preset_and_manual_sections(self):
+        preset_code = PRESETS[(Project.STAGE_P, "residential")][0]["mark"]
+        self._section(preset_code, order=1)
+        self._section("РУЧНОЙ", order=2)
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        origins = {row["code"]: row["origin"] for row in data["sections"]}
+
+        self.assertEqual(origins[preset_code], "preset")
+        self.assertEqual(origins["РУЧНОЙ"], "manual")
+
+    def test_canonical_mark_comes_from_reference(self):
+        canonical = CANONICAL_MARKS[0]["mark"]
+        self._section(canonical, order=1)
+        self._section("НЕМАРКА", order=2)
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        marks = {row["code"]: row["canonical_mark"] for row in data["sections"]}
+
+        self.assertEqual(marks[canonical], canonical)
+        self.assertIsNone(marks["НЕМАРКА"])
+
+    def test_payload_version_stable_until_section_changes(self):
+        section = self._section("АР", order=1)
+
+        first = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        second = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        self.assertEqual(first["payload_version"], second["payload_version"])
+
+        section.name = "Архитектурные решения (переименован)"
+        section.save(update_fields=["name"])
+        third = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+
+        self.assertNotEqual(first["payload_version"], third["payload_version"])
+        self.assertNotEqual(
+            first["sections"][0]["payload_version"],
+            third["sections"][0]["payload_version"],
+        )
+
+    def test_snapshot_does_not_expose_database_ids(self):
+        self._section("АР", order=1)
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+
+        self.assertNotIn("id", data)
+        self.assertNotIn("id", data["sections"][0])
+
+    def test_foreign_project_returns_404(self):
+        response = self._get(
+            SECTIONS_URL.format(code=self.foreign_project.code),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "not_found")
+
+    def test_unknown_project_returns_404(self):
+        response = self._get(
+            SECTIONS_URL.format(code="НЕТ-ТАКОГО"),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "not_found")
+
+    def test_missing_token_returns_401(self):
+        response = self._get(SECTIONS_URL.format(code=self.project.code))
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "unauthorized")
+
+    def test_scope_is_required(self):
+        response = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.narrow_raw,
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "forbidden")
+
+    def test_snapshot_over_limit_returns_500(self):
+        Section.objects.bulk_create([
+            Section(
+                project=self.project,
+                code=f"S{index:03d}",
+                name=f"Раздел {index}",
+                order=index,
+            )
+            for index in range(201)
+        ])
+
+        response = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 500)
+        payload = response.json()
+        self.assertEqual(payload["code"], "internal_error")
+        self.assertNotIn("sections", payload)
+
+
+class PresetSnapshotApiTests(K0ApiTestCase):
+    """К0-b: пресет-образец по паре «стадия + тип объекта» (§3.3)."""
+
+    def test_snapshot_required_fields_and_types(self):
+        response = self._get(
+            PRESET_URL.format(stage="P", object_type="linear"),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        for field in (
+            "schema_version",
+            "preset_key",
+            "stage",
+            "object_type",
+            "template",
+            "payload_version",
+            "generated_at",
+            "sections",
+        ):
+            self.assertIn(field, data, msg=field)
+
+        self.assertEqual(data["schema_version"], "k0-preset-v1")
+        self.assertEqual(data["preset_key"], "P:linear")
+        self.assertEqual(data["stage"], "P")
+        self.assertEqual(data["object_type"], "linear")
+        self.assertEqual(data["template"], "PD_87")
+        self.assertRegex(data["payload_version"], PRESET_VERSION_RE)
+        self.assertRegex(data["generated_at"], ZULU_RE)
+
+        row = data["sections"][0]
+        for field in (
+            "code",
+            "name",
+            "order",
+            "parent_code",
+            "canonical_mark",
+            "note",
+        ):
+            self.assertIn(field, row, msg=field)
+        self.assertLessEqual(len(row["code"]), 20)
+
+    def test_all_pairs_match_presets_matrix(self):
+        for (stage, object_type), preset in PRESETS.items():
+            with self.subTest(stage=stage, object_type=object_type):
+                response = self._get(
+                    PRESET_URL.format(stage=stage, object_type=object_type),
+                    self.read_raw,
+                )
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+
+                self.assertEqual(
+                    [row["code"] for row in data["sections"]],
+                    [item["mark"] for item in preset],
+                )
+                self.assertEqual(
+                    [row["name"] for row in data["sections"]],
+                    [item["name"] for item in preset],
+                )
+                self.assertEqual(
+                    [row["order"] for row in data["sections"]],
+                    list(range(1, len(preset) + 1)),
+                )
+                self.assertEqual(
+                    data["template"],
+                    "PD_87" if stage == Project.STAGE_P else "RD_GOST",
+                )
+
+    def test_note_of_nonproduction_tx_is_passed_through(self):
+        data = self._get(
+            PRESET_URL.format(stage="P", object_type="residential"),
+            self.read_raw,
+        ).json()
+
+        notes = {row["code"]: row["note"] for row in data["sections"]}
+        self.assertIn("в задании на проектирование", notes["ТХ"])
+
+    def test_preset_payload_version_is_stable(self):
+        first = self._get(
+            PRESET_URL.format(stage="RD", object_type="industrial"),
+            self.read_raw,
+        ).json()
+        second = self._get(
+            PRESET_URL.format(stage="RD", object_type="industrial"),
+            self.read_raw,
+        ).json()
+
+        self.assertEqual(first["payload_version"], second["payload_version"])
+
+    def test_unknown_pair_returns_404(self):
+        for stage, object_type in (("X", "linear"), ("P", "unknown")):
+            with self.subTest(stage=stage, object_type=object_type):
+                response = self._get(
+                    PRESET_URL.format(stage=stage, object_type=object_type),
+                    self.read_raw,
+                )
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()["code"], "not_found")
+
+    def test_scope_is_required(self):
+        response = self._get(
+            PRESET_URL.format(stage="P", object_type="residential"),
+            self.narrow_raw,
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "forbidden")
+
+    def test_missing_token_returns_401(self):
+        response = self._get(PRESET_URL.format(stage="P", object_type="residential"))
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "unauthorized")
+
+
+class ErrorEnvelopeTests(K0ApiTestCase):
+    """Единый конверт ошибок на весь /api/v1/ (П4, §2.2)."""
+
+    def test_error_envelope_has_contract_fields(self):
+        response = self._get(SECTIONS_URL.format(code=self.project.code))
+
+        self.assertEqual(response.status_code, 401)
+        payload = response.json()
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["code"], "unauthorized")
+        self.assertIsInstance(payload["error"], str)
+        self.assertTrue(payload["error"])
+        # Переходное дублирование для потребителей 4A–4D на одну редакцию.
+        self.assertIn("errors", payload)
+
+    def test_error_body_does_not_leak_token(self):
+        response = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            "invalid-k0-token",
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("invalid-k0-token", response.content.decode())
+
+    def test_validation_error_carries_validation_code(self):
+        _token, raw = self._make_token(ApiToken.Scope.PROJECTS_CREATE)
+
+        response = self.client.post(
+            "/api/v1/projects/",
+            data="{не json",
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {raw}",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "validation_error")
+
+
+class NotImplementedContractsTests(K0ApiTestCase):
+    """П3: К4 и К5 отвечают 501, а не пустым 200 (§2.3, С10)."""
+
+    def setUp(self):
+        super().setUp()
+        _token, self.tasks_raw = self._make_token(ApiToken.Scope.TASKS_READ)
+
+    def test_speed_returns_501(self):
+        response = self._get(
+            SPEED_URL.format(code=self.project.code),
+            self.tasks_raw,
+        )
+
+        self.assertEqual(response.status_code, 501)
+        payload = response.json()
+        self.assertEqual(payload["code"], "not_implemented")
+        self.assertEqual(payload["status"], "error")
+
+    def test_presentations_returns_501(self):
+        response = self._get(
+            PRESENTATIONS_URL.format(code=self.project.code),
+            self.tasks_raw,
+        )
+
+        self.assertEqual(response.status_code, 501)
+        self.assertEqual(response.json()["code"], "not_implemented")
+
+    def test_not_implemented_contracts_keep_project_isolation(self):
+        for url in (
+            SPEED_URL.format(code=self.foreign_project.code),
+            PRESENTATIONS_URL.format(code=self.foreign_project.code),
+        ):
+            with self.subTest(url=url):
+                response = self._get(url, self.tasks_raw)
+                self.assertEqual(response.status_code, 404)
+                self.assertEqual(response.json()["code"], "not_found")
