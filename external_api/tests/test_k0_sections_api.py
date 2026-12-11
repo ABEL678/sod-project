@@ -44,7 +44,7 @@ class K0ApiTestCase(TestCase):
             code="K0-01",
             name="Проект К0",
             status="active",
-            stage=Project.STAGE_P,
+            stage=Project.STAGE_PD,
             object_type="residential",
             created_by=self.admin,
         )
@@ -60,7 +60,7 @@ class K0ApiTestCase(TestCase):
             code="K0-FOREIGN",
             name="Чужой проект",
             status="active",
-            stage=Project.STAGE_P,
+            stage=Project.STAGE_PD,
             object_type="residential",
             created_by=self.foreign_admin,
         )
@@ -123,9 +123,9 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
 
         self.assertEqual(data["schema_version"], "k0-sections-v1")
         self.assertEqual(data["project_code"], "K0-01")
-        self.assertEqual(data["project_stage"], "P")
+        self.assertEqual(data["project_stage"], "PD")
         self.assertEqual(data["object_type"], "residential")
-        self.assertEqual(data["preset_key"], "P:residential")
+        self.assertEqual(data["preset_key"], "PD:residential")
         self.assertRegex(data["payload_version"], SECTIONS_VERSION_RE)
         self.assertRegex(data["generated_at"], ZULU_RE)
         self.assertIsInstance(data["sections"], list)
@@ -218,7 +218,7 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         )
 
     def test_origin_reports_preset_and_manual_sections(self):
-        preset_code = PRESETS[(Project.STAGE_P, "residential")][0]["mark"]
+        preset_code = PRESETS[(Project.STAGE_PD, "residential")][0]["mark"]
         self._section(preset_code, order=1)
         self._section("РУЧНОЙ", order=2)
 
@@ -342,7 +342,7 @@ class PresetSnapshotApiTests(K0ApiTestCase):
 
     def test_snapshot_required_fields_and_types(self):
         response = self._get(
-            PRESET_URL.format(stage="P", object_type="linear"),
+            PRESET_URL.format(stage="PD", object_type="linear"),
             self.read_raw,
         )
 
@@ -361,8 +361,8 @@ class PresetSnapshotApiTests(K0ApiTestCase):
             self.assertIn(field, data, msg=field)
 
         self.assertEqual(data["schema_version"], "k0-preset-v1")
-        self.assertEqual(data["preset_key"], "P:linear")
-        self.assertEqual(data["stage"], "P")
+        self.assertEqual(data["preset_key"], "PD:linear")
+        self.assertEqual(data["stage"], "PD")
         self.assertEqual(data["object_type"], "linear")
         self.assertEqual(data["template"], "PD_87")
         self.assertRegex(data["payload_version"], PRESET_VERSION_RE)
@@ -404,12 +404,56 @@ class PresetSnapshotApiTests(K0ApiTestCase):
                 )
                 self.assertEqual(
                     data["template"],
-                    "PD_87" if stage == Project.STAGE_P else "RD_GOST",
+                    "RD_GOST" if stage == Project.STAGE_RD else "PD_87",
                 )
+                self.assertEqual(data["stage"], stage)
+                self.assertEqual(data["preset_key"], f"{stage}:{object_type}")
+
+    def test_pp_preset_pair_returns_five_codes(self):
+        """ПП-пресет адресуется парой ``("PP", <object_type>)`` — 5 кодов.
+
+        §1.3.1: облегчённый объём ПП № 87, шаблон состава — ``PD_87``.
+        """
+        for object_type in ("residential", "public", "industrial", "linear"):
+            with self.subTest(object_type=object_type):
+                response = self._get(
+                    PRESET_URL.format(stage="PP", object_type=object_type),
+                    self.read_raw,
+                )
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual(data["preset_key"], f"PP:{object_type}")
+                self.assertEqual(data["stage"], "PP")
+                self.assertEqual(data["template"], "PD_87")
+                self.assertEqual(
+                    [row["code"] for row in data["sections"]],
+                    ["ПЗ", "ПЗУ", "АР", "КР", "ИОС"],
+                )
+
+    def test_legacy_stage_alias_p_serves_pd_preset(self):
+        """Legacy ``P`` на чтении — это ПД: 200 и ``PD``-конверт, без ``P:…``.
+
+        §1.3 правило 4: ``P`` — единственный допустимый legacy-алиас ПД;
+        наружу отдаётся только канонический код, ``P:…`` не отдаётся никогда.
+        """
+        response = self._get(
+            PRESET_URL.format(stage="P", object_type="residential"),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["stage"], "PD")
+        self.assertEqual(data["preset_key"], "PD:residential")
+        self.assertEqual(
+            [row["code"] for row in data["sections"]],
+            [item["mark"] for item in PRESETS[(Project.STAGE_PD, "residential")]],
+        )
+        self.assertNotIn("P:", data["preset_key"])
 
     def test_note_of_nonproduction_tx_is_passed_through(self):
         data = self._get(
-            PRESET_URL.format(stage="P", object_type="residential"),
+            PRESET_URL.format(stage="PD", object_type="residential"),
             self.read_raw,
         ).json()
 
@@ -429,7 +473,7 @@ class PresetSnapshotApiTests(K0ApiTestCase):
         self.assertEqual(first["payload_version"], second["payload_version"])
 
     def test_unknown_pair_returns_404(self):
-        for stage, object_type in (("X", "linear"), ("P", "unknown")):
+        for stage, object_type in (("X", "linear"), ("PD", "unknown")):
             with self.subTest(stage=stage, object_type=object_type):
                 response = self._get(
                     PRESET_URL.format(stage=stage, object_type=object_type),
@@ -440,7 +484,7 @@ class PresetSnapshotApiTests(K0ApiTestCase):
 
     def test_scope_is_required(self):
         response = self._get(
-            PRESET_URL.format(stage="P", object_type="residential"),
+            PRESET_URL.format(stage="PD", object_type="residential"),
             self.narrow_raw,
         )
 
@@ -448,7 +492,7 @@ class PresetSnapshotApiTests(K0ApiTestCase):
         self.assertEqual(response.json()["code"], "forbidden")
 
     def test_missing_token_returns_401(self):
-        response = self._get(PRESET_URL.format(stage="P", object_type="residential"))
+        response = self._get(PRESET_URL.format(stage="PD", object_type="residential"))
 
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["code"], "unauthorized")

@@ -9,6 +9,8 @@
 корпуса и блок-секции пользователь добавляет вручную через UI.
 """
 
+from storage.domain.stages import STAGE_PD, STAGE_PP, STAGE_RD
+
 ROOT_SUPERFOLDERS = (
     {
         'key': 'IRD',
@@ -378,8 +380,9 @@ def _sections_in_code_order(sections, codes):
 
 
 # Пресеты состава разделов по матрице «стадия × тип объекта».
-# Ключ: (stage, object_type); stage — Project.STAGE_P / STAGE_RD ('P' / 'RD'),
-# object_type — Project.OBJECT_TYPE_CHOICES.
+# Ключ: (stage, object_type); stage — каноническая стадия из
+# ``storage.domain.stages``: STAGE_PP / STAGE_PD / STAGE_RD
+# ('PP' / 'PD' / 'RD'); object_type — Project.OBJECT_TYPE_CHOICES.
 # Наименования П-пресетов — по ПП №87 (п. 3(1) и 3(2), ред. от 27.05.2022 N 963).
 # Коды ПД-разделов сверке с CANONICAL_MARKS не подлежат (В.1 — марки РД).
 # Код АК по решению владельца заменяет каноническую марку АУ (таблица В.1);
@@ -395,6 +398,17 @@ _PD_NONPROD_SECTIONS = tuple(
     dict(s, note=_TX_NOTE) if s['mark'] == 'ТХ' else s for s in PD_SECTIONS
 )
 _PD_INDUSTRIAL_SECTIONS = tuple(PD_SECTIONS)
+
+# ПП-пресет (контракт ред. 2.3, §1.3.1): собственных разделов у стадии ПП нет,
+# структура — ПП № 87 в облегчённом объёме. Ровно пять кодов справочника ПД в
+# его нормативном порядке: пояснительная записка, схема планировочной
+# организации участка, архитектурные решения, конструктивные решения в
+# принципиальном виде, ИОС в принципиальных решениях (подразделы ИОС идут
+# через `parent_code`/папки, поэтому отдельными кодами не дублируются).
+# Сверх пяти кодов ничего не добавляется: расширение пресета — решение
+# владельца, а не следствие правки кода (§3.3.1).
+PP_SECTION_CODES = ('ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС')
+_PP_SECTIONS = _sections_in_code_order(PD_SECTIONS, PP_SECTION_CODES)
 
 # Линейные объекты: разделы ПП № 87 п. 3(2), которые есть в справочнике кодов
 # проекта. С расширением справочника (решение владельца В13, контракт ред. 2.3)
@@ -432,20 +446,25 @@ _RD_LINEAR_SECTIONS = _sections_with_codes(
     LINEAR_RD_SECTION_CODES,
 )
 
-# Состав разделов по (stage, object_type), 8 комбинаций. Каждый код пресета
+# Состав разделов по (stage, object_type), 12 комбинаций. Каждый код пресета
 # входит в справочник своей стадии (PD_SECTION_CODES / RD_SECTION_CODES).
 # Размеры после расширения справочника (ред. 2.3): П — 16 / 16 / 16 / 10
 # (п. 3(1) ПП № 87 плюс линейные ПО/ТКР/ЗС для линейного объекта),
-# РД — 10 (жилой, без ТХ) / 11 / 11 / 2 (линейный: только СС и АК).
+# РД — 10 (жилой, без ТХ) / 11 / 11 / 2 (линейный: только СС и АК),
+# ПП — 5 / 5 / 5 / 5 (облегчённый объём ПП № 87, §1.3.1).
 PRESETS = {
-    ('P', 'residential'): _PD_NONPROD_SECTIONS,
-    ('P', 'public'): _PD_NONPROD_SECTIONS,
-    ('P', 'industrial'): _PD_INDUSTRIAL_SECTIONS,
-    ('P', 'linear'): _PD_LINEAR_SECTIONS,
-    ('RD', 'residential'): _RD_RESIDENTIAL_SECTIONS,
-    ('RD', 'public'): _RD_PUBLIC_SECTIONS,
-    ('RD', 'industrial'): _RD_INDUSTRIAL_SECTIONS,
-    ('RD', 'linear'): _RD_LINEAR_SECTIONS,
+    (STAGE_PP, 'residential'): _PP_SECTIONS,
+    (STAGE_PP, 'public'): _PP_SECTIONS,
+    (STAGE_PP, 'industrial'): _PP_SECTIONS,
+    (STAGE_PP, 'linear'): _PP_SECTIONS,
+    (STAGE_PD, 'residential'): _PD_NONPROD_SECTIONS,
+    (STAGE_PD, 'public'): _PD_NONPROD_SECTIONS,
+    (STAGE_PD, 'industrial'): _PD_INDUSTRIAL_SECTIONS,
+    (STAGE_PD, 'linear'): _PD_LINEAR_SECTIONS,
+    (STAGE_RD, 'residential'): _RD_RESIDENTIAL_SECTIONS,
+    (STAGE_RD, 'public'): _RD_PUBLIC_SECTIONS,
+    (STAGE_RD, 'industrial'): _RD_INDUSTRIAL_SECTIONS,
+    (STAGE_RD, 'linear'): _RD_LINEAR_SECTIONS,
 }
 
 PROJECT_TEMPLATES = {

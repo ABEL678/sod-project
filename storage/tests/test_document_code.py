@@ -22,7 +22,7 @@ class DocumentCodeGeneratorTests(TestCase):
             customer_id=None,
             created_by=self.user,
             base_code='TEST-2',
-            stage=Project.STAGE_P,
+            stage=Project.STAGE_PD,
             object_type='industrial',
         )
         self.section = Section.objects.create(

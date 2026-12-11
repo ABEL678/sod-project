@@ -35,12 +35,11 @@ from storage.domain.services.projects import create_project, create_section
 from storage.domain.services.section_selection import (
     ALL_SECTIONS,
     PRESET_SCOPES,
+    preset_stages,
     resolve_scope_selection,
     resolve_template_selection,
 )
-from storage.domain.services.section_selection import (
-    PRESET_STAGES_BY_SCOPE as _PRESET_STAGES_BY_SCOPE,
-)
+from storage.domain.stages import STAGE_PD, STAGE_RD, is_pd_branch, normalize_stage
 
 
 @transaction.atomic
@@ -78,8 +77,13 @@ def create_project_from_template(
     if not can_create_project(actor):
         raise PermissionDenied("Нет прав на создание проекта")
 
+    # Стадия проекта: legacy-алиас `P` приводится к `PD` (§1.3, правило 4) —
+    # в базу неканоническое значение не пишется. Без стадии её задаёт область
+    # разворачивания: 'pd' → ПД, иначе РД.
     if stage is None:
-        stage = Project.STAGE_P if deploy_scope == 'pd' else Project.STAGE_RD
+        stage = STAGE_PD if deploy_scope == 'pd' else STAGE_RD
+    else:
+        stage = normalize_stage(stage)
 
     template = PROJECT_TEMPLATES.get(template_key)
     # Выбор пользователя проверяем до создания проекта: посторонний код или
@@ -87,7 +91,12 @@ def create_project_from_template(
     if template is not None:
         selected = resolve_template_selection(section_codes, template)
     else:
-        selected = resolve_scope_selection(section_codes, object_type, deploy_scope)
+        selected = resolve_scope_selection(
+            section_codes,
+            object_type,
+            deploy_scope,
+            stage,
+        )
     selected_codes = ALL_SECTIONS if selected is None else selected
 
     project = create_project(
@@ -189,7 +198,8 @@ def _populate_presets(
     ``selected_codes`` — разделы, отмеченные пользователем в форме создания:
     на каждой стадии создаются только те коды пресета, что входят в выбор
     (``ALL_SECTIONS`` — весь пресет). Для каждой стадии из области — свой
-    пресет в своей корневой папке (ПД для П, РД для РД). Разделы создаются
+    пресет в своей корневой папке (ПД для ПП и ПД, РД для РД; стадию ПД-части
+    задаёт стадия проекта, см. ``preset_stages``). Разделы создаются
     только при отсутствии (get_or_create), переименования существующих
     разделов не выполняются. Пресет РД с кодом, уже созданным пресетом П
     (например, ЭОМ), не дублирует раздел: коды уникальны в проекте.
@@ -198,16 +208,18 @@ def _populate_presets(
         selected_codes,
         project.object_type,
         deploy_scope,
+        project.stage,
     )
     superfolders = _ensure_root_superfolders(project, actor)
     _create_ird_structure(project, actor, superfolders)
     common = _get_or_create_common_section(project)
 
-    for stage in _PRESET_STAGES_BY_SCOPE[deploy_scope]:
+    for stage in preset_stages(deploy_scope, project.stage):
         preset = PRESETS[(stage, project.object_type)]
         if selected is not None:
             preset = tuple(item for item in preset if item['mark'] in selected)
-        root = superfolders['PD' if stage == Project.STAGE_P else 'RD']
+        pd_branch = is_pd_branch(stage)
+        root = superfolders['PD' if pd_branch else 'RD']
         sections: dict[str, Section] = {}
         for index, item in enumerate(preset, start=1):
             mark = item['mark']
@@ -225,7 +237,7 @@ def _populate_presets(
         for item in preset:
             mark = item['mark']
             section_obj = sections.get(mark, common)
-            if stage == Project.STAGE_P and item.get('subsections'):
+            if pd_branch and item.get('subsections'):
                 # ИОС-ветка — копия из _create_pd_structure (сведение на волне 1).
                 section_folder = _ensure_preset_folder(
                     actor,
@@ -258,7 +270,7 @@ def _populate_presets(
                         code=f'{sub_code}.1',
                     )
                 continue
-            if stage == Project.STAGE_P:
+            if pd_branch:
                 # ПД-марка без подразделов: папка марки + том «Часть 1. {раздел}» (МИКРО-2, МИКРО-7).
                 _deploy_mark_folder(
                     project,
@@ -355,6 +367,8 @@ def deploy_preset_to_project(
     """Разворачивает пресет (stage, object_type) в существующий проект.
 
     deploy_scope: 'pd' — только ПД, 'rd' — только РД, 'full' — ПД и РД.
+    ПД-часть берёт пресет стадии проекта: у проекта ПП разворачивается
+    ПП-пресет (5 кодов) по той же ПД-ветке структуры.
     Только создаёт недостающее: существующие разделы и папки не переименовываются
     и не дублируются, повторный вызов на том же проекте возвращает пустой список.
     Возвращает список созданных сущностей (для лога): dict с ключами
@@ -368,7 +382,7 @@ def deploy_preset_to_project(
         raise ValueError("Проект находится в корзине")
     if not project.object_type:
         raise ValueError("У проекта не указан тип объекта (object_type)")
-    for stage in _PRESET_STAGES_BY_SCOPE[deploy_scope]:
+    for stage in preset_stages(deploy_scope, project.stage):
         if (stage, project.object_type) not in PRESETS:
             raise ValueError(
                 f"Нет пресета для стадии {stage} и типа {project.object_type}"

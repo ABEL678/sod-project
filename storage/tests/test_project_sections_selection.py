@@ -15,6 +15,7 @@ from storage.domain.services import (
     create_project_from_template,
     scope_section_choices,
 )
+from storage.domain.stages import STAGE_PD, STAGE_RD
 
 User = get_user_model()
 
@@ -39,8 +40,12 @@ SELECTION_SIZES = {
 
 
 def expected_codes(deploy_scope, object_type):
-    """Коды набора из пресетов: П-пресет, затем новые коды РД-пресета."""
-    stages = {'pd': ['P'], 'rd': ['RD'], 'full': ['P', 'RD']}[deploy_scope]
+    """Коды набора из пресетов: ПД-пресет, затем новые коды РД-пресета."""
+    stages = {
+        'pd': [STAGE_PD],
+        'rd': [STAGE_RD],
+        'full': [STAGE_PD, STAGE_RD],
+    }[deploy_scope]
     codes = []
     for stage in stages:
         for item in PRESETS[(stage, object_type)]:

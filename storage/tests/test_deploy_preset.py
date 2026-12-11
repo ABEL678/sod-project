@@ -27,7 +27,7 @@ class DeployPresetToProjectTests(TestCase):
             customer_id=None,
             created_by=self.user,
             base_code='2345-12',
-            stage=Project.STAGE_P,
+            stage=Project.STAGE_PD,
             object_type=object_type,
         )
 

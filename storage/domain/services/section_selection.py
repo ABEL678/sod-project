@@ -17,6 +17,14 @@ from storage.domain.project_templates import (
     PRESETS,
     RD_SECTIONS,
 )
+from storage.domain.stages import (
+    STAGE_CODES,
+    STAGE_LABELS,
+    STAGE_PD,
+    STAGE_PP,
+    STAGE_RD,
+    normalize_stage,
+)
 
 
 class _AllSections:
@@ -34,18 +42,38 @@ class _AllSections:
 #: Значение ``selected_codes`` по умолчанию: создать весь набор раздела.
 ALL_SECTIONS = _AllSections()
 
-#: Допустимые области разворачивания набора (П / РД / П+РД).
+#: Допустимые области разворачивания набора (ПД / РД / ПД+РД).
 PRESET_SCOPES = ('pd', 'rd', 'full')
 
 #: Стадии набора для каждой области разворачивания.
+#: Область — ось *частей шаблона*, а не стадий проекта: ``'pd'`` по-прежнему
+#: означает ПД-часть. Проект стадии ПП разворачивает ПП-пресет в этой части —
+#: см. :func:`preset_stages`.
 PRESET_STAGES_BY_SCOPE = {
-    'pd': (Project.STAGE_P,),
-    'rd': (Project.STAGE_RD,),
-    'full': (Project.STAGE_P, Project.STAGE_RD),
+    'pd': (STAGE_PD,),
+    'rd': (STAGE_RD,),
+    'full': (STAGE_PD, STAGE_RD),
 }
 
-_STAGE_LABELS = dict(Project.STAGE_CHOICES)
+_STAGE_LABELS = STAGE_LABELS
 _OBJECT_TYPES = frozenset(value for value, _ in Project.OBJECT_TYPE_CHOICES)
+
+
+def preset_stages(deploy_scope: str, stage: str | None = None) -> tuple[str, ...]:
+    """Стадии набора для области разворачивания с учётом стадии проекта.
+
+    ПД-часть области разворачивается по стадии проекта: у проекта ПП состав
+    берётся из ПП-пресета (§1.3.1), у проекта ПД — из ПД-пресета. Без этого
+    ПП-пресет остался бы невостребованным, а проект ПП наполнялся бы 16
+    разделами ПД. РД-часть от стадии проекта не зависит.
+
+    ``stage=None`` — прежнее поведение (стадии области как есть); так вызывают
+    те, кому проект неизвестен (форма выбора разделов до создания проекта).
+    """
+    stages = PRESET_STAGES_BY_SCOPE[deploy_scope]
+    if normalize_stage(stage) != STAGE_PP:
+        return stages
+    return tuple(STAGE_PP if item == STAGE_PD else item for item in stages)
 
 
 def is_all_sections(selected_codes) -> bool:
@@ -88,12 +116,19 @@ def _normalize(selected, allowed: tuple[str, ...], subject: str) -> tuple[str, .
     return tuple(code for code in allowed if code in wanted)
 
 
-def scope_section_choices(object_type: str | None, deploy_scope: str) -> tuple[dict, ...]:
+def scope_section_choices(
+    object_type: str | None,
+    deploy_scope: str,
+    stage: str | None = None,
+) -> tuple[dict, ...]:
     """Разделы набора «стадия × тип объекта» для формы создания проекта.
 
     Возвращает кортеж словарей ``code``/``name``/``stage``/``stage_label``
     в порядке пресета (ПД, затем новые коды РД). Пустой ``object_type`` —
     набор не определён, результат пуст; неизвестные значения — ``ValueError``.
+
+    ``stage`` — стадия проекта (для проекта ПП набор берётся из ПП-пресета);
+    ``None`` — набор определяется одной областью, как до появления ПП.
     """
     if deploy_scope not in PRESET_SCOPES:
         raise ValueError(f'Неизвестный состав разделов: {deploy_scope!r}')
@@ -104,8 +139,8 @@ def scope_section_choices(object_type: str | None, deploy_scope: str) -> tuple[d
 
     choices: list[dict] = []
     seen: set[str] = set()
-    for stage in PRESET_STAGES_BY_SCOPE[deploy_scope]:
-        for item in PRESETS[(stage, object_type)]:
+    for preset_stage in preset_stages(deploy_scope, stage):
+        for item in PRESETS[(preset_stage, object_type)]:
             code = item['mark']
             if code in seen:
                 continue
@@ -113,16 +148,21 @@ def scope_section_choices(object_type: str | None, deploy_scope: str) -> tuple[d
             choices.append({
                 'code': code,
                 'name': item['name'],
-                'stage': stage,
-                'stage_label': _STAGE_LABELS[stage],
+                'stage': preset_stage,
+                'stage_label': _STAGE_LABELS[preset_stage],
             })
     return tuple(choices)
 
 
-def scope_section_codes(object_type: str | None, deploy_scope: str) -> tuple[str, ...]:
+def scope_section_codes(
+    object_type: str | None,
+    deploy_scope: str,
+    stage: str | None = None,
+) -> tuple[str, ...]:
     """Коды разделов набора «стадия × тип объекта» в порядке пресета."""
     return tuple(
-        item['code'] for item in scope_section_choices(object_type, deploy_scope)
+        item['code']
+        for item in scope_section_choices(object_type, deploy_scope, stage)
     )
 
 
@@ -130,6 +170,7 @@ def normalize_selected_section_codes(
     selected,
     object_type: str | None,
     deploy_scope: str,
+    stage: str | None = None,
 ) -> tuple[str, ...]:
     """Проверяет выбор пользователя по справочнику набора (стадия × тип)."""
     if deploy_scope not in PRESET_SCOPES:
@@ -139,7 +180,7 @@ def normalize_selected_section_codes(
             'Разделы выбираются по набору «стадия × тип объекта»: '
             'укажите тип объекта'
         )
-    allowed = scope_section_codes(object_type, deploy_scope)
+    allowed = scope_section_codes(object_type, deploy_scope, stage)
     if not allowed:
         raise ValueError(
             f'Для типа объекта {object_type!r} нет набора разделов'
@@ -160,11 +201,17 @@ def resolve_scope_selection(
     selected_codes,
     object_type: str | None,
     deploy_scope: str,
+    stage: str | None = None,
 ) -> tuple[str, ...] | None:
     """Выбранные коды набора «стадия × тип» или ``None`` — весь набор."""
     if is_all_sections(selected_codes):
         return None
-    return normalize_selected_section_codes(selected_codes, object_type, deploy_scope)
+    return normalize_selected_section_codes(
+        selected_codes,
+        object_type,
+        deploy_scope,
+        stage,
+    )
 
 
 def resolve_template_selection(selected_codes, template: dict) -> tuple[str, ...] | None:

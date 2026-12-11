@@ -9,6 +9,8 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 import hashlib
 
+from storage.domain import stages as _stages
+
 
 class Company(models.Model):
     name = models.CharField(max_length=255, verbose_name="Название")
@@ -58,12 +60,15 @@ class Customer(models.Model):
 
 
 class Project(models.Model):
-    STAGE_P = 'P'
-    STAGE_RD = 'RD'
-    STAGE_CHOICES = [
-        (STAGE_P, 'П'),
-        (STAGE_RD, 'РД'),
-    ]
+    # Стадии проекта: единый перечень ПП / ПД / РД (контракт спайна ред. 2.3,
+    # §1.3). Значения и нормализация legacy-алиаса `P` → `PD` — в
+    # `storage.domain.stages`: единственная точка, где решается, что означает
+    # стадия на границе (матрица пресетов, шаблон, вывод К0-a).
+    STAGE_PP = _stages.STAGE_PP
+    STAGE_PD = _stages.STAGE_PD
+    STAGE_RD = _stages.STAGE_RD
+    STAGE_CHOICES = _stages.STAGE_CHOICES
+    normalize_stage = staticmethod(_stages.normalize_stage)
     OBJECT_TYPE_CHOICES = [
         ('residential', 'Жилой'),
         ('public', 'Общественный'),

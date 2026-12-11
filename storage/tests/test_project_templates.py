@@ -7,13 +7,27 @@ from storage.domain.project_templates import (
     LINEAR_RD_SECTION_CODES,
     PD_SECTIONS,
     PD_SECTION_CODES,
+    PP_SECTION_CODES,
     PRESETS,
     PROJECT_SECTION_CODES,
     RD_LINEAR_SECTIONS,
     RD_SECTIONS,
     RD_SECTION_CODES,
 )
-from storage.domain.services import create_project_from_template
+from storage.domain.services import (
+    create_project_from_template,
+    deploy_preset_to_project,
+)
+from storage.domain.services.spine_sections import (
+    TEMPLATE_BY_STAGE,
+    build_sections_snapshot,
+)
+from storage.domain.stages import (
+    STAGE_PD,
+    STAGE_PP,
+    STAGE_RD,
+    normalize_stage,
+)
 
 
 # Пресеты написаны на словаре разделов проекта (PD_SECTIONS/RD_SECTIONS),
@@ -22,19 +36,25 @@ from storage.domain.services import create_project_from_template
 # П — 16 (13 разделов п. 3(1) + ПО/ТКР/ЗС линейного объекта п. 3(2)),
 # П-линейный — 10 (ПЗ + ПО/ТКР/ЗС + ПОС/ООС/ПБ/ТБЭ/СМ/ИД),
 # РД не изменился: линейные марки — только в справочнике, не в пресетах.
+# ПП (пакет С15, §1.3.1) — 5 кодов на каждый тип объекта: собственных
+# разделов у стадии нет, состав — ПП № 87 в облегчённом объёме.
 PRESET_EXPECTED_MARKS = {
-    ('P', 'residential'): 16,
-    ('P', 'public'): 16,
-    ('P', 'industrial'): 16,
-    ('P', 'linear'): 10,
-    ('RD', 'residential'): 10,
-    ('RD', 'public'): 11,
-    ('RD', 'industrial'): 11,
-    ('RD', 'linear'): 2,
+    (STAGE_PP, 'residential'): 5,
+    (STAGE_PP, 'public'): 5,
+    (STAGE_PP, 'industrial'): 5,
+    (STAGE_PP, 'linear'): 5,
+    (STAGE_PD, 'residential'): 16,
+    (STAGE_PD, 'public'): 16,
+    (STAGE_PD, 'industrial'): 16,
+    (STAGE_PD, 'linear'): 10,
+    (STAGE_RD, 'residential'): 10,
+    (STAGE_RD, 'public'): 11,
+    (STAGE_RD, 'industrial'): 11,
+    (STAGE_RD, 'linear'): 2,
 }
 
-# deploy_scope: 'pd' — П, 'rd' — РД, 'full' — П+РД (объединение кодов без дублей).
-# Пересечения П и РД: АР, КР (все типы), ТХ (общественный, производственный).
+# deploy_scope: 'pd' — ПД, 'rd' — РД, 'full' — ПД+РД (объединение кодов без дублей).
+# Пересечения ПД и РД: АР, КР (все типы), ТХ (общественный, производственный).
 DEPLOY_SCOPE_EXPECTED_MARKS = {
     ('pd', 'residential'): 16,
     ('pd', 'public'): 16,
@@ -180,10 +200,14 @@ class ProjectTemplateTests(TestCase):
 
     def test_deploy_scope_matrix_sizes(self):
         """Матрица deploy_scope: количество марок по области и типу объекта."""
+        stages_by_scope = {
+            'pd': [STAGE_PD],
+            'rd': [STAGE_RD],
+            'full': [STAGE_PD, STAGE_RD],
+        }
         for (scope, obj), expected in DEPLOY_SCOPE_EXPECTED_MARKS.items():
-            stages = {'pd': ['P'], 'rd': ['RD'], 'full': ['P', 'RD']}[scope]
             marks = set()
-            for stage in stages:
+            for stage in stages_by_scope[scope]:
                 marks |= {s['mark'] for s in PRESETS[(stage, obj)]}
             self.assertEqual(len(marks), expected, msg=f'{scope}/{obj}')
 
@@ -222,12 +246,75 @@ class ProjectTemplateTests(TestCase):
         С расширением справочника (решение владельца В13, контракт ред. 2.3)
         в пресет входят и линейные разделы ПД: ПО, ТКР, ЗС.
         """
-        marks = [s['mark'] for s in PRESETS[('P', 'linear')]]
+        marks = [s['mark'] for s in PRESETS[(STAGE_PD, 'linear')]]
         self.assertEqual(
             marks,
             ['ПЗ', 'ПО', 'ТКР', 'ЗС', 'ПОС', 'ООС', 'ПБ', 'ТБЭ', 'СМ', 'ИД'],
         )
         self.assertTrue(set(marks) <= set(PD_SECTION_CODES))
+
+    def test_pp_preset_is_exactly_five_codes(self):
+        """ПП-пресет: ровно ``{ПЗ, ПЗУ, АР, КР, ИОС}`` у каждого типа (§1.3.1).
+
+        Состав ПП — ПП № 87 в облегчённом объёме и ничего сверх пяти кодов:
+        расширение пресета — решение владельца (§3.3.1), а не правка кода.
+        """
+        self.assertEqual(
+            PP_SECTION_CODES,
+            ('ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС'),
+        )
+        for object_type in ('residential', 'public', 'industrial', 'linear'):
+            with self.subTest(object_type=object_type):
+                marks = [s['mark'] for s in PRESETS[(STAGE_PP, object_type)]]
+                self.assertEqual(set(marks), set(PP_SECTION_CODES))
+                # нормативный порядок справочника ПД, а не порядок литерала
+                self.assertEqual(marks, list(PP_SECTION_CODES))
+                self.assertTrue(set(marks) <= set(PD_SECTION_CODES))
+
+    def test_pp_project_deploys_pp_preset_by_pd_branch(self):
+        """Развёртывание ПП = ПД-ветка шаблона ``PD_87`` с ПП-пресетом.
+
+        Проект стадии ПП получает 5 разделов ПП-пресета в корне «ПД» (не 16
+        разделов ПД и не пустую структуру), подразделы ИОС разворачиваются по
+        ПД-ветке (папки «Часть 1 …»), РД-часть не создаётся.
+        """
+        project = create_project_from_template(
+            company=self.company,
+            code='T-PP-DEPLOY',
+            name='ПП',
+            customer_id=None,
+            gip=None,
+            created_by=self.user,
+            template_key=None,
+            base_code='2345-12',
+            stage=STAGE_PP,
+            object_type='residential',
+            deploy_scope='pd',
+        )
+
+        self.assertEqual(project.stage, STAGE_PP)
+        codes = set(
+            project.sections.exclude(code='COMMON').values_list('code', flat=True)
+        )
+        self.assertEqual(codes, set(PP_SECTION_CODES))
+
+        pd_root = project.folders.get(
+            parent=None, section=None, name='ПД (Проектная документация)',
+        )
+        section_folders = project.folders.filter(parent=pd_root, section__isnull=False)
+        self.assertTrue(section_folders.exists(), 'разделы не развёрнуты в корень ПД')
+        # ИОС-ветка ПД: у раздела ИОС есть подразделы (5.1 ЭС …) папками.
+        ios_section = project.sections.get(code='ИОС')
+        self.assertTrue(
+            project.folders.filter(parent=pd_root, section=ios_section).exists(),
+            'ИОС не развёрнут по ПД-ветке',
+        )
+        self.assertFalse(
+            project.folders.filter(parent=None, name='РД (Рабочая документация)')
+            .exclude(section=None)
+            .exists(),
+            'в ПП-проекте РД-часть не разворачивается',
+        )
 
     def test_create_project_without_template(self):
         """Без шаблона: 0 разделов, 3 суперпапки."""
@@ -337,14 +424,21 @@ class PresetCodeDictionaryTests(TestCase):
                 )
 
     def test_preset_codes_stay_within_its_own_stage(self):
-        """ПД-пресет — только ПД-коды, РД-пресет — только РД-коды."""
+        """Пресет — подмножество справочника **своей** стадии (§3.3.1).
+
+        Проверяются все три стадии перечня ред. 2.3: ПП и ПД опираются на
+        ``PD_SECTION_CODES`` (у ПП собственных разделов нет — облегчённый
+        объём ПП № 87, §1.3.1), РД — на ``RD_SECTION_CODES``.
+        """
+        reference_by_stage = {
+            STAGE_PP: PD_SECTION_CODES,
+            STAGE_PD: PD_SECTION_CODES,
+            STAGE_RD: RD_SECTION_CODES,
+        }
+        self.assertEqual(set(reference_by_stage), {STAGE_PP, STAGE_PD, STAGE_RD})
         for (stage, object_type), preset in PRESETS.items():
             with self.subTest(stage=stage, object_type=object_type):
-                reference = (
-                    PD_SECTION_CODES
-                    if stage == Project.STAGE_P
-                    else RD_SECTION_CODES
-                )
+                reference = reference_by_stage[stage]
                 foreign = [
                     item['mark'] for item in preset
                     if item['mark'] not in reference
@@ -386,10 +480,13 @@ class PresetCodeDictionaryTests(TestCase):
         ПД-разделы называются по ПП № 87 («Раздел N. …»), РД-марки — по
         ГОСТ Р 21.101-2026, поэтому для одного кода (АР, КР, ТХ) имена
         различаются; сверка идёт по справочнику стадии, а не по общей карте.
+        ПП берёт наименования из того же справочника ПД (§1.3.1).
         """
+        pd_names = {item['mark']: item['name'] for item in PD_SECTIONS}
         names_by_stage = {
-            Project.STAGE_P: {item['mark']: item['name'] for item in PD_SECTIONS},
-            Project.STAGE_RD: {item['mark']: item['name'] for item in RD_SECTIONS},
+            STAGE_PP: pd_names,
+            STAGE_PD: pd_names,
+            STAGE_RD: {item['mark']: item['name'] for item in RD_SECTIONS},
         }
 
         for (stage, object_type), preset in PRESETS.items():
@@ -401,4 +498,84 @@ class PresetCodeDictionaryTests(TestCase):
                         names[item['mark']],
                         msg=f'{stage}:{object_type} {item["mark"]}',
                     )
+
+
+class LegacyStageAliasTests(TestCase):
+    """Legacy-код ПД ``P``: хранится ``PD``, читается как ``PD`` (§1.3, п. 4).
+
+    До переименования пакетом С15 код ПД в модели был ``P``. Переименование
+    значений — data-миграция 0057, но чтение обязано работать и до неё:
+    ``P`` — единственный допустимый алиас ПД, наружу отдаётся только ``PD``.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username='legacy_stage_admin',
+            password='pass',
+        )
+        self.company = Company.objects.create(name='LegacyStage Co')
+
+    def _legacy_project(self, code='LEGACY-P'):
+        """Проект с ``stage='P'`` в базе — как до миграции 0057.
+
+        Пишем через queryset, а не через сервис: сервис нормализует стадию на
+        записи (``P`` в базу больше не попадает), а проверяется именно чтение
+        уже существующего legacy-значения.
+        """
+        project = Project.objects.create(
+            company=self.company,
+            code=code,
+            name='Старый проект ПД',
+            status='active',
+            stage=STAGE_PD,
+            object_type='residential',
+            created_by=self.user,
+        )
+        Project.objects.filter(pk=project.pk).update(stage='P')
+        project.refresh_from_db()
+        self.assertEqual(project.stage, 'P')
+        return project
+
+    def test_legacy_value_normalized_to_pd(self):
+        """``normalize_stage``: ``P`` → ``PD``, канонические коды не меняются."""
+        self.assertEqual(normalize_stage('P'), STAGE_PD)
+        self.assertEqual(normalize_stage(STAGE_PP), STAGE_PP)
+        self.assertEqual(normalize_stage(STAGE_PD), STAGE_PD)
+        self.assertEqual(normalize_stage(STAGE_RD), STAGE_RD)
+        self.assertEqual(normalize_stage(None), '')
+        self.assertEqual(normalize_stage(''), '')
+
+    def test_legacy_stage_uses_pd_template(self):
+        """``TEMPLATE_BY_STAGE`` отвечает ПД-шаблоном и для legacy ``P``."""
+        self.assertEqual(TEMPLATE_BY_STAGE[normalize_stage('P')], 'PD_87')
+        self.assertEqual(TEMPLATE_BY_STAGE[STAGE_PP], 'PD_87')
+        self.assertEqual(TEMPLATE_BY_STAGE[STAGE_PD], 'PD_87')
+        self.assertEqual(TEMPLATE_BY_STAGE[STAGE_RD], 'RD_GOST')
+
+    def test_legacy_stage_expands_pd_preset(self):
+        """Проект с ``stage='P'`` разворачивается ПД-набором (16 кодов)."""
+        from storage.domain.services.section_selection import scope_section_codes
+
+        project = self._legacy_project()
+        pd_codes = [item['mark'] for item in PRESETS[(STAGE_PD, 'residential')]]
+        legacy_codes = list(
+            scope_section_codes(project.object_type, 'pd', project.stage)
+        )
+        self.assertEqual(legacy_codes, pd_codes)
+        self.assertEqual(len(legacy_codes), 16)
+
+        created = deploy_preset_to_project(self.user, project, 'pd')
+        self.assertTrue(created, 'ПД-набор не развернулся в legacy-проект')
+        codes = set(
+            project.sections.exclude(code='COMMON').values_list('code', flat=True)
+        )
+        self.assertEqual(codes, set(pd_codes))
+
+    def test_legacy_stage_snapshot_reports_pd(self):
+        """К0-a для legacy-строки отдаёт ``PD`` — не ``P`` и не ошибку."""
+        project = self._legacy_project('LEGACY-K0')
+        snapshot = build_sections_snapshot(project)
+        self.assertEqual(snapshot['project_stage'], STAGE_PD)
+        self.assertEqual(snapshot['preset_key'], 'PD:residential')
+        self.assertNotIn('P:', snapshot['preset_key'])
 

@@ -32,6 +32,7 @@ from django.utils import timezone
 
 from storage.domain.models import Project, Section
 from storage.domain.project_templates import CANONICAL_MARKS, PRESETS
+from storage.domain.stages import STAGE_PD, STAGE_PP, STAGE_RD, normalize_stage
 
 SCHEMA_SECTIONS = 'k0-sections-v1'
 SCHEMA_PRESET = 'k0-preset-v1'
@@ -49,10 +50,13 @@ STATE_ARCHIVED = 'archived'
 ORIGIN_PRESET = 'preset'
 ORIGIN_MANUAL = 'manual'
 
-# Какой шаблон состава отвечает стадии (§3.3): П — ПП № 87, РД — ГОСТ.
+# Какой шаблон состава отвечает стадии (§3.3): ПП и ПД — ПП № 87, РД — ГОСТ.
+# У стадии ПП собственных разделов нет: структура берётся из ПД в облегчённом
+# объёме (§1.3.1), поэтому шаблон тот же ``PD_87``.
 TEMPLATE_BY_STAGE = {
-    Project.STAGE_P: 'PD_87',
-    Project.STAGE_RD: 'RD_GOST',
+    STAGE_PP: 'PD_87',
+    STAGE_PD: 'PD_87',
+    STAGE_RD: 'RD_GOST',
 }
 
 _CANONICAL_MARK_CODES = frozenset(item['mark'] for item in CANONICAL_MARKS)
@@ -98,18 +102,21 @@ def canonical_mark(code: str):
 
 
 def preset_key(stage, object_type):
-    """Ключ пресета ``P:residential``; у неполной пары — ``None``.
+    """Ключ пресета ``PD:residential``; у неполной пары — ``None``.
 
-    Пустая строка здесь запрещена: ``P:`` — не ключ матрицы ``PRESETS``,
+    Стадия нормализуется (legacy-код ПД ``P`` → ``PD``, §1.3 правило 4):
+    наружу отдаётся только канонический код, ``P:…`` в контракте запрещён.
+    Пустая строка здесь запрещена: ``PD:`` — не ключ матрицы ``PRESETS``,
     а «честное отсутствие» (контракт §2.3, П3) передаётся ``null``.
     """
+    stage = normalize_stage(stage)
     if not stage or not object_type:
         return None
     return f'{stage}:{object_type}'
 
 
 def _preset_codes(stage, object_type) -> frozenset:
-    preset = PRESETS.get((stage, object_type)) or ()
+    preset = PRESETS.get((normalize_stage(stage), object_type)) or ()
     return frozenset(item['mark'] for item in preset)
 
 
@@ -168,7 +175,10 @@ def build_sections_snapshot(project: Project) -> dict:
     fact = {
         'schema_version': SCHEMA_SECTIONS,
         'project_code': project.code,
-        'project_stage': project.stage or '',
+        # Стадия — канонический код: у проекта с legacy-значением `P` в базе
+        # наружу уходит `PD` (миграция 0057 переименовывает значения, но
+        # снимок обязан быть корректным и до неё — §1.3, правило 4).
+        'project_stage': normalize_stage(project.stage) or '',
         # Тип объекта не задан → null, а не '': пустая строка не входит в
         # перечень OBJECT_TYPE_CHOICES и не является фактом, поэтому приёмник
         # отклонял весь снимок (живой прогон 12.12.2026, §3.1, §2.3/П3).
@@ -206,7 +216,13 @@ def build_preset_row(item: dict, order: int) -> dict:
 
 
 def build_preset_snapshot(stage: str, object_type: str) -> dict:
-    """Снимок пресета-образца по паре «стадия + тип объекта» — К0-b (§3.3)."""
+    """Снимок пресета-образца по паре «стадия + тип объекта» — К0-b (§3.3).
+
+    Стадия из пути нормализуется: legacy ``P`` адресует пресет ПД (К0-b —
+    чтение, а ``P`` — допустимый алиас на чтении, §1.3 правило 4), но в
+    конверте отдаётся только ``PD``.
+    """
+    stage = normalize_stage(stage)
     preset = PRESETS.get((stage, object_type))
     if preset is None:
         raise PresetNotFound(

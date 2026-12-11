@@ -342,7 +342,6 @@ from storage.domain.services.section_selection import (
 
 from storage.domain.services.project_templates import (
     PRESET_SCOPES,
-    _PRESET_STAGES_BY_SCOPE,
     _RE_SECTION_PREFIX,
     _deploy_mark_folder,
     _ensure_preset_folder,

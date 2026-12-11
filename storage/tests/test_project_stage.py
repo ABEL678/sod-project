@@ -30,12 +30,12 @@ class ProjectStageTests(TestCase):
         project.refresh_from_db()
         self.assertIsNone(project.stage)
 
-    def test_set_p_and_rd(self):
-        p = self._project('STG-P', stage=Project.STAGE_P)
+    def test_set_pd_and_rd(self):
+        p = self._project('STG-P', stage=Project.STAGE_PD)
         rd = self._project('STG-RD', stage=Project.STAGE_RD)
         p.refresh_from_db()
         rd.refresh_from_db()
-        self.assertEqual(p.stage, 'P')
+        self.assertEqual(p.stage, Project.STAGE_PD)
         self.assertEqual(rd.stage, 'RD')
 
     def test_invalid_stage_rejected_on_update(self):
