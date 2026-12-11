@@ -282,11 +282,18 @@
                                 <label class="form-label small" for="projectObjectType">Тип объекта</label>
                                 <select class="form-select form-select-sm" id="projectObjectType" name="object_type">
                                     <option value="">Не указан</option>
-                                    <option value="residential">Жилое</option>
-                                    <option value="public">Общественное</option>
-                                    <option value="industrial">Производственное</option>
-                                    <option value="linear">Линейное</option>
+                                    {% for value, label in object_type_choices %}
+                                        <option value="{{ value }}">{{ label }}</option>
+                                    {% endfor %}
                                 </select>
+                            </div>
+                            <div class="col-12" id="projectSectionsBlock"
+                                 hx-get="{% url 'storage:project_sections_form' %}"
+                                 hx-trigger="change from:#projectObjectType, change from:#projectDeployScope"
+                                 hx-include="#projectObjectType, #projectDeployScope"
+                                 hx-target="this"
+                                 hx-swap="innerHTML">
+                                {% include 'storage/_project_sections.html' %}
                             </div>
                             <div class="col-12">
                                 <label class="form-label small" for="projectCustomer">Заказчик</label>
@@ -328,6 +335,24 @@
             }
             window.location.href = row.dataset.href;
         });
+    });
+
+    // Форма создания проекта: «Снять все / Отметить все» для чекбоксов
+    // разделов набора. Делегирование — фрагмент перерисовывается HTMX.
+    document.addEventListener('click', function (event) {
+        var toggle = event.target.closest('[data-role="sections-toggle-all"]');
+        if (!toggle) {
+            return;
+        }
+        var block = toggle.closest('[data-role="project-sections"]');
+        var boxes = block.querySelectorAll('input[name="sections"]');
+        var anyChecked = Array.prototype.some.call(boxes, function (box) {
+            return box.checked;
+        });
+        Array.prototype.forEach.call(boxes, function (box) {
+            box.checked = !anyChecked;
+        });
+        toggle.textContent = anyChecked ? 'Отметить все' : 'Снять все';
     });
 </script>
 {% endblock %}

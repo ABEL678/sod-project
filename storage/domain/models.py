@@ -65,10 +65,10 @@ class Project(models.Model):
         (STAGE_RD, 'РД'),
     ]
     OBJECT_TYPE_CHOICES = [
-        ('residential', 'Жилое'),
-        ('public', 'Общественное'),
-        ('industrial', 'Производственное'),
-        ('linear', 'Линейное'),
+        ('residential', 'Жилой'),
+        ('public', 'Общественный'),
+        ('industrial', 'Производственный'),
+        ('linear', 'Линейный'),
     ]
 
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='projects', verbose_name="Компания")

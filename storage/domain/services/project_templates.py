@@ -32,6 +32,15 @@ from storage.domain.services.project_structure import (
     _populate_project_template,
 )
 from storage.domain.services.projects import create_project, create_section
+from storage.domain.services.section_selection import (
+    ALL_SECTIONS,
+    PRESET_SCOPES,
+    resolve_scope_selection,
+    resolve_template_selection,
+)
+from storage.domain.services.section_selection import (
+    PRESET_STAGES_BY_SCOPE as _PRESET_STAGES_BY_SCOPE,
+)
 
 
 @transaction.atomic
@@ -47,6 +56,7 @@ def create_project_from_template(
     stage: str | None = None,
     object_type: str | None = None,
     deploy_scope: str = 'rd',
+    section_codes=ALL_SECTIONS,
 ) -> Project:
     """Создаёт проект и, при необходимости, разделы/папки из шаблона.
 
@@ -54,6 +64,11 @@ def create_project_from_template(
     PRESETS по deploy_scope: 'pd' — П-пресет, 'rd' — РД-пресет,
     'full' — оба (П под ПД, РД под РД). stage проекта: 'pd' → П, иначе РД.
     Если object_type не указан — прежний путь только по template_key.
+
+    ``section_codes`` — коды разделов, отмеченные пользователем в форме
+    создания (пустой набор и посторонний код — ``ValueError`` до создания
+    проекта). По умолчанию — ``ALL_SECTIONS``: весь набор шаблона/пресета,
+    как и раньше для вызовов без выбора (команды, API, тесты).
     """
     if deploy_scope not in PRESET_SCOPES:
         raise ValueError(f"Неизвестный deploy_scope: {deploy_scope!r}")
@@ -65,6 +80,15 @@ def create_project_from_template(
 
     if stage is None:
         stage = Project.STAGE_P if deploy_scope == 'pd' else Project.STAGE_RD
+
+    template = PROJECT_TEMPLATES.get(template_key)
+    # Выбор пользователя проверяем до создания проекта: посторонний код или
+    # пустой набор — отказ, а не проект без разделов.
+    if template is not None:
+        selected = resolve_template_selection(section_codes, template)
+    else:
+        selected = resolve_scope_selection(section_codes, object_type, deploy_scope)
+    selected_codes = ALL_SECTIONS if selected is None else selected
 
     project = create_project(
         company=company,
@@ -91,12 +115,15 @@ def create_project_from_template(
         # Старый проект восстановлен вместе с существующей структурой;
         # повторно шаблон не разворачиваем, чтобы не создавать дубликаты.
         return project
-    template = PROJECT_TEMPLATES.get(template_key)
 
     # Легаси-шаблон: сохраняем прежнюю структуру разделов/папок.
     if template_key == 'residential' and template is not None:
+        section_items = [
+            item for item in template.get('sections', [])
+            if selected is None or item['code'] in selected
+        ]
         sections = {}
-        for index, section_data in enumerate(template.get('sections', []), start=1):
+        for index, section_data in enumerate(section_items, start=1):
             section = create_section(
                 project,
                 section_data['code'],
@@ -125,21 +152,13 @@ def create_project_from_template(
     # Любой новый проект получает 4 корневые суперпапки.
     if template is None:
         if object_type:
-            _populate_presets(project, actor, deploy_scope)
+            _populate_presets(project, actor, deploy_scope, selected_codes)
         else:
             _ensure_root_superfolders(project, actor)
         return project
 
-    _populate_project_template(project, template, actor)
+    _populate_project_template(project, template, actor, selected_codes)
     return project
-
-
-PRESET_SCOPES = ('pd', 'rd', 'full')
-_PRESET_STAGES_BY_SCOPE = {
-    'pd': (Project.STAGE_P,),
-    'rd': (Project.STAGE_RD,),
-    'full': (Project.STAGE_P, Project.STAGE_RD),
-}
 
 
 def _strip_sub_prefix(name: str) -> str:
@@ -159,21 +178,35 @@ def pd_volume_name(k: int, section_name: str) -> str:
     return f'Часть {k}. {title}'
 
 
-def _populate_presets(project: Project, actor: User, deploy_scope: str) -> None:
+def _populate_presets(
+    project: Project,
+    actor: User,
+    deploy_scope: str,
+    selected_codes=ALL_SECTIONS,
+) -> None:
     """Разворачивает пресеты PRESETS[(stage, object_type)] по deploy_scope.
 
-    Для каждой стадии из области — свой пресет в своей корневой папке
-    (ПД для П, РД для РД). Разделы создаются только при отсутствии
-    (get_or_create), переименования существующих разделов не выполняются.
-    Пресет РД с кодом, уже созданным пресетом П (например, ЭОМ), не дублирует
-    раздел: коды уникальны в проекте.
+    ``selected_codes`` — разделы, отмеченные пользователем в форме создания:
+    на каждой стадии создаются только те коды пресета, что входят в выбор
+    (``ALL_SECTIONS`` — весь пресет). Для каждой стадии из области — свой
+    пресет в своей корневой папке (ПД для П, РД для РД). Разделы создаются
+    только при отсутствии (get_or_create), переименования существующих
+    разделов не выполняются. Пресет РД с кодом, уже созданным пресетом П
+    (например, ЭОМ), не дублирует раздел: коды уникальны в проекте.
     """
+    selected = resolve_scope_selection(
+        selected_codes,
+        project.object_type,
+        deploy_scope,
+    )
     superfolders = _ensure_root_superfolders(project, actor)
     _create_ird_structure(project, actor, superfolders)
     common = _get_or_create_common_section(project)
 
     for stage in _PRESET_STAGES_BY_SCOPE[deploy_scope]:
         preset = PRESETS[(stage, project.object_type)]
+        if selected is not None:
+            preset = tuple(item for item in preset if item['mark'] in selected)
         root = superfolders['PD' if stage == Project.STAGE_P else 'RD']
         sections: dict[str, Section] = {}
         for index, item in enumerate(preset, start=1):

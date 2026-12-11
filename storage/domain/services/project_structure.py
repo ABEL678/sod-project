@@ -19,6 +19,10 @@ from storage.domain.project_templates import (
 from storage.domain.services.common import _code_prefix, generate_gost_code
 from storage.domain.services.access import can_edit_project
 from storage.domain.services.folders import create_folder
+from storage.domain.services.section_selection import (
+    ALL_SECTIONS,
+    resolve_template_selection,
+)
 
 
 def _ensure_root_superfolders(project: Project, actor: User) -> dict[str, Folder]:
@@ -46,13 +50,21 @@ def _ensure_root_superfolders(project: Project, actor: User) -> dict[str, Folder
 
 
 def _ensure_project_sections(
-    project: Project, actor: User, template: dict,
+    project: Project, actor: User, template: dict, selected_codes=ALL_SECTIONS,
 ) -> dict[str, Section]:
     """Создаёт разделы-марки для проекта по шаблону (идемпотентно).
+
+    ``selected_codes`` — набор выбранных пользователем кодов раздела:
+    создаются только они. ``ALL_SECTIONS`` (значение по умолчанию, явный
+    маркер) и ``None`` означают «весь набор шаблона» — прежнее поведение
+    команд и тестов, которые выбор не передают. Пустой выбор и коды вне
+    набора шаблона — ``ValueError`` (см. ``section_selection``).
 
     Возвращает словарь {mark_code: Section}. COMMON не создаётся.
     Повторный вызов — no-op (разделы уже существуют).
     """
+    wanted = resolve_template_selection(selected_codes, template)
+    wanted_codes = None if wanted is None else set(wanted)
     result: dict[str, Section] = {}
     seen_codes: set[str] = set()
 
@@ -61,6 +73,8 @@ def _ensure_project_sections(
         for section_data in PD_SECTIONS:
             mark = section_data['mark']
             if mark in seen_codes:
+                continue
+            if wanted_codes is not None and mark not in wanted_codes:
                 continue
             seen_codes.add(mark)
             section_obj, created = Section.objects.get_or_create(
@@ -79,6 +93,8 @@ def _ensure_project_sections(
         for section_data in RD_SECTIONS:
             mark = section_data['mark']
             if mark in seen_codes:
+                continue
+            if wanted_codes is not None and mark not in wanted_codes:
                 continue
             seen_codes.add(mark)
             section_obj, created = Section.objects.get_or_create(
@@ -188,8 +204,12 @@ def _create_pd_structure(
     actor: User,
     superfolders: dict[str, Folder],
     sections: dict[str, Section] | None = None,
+    selected_marks: set[str] | None = None,
 ) -> None:
     """Создаёт разделы ПД и папки «Часть 1» по ПП №87.
+
+    ``selected_marks`` — выбранные пользователем коды раздела: папки
+    создаются только по ним (``None`` — весь набор, прежнее поведение).
 
     LEGACY: шаблонный путь. Не вызывать извне модуля — для существующих проектов
     использовать deploy_preset_to_project(). Внутренние вызовы путей создания
@@ -202,6 +222,8 @@ def _create_pd_structure(
 
     for section_data in PD_SECTIONS:
         mark = section_data['mark']
+        if selected_marks is not None and mark not in selected_marks:
+            continue
         section_obj = sections.get(mark, common)
         section_folder = create_folder(
             actor,
@@ -256,8 +278,12 @@ def _create_rd_structure(
     actor: User,
     superfolders: dict[str, Folder],
     sections: dict[str, Section] | None = None,
+    selected_marks: set[str] | None = None,
 ) -> None:
     """Создаёт марки РД и папки «Комплект 1» по ГОСТ Р 21.101-2026.
+
+    ``selected_marks`` — выбранные пользователем коды раздела: папки
+    создаются только по ним (``None`` — весь набор, прежнее поведение).
 
     LEGACY: шаблонный путь. Не вызывать извне модуля — для существующих проектов
     использовать deploy_preset_to_project(). Внутренние вызовы путей создания
@@ -270,6 +296,8 @@ def _create_rd_structure(
 
     for section_data in RD_SECTIONS:
         mark = section_data['mark']
+        if selected_marks is not None and mark not in selected_marks:
+            continue
         section_obj = sections.get(mark, common)
         _create_mark_folder(
             project,
@@ -286,15 +314,22 @@ def _populate_project_template(
     project: Project,
     template: dict,
     actor: User,
+    selected_codes=ALL_SECTIONS,
 ) -> None:
-    """Создаёт только базовый верхний каркас выбранного шаблона."""
+    """Создаёт только базовый верхний каркас выбранного шаблона.
+
+    ``selected_codes`` — выбранные пользователем разделы: и разделы, и папки
+    создаются только по ним (``ALL_SECTIONS`` — весь набор шаблона).
+    """
+    wanted = resolve_template_selection(selected_codes, template)
+    selected_marks = None if wanted is None else set(wanted)
     superfolders = _ensure_root_superfolders(project, actor)
     _create_ird_structure(project, actor, superfolders)
-    sections = _ensure_project_sections(project, actor, template)
+    sections = _ensure_project_sections(project, actor, template, selected_codes)
     if template.get('pd'):
-        _create_pd_structure(project, actor, superfolders, sections)
+        _create_pd_structure(project, actor, superfolders, sections, selected_marks)
     if template.get('rd'):
-        _create_rd_structure(project, actor, superfolders, sections)
+        _create_rd_structure(project, actor, superfolders, sections, selected_marks)
 
 
 @transaction.atomic

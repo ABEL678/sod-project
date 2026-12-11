@@ -1,0 +1,42 @@
+{% comment %}
+Фрагмент «Разделы набора» формы создания проекта (HTMX).
+
+Рендерится внутри #projectSectionsBlock и перерисовывается при смене типа
+объекта или состава разделов. Все разделы набора отмечены по умолчанию;
+снятые галочки в проект не попадают. Маркер sections_submitted говорит
+вьюхе, что список был показан пользователю: пустой выбор — отказ, а не
+«весь набор по умолчанию».
+{% endcomment %}
+<div data-role="project-sections">
+    <div class="d-flex justify-content-between align-items-center">
+        <span class="form-label small mb-0" id="projectSectionsLabel">
+            Разделы набора{% if section_choices %} ({{ section_choices|length }}){% endif %}
+        </span>
+        {% if section_choices %}
+            <button type="button" class="btn btn-link btn-sm p-0" data-role="sections-toggle-all">Снять все</button>
+        {% endif %}
+    </div>
+    {% if selection_error %}
+        <div class="alert alert-warning py-1 px-2 small mb-0 mt-1" role="alert">{{ selection_error }}</div>
+    {% elif section_choices %}
+        <input type="hidden" name="sections_submitted" value="1">
+        <div class="border rounded p-2 mt-1" style="max-height: 190px; overflow-y: auto;"
+             role="group" aria-labelledby="projectSectionsLabel">
+            {% for item in section_choices %}
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" name="sections"
+                           value="{{ item.code }}" id="sectionChoice{{ item.code }}" checked>
+                    <label class="form-check-label small" for="sectionChoice{{ item.code }}">
+                        <span class="fw-semibold">{{ item.code }}</span> — {{ item.name }}
+                        <span class="text-muted">({{ item.stage_label }})</span>
+                    </label>
+                </div>
+            {% endfor %}
+        </div>
+        <div class="form-text">Снятые разделы в проект не попадают; снять можно все, но тогда проект не создать.</div>
+    {% else %}
+        <div class="alert alert-light border py-1 px-2 small mb-0 mt-1" data-role="project-sections-empty">
+            Выберите тип объекта — покажем разделы набора для выбранного состава (П / РД / П+РД).
+        </div>
+    {% endif %}
+</div>

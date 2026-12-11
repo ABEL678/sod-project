@@ -68,6 +68,7 @@ class ProjectListView(LoginRequiredMixin, ListView):
         context['can_create_project'] = can_create_project(user)
         context['project_status_choices'] = Project.STATUS_CHOICES
         context['stage_choices'] = Project.STAGE_CHOICES
+        context['object_type_choices'] = Project.OBJECT_TYPE_CHOICES
         projects = list(context['projects'])
         for project in projects:
             project.can_edit = (

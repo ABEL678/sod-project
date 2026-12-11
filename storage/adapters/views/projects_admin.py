@@ -25,6 +25,7 @@ from storage.domain.models import (
     Section,
 )
 from storage.domain.services import (
+    ALL_SECTIONS,
     archive_project,
     can_create_project,
     create_customer,
@@ -44,6 +45,7 @@ from storage.domain.services import (
     restore_project,
     rename_folder,
     reset_project_structure,
+    scope_section_choices,
     update_project,
 )
 
@@ -117,6 +119,13 @@ class ProjectCreateView(LoginRequiredMixin, View):
         if gip_id:
             gip = get_user_model().objects.filter(pk=gip_id).first()
 
+        # Форма присылает маркер, когда список разделов набора был показан:
+        # без маркера выбор не передавался (команды, API, старые клиенты) —
+        # разворачивается весь набор, как раньше.
+        section_codes = ALL_SECTIONS
+        if request.POST.get('sections_submitted'):
+            section_codes = request.POST.getlist('sections')
+
         try:
             project = create_project_from_template(
                 company=company,
@@ -128,6 +137,7 @@ class ProjectCreateView(LoginRequiredMixin, View):
                 base_code=request.POST.get('base_code', '').strip(),
                 object_type=request.POST.get('object_type') or None,
                 deploy_scope=request.POST.get('deploy_scope') or 'rd',
+                section_codes=section_codes,
             )
         except (PermissionDenied, ValueError) as exc:
             messages.error(request, str(exc))
@@ -141,6 +151,33 @@ class ProjectCreateView(LoginRequiredMixin, View):
         else:
             messages.success(request, f'Проект «{project.name}» создан.')
         return redirect('storage:project_detail', pk=project.pk)
+
+
+class ProjectSectionsFormView(LoginRequiredMixin, TemplateView):
+    """HTML-фрагмент чекбоксов разделов набора для формы создания (HTMX).
+
+    Набор — пара «стадия (состав) × тип объекта»; при смене любого из двух
+    селектов формы список перерисовывается без перезагрузки страницы, поэтому
+    введённые шифр/название не теряются. Все разделы отмечены по умолчанию.
+    """
+
+    template_name = 'storage/_project_sections.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        object_type = (self.request.GET.get('object_type') or '').strip() or None
+        deploy_scope = (self.request.GET.get('deploy_scope') or 'rd').strip()
+        try:
+            choices = scope_section_choices(object_type, deploy_scope)
+        except ValueError as exc:
+            choices = ()
+            context['selection_error'] = str(exc)
+        context.update({
+            'section_choices': choices,
+            'object_type': object_type,
+            'deploy_scope': deploy_scope,
+        })
+        return context
 
 
 class CustomerListView(LoginRequiredMixin, TemplateView):

@@ -44,6 +44,13 @@ urlpatterns = [
     path('rvi/<int:permission_id>/documents/add/', views.ChangePermissionDocumentAddView.as_view(), name='change_permission_document_add'),
     path('rvi/<int:permission_id>/documents/<int:document_id>/remove/', views.ChangePermissionDocumentRemoveView.as_view(), name='change_permission_document_remove'),
     path('projects/create/', views.ProjectCreateView.as_view(), name='project_create'),
+    # Фрагмент чекбоксов разделов набора для формы создания проекта (HTMX):
+    # перерисовывается при смене типа объекта или состава разделов.
+    path(
+        'projects/create/sections/',
+        views.ProjectSectionsFormView.as_view(),
+        name='project_sections_form',
+    ),
     path('projects/<int:project_id>/edit/', views.ProjectEditView.as_view(), name='project_edit'),
     path('projects/<int:project_id>/archive/', views.ProjectArchiveView.as_view(), name='project_archive'),
     path('projects/<int:project_id>/delete/', views.ProjectDeleteView.as_view(), name='project_delete'),

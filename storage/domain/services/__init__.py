@@ -327,6 +327,19 @@ from storage.domain.services.issues import (
     update_issue_status,
 )
 
+from storage.domain.services.section_selection import (
+    ALL_SECTIONS,
+    PRESET_STAGES_BY_SCOPE,
+    is_all_sections,
+    normalize_selected_section_codes,
+    normalize_template_selected_codes,
+    resolve_scope_selection,
+    resolve_template_selection,
+    scope_section_choices,
+    scope_section_codes,
+    template_section_codes,
+)
+
 from storage.domain.services.project_templates import (
     PRESET_SCOPES,
     _PRESET_STAGES_BY_SCOPE,

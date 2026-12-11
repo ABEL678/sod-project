@@ -87,6 +87,7 @@ from .projects_admin import (
     _zip_documents,
     _customer_id_from_post,
     ProjectCreateView,
+    ProjectSectionsFormView,
     CustomerListView,
     CustomerCreateView,
     ProjectEditView,
