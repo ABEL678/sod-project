@@ -20,6 +20,7 @@ from storage.domain.services import (
 )
 from storage.domain.services.spine_sections import (
     TEMPLATE_BY_STAGE,
+    build_preset_snapshot,
     build_sections_snapshot,
 )
 from storage.domain.stages import (
@@ -32,9 +33,10 @@ from storage.domain.stages import (
 
 # Пресеты написаны на словаре разделов проекта (PD_SECTIONS/RD_SECTIONS),
 # поэтому размеры — это размеры ПД- и РД-состава, а не число марок ГОСТ.
-# После расширения справочника (решение владельца В13, контракт ред. 2.3):
-# П — 16 (13 разделов п. 3(1) + ПО/ТКР/ЗС линейного объекта п. 3(2)),
-# П-линейный — 10 (ПЗ + ПО/ТКР/ЗС + ПОС/ООС/ПБ/ТБЭ/СМ/ИД),
+# После правки Д6 (15.12.2026): ПД — 13 / 13 / 13 / 10. Нелинейные типы
+# получают только 13 разделов п. 3(1) ПП № 87; линейные ПО/ТКР/ЗС (п. 3(2))
+# выдаются пресетом **линейного** объекта, в справочнике `PD_SECTION_CODES`
+# они остаются (16 кодов). П-линейный — 10 (ПЗ + ПО/ТКР/ЗС + ПОС/ООС/ПБ/ТБЭ/СМ/ИД),
 # РД не изменился: линейные марки — только в справочнике, не в пресетах.
 # ПП (пакет С15, §1.3.1) — 5 кодов на каждый тип объекта: собственных
 # разделов у стадии нет, состав — ПП № 87 в облегчённом объёме.
@@ -43,9 +45,9 @@ PRESET_EXPECTED_MARKS = {
     (STAGE_PP, 'public'): 5,
     (STAGE_PP, 'industrial'): 5,
     (STAGE_PP, 'linear'): 5,
-    (STAGE_PD, 'residential'): 16,
-    (STAGE_PD, 'public'): 16,
-    (STAGE_PD, 'industrial'): 16,
+    (STAGE_PD, 'residential'): 13,
+    (STAGE_PD, 'public'): 13,
+    (STAGE_PD, 'industrial'): 13,
     (STAGE_PD, 'linear'): 10,
     (STAGE_RD, 'residential'): 10,
     (STAGE_RD, 'public'): 11,
@@ -56,17 +58,17 @@ PRESET_EXPECTED_MARKS = {
 # deploy_scope: 'pd' — ПД, 'rd' — РД, 'full' — ПД+РД (объединение кодов без дублей).
 # Пересечения ПД и РД: АР, КР (все типы), ТХ (общественный, производственный).
 DEPLOY_SCOPE_EXPECTED_MARKS = {
-    ('pd', 'residential'): 16,
-    ('pd', 'public'): 16,
-    ('pd', 'industrial'): 16,
+    ('pd', 'residential'): 13,
+    ('pd', 'public'): 13,
+    ('pd', 'industrial'): 13,
     ('pd', 'linear'): 10,
     ('rd', 'residential'): 10,
     ('rd', 'public'): 11,
     ('rd', 'industrial'): 11,
     ('rd', 'linear'): 2,
-    ('full', 'residential'): 24,
-    ('full', 'public'): 24,
-    ('full', 'industrial'): 24,
+    ('full', 'residential'): 21,
+    ('full', 'public'): 21,
+    ('full', 'industrial'): 21,
     ('full', 'linear'): 12,
 }
 
@@ -214,9 +216,9 @@ class ProjectTemplateTests(TestCase):
     def test_deploy_scope_creates_sections_by_scope(self):
         """Проект с deploy_scope создаёт разделы по области и папки по корням ПД/РД."""
         cases = (
-            ('pd', 'residential', 16),
+            ('pd', 'residential', 13),
             ('rd', 'residential', 10),
-            ('full', 'residential', 24),
+            ('full', 'residential', 21),
         )
         for index, (scope, obj, expected) in enumerate(cases):
             project = create_project_from_template(
@@ -253,6 +255,40 @@ class ProjectTemplateTests(TestCase):
         )
         self.assertTrue(set(marks) <= set(PD_SECTION_CODES))
 
+    def test_non_linear_pd_presets_have_no_linear_sections(self):
+        """Д6: ПО/ТКР/ЗС — только у линейного объекта, не у всех типов.
+
+        Разделы ПП № 87 п. 3(2) — нормативный состав ПД **линейного** объекта.
+        До правки 15.12.2026 нелинейные ПД-пресеты строились из всего
+        ``PD_SECTIONS`` (линейные разделы дописаны в его конец) и содержали 16
+        кодов вместо 13 — пересортица по типу объекта. Справочник при этом
+        остаётся полным: коды не удаляются, проект может завести их вручную.
+        """
+        expected = [
+            'ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС', 'ТХ', 'ПОС', 'ООС', 'ПБ',
+            'ТБЭ', 'ОДИ', 'СМ', 'ИД',
+        ]
+        for object_type in ('residential', 'public', 'industrial'):
+            with self.subTest(object_type=object_type):
+                marks = [
+                    s['mark'] for s in PRESETS[(STAGE_PD, object_type)]
+                ]
+                self.assertEqual(len(marks), 13, msg=object_type)
+                self.assertEqual(marks, expected, msg=object_type)
+                for code in ('ПО', 'ТКР', 'ЗС'):
+                    self.assertNotIn(code, marks, msg=object_type)
+
+        # Коды остаются в справочнике ПД — пресет их не выдаёт, словарь цел.
+        self.assertEqual(len(PD_SECTION_CODES), 16)
+        for code in ('ПО', 'ТКР', 'ЗС'):
+            self.assertIn(code, PD_SECTION_CODES)
+
+        # Линейный пресет их по-прежнему выдаёт (10 кодов, без изменений).
+        linear = [s['mark'] for s in PRESETS[(STAGE_PD, 'linear')]]
+        self.assertEqual(len(linear), 10)
+        for code in ('ПО', 'ТКР', 'ЗС'):
+            self.assertIn(code, linear)
+
     def test_pp_preset_is_exactly_five_codes(self):
         """ПП-пресет: ровно ``{ПЗ, ПЗУ, АР, КР, ИОС}`` у каждого типа (§1.3.1).
 
@@ -270,6 +306,12 @@ class ProjectTemplateTests(TestCase):
                 # нормативный порядок справочника ПД, а не порядок литерала
                 self.assertEqual(marks, list(PP_SECTION_CODES))
                 self.assertTrue(set(marks) <= set(PD_SECTION_CODES))
+                # Подразделы ИОС — не коды пресета: они лежат в элементе ИОС
+                # (``subsections``) и отдаются К0-b отдельными строками (Д7),
+                # поэтому пять кодов остаются пятью.
+                ios_item = PRESETS[(STAGE_PP, object_type)][-1]
+                self.assertEqual(ios_item['mark'], 'ИОС')
+                self.assertEqual(len(ios_item['subsections']), 6)
 
     def test_pp_project_deploys_pp_preset_by_pd_branch(self):
         """Развёртывание ПП = ПД-ветка шаблона ``PD_87`` с ПП-пресетом.
@@ -525,6 +567,70 @@ class PresetCodeDictionaryTests(TestCase):
                 ]
                 self.assertEqual(foreign, [], msg=f'{stage}:{object_type}')
 
+    def test_preset_snapshot_stays_within_its_own_stage(self):
+        """§3.3.1 для К0-b: строки снимка пресета ≠ новые коды справочника.
+
+        С Д7 в ``sections[]`` К0-b появились подразделы ИОС. Это не расширение
+        справочника и не «свой» код пресета: у подраздела ``parent_code`` —
+        код раздела из справочника стадии, а сам код выводится из справочника
+        подразделов этого раздела (``subsection['number']``), то есть повторить
+        схему развёртывания. Поэтому проверка идёт в два уровня и обходит все
+        12 пар, включая четыре пары ПП (собственного справочника у ПП нет).
+        """
+        reference_by_stage = {
+            STAGE_PP: PD_SECTION_CODES,
+            STAGE_PD: PD_SECTION_CODES,
+            STAGE_RD: RD_SECTION_CODES,
+        }
+        dictionary_by_stage = {
+            STAGE_PP: {item['mark']: item for item in PD_SECTIONS},
+            STAGE_PD: {item['mark']: item for item in PD_SECTIONS},
+            STAGE_RD: {item['mark']: item for item in RD_SECTIONS},
+        }
+        sub_rows_total = 0
+        for (stage, object_type) in PRESETS:
+            with self.subTest(stage=stage, object_type=object_type):
+                snapshot = build_preset_snapshot(stage, object_type)
+                reference = reference_by_stage[stage]
+                dictionary = dictionary_by_stage[stage]
+                codes = [row['code'] for row in snapshot['sections']]
+                self.assertEqual(
+                    len(codes), len(set(codes)),
+                    msg=f'{stage}:{object_type} — повтор кода в снимке',
+                )
+                for row in snapshot['sections']:
+                    if row['parent_code'] is None:
+                        self.assertIn(
+                            row['code'], reference,
+                            msg=f'{stage}:{object_type} — код вне справочника',
+                        )
+                        continue
+                    sub_rows_total += 1
+                    self.assertIn(
+                        row['parent_code'], reference,
+                        msg=f'{stage}:{object_type} — родитель вне справочника',
+                    )
+                    parent = dictionary[row['parent_code']]
+                    allowed = [
+                        f"{row['parent_code']}"
+                        f"{subsection['number'].split('.')[-1]}"
+                        for subsection in parent.get('subsections', ())
+                    ]
+                    self.assertIn(
+                        row['code'], allowed,
+                        msg=(
+                            f'{stage}:{object_type} — подраздел '
+                            f'{row["code"]!r} не из справочника подразделов'
+                        ),
+                    )
+                    # Код подраздела не содержит точки: точка живёт только в
+                    # шифре тома ({base}-ИОС{N}.K, Folder.code), а не в коде
+                    # раздела (§1.2 — допустимые символы без точки).
+                    self.assertNotIn('.', row['code'])
+        # Подразделы реально попали в снимки (иначе проверка выше — no-op):
+        # 7 пар с ИОС (3 нелинейных ПД + 4 ПП) × 6 подразделов.
+        self.assertEqual(sub_rows_total, 7 * 6)
+
     def test_every_preset_code_exists_as_section_in_model(self):
         """Полный проект (FULL = объединение справочника) содержит все коды пресетов."""
         project = create_project_from_template(
@@ -656,7 +762,7 @@ class LegacyStageAliasTests(TestCase):
         self.assertEqual(TEMPLATE_BY_STAGE[STAGE_RD], 'RD_GOST')
 
     def test_legacy_stage_expands_pd_preset(self):
-        """Проект с ``stage='P'`` разворачивается ПД-набором (16 кодов)."""
+        """Проект с ``stage='P'`` разворачивается ПД-набором (13 кодов, Д6)."""
         from storage.domain.services.section_selection import scope_section_codes
 
         project = self._legacy_project()
@@ -665,7 +771,7 @@ class LegacyStageAliasTests(TestCase):
             scope_section_codes(project.object_type, 'pd', project.stage)
         )
         self.assertEqual(legacy_codes, pd_codes)
-        self.assertEqual(len(legacy_codes), 16)
+        self.assertEqual(len(legacy_codes), 13)
 
         created = deploy_preset_to_project(self.user, project, 'pd')
         self.assertTrue(created, 'ПД-набор не развернулся в legacy-проект')

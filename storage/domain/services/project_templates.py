@@ -16,7 +16,11 @@ from storage.domain.models import (
     Section,
     User,
 )
-from storage.domain.project_templates import PRESETS, PROJECT_TEMPLATES
+from storage.domain.project_templates import (
+    PRESETS,
+    PROJECT_TEMPLATES,
+    subsection_code,
+)
 
 from storage.domain.services.common import (
     _code_prefix,
@@ -262,10 +266,13 @@ def _populate_presets(
                 # Схема (решение владельца): подраздел 5.N → {base}-ИОС{N},
                 # том → {base}-ИОС{N}.K. Схема ИОС1.{N} старого пути — дефект,
                 # в пресетный путь не переносится.
+                # Код подраздела берётся из ``subsection_code`` — того же
+                # источника, что у снимка пресета К0-b: в пресете и в проекте
+                # один и тот же ``ИОС{N}`` (дефект Д7 — расхождение «в пресете
+                # ИОС одной строкой, в проекте подразделы»).
                 # Подраздел без шифра (code=''); шифр несёт только том {base}-ИОС{N}.K.
                 for subsection in item['subsections']:
-                    sub_number = subsection['number'].split('.')[-1]
-                    sub_code = f'{prefix}ИОС{sub_number}'
+                    sub_code = f'{prefix}{subsection_code(mark, subsection)}'
                     sub_folder = _ensure_preset_folder(
                         actor,
                         project,

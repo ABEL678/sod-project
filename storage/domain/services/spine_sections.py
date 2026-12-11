@@ -14,8 +14,11 @@
   величина (диагностика, не права), а не поле модели.
 * ``updated_at`` строки — ``Section`` не хранит времени изменения
   (появится вместе с С3); строка отдаёт момент наблюдения факта.
-* ``parent_code`` строки — иерархии разделов в ``Section`` нет, подразделы
-  пресета живут папками, поэтому значение ``null``.
+* ``parent_code`` строки — иерархии разделов в ``Section`` нет: подразделы
+  пресета живут папками внутри папки раздела. Поэтому в К0-a значение
+  ``null`` (факт модели), а в К0-b подразделы ИОС идут отдельными строками с
+  ``parent_code='ИОС'`` — тем же кодом, каким их связывает развёртывание
+  (``subsection_code``), чтобы пресет и проект не расходились.
 * ``object_type`` / ``preset_key`` конверта — если у проекта тип объекта не
   заполнен, оба поля приходят как ``null`` (ключи в конверте остаются).
   Пустая строка запрещена: ``''`` не входит в ``OBJECT_TYPE_CHOICES`` и
@@ -31,7 +34,11 @@ from datetime import timezone as dt_timezone
 from django.utils import timezone
 
 from storage.domain.models import Project, Section
-from storage.domain.project_templates import CANONICAL_MARKS, PRESETS
+from storage.domain.project_templates import (
+    CANONICAL_MARKS,
+    PRESETS,
+    subsection_code,
+)
 from storage.domain.stages import STAGE_PD, STAGE_PP, STAGE_RD, normalize_stage
 
 SCHEMA_SECTIONS = 'k0-sections-v1'
@@ -203,16 +210,54 @@ def build_sections_snapshot(project: Project) -> dict:
     return snapshot
 
 
-def build_preset_row(item: dict, order: int) -> dict:
-    """Строка ``sections[]`` снимка К0-b (§3.3)."""
+def build_preset_row(
+    item: dict,
+    order: int,
+    parent_code: str | None = None,
+) -> dict:
+    """Строка ``sections[]`` снимка К0-b (§3.3).
+
+    ``parent_code`` — код раздела пресета, внутри которого лежит подраздел
+    (для строк верхнего уровня — ``None``). Правила полей одни и те же: код и
+    наименование — из справочника стадии, ``canonical_mark`` — по
+    ``CANONICAL_MARKS`` (``None``, если соответствия нет: коды разделов ПП № 87
+    и подразделы ИОС марками ГОСТ не являются), ``note`` — примечание СОД.
+    """
     return {
         'code': item['mark'],
         'name': item['name'],
         'order': order,
-        'parent_code': None,
+        'parent_code': parent_code,
         'canonical_mark': canonical_mark(item['mark']),
         'note': item.get('note', ''),
     }
+
+
+def _preset_rows(preset) -> list[dict]:
+    """Строки ``sections[]`` пресета: разделы и подразделы ИОС под ними.
+
+    Подразделы не дублируются отдельными кодами пресета (пять кодов ПП и 13
+    кодов ПД остаются прежними): они приходят из элемента ``ИОС``
+    (``subsections``) и отдаются строками с ``parent_code='ИОС'``. Код, имя и
+    порядок берутся так же, как при развёртывании
+    (``services.project_templates._populate_presets``): ядро схемы —
+    ``subsection_code``, порядок — порядок справочника ПД (5.1 … 5.6).
+    """
+    rows: list[dict] = []
+    for item in preset:
+        rows.append(build_preset_row(item, len(rows) + 1))
+        for subsection in item.get('subsections', ()):
+            rows.append(
+                build_preset_row(
+                    {
+                        'mark': subsection_code(item['mark'], subsection),
+                        'name': subsection['name'],
+                    },
+                    len(rows) + 1,
+                    parent_code=item['mark'],
+                )
+            )
+    return rows
 
 
 def build_preset_snapshot(stage: str, object_type: str) -> dict:
@@ -230,10 +275,7 @@ def build_preset_snapshot(stage: str, object_type: str) -> dict:
             'не задан'
         )
 
-    rows = [
-        build_preset_row(item, index)
-        for index, item in enumerate(preset, start=1)
-    ]
+    rows = _preset_rows(preset)
     fact = {
         'schema_version': SCHEMA_PRESET,
         'preset_key': preset_key(stage, object_type),

@@ -14,7 +14,11 @@ from django.test import TestCase
 
 from external_api.models import ApiToken
 from storage.domain.models import Company, Project, Section, UserProfile
-from storage.domain.project_templates import CANONICAL_MARKS, PRESETS
+from storage.domain.project_templates import (
+    CANONICAL_MARKS,
+    PD_SECTIONS,
+    PRESETS,
+)
 
 User = get_user_model()
 
@@ -26,6 +30,27 @@ PRESENTATIONS_URL = "/api/v1/projects/{code}/presentations/"
 SECTIONS_VERSION_RE = re.compile(r"^k0-sections-v1\.[0-9a-f]{12}$")
 PRESET_VERSION_RE = re.compile(r"^k0-preset-v1\.[0-9a-f]{12}$")
 ZULU_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
+
+# Подразделы ИОС в К0-b (Д7): коды те же, какими их разворачивает
+# ``_populate_presets`` (``{base}-ИОС{N}``), плюс номер тома ``.1`` в шифре папки.
+IOS_SUBSECTION_CODES = ["ИОС1", "ИОС2", "ИОС3", "ИОС4", "ИОС5", "ИОС6"]
+
+
+def expected_preset_rows(preset):
+    """Ожидаемые строки К0-b: разделы пресета + подразделы ИОС под ними."""
+
+    rows = []
+    for item in preset:
+        rows.append((item["mark"], item["name"], None))
+        for subsection in item.get("subsections", ()):
+            rows.append(
+                (
+                    f"{item['mark']}{subsection['number'].split('.')[-1]}",
+                    subsection["name"],
+                    item["mark"],
+                )
+            )
+    return rows
 
 
 class K0ApiTestCase(TestCase):
@@ -430,17 +455,24 @@ class PresetSnapshotApiTests(K0ApiTestCase):
                 self.assertEqual(response.status_code, 200)
                 data = response.json()
 
+                # Подразделы ИОС — отдельные строки под своим разделом (Д7),
+                # поэтому снимок сравнивается с пресетом с учётом подразделов.
+                expected = expected_preset_rows(preset)
                 self.assertEqual(
                     [row["code"] for row in data["sections"]],
-                    [item["mark"] for item in preset],
+                    [code for code, _name, _parent in expected],
                 )
                 self.assertEqual(
                     [row["name"] for row in data["sections"]],
-                    [item["name"] for item in preset],
+                    [name for _code, name, _parent in expected],
+                )
+                self.assertEqual(
+                    [row["parent_code"] for row in data["sections"]],
+                    [parent for _code, _name, parent in expected],
                 )
                 self.assertEqual(
                     [row["order"] for row in data["sections"]],
-                    list(range(1, len(preset) + 1)),
+                    list(range(1, len(expected) + 1)),
                 )
                 self.assertEqual(
                     data["template"],
@@ -453,6 +485,8 @@ class PresetSnapshotApiTests(K0ApiTestCase):
         """ПП-пресет адресуется парой ``("PP", <object_type>)`` — 5 кодов.
 
         §1.3.1: облегчённый объём ПП № 87, шаблон состава — ``PD_87``.
+        Подразделы ИОС входят в тот же снимок отдельными строками, поэтому
+        «пять кодов» — это строки верхнего уровня, а не ``len(sections)``.
         """
         for object_type in ("residential", "public", "industrial", "linear"):
             with self.subTest(object_type=object_type):
@@ -466,8 +500,77 @@ class PresetSnapshotApiTests(K0ApiTestCase):
                 self.assertEqual(data["stage"], "PP")
                 self.assertEqual(data["template"], "PD_87")
                 self.assertEqual(
-                    [row["code"] for row in data["sections"]],
+                    [
+                        row["code"] for row in data["sections"]
+                        if row["parent_code"] is None
+                    ],
                     ["ПЗ", "ПЗУ", "АР", "КР", "ИОС"],
+                )
+
+    def test_ios_subsections_are_child_rows_of_ios(self):
+        """Д7: К0-b для ``PD`` и для ``PP`` несёт подразделы ИОС.
+
+        Строки подразделов имеют ``parent_code="ИОС"``, коды ``ИОС1…ИОС6`` —
+        те же, что создаёт развёртывание (``{base}-ИОС{N}``), имена — из
+        справочника подразделов, порядок — сразу за разделом ИОС, без точки
+        в коде (§1.2: допустимые символы кода ``section.code`` точки не
+        содержат; точка живёт только в шифре тома ``Folder.code``).
+        """
+        ios_dictionary = next(
+            item for item in PD_SECTIONS if item["mark"] == "ИОС"
+        )
+        for stage in ("PD", "PP"):
+            with self.subTest(stage=stage):
+                data = self._get(
+                    PRESET_URL.format(stage=stage, object_type="residential"),
+                    self.read_raw,
+                ).json()
+                rows = [
+                    row for row in data["sections"]
+                    if row["parent_code"] is not None
+                ]
+                self.assertEqual(
+                    [row["code"] for row in rows],
+                    IOS_SUBSECTION_CODES,
+                )
+                self.assertEqual(
+                    {row["parent_code"] for row in rows},
+                    {"ИОС"},
+                )
+                self.assertEqual(
+                    [row["name"] for row in rows],
+                    [
+                        subsection["name"]
+                        for subsection in ios_dictionary["subsections"]
+                    ],
+                )
+                for row in rows:
+                    self.assertNotIn(".", row["code"])
+                    # Марки ГОСТ подразделы не имеют — то же правило, что у
+                    # остальных строк без соответствия в CANONICAL_MARKS.
+                    self.assertIsNone(row["canonical_mark"])
+
+                codes = [row["code"] for row in data["sections"]]
+                self.assertEqual(
+                    codes.index("ИОС") + 1,
+                    codes.index("ИОС1"),
+                    "подразделы должны идти сразу за разделом ИОС",
+                )
+
+    def test_rd_preset_has_no_ios_subsections(self):
+        """У РД ИОС-ветки нет: в К0-b подразделов не появляется."""
+        for object_type in ("residential", "linear"):
+            with self.subTest(object_type=object_type):
+                data = self._get(
+                    PRESET_URL.format(stage="RD", object_type=object_type),
+                    self.read_raw,
+                ).json()
+                self.assertEqual(
+                    [
+                        row["code"] for row in data["sections"]
+                        if row["parent_code"] is not None
+                    ],
+                    [],
                 )
 
     def test_legacy_stage_alias_p_serves_pd_preset(self):
@@ -486,7 +589,10 @@ class PresetSnapshotApiTests(K0ApiTestCase):
         self.assertEqual(data["stage"], "PD")
         self.assertEqual(data["preset_key"], "PD:residential")
         self.assertEqual(
-            [row["code"] for row in data["sections"]],
+            [
+                row["code"] for row in data["sections"]
+                if row["parent_code"] is None
+            ],
             [item["mark"] for item in PRESETS[(Project.STAGE_PD, "residential")]],
         )
         self.assertNotIn("P:", data["preset_key"])
