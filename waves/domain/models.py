@@ -1,12 +1,23 @@
-"""Модели контура циклов (веха Ф0, пакет Ф0.1 «Каркас цикла»).
+"""Модели контура циклов (веха Ф0, пакеты Ф0.1 и Ф0.2).
 
-Цикл работ — отрезок времени проекта с обязательной целью в одно
-предложение (ТЗ 4.0, R1). Все переходы статусов выполняются только
-сервисами ``waves.domain.services``; модель переходов не разрешает,
-но журнал ``WaveStatusLog`` пишется сервисом при каждом переходе.
+Ф0.1 «Каркас цикла»: цикл работ — отрезок времени проекта с
+обязательной целью в одно предложение (ТЗ 4.0, R1). Все переходы
+статусов выполняются только сервисами ``waves.domain.services``; модель
+переходов не разрешает, но журнал ``WaveStatusLog`` пишется сервисом при
+каждом переходе.
+
+Ф0.2 «Комплект и контроль готовности»: предъявляемый комплект
+``Increment`` (R2) со ссылками на версии документов, шаблон контроля
+готовности ``DoDTemplate``/``DoDTemplateItem`` и снимок гейта
+``DoDItem`` (R3). Состав комплекта ссылается на версии, а не копирует
+их: загрузка новой версии документа не меняет уже собранный комплект.
 
 Связь с заданиями — ``storage.DesignTask.wave`` (FK задаётся в
 миграции storage; обратная связь — ``design_tasks``).
+
+``presentation_record`` (FK на протокол предъявления) из спецификации
+§2.2 в этой миграции отсутствует: модель ``PresentationRecord``
+появляется пакетом Ф0.3, и поле будет добавлено её миграцией.
 """
 
 from django.core.exceptions import ValidationError
@@ -14,7 +25,7 @@ from django.db import models
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 
-from storage.domain.models import Project, User
+from storage.domain.models import DocumentVersion, Project, Section, User
 
 # Текст отказа — один на все пути удаления (единственный сторож — сигнал).
 NON_PLANNED_DELETE_ERROR = (
@@ -185,3 +196,350 @@ class WaveStatusLog(models.Model):
 
     def __str__(self):
         return f'{self.old_status} → {self.new_status} ({self.wave_id})'
+
+
+# =====================================================================
+# Пакет Ф0.2 «Комплект и контроль готовности» (спека 4.0, §2.2)
+# =====================================================================
+
+# Текст отказа — один на все пути (модель и сервис).
+INCREMENT_STATUS_CHANGE_ERROR = (
+    'Статус комплекта меняется только сервисами контура циклов'
+)
+
+
+class DoDKind(models.TextChoices):
+    """Вид пункта контроля готовности (общий для шаблона и снимка).
+
+    Задаёт не только подпись, но и роль, закрывающую пункт: матрица
+    прав живёт в сервисе ``waves.domain.increments`` (спека §3).
+    """
+
+    NORMOCONTROL = 'normocontrol', 'Нормоконтроль'
+    INTERNAL_CHECK = 'internal_check', 'Внутренняя проверка'
+    COMPLETENESS = 'completeness', 'Комплектность'
+    GIP_SIGN = 'gip_sign', 'Подпись ГИПа'
+    XML_CHECK = 'xml_check', 'XML-проверка'
+    SECTION_READINESS = 'section_readiness', 'Готовность раздела'
+    CUSTOM = 'custom', 'Особый пункт'
+
+
+class DoDTemplateScope(models.TextChoices):
+    """Область применения шаблона контроля готовности."""
+
+    PD = 'pd', 'Проектная документация'
+    RD = 'rd', 'Рабочая документация'
+    CUSTOM = 'custom', 'Особая'
+
+
+class DoDTemplate(models.Model):
+    """Шаблон контроля готовности (источник чек-листа комплекта).
+
+    Активный шаблон один: включение нового снимает ``is_active`` с
+    прежнего (сервис ``activate_dod_template``), а частичный уникальный
+    индекс ``uniq_active_dod_template`` не даёт обойти это правилом в
+    обход сервиса. Комплект получает **снимок** пунктов при создании:
+    правка шаблона уже собранные комплекты не меняет.
+    """
+
+    name = models.CharField(max_length=100, verbose_name="Название шаблона")
+    scope = models.CharField(
+        max_length=20,
+        choices=DoDTemplateScope.choices,
+        default=DoDTemplateScope.PD,
+        verbose_name="Область применения",
+    )
+    is_active = models.BooleanField(default=False, verbose_name="Активный")
+    # Сид активного шаблона создаётся миграцией без пользователя,
+    # поэтому автор допускает NULL (спека §2.2 поле не оговаривает).
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='created_dod_templates',
+        verbose_name="Создал",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Дата создания")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="Дата обновления")
+
+    class Meta:
+        ordering = ['name', 'pk']
+        verbose_name = "Шаблон контроля готовности"
+        verbose_name_plural = "Шаблоны контроля готовности"
+        constraints = [
+            # Активный шаблон один (спека §2.2): частичный уникальный
+            # индекс по булеву полю — в PostgreSQL это WHERE is_active.
+            models.UniqueConstraint(
+                fields=['is_active'],
+                condition=models.Q(is_active=True),
+                name='uniq_active_dod_template',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.name} ({self.get_scope_display()})'
+
+
+class DoDTemplateItem(models.Model):
+    """Пункт шаблона контроля готовности.
+
+    ``order`` задаёт порядок снимка в комплекте, ``is_required`` —
+    обязательность пункта для перехода «Готов». ``section`` заполняется
+    только для ``kind='section_readiness'`` и задаёт раздел, готовность
+    которого подтверждается.
+    """
+
+    template = models.ForeignKey(
+        DoDTemplate,
+        on_delete=models.CASCADE,
+        related_name='items',
+        verbose_name="Шаблон",
+    )
+    label = models.CharField(max_length=255, verbose_name="Пункт")
+    kind = models.CharField(
+        max_length=20,
+        choices=DoDKind.choices,
+        default=DoDKind.CUSTOM,
+        verbose_name="Вид пункта",
+    )
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='dod_template_items',
+        verbose_name="Раздел",
+    )
+    order = models.PositiveIntegerField(default=1, verbose_name="Порядок")
+    is_required = models.BooleanField(default=True, verbose_name="Обязательный")
+
+    class Meta:
+        ordering = ['order', 'pk']
+        verbose_name = "Пункт шаблона контроля готовности"
+        verbose_name_plural = "Пункты шаблонов контроля готовности"
+
+    def __str__(self):
+        return f'{self.order}. {self.label}'
+
+
+class Increment(models.Model):
+    """Предъявляемый комплект (R2, спека §2.2).
+
+    Комплект собирается из существующих версий документов проекта
+    (``IncrementItem`` — ссылки, не копии) и проходит контроль
+    готовности (``DoDItem``). Статусная машина:
+
+    ``draft → ready`` — только ``mark_ready`` при закрытых обязательных
+    пунктах гейта (Ф0.2). Переходы ``ready → presented`` и исходы
+    протокола (``accepted`` / ``accepted_with_remarks`` / ``rejected``,
+    возврат в ``draft``) — пакет Ф0.3; значения статусов заведены
+    сразу, чтобы миграция Ф0.3 не меняла перечень.
+
+    Прямая смена статуса в обход сервисов отклоняется ``save()``
+    (``allow_status_change``), как у ``Wave``.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = 'draft', 'Черновик'
+        READY = 'ready', 'Готов'
+        PRESENTED = 'presented', 'Предъявлен'
+        ACCEPTED = 'accepted', 'Принят'
+        ACCEPTED_WITH_REMARKS = 'accepted_with_remarks', 'Принят с замечаниями'
+        REJECTED = 'rejected', 'Отклонён'
+
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name='increments',
+        verbose_name="Проект",
+    )
+    wave = models.ForeignKey(
+        Wave,
+        on_delete=models.PROTECT,
+        related_name='increments',
+        verbose_name="Цикл",
+    )
+    number = models.PositiveIntegerField(verbose_name="Номер комплекта")
+    name = models.CharField(max_length=255, verbose_name="Название комплекта")
+    status = models.CharField(
+        max_length=30,
+        choices=Status.choices,
+        default=Status.DRAFT,
+        db_index=True,
+        verbose_name="Статус",
+    )
+    external_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="Внешний ID",
+    )
+    note = models.TextField(blank=True, default='', verbose_name="Примечание")
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='created_increments',
+        verbose_name="Создал",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Дата создания")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="Дата обновления")
+
+    class Meta:
+        ordering = ['number']
+        verbose_name = "Предъявляемый комплект"
+        verbose_name_plural = "Предъявляемые комплекты"
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project', 'number'],
+                name='uniq_increment_number_per_project',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.project.code}: комплект {self.number} — {self.name}'
+
+    def save(self, *args, **kwargs):
+        """Запрет смены статуса в обход сервисов (как у ``Wave``)."""
+        allow_status_change = kwargs.pop('allow_status_change', False)
+        if not self._state.adding and not allow_status_change:
+            old_status = (
+                Increment.objects.filter(pk=self.pk)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if old_status is not None and old_status != self.status:
+                raise ValidationError(INCREMENT_STATUS_CHANGE_ERROR)
+        super().save(*args, **kwargs)
+
+
+class IncrementItem(models.Model):
+    """Позиция состава комплекта — ссылка на версию документа.
+
+    Копий файлов нет: состав хранит ``DocumentVersion`` целиком,
+    поэтому новая версия того же документа состав не меняет (R2,
+    правило 0.3.2).
+    """
+
+    increment = models.ForeignKey(
+        Increment,
+        on_delete=models.CASCADE,
+        related_name='items',
+        verbose_name="Комплект",
+    )
+    document_version = models.ForeignKey(
+        DocumentVersion,
+        on_delete=models.PROTECT,
+        related_name='increment_items',
+        verbose_name="Версия документа",
+    )
+    comment = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name="Комментарий",
+    )
+
+    class Meta:
+        ordering = ['pk']
+        verbose_name = "Позиция состава комплекта"
+        verbose_name_plural = "Позиции состава комплекта"
+        constraints = [
+            models.UniqueConstraint(
+                fields=['increment', 'document_version'],
+                name='uniq_increment_item_version',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.increment_id}: {self.document_version_id}'
+
+
+class IncrementStatusLog(models.Model):
+    """Журнал смены статусов комплекта (по образцу DesignTaskStatusLog)."""
+
+    increment = models.ForeignKey(
+        Increment,
+        on_delete=models.CASCADE,
+        related_name='status_logs',
+        verbose_name="Комплект",
+    )
+    old_status = models.CharField(max_length=30, verbose_name="Прежний статус")
+    new_status = models.CharField(max_length=30, verbose_name="Новый статус")
+    changed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='increment_status_logs',
+        verbose_name="Кто изменил",
+    )
+    comment = models.TextField(blank=True, default='', verbose_name="Комментарий")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Дата создания")
+
+    class Meta:
+        ordering = ['created_at']
+        verbose_name = "Запись истории статусов комплекта"
+        verbose_name_plural = "История статусов комплектов"
+
+    def __str__(self):
+        return f'{self.old_status} → {self.new_status} ({self.increment_id})'
+
+
+class DoDItem(models.Model):
+    """Пункт гейта комплекта — снимок пункта шаблона.
+
+    Снимок создаётся при сборке комплекта и дальше от шаблона не
+    зависит: правка шаблона открытые комплекты не меняет. Для
+    ``kind='section_readiness'`` пункт заводится по каждому разделу,
+    чьи документы вошли в состав, и закрывается руководителем группы
+    этого раздела (или ГИПом/админом).
+    """
+
+    increment = models.ForeignKey(
+        Increment,
+        on_delete=models.CASCADE,
+        related_name='dod_items',
+        verbose_name="Комплект",
+    )
+    label = models.CharField(max_length=255, verbose_name="Пункт")
+    kind = models.CharField(
+        max_length=20,
+        choices=DoDKind.choices,
+        default=DoDKind.CUSTOM,
+        verbose_name="Вид пункта",
+    )
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='dod_items',
+        verbose_name="Раздел",
+    )
+    order = models.PositiveIntegerField(default=1, verbose_name="Порядок")
+    is_required = models.BooleanField(default=True, verbose_name="Обязательный")
+    is_done = models.BooleanField(default=False, verbose_name="Закрыт")
+    done_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='closed_dod_items',
+        verbose_name="Кто закрыл",
+    )
+    done_at = models.DateTimeField(null=True, blank=True, verbose_name="Когда закрыт")
+    comment = models.TextField(blank=True, default='', verbose_name="Комментарий")
+
+    class Meta:
+        ordering = ['order', 'pk']
+        verbose_name = "Пункт контроля готовности комплекта"
+        verbose_name_plural = "Пункты контроля готовности комплекта"
+        constraints = [
+            models.UniqueConstraint(
+                fields=['increment', 'order', 'label'],
+                name='uniq_dod_item_order_label',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.order}. {self.label}'

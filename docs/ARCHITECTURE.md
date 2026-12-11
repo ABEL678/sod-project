@@ -84,16 +84,26 @@ sod_project/
 │   │   └── templates/
 │   └── tests/
 ├── issues/                # замечания и исходные данные
-├── waves/                 # КОНТУР ЦИКЛОВ (веха Ф0, ТЗ 4.0 R1/R22)
+├── waves/                 # КОНТУР ЦИКЛОВ (веха Ф0, ТЗ 4.0 R1/R2/R3/R8-1/R22)
 │   ├── domain/
-│   │   ├── models.py      # Wave, WaveStatusLog
-│   │   └── services.py    # create_wave, start_cycle, move_cycle_to_review, close_cycle,
-│   │                      # remove_planned_cycle, assign_task, assign_section_leader,
-│   │                      # remove_section_leader, is_section_leader
+│   │   ├── models.py      # Wave, WaveStatusLog (Ф0.1); Increment, IncrementItem,
+│   │   │                  # IncrementStatusLog, DoDTemplate, DoDTemplateItem, DoDItem (Ф0.2)
+│   │   ├── services.py    # Ф0.1: create_wave, start_cycle, move_cycle_to_review,
+│   │   │                  # close_cycle, remove_planned_cycle, assign_task,
+│   │   │                  # assign_section_leader, remove_section_leader, is_section_leader
+│   │   ├── increments.py  # Ф0.2: create_increment, add_item, remove_item, set_dod_item,
+│   │   │                  # require_dod_complete, mark_ready, delete_draft_increment,
+│   │   │                  # increment_issues, can_close_dod_item, list_wave_increments
+│   │   ├── dod.py         # Ф0.2: шаблоны контроля готовности (create/update/activate)
+│   │   └── section_work.py# Ф0.2: accept_section_work, create_section_task, section_tasks
 │   ├── adapters/          # вьюхи формы/карточки цикла, urls, контекст вкладки «Циклы»
 │   ├── templates/waves/   # вкладка «Циклы», HTMX-форма, карточка цикла
-│   ├── migrations/        # 0001_initial (Wave, WaveStatusLog)
+│   ├── migrations/        # 0001_initial (Wave), 0002_increment_dod_and_templates,
+│   │                      # 0003_seed_dod_template (сид активного шаблона)
 │   └── tests/             # сервисы и UI контура циклов
+│                          # Бизнес-логика Ф0.2 разложена по тематическим модулям
+│                          # (increments / dod / section_work) из-за предела 800 строк на
+│                          # файл (AGENTS.md 1.4); ``services.py`` остался модулем цикла Ф0.1.
 ├── ai_checks/             # ИИ-контур (Этап 19, версия 1.6): правила, внутренние знания, прогоны проверок
 ├── external_api/          # REST API для экосистемы (ГИП-Ассистент, ВОР-билдер и др.)
 ├── help/                  # вкладка «Помощь»: статьи из docs/help/*.md (без моделей, раздел 9)
@@ -738,6 +748,90 @@ sod_project/
 
 **Уникальность:** `(project, section)` — один руководитель на раздел проекта (`uniq_section_leader_per_section`); повторное назначение заменяет прежнего руководителя. Назначение даёт права только в паре проект × раздел: другие разделы и проекты недоступны (`is_section_leader`, `check_write_permission`).
 
+#### Increment (предъявляемый комплект, приложение `waves`, Ф0.2 / R2)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| project | FK → Project, related_name='increments', CASCADE | Проект |
+| wave | FK → `waves.Wave`, related_name='increments', PROTECT | Цикл; комплект живёт в цикле, цикл с комплектами не удаляется каскадом |
+| number | PositiveIntegerField | Номер комплекта; `UniqueConstraint(project, number)` — `uniq_increment_number_per_project`; выдаёт сервис (= max+1 под блокировкой строки проекта) |
+| name | CharField(255) | Название («ПД АР — предъявление №1») |
+| status | CharField(30), choices, default=draft, db_index | draft «Черновик», ready «Готов», presented «Предъявлен», accepted «Принят», accepted_with_remarks «Принят с замечаниями», rejected «Отклонён» |
+| external_id | CharField(100), null, blank, db_index | Синхронизация с внешним контуром (Ф3) |
+| note | TextField, blank | Примечание |
+| created_by | FK → User, PROTECT, related_name='created_increments' | Кто собрал |
+| created_at / updated_at | DateTimeField | |
+
+**Статусная машина:** `draft → ready` — только сервис `mark_ready` при закрытых обязательных пунктах гейта (Ф0.2); `ready → presented` — сервис предъявления атомарно с протоколом (Ф0.3); исходы протокола `accepted` / `accepted_with_remarks` / `rejected` и возврат в `draft` — Ф0.3. Прямая смена статуса отклоняется `save(allow_status_change=False)` по умолчанию (как у `Wave`).
+
+**Поле `presentation_record`** (FK → PresentationRecord, SET_NULL) из спеки §2.2 будет добавлено миграцией пакета Ф0.3: модель протокола появляется там же.
+
+#### IncrementItem (позиция состава комплекта)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| increment | FK → Increment, related_name='items', CASCADE | Комплект |
+| document_version | FK → DocumentVersion, related_name='increment_items', PROTECT | **Ссылка** на версию документа, копий файлов нет |
+| comment | CharField(255), blank | Комментарий к позиции |
+
+**Уникальность:** `(increment, document_version)` — `uniq_increment_item_version` (одна версия один раз). Загрузка новой версии документа состав не меняет (правило 0.3.2); правка состава — только в «Черновике», после «Готов» состав зафиксирован (инвариант сервиса).
+
+#### IncrementStatusLog (журнал статусов комплекта)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| increment | FK → Increment, related_name='status_logs', CASCADE | Комплект |
+| old_status / new_status | CharField(30) | Значения Increment.Status |
+| changed_by | FK → User, PROTECT, related_name='increment_status_logs' | Кто изменил |
+| comment | TextField, blank | Комментарий |
+| created_at | DateTimeField, auto_now_add | |
+
+По образцу `DesignTaskStatusLog`/`WaveStatusLog`: записи только добавляются, пишет сервис при каждом переходе.
+
+#### DoDTemplate (шаблон контроля готовности, R3)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| name | CharField(100) | Название шаблона |
+| scope | CharField(20), choices, default=pd | pd / rd / custom |
+| is_active | BooleanField, default=False | Активный шаблон; **один на организацию** — сервис `activate_dod_template` снимает признак с прежнего, частичный уникальный индекс `uniq_active_dod_template` (`fields=('is_active',)`, `condition=Q(is_active=True)`) не даёт обойти это правило в обход сервиса |
+| created_by | FK → User, PROTECT, null, blank, related_name='created_dod_templates' | Автор (NULL у сида из миграции) |
+| created_at / updated_at | DateTimeField | |
+
+Комплект получает **снимок** пунктов шаблона при создании: правка шаблона уже собранные комплекты не меняет.
+
+#### DoDTemplateItem (пункт шаблона)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| template | FK → DoDTemplate, related_name='items', CASCADE | Шаблон |
+| label | CharField(255) | Подпись пункта |
+| kind | CharField(20), choices | normocontrol / internal_check / completeness / gip_sign / xml_check / section_readiness / custom |
+| section | FK → Section, null, blank, SET_NULL | Только для `kind='section_readiness'` (раздел-источник готовности); в остальных видах сервис отклоняет значение |
+| order | PositiveIntegerField, default=1 | Порядок снимка |
+| is_required | BooleanField, default=True | Обязательность для перехода «Готов» |
+
+**Сид (миграция `waves.0003_seed_dod_template`):** активный шаблон «Стандартный контроль готовности ПД» с пятью пунктами — Нормоконтроль, Внутренняя проверка, Комплектность, Подпись ГИПа, XML-проверка (**необязательная**: комплекты без XML её не закрывают). Пункты «Готовность раздела» в шаблон не входят — они разворачиваются по разделам фактического состава.
+
+#### DoDItem (пункт гейта комплекта)
+| Поле | Тип | Описание |
+|---|---|---|
+| id | PK | |
+| increment | FK → Increment, related_name='dod_items', CASCADE | Комплект |
+| label | CharField(255) | **Снимок** подписи пункта шаблона |
+| kind | CharField(20), choices | Как у DoDTemplateItem |
+| section | FK → Section, null, blank, SET_NULL | Раздел для `kind='section_readiness'` |
+| order | PositiveIntegerField, default=1 | Порядок |
+| is_required | BooleanField, default=True | Обязательность |
+| is_done | BooleanField, default=False | Пункт закрыт |
+| done_by | FK → User, null, blank, SET_NULL, related_name='closed_dod_items' | Кто закрыл |
+| done_at | DateTimeField, null, blank | Когда закрыт |
+| comment | TextField, blank | Комментарий закрытия |
+
+**Уникальность:** `(increment, order, label)` — `uniq_dod_item_order_label`.
+
+**Матрица закрытия пункта по виду** (`waves.domain.increments.can_close_dod_item`): `normocontrol` — роль «нормоконтроль»; `internal_check` — «проверяющий»; `gip_sign` — ГИП проекта (личная подпись: admin/superuser её не подменяют); `section_readiness` — руководитель группы этого раздела, либо ГИП/админ; `completeness`, `xml_check`, `custom` — проверяющий, нормоконтроль, ГИП или админ. Отказ без права — `ValueError('Пункт закрывается ролью: …')` (текст спеки §4). Пункты гейта меняются только в «Черновике»: после «Готов» гейт зафиксирован.
+
 **Планируется (S3-sync, `docs/S3_SYNC_PLAN.md` §3.3.3; NOT IMPLEMENTED):** в `RfiTask` — поля `cause_design_task` (FK → DesignTask, null=True) и `linked_tasks` (связь «RFI блокирует задания» с DesignTask). Требуется миграция; до неё контракт `rfis.json` выдаёт `null` / `[]`.
 
 ### 3.3. Связи
@@ -757,6 +851,10 @@ DesignTask 1─N DesignTaskStatusLog / DesignTaskAttachment / DesignTaskChecklis
 Project 1─N Wave (waves, «Циклы»); Wave 1─N WaveStatusLog
 Wave 1─N DesignTask (DesignTask.wave, SET_NULL — цикл открепляет задания)
 Project 1─N SectionAssignment; Section 1─1 SectionAssignment (проект × раздел)
+Project 1─N Increment (increments); Wave 1─N Increment (PROTECT — цикл с комплектами не удаляется каскадом); Increment 1─N IncrementItem / DoDItem / IncrementStatusLog
+IncrementItem N─1 DocumentVersion (PROTECT, ссылка на версию, не копия)
+DoDTemplate 1─N DoDTemplateItem; DoDTemplateItem 0..1─1 Section (только для section_readiness); DoDItem 0..1─1 Section
+Increment N─1 PresentationRecord (SET_NULL, поле добавляет пакет Ф0.3)
 Document 1─N InternalDocument (source_document, ИИ-контур)
 InternalDocument 1─N InternalChunk
 DocumentVersion 1─N CheckRun
@@ -806,6 +904,30 @@ def assign_task(user, design_task, wave) -> DesignTask: ... (права прав
 def assign_section_leader(user, project, section, target, is_gap=False) -> SectionAssignment: ... (ГИП/админ; target — участник; is_gap только АР; заменяет прежнее назначение)
 def remove_section_leader(user, project, section) -> bool: ...
 def is_section_leader(user, project, section) -> bool: ... (хелпер прав роли; назначение только в паре проект × раздел)
+
+**Комплект и контроль готовности (пакет Ф0.2 / R2, R3, R8-1, R22-2).** Публичный API — `waves/domain/increments.py`, `waves/domain/dod.py`, `waves/domain/section_work.py` (тематические модули домена контура циклов; `services.py` — сервисы цикла Ф0.1). Вьюхи вызывают только эти функции:
+
+def create_increment(user, project, wave, name, version_ids) -> Increment: ... (ГИП/админ; версии того же проекта и не из корзины; wave в planned/in_progress; номер = max+1; снимок гейта из активного шаблона + пункт «Готовность раздела» на каждый раздел состава; нет активного шаблона → ValueError)
+def add_item(user, increment, document_version, comment='') / remove_item(user, increment, document_version) -> IncrementItem | bool: ... (только «Черновик»; версия того же проекта; remove пересобирает пункты готовности разделов)
+def set_dod_item(user, dod_item, comment='') -> DoDItem: ... (матрица прав по kind; отказ ValueError('Пункт закрывается ролью: …'); переключает пункт, пишет done_by/done_at/comment; только в «Черновике»)
+def require_dod_complete(increment) -> None: ... (незакрытые обязательные пункты → ValueError('Контроль готовности не закрыт: N пунктов'))
+def mark_ready(user, increment) -> Increment: ... (ГИП/админ; draft → ready только при закрытом гейте и непустом составе; пишет IncrementStatusLog)
+def delete_draft_increment(user, increment) -> None: ... (ГИП/админ; только draft)
+def increment_issues(increment) -> QuerySet[Issue]: ... (открытые замечания документов состава; только чтение, Issue не меняется)
+def list_wave_increments(wave) -> QuerySet[Increment]: ... (аннотированные items_count/dod_done/dod_total — без N+1)
+def increment_items(increment) / increment_dod_items(increment) / increment_progress(increment) -> tuple[int, int]: ... (состав, гейт и прогресс «закрыто/всего» для UI)
+def can_close_dod_item(user, dod_item) / close_dod_item_permission_error(dod_item) -> bool | str: ... (матрица прав по виду пункта и текст отказа для UI)
+def can_view_increments(user, project) / can_manage_increments(user, project) -> bool: ... (участники проекта, кроме заказчика / ГИП проекта или админ)
+
+def create_dod_template(user, name, scope='pd', items=None) -> DoDTemplate: ... (ГИП/админ; пункты — список словарей label/kind/section/is_required/order; раздел только для section_readiness; шаблон создаётся неактивным)
+def update_dod_template(user, template, name=None, scope=None, items=None) -> DoDTemplate: ... (правка не меняет уже собранные комплекты — снимок гейта)
+def activate_dod_template(user, template) / deactivate_dod_template(user, template) -> DoDTemplate: ... (активный шаблон один; включение снимает признак с прежнего)
+def get_active_template() / require_active_template() -> DoDTemplate | None: ... (активный шаблон; отсутствие → ValueError с текстом для UI)
+def list_dod_templates() / template_items(template) / template_section_items(template) / section_label(section): ... (страница шаблонов и подписи «Готовность раздела АР»)
+
+def accept_section_work(user, design_task) -> DesignTask: ... (руководитель группы раздела-цели, либо ГИП/админ; «Выполнено»/«На проверке» → «Принято»; журнал DesignTaskStatusLog, accepted_at/closed_by, уведомление исполнителю)
+def create_section_task(user, source_section, target_section, title, description, due_date=None, assignee=None) -> DesignTask: ... (руководитель группы своего раздела; валидации — те же, что у create_task)
+def section_tasks(user, project) / my_sections(user, project) / can_accept_section_work(user, design_task): ... (фильтр «задания моего раздела», блок «Мои разделы», предикат приёмки)
 
 **Management-команда:** `python manage.py backfill_profiles [--company ID] [--dry-run]` — создаёт `UserProfile` существующим пользователям без профиля (сигнал `create_user_profile` покрывает только новых), опционально привязывает к компании; роли не перезаписывает, идемпотентна.
 
