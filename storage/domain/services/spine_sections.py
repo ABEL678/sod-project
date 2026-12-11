@@ -16,6 +16,12 @@
   (появится вместе с С3); строка отдаёт момент наблюдения факта.
 * ``parent_code`` строки — иерархии разделов в ``Section`` нет, подразделы
   пресета живут папками, поэтому значение ``null``.
+* ``object_type`` / ``preset_key`` конверта — если у проекта тип объекта не
+  заполнен, оба поля приходят как ``null`` (ключи в конверте остаются).
+  Пустая строка запрещена: ``''`` не входит в ``OBJECT_TYPE_CHOICES`` и
+  отклонялась приёмником как «пустое значение» — весь снимок К0-a не
+  применялся, проект не синхронизировался вовсе. К0-b для такого проекта
+  недоступен (нет пары «стадия + тип»), и это нормально.
 """
 
 import hashlib
@@ -91,9 +97,15 @@ def canonical_mark(code: str):
     return value if value in _CANONICAL_MARK_CODES else None
 
 
-def preset_key(stage, object_type) -> str:
-    """Ключ пресета ``P:residential``; у проекта без пары — пустая строка."""
-    return f'{stage or ""}:{object_type or ""}'
+def preset_key(stage, object_type):
+    """Ключ пресета ``P:residential``; у неполной пары — ``None``.
+
+    Пустая строка здесь запрещена: ``P:`` — не ключ матрицы ``PRESETS``,
+    а «честное отсутствие» (контракт §2.3, П3) передаётся ``null``.
+    """
+    if not stage or not object_type:
+        return None
+    return f'{stage}:{object_type}'
 
 
 def _preset_codes(stage, object_type) -> frozenset:
@@ -157,7 +169,12 @@ def build_sections_snapshot(project: Project) -> dict:
         'schema_version': SCHEMA_SECTIONS,
         'project_code': project.code,
         'project_stage': project.stage or '',
-        'object_type': project.object_type or '',
+        # Тип объекта не задан → null, а не '': пустая строка не входит в
+        # перечень OBJECT_TYPE_CHOICES и не является фактом, поэтому приёмник
+        # отклонял весь снимок (живой прогон 12.12.2026, §3.1, §2.3/П3).
+        # Ключ при этом остаётся в конверте: отсутствие ключа неотличимо от
+        # ошибки сериализации, null — это факт «у проекта тип не заполнен».
+        'object_type': project.object_type or None,
         'preset_key': preset_key(project.stage, project.object_type),
         'sections': rows,
     }

@@ -152,6 +152,56 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         self.assertIsNone(row["parent_code"])
         self.assertIsNone(row["full_code"])
 
+    def test_project_without_object_type_returns_valid_snapshot(self):
+        """Проект без типа объекта: К0-a проходит, пустых строк в конверте нет.
+
+        Живой прогон 12.12.2026: при ``object_type = None`` СОД отдавал ``''``,
+        и приёмник отклонял **весь** снимок («object_type: пустое значение»),
+        поэтому такой проект не синхронизировался вовсе. Честное отсутствие
+        передаётся как ``null`` (ключ остаётся в конверте), а К0-b для пары без
+        типа объекта недоступен — это штатно (`404 not_found`).
+        """
+        self.project.object_type = None
+        self.project.save(update_fields=["object_type"])
+        self._section("ПЗ", order=1)
+
+        response = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn("object_type", data)
+        self.assertIsNone(data["object_type"])
+        self.assertIsNone(data["preset_key"])
+        self.assertRegex(data["payload_version"], SECTIONS_VERSION_RE)
+        self.assertRegex(data["generated_at"], ZULU_RE)
+
+        # Ни одного пустого значения в обязательных полях конверта…
+        for field in (
+            "schema_version",
+            "project_code",
+            "project_stage",
+            "payload_version",
+            "generated_at",
+        ):
+            self.assertNotEqual(data[field], "", msg=field)
+        # …и в обязательных полях строк раздела.
+        self.assertEqual(len(data["sections"]), 1)
+        row = data["sections"][0]
+        for field in (
+            "code",
+            "name",
+            "state",
+            "origin",
+            "payload_version",
+            "updated_at",
+        ):
+            self.assertNotEqual(row[field], "", msg=field)
+        # Пресета у проекта нет — раздел не может быть «из предустановки».
+        self.assertEqual(row["origin"], "manual")
+
     def test_sections_sorted_by_order_then_code(self):
         self._section("КЖ", order=3)
         self._section("АР", order=1)

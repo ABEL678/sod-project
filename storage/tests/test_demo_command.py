@@ -221,7 +221,7 @@ class CreateDemoProjectTests(TestCase):
         self.assertEqual(project.company_id, company.pk)
         self.assertEqual(project.created_by_id, admin.pk)
 
-    def test_sections_canon_creates_exactly_seven_canon_sections_without_pd(self):
+    def test_sections_canon_creates_rd_preset_sections_without_pd(self):
         self._run(sections='canon')
 
         project = Project.objects.get(code=DEMO_CODE)
@@ -231,19 +231,17 @@ class CreateDemoProjectTests(TestCase):
             .order_by('order')
             .values_list('code', 'order')
         )
-        # COMMON (order 0) — служебный раздел, далее ровно 7 канонических.
+        # COMMON (order 0) — служебный раздел, далее РД-пресет «жилое»:
+        # 10 разделов из справочника РД проекта (RD_SECTIONS без ТХ).
         self.assertEqual(
             pairs,
             [
                 ('COMMON', 0),
-                ('ГП', 1), ('АР', 2), ('КЖ', 3), ('КМ', 4), ('ОВ', 5),
-                ('ВК', 6), ('ХС', 7), ('ТМ', 8), ('ЭС', 9), ('ЭМ', 10),
-                ('ЭО', 11), ('ЭОМ', 12), ('ПС', 13), ('ОС', 14), ('СС', 15),
-                ('РТ', 16), ('СПА', 17), ('ОГЗ', 18), ('АК', 19), ('ГСН', 20),
-                ('ГСВ', 21), ('НВК', 22), ('ТС', 23), ('ЭН', 24),
+                ('АР', 1), ('КР', 2), ('КЖ', 3), ('КМ', 4), ('ОВ', 5),
+                ('ВК', 6), ('ЭОМ', 7), ('СПА', 8), ('СС', 9), ('АК', 10),
             ],
         )
-        self.assertEqual(Section.objects.filter(project=project).exclude(code='COMMON').count(), 24)
+        self.assertEqual(Section.objects.filter(project=project).exclude(code='COMMON').count(), 10)
         eom = Section.objects.get(project=project, code='ЭОМ')
         self.assertEqual(
             eom.name,
