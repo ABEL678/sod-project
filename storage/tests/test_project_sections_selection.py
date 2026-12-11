@@ -18,21 +18,23 @@ from storage.domain.services import (
 
 User = get_user_model()
 
-# Ожидаемые размеры набора по области и типу объекта: П 13/13/13/7,
-# РД 10/11/11/2, П+РД 21/21/21/9 (АР/КР/ТХ схлопываются по коду).
+# Ожидаемые размеры набора по области и типу объекта: П 16/16/16/10,
+# РД 10/11/11/2, П+РД 24/24/24/12 (АР/КР/ТХ схлопываются по коду).
+# П-размеры выросли после расширения справочника (В13, контракт ред. 2.3):
+# 13 → 16 разделов ПД (ПО/ТКР/ЗС п. 3(2)), П-линейный 7 → 10.
 SELECTION_SIZES = {
-    ('pd', 'residential'): 13,
-    ('pd', 'public'): 13,
-    ('pd', 'industrial'): 13,
-    ('pd', 'linear'): 7,
+    ('pd', 'residential'): 16,
+    ('pd', 'public'): 16,
+    ('pd', 'industrial'): 16,
+    ('pd', 'linear'): 10,
     ('rd', 'residential'): 10,
     ('rd', 'public'): 11,
     ('rd', 'industrial'): 11,
     ('rd', 'linear'): 2,
-    ('full', 'residential'): 21,
-    ('full', 'public'): 21,
-    ('full', 'industrial'): 21,
-    ('full', 'linear'): 9,
+    ('full', 'residential'): 24,
+    ('full', 'public'): 24,
+    ('full', 'industrial'): 24,
+    ('full', 'linear'): 12,
 }
 
 

@@ -3,10 +3,13 @@ from django.test import TestCase
 
 from storage.domain.models import Company, Project
 from storage.domain.project_templates import (
+    CANONICAL_MARKS,
+    LINEAR_RD_SECTION_CODES,
     PD_SECTIONS,
     PD_SECTION_CODES,
     PRESETS,
     PROJECT_SECTION_CODES,
+    RD_LINEAR_SECTIONS,
     RD_SECTIONS,
     RD_SECTION_CODES,
 )
@@ -15,11 +18,15 @@ from storage.domain.services import create_project_from_template
 
 # Пресеты написаны на словаре разделов проекта (PD_SECTIONS/RD_SECTIONS),
 # поэтому размеры — это размеры ПД- и РД-состава, а не число марок ГОСТ.
+# После расширения справочника (решение владельца В13, контракт ред. 2.3):
+# П — 16 (13 разделов п. 3(1) + ПО/ТКР/ЗС линейного объекта п. 3(2)),
+# П-линейный — 10 (ПЗ + ПО/ТКР/ЗС + ПОС/ООС/ПБ/ТБЭ/СМ/ИД),
+# РД не изменился: линейные марки — только в справочнике, не в пресетах.
 PRESET_EXPECTED_MARKS = {
-    ('P', 'residential'): 13,
-    ('P', 'public'): 13,
-    ('P', 'industrial'): 13,
-    ('P', 'linear'): 7,
+    ('P', 'residential'): 16,
+    ('P', 'public'): 16,
+    ('P', 'industrial'): 16,
+    ('P', 'linear'): 10,
     ('RD', 'residential'): 10,
     ('RD', 'public'): 11,
     ('RD', 'industrial'): 11,
@@ -29,18 +36,18 @@ PRESET_EXPECTED_MARKS = {
 # deploy_scope: 'pd' — П, 'rd' — РД, 'full' — П+РД (объединение кодов без дублей).
 # Пересечения П и РД: АР, КР (все типы), ТХ (общественный, производственный).
 DEPLOY_SCOPE_EXPECTED_MARKS = {
-    ('pd', 'residential'): 13,
-    ('pd', 'public'): 13,
-    ('pd', 'industrial'): 13,
-    ('pd', 'linear'): 7,
+    ('pd', 'residential'): 16,
+    ('pd', 'public'): 16,
+    ('pd', 'industrial'): 16,
+    ('pd', 'linear'): 10,
     ('rd', 'residential'): 10,
     ('rd', 'public'): 11,
     ('rd', 'industrial'): 11,
     ('rd', 'linear'): 2,
-    ('full', 'residential'): 21,
-    ('full', 'public'): 21,
-    ('full', 'industrial'): 21,
-    ('full', 'linear'): 9,
+    ('full', 'residential'): 24,
+    ('full', 'public'): 24,
+    ('full', 'industrial'): 24,
+    ('full', 'linear'): 12,
 }
 
 
@@ -88,7 +95,7 @@ class ProjectTemplateTests(TestCase):
         self.assertEqual(zones.count(), 4)
 
     def test_create_project_pd_87(self):
-        """Шаблон PD_87: 13 разделов ПД, папки привязаны к разделам."""
+        """Шаблон PD_87: 16 разделов ПД, папки привязаны к разделам."""
         project = create_project_from_template(
             company=self.company,
             code='T-PD',
@@ -101,11 +108,13 @@ class ProjectTemplateTests(TestCase):
         )
 
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 13)
+        self.assertEqual(non_common.count(), 16)
         section_codes = set(non_common.values_list('code', flat=True))
         expected_pd_codes = {
             'ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС', 'ТХ', 'ПОС', 'ООС', 'ПБ',
             'ТБЭ', 'ОДИ', 'СМ', 'ИД',
+            # п. 3(2) ПП № 87 — разделы линейного объекта (В13, ред. 2.3)
+            'ПО', 'ТКР', 'ЗС',
         }
         self.assertEqual(section_codes, expected_pd_codes)
         self.assertEqual(
@@ -146,7 +155,7 @@ class ProjectTemplateTests(TestCase):
         self.assertEqual(section_codes, expected_rd_codes)
 
     def test_create_project_full(self):
-        """Шаблон FULL: 19 разделов (ПД+РД, дедуп АР/КР/ТХ)."""
+        """Шаблон FULL: 24 раздела (ПД+РД, дедуп АР/КР/ТХ)."""
         project = create_project_from_template(
             company=self.company,
             code='T-FULL',
@@ -159,11 +168,12 @@ class ProjectTemplateTests(TestCase):
         )
 
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 21)
+        self.assertEqual(non_common.count(), 24)
         section_codes = set(non_common.values_list('code', flat=True))
         expected_codes = {
             'ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС', 'ТХ', 'ПОС', 'ООС', 'ПБ',
-            'ТБЭ', 'ОДИ', 'СМ', 'ИД',  # 13 ПД
+            'ТБЭ', 'ОДИ', 'СМ', 'ИД',  # 13 разделов п. 3(1)
+            'ПО', 'ТКР', 'ЗС',  # 3 раздела п. 3(2) ПП № 87
             'КЖ', 'КМ', 'ОВ', 'ВК', 'ЭОМ', 'СС', 'СПА', 'АК',  # 8 доп РД (АР/КР/ТХ дедуп)
         }
         self.assertEqual(section_codes, expected_codes)
@@ -180,9 +190,9 @@ class ProjectTemplateTests(TestCase):
     def test_deploy_scope_creates_sections_by_scope(self):
         """Проект с deploy_scope создаёт разделы по области и папки по корням ПД/РД."""
         cases = (
-            ('pd', 'residential', 13),
+            ('pd', 'residential', 16),
             ('rd', 'residential', 10),
-            ('full', 'residential', 21),
+            ('full', 'residential', 24),
         )
         for index, (scope, obj, expected) in enumerate(cases):
             project = create_project_from_template(
@@ -207,17 +217,17 @@ class ProjectTemplateTests(TestCase):
             self.assertEqual(len(PRESETS[key]), expected, msg=str(key))
 
     def test_linear_pd_preset_uses_project_section_codes(self):
-        """П-линейный: только коды ПП № 87 п. 3(2), которые есть в справочнике.
+        """П-линейный: полный нормативный состав ПП № 87 п. 3(2).
 
-        ПО / ТКР / ЗС — разделы линейного объекта по п. 3(2), но таких кодов
-        нет в PD_SECTIONS, поэтому пресет их не выдаёт (вопрос владельцу:
-        расширять ли справочник разделов проекта).
+        С расширением справочника (решение владельца В13, контракт ред. 2.3)
+        в пресет входят и линейные разделы ПД: ПО, ТКР, ЗС.
         """
         marks = [s['mark'] for s in PRESETS[('P', 'linear')]]
-        self.assertEqual(marks, ['ПЗ', 'ПОС', 'ООС', 'ПБ', 'ТБЭ', 'СМ', 'ИД'])
-        self.assertNotIn('ПО', marks)
-        self.assertNotIn('ТКР', marks)
-        self.assertNotIn('ЗС', marks)
+        self.assertEqual(
+            marks,
+            ['ПЗ', 'ПО', 'ТКР', 'ЗС', 'ПОС', 'ООС', 'ПБ', 'ТБЭ', 'СМ', 'ИД'],
+        )
+        self.assertTrue(set(marks) <= set(PD_SECTION_CODES))
 
     def test_create_project_without_template(self):
         """Без шаблона: 0 разделов, 3 суперпапки."""
@@ -269,6 +279,42 @@ class PresetCodeDictionaryTests(TestCase):
             password='pass',
         )
         self.company = Company.objects.create(name='Пресеты')
+
+    def test_linear_rd_marks_stay_out_of_presets(self):
+        """Линейные РД-марки — только в справочнике, в пресетах их нет.
+
+        Решение владельца В13 (контракт ред. 2.3): пресеты консервативны,
+        пока нет реального линейного объекта. Справочник при этом полный.
+        """
+        linear_marks = {item['mark'] for item in RD_LINEAR_SECTIONS}
+        self.assertEqual(len(linear_marks), 10)
+        self.assertEqual(set(LINEAR_RD_SECTION_CODES), {'СС', 'АК'})
+        for (stage, object_type), preset in PRESETS.items():
+            with self.subTest(stage=stage, object_type=object_type):
+                self.assertEqual(
+                    linear_marks & {item['mark'] for item in preset},
+                    set(),
+                    msg=f'{stage}:{object_type} — линейная марка в пресете',
+                )
+
+    def test_v13_dictionary_extension_matches_owner_decision(self):
+        """Справочники содержат нормативные коды, которых раньше не было.
+
+        Решение В13 (ред. 2.3): ПД 13 → 16 (ПО/ТКР/ЗС), РД 11 → 21
+        (11 марок шаблона + 10 линейных), шаблон РД не растёт.
+        """
+        self.assertEqual(len(PD_SECTION_CODES), 16)
+        self.assertEqual(len(RD_SECTION_CODES), 21)
+        for code in ('ПО', 'ТКР', 'ЗС'):
+            self.assertIn(code, PD_SECTION_CODES)
+        for code in ('АД', 'ПЖ', 'ЭВ', 'ЭК', 'НВ', 'НК', 'ГСН', 'ГСВ', 'ТС', 'ЭН'):
+            self.assertIn(code, RD_SECTION_CODES)
+            self.assertIn(code, {item['mark'] for item in CANONICAL_MARKS})
+        self.assertEqual(len(RD_SECTIONS), 11)
+        self.assertEqual(
+            set(PROJECT_SECTION_CODES),
+            set(PD_SECTION_CODES) | set(RD_SECTION_CODES),
+        )
 
     def test_preset_codes_subset_of_project_dictionary(self):
         """Каждый код каждого пресета входит в PROJECT_SECTION_CODES."""

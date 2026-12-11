@@ -47,8 +47,8 @@ class TestEnsureProjectSections(TestCase):
         )
         self.company = Company.objects.create(name='Синхронизация')
 
-    def test_full_template_creates_21_sections(self):
-        """Сценарий 1: FULL → 21 Section, дедуп АР/КР/ТХ."""
+    def test_full_template_creates_24_sections(self):
+        """Сценарий 1: FULL → 24 Section, дедуп АР/КР/ТХ."""
         project = create_project_from_template(
             company=self.company,
             code='FULL-1',
@@ -62,9 +62,9 @@ class TestEnsureProjectSections(TestCase):
 
         # COMMON создаётся как технический контейер — исключаем его
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 21)
+        self.assertEqual(non_common.count(), 24)
         codes = set(non_common.values_list('code', flat=True))
-        # ПД: 13 + РД доп: 8 (АР/КР/ТХ уже есть в ПД)
+        # ПД: 16 (13 п. 3(1) + ПО/ТКР/ЗС) + РД доп: 8 (АР/КР/ТХ уже есть в ПД)
         self.assertIn('АР', codes)
         self.assertIn('КР', codes)
         self.assertIn('КЖ', codes)
@@ -80,8 +80,8 @@ class TestEnsureProjectSections(TestCase):
         # COMMON существует как технический контейер
         self.assertTrue(project.sections.filter(code='COMMON').exists())
 
-    def test_pd_87_creates_13_sections(self):
-        """PD_87 → 13 разделов ПД."""
+    def test_pd_87_creates_16_sections(self):
+        """PD_87 → 16 разделов ПД (13 п. 3(1) + 3 раздела п. 3(2))."""
         project = create_project_from_template(
             company=self.company,
             code='PD-1',
@@ -94,11 +94,14 @@ class TestEnsureProjectSections(TestCase):
         )
 
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 13)
+        self.assertEqual(non_common.count(), 16)
         codes = set(non_common.values_list('code', flat=True))
         self.assertIn('АР', codes)
         self.assertIn('КР', codes)
         self.assertIn('ИОС', codes)
+        self.assertIn('ПО', codes)
+        self.assertIn('ТКР', codes)
+        self.assertIn('ЗС', codes)
         self.assertNotIn('КЖ', codes)
 
     def test_rd_gost_creates_11_sections(self):
@@ -219,7 +222,7 @@ class TestSectionsWithContext(TestCase):
         sections = list(get_sections_with_counts(self.user, project))
         codes = [s.code for s in sections]
         self.assertNotIn('COMMON', codes)
-        self.assertEqual(len(sections), 21)
+        self.assertEqual(len(sections), 24)
 
     def test_task_form_sections_populated(self):
         """Форма задания показывает разделы (не пусто)."""
@@ -380,14 +383,14 @@ class TestResetProjectStructure(TestCase):
         )
 
         initial_sections = project.sections.exclude(code='COMMON').count()
-        self.assertEqual(initial_sections, 21)
+        self.assertEqual(initial_sections, 24)
 
         from storage.domain.services import reset_project_structure
         result = reset_project_structure(self.user, project)
 
-        # COMMON пересоздаётся тоже — итого 22, но non-common = 21
+        # COMMON пересоздаётся тоже — итого 25, но non-common = 24
         non_common_after = project.sections.exclude(code='COMMON').count()
-        self.assertEqual(non_common_after, 21)
+        self.assertEqual(non_common_after, 24)
 
 
 class TestResidentialTemplate(TestCase):
