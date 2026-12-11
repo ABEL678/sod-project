@@ -29,10 +29,20 @@ CI проекта и локальный профиль ``.env.example`` выст
 парсинг ``env_bool`` и ``PASSWORD_HASHERS`` из Django остаются штатными, вся
 нейтрализация подключается только через ``TEST_RUNNER`` (``manage.py test``),
 который приложение в проде не использует.
+
+Третий пин — ``pin_isolated_caches()``: кэш тестовой сессии переводится на
+``LocMemCache`` (свой у каждого воркера ``--parallel``). Прод-кэш —
+``FileBasedCache`` на ``BASE_DIR/.cache`` — общий для всех процессов и
+переживает прогон, поэтому тесты, которые создают ключ и читают его позже
+(raw-токен API, throttle-счётчики), ломались от чужого ``cache.clear()``
+в параллельном прогоне (падение
+``external_api.tests.test_projects_api.ApiTokenUiTests.test_create_token_shows_raw_once``,
+11.12.2026).
 """
 
 from __future__ import annotations
 
+import copy
 import os
 
 from django.conf import settings
@@ -48,6 +58,17 @@ SECURE_FLAGS = {
 # Штатный быстрый хешер Django. Тестам важна проверка пароля, а не
 # криптостойкость хранения: PBKDF2 в прод-настройках остаётся нетронутым.
 TEST_PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+
+
+# Кэш тестовой сессии — LocMem: у каждого процесса (воркера ``--parallel``)
+# собственное адресное пространство. Прод-кэш — FileBasedCache на
+# ``BASE_DIR/.cache`` (общий для всех воркеров Gunicorn) — в тестах не годится:
+# он один на все процессы ``--parallel`` и переживает прогон, поэтому
+# ``cache.clear()`` из одного воркера стирает ключи другого (включая
+# ``api_token_raw_*`` между POST и GET на странице токенов) и роняет удаление
+# файлов кэша конкурентными ``os.remove``.
+TEST_CACHE_BACKEND = 'django.core.cache.backends.locmem.LocMemCache'
+TEST_CACHES = {'default': {'BACKEND': TEST_CACHE_BACKEND}}
 
 
 def pin_secure_flags() -> None:
@@ -67,10 +88,35 @@ def pin_password_hashers() -> None:
     hashers.get_hashers_by_algorithm.cache_clear()
 
 
+def pin_isolated_caches() -> None:
+    """Переводит кэш тестовой сессии на LocMem (изоляция на процесс).
+
+    Тесты рассчитывают на кэш, который принадлежит только им: смена создаёт
+    ключ и рассчитывает прочитать его позже (raw-токен, throttle-счётчики).
+    FileBasedCache из ``settings.CACHES`` общий для воркеров ``--parallel``,
+    поэтому чужая уборка ``cache.clear()`` уничтожает чужое состояние.
+
+    Прод-настройки не меняются: ``settings.CACHES`` правится только внутри
+    тестовой сессии (``manage.py test``), как и остальные пины раннера.
+    """
+    from asgiref.local import Local
+
+    from django.core.cache import caches, close_caches
+
+    settings.CACHES = copy.deepcopy(TEST_CACHES)
+    # Сброс уже созданных соединений: прямое присваивание settings.CACHES не
+    # посылает setting_changed, поэтому повторяем шаги обработчика
+    # django.test.signals.clear_cache_handlers.
+    close_caches()
+    caches._settings = caches.settings = caches.configure_settings(None)
+    caches._connections = Local()
+
+
 def pin_test_settings() -> None:
-    """Все пины тестовой сессии: HTTP-флаги и быстрый хешер паролей."""
+    """Все пины тестовой сессии: HTTP-флаги, хешер паролей и кэш."""
     pin_secure_flags()
     pin_password_hashers()
+    pin_isolated_caches()
 
 
 def _init_worker_with_test_settings(counter, *args, **kwargs):

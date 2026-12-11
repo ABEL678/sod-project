@@ -57,6 +57,15 @@ class K0ApiTestCase(TestCase):
     """Общая обвязка: две компании, проект П-стадии и токены."""
 
     def setUp(self):
+        # Уборка кэша безопасна только потому, что тестовая сессия работает с
+        # LocMem-кэшем, своим у каждого процесса (см.
+        # sod_core/test_runner.py, pin_isolated_caches). С прод-кэшем
+        # FileBasedCache этот clear() был общим для воркеров --parallel и
+        # стирал чужие ключи: у ApiTokenUiTests.test_create_token_shows_raw_once
+        # пропадал raw-токен между POST и GET (падение 11.12.2026), а
+        # параллельное удаление файлов давало PermissionError. Полагаться на
+        # clear() как на «уборку за всеми» нельзя: чистите только своё
+        # состояние внутри теста.
         cache.clear()
         self.company = Company.objects.create(name="Компания К0")
         self.admin = User.objects.create_user("k0-admin", password="pass")
