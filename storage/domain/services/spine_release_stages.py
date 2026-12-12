@@ -14,7 +14,10 @@
   §5.2 и их границы (нижний слой, без БД);
 * :mod:`storage.domain.services.spine_release_stage_milestones` — вехи:
   поэлементный приём §5.3 шага 3, состояния, факт и хеш вехи;
-* здесь — реквизиты этапа, факт и версия (§7.1), запись (§5.3 шаги 2, 4, 6),
+* :mod:`storage.domain.services.spine_release_stage_record` — запись активного
+  факта этапа (§5.3 шаг 2) и прежняя рамка для диагностики «рамка изменена
+  после группировки» (§5.4);
+* здесь — реквизиты этапа, факт и версия (§7.1), запись (§5.3 шаги 4, 6),
   повтор (§7.3) и воспроизведение ответа по ``Idempotency-Key``.
 
 Публичные имена прежнего единого модуля реэкспортируются из этого файла и из
@@ -155,6 +158,7 @@ from storage.domain.services.spine_release_stage_milestones import (
     milestone_facts,
     milestone_payload_hash,
 )
+from storage.domain.services.spine_release_stage_record import apply_record
 from storage.domain.services.spine_sections import canonical_json, iso_z
 from storage.domain.services.spine_stage_scope import (
     REASON_EMPTY_SECTION_SCOPE,
@@ -456,33 +460,6 @@ def _date_or_none(value):
     return value.isoformat() if value is not None else None
 
 
-def _apply_record(record, *, attributes, payload_version, payload_hash):
-    """Записать активный факт этапа в тонкую запись (§5.3 шаг 2).
-
-    Пишутся все реквизиты: переименование, смена границ, статуса и области —
-    штатные версии одной записи (§5.4), а не новый этап. История версий
-    остаётся в реестре (§7.2), здесь — только активный факт. Вех здесь нет:
-    они живут строками (:func:`_sync_milestone_rows`), снимок удалён
-    миграцией ``0063``.
-    """
-    record.name = attributes['name']
-    record.stage = attributes['stage']
-    record.status = attributes['status']
-    record.planned_start_date = attributes['planned_start_date']
-    record.planned_end_date = attributes['planned_end_date']
-    record.actual_start_date = attributes['actual_start_date']
-    record.actual_end_date = attributes['actual_end_date']
-    record.created_by_label = attributes['created_by_label']
-    record.approved_at = attributes['approved_at']
-    record.section_scope = attributes['section_scope']
-    record.goal_candidate = attributes['goal_candidate']
-    record.notified_by_owner = attributes['notified_by_owner']
-    record.payload_version = payload_version
-    record.payload_hash = payload_hash
-    record.save()
-    return record
-
-
 def replay_release_stage_call(*, project, external_id, call_key, payload_hash):
     """Сохранённый ответ прежнего приёма по тому же ``Idempotency-Key`` (§7.3).
 
@@ -670,7 +647,9 @@ def apply_release_stage(*, project, attributes, call_key=''):
             project=project,
             external_id=external_id,
         )
-        _apply_record(
+        # M-1 аудита С5 (§5.4 «Смена границ (даты)»): прежние плановые даты
+        # снимаются до перезаписи — после неё сравнивать уже не с чем.
+        previous_frame = apply_record(
             record,
             attributes=attributes,
             payload_version=payload_version,
@@ -700,6 +679,9 @@ def apply_release_stage(*, project, attributes, call_key=''):
             planned_start_date=attributes['planned_start_date'],
             planned_end_date=attributes['planned_end_date'],
             section_scope=scope,
+            # §5.4 «Смена границ (даты)»: рамка до записи — для замечания
+            # «рамка изменена после группировки» (M-1 аудита С5).
+            previous_frame=previous_frame,
         )
 
         # Шаг 6: версия факта в реестре (§7.2). Отказ реестра

@@ -15,18 +15,23 @@
 
 Обратная миграция удаляет поле вместе с индексом; данные о привязке теряются —
 это ожидаемо для шага, который сам её и заводит.
+
+Зависимости — только ``('waves', '0003_seed_dod_template')`` (m-9 аудита С5).
+Прежние ``('storage', '0064_spine_release_stage_call')`` и
+``swappable_dependency(AUTH_USER_MODEL)`` для этого DDL не нужны: поле и индекс
+локальны для ``waves``, внешнего ключа на пользователя не вводится, а связь
+порядка «циклы группируются после спайна» держится кодом (``group_waves``
+вызывается из приёма этапа), а не порядком миграций. Жёсткая зависимость
+тянула бы контур циклов за каждой будущей миграцией спайна.
 """
 
-from django.conf import settings
 from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('storage', '0064_spine_release_stage_call'),
         ('waves', '0003_seed_dod_template'),
-        migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [

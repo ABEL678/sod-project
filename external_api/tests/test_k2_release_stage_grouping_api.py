@@ -22,18 +22,31 @@
 * ``accepted``/``closed`` новые циклы не привязывают;
 * ``cancelled`` отвязывает цикл в ``null``, цикл не удаляется (§5.4);
 * этап без плановых дат ничего не относит и даёт замечание в ответе (В1);
-* отказ по области (``409``) — ноль записи, в том числе ноль привязок.
+* смена границ после группировки — циклы не переотнесены, замечание в ответе
+  (``release_stage_frame_changed``, §5.4, M-1 аудита С5);
+* отказ по области (``409``, ``422 empty_section_scope``) — ноль записи, в том
+  числе ноль привязок;
+* отказ шага 6 (реестр) откатывает привязки шага 5 — строка цикла остаётся
+  ``None``, записи нет вовсе (M-2 аудита С5, атомарность §5.3).
 """
 
 from datetime import date
+from unittest import mock
 
 from external_api.tests.test_k2_release_stage_sync_api import (
     EXTERNAL_ID,
     ReleaseStageSyncTestBase,
 )
 from storage.domain.models import Document, DocumentVersion
+from storage.domain.services import (
+    ExternalIdConflict,
+    ExternalIdVersionRollback,
+)
 from waves.domain.models import Increment, IncrementItem, Wave
-from waves.domain.release_stage_grouping import WARNING_FRAME_NOT_SET
+from waves.domain.release_stage_grouping import (
+    WARNING_FRAME_CHANGED,
+    WARNING_FRAME_NOT_SET,
+)
 
 # Рамка этапа по умолчанию в базовом теле: 2027-01-10 .. 2027-03-31.
 FRAME_START = date(2027, 1, 10)
@@ -199,6 +212,20 @@ class ReleaseStageGroupingRepeatTests(ReleaseStageGroupingApiTestBase):
         self.bound_to(wave, None)
         self.assertNoWrite()
 
+    def test_empty_section_scope_writes_no_bindings(self):
+        """m-10: ``section_scope: []`` → ``422`` и ноль привязок (§5.2.1)."""
+        wave = self._wave(sections=[self.section_ar])
+
+        response = self.post(self.payload(section_scope=[]))
+
+        self.assertEqual(response.status_code, 422, response.content)
+        self.assertEqual(
+            response.json()['details'],
+            {'reason': 'empty_section_scope'},
+        )
+        self.bound_to(wave, None)
+        self.assertNoWrite()
+
 
 class ReleaseStageGroupingLifecycleTests(ReleaseStageGroupingApiTestBase):
     """Жизненный цикл этапа и рамка (В1, §5.4)."""
@@ -245,3 +272,65 @@ class ReleaseStageGroupingLifecycleTests(ReleaseStageGroupingApiTestBase):
         body = response.json()
         self.assertIn(WARNING_FRAME_NOT_SET, body['details']['warnings'])
         self.bound_to(wave, None)
+
+    def test_changed_frame_after_grouping_warns(self):
+        """§5.4 «Смена границ (даты)»: привязка цела, расхождение видно (M-1)."""
+        wave = self._wave(sections=[self.section_ar])
+        first = self.post(self.payload())
+        self.assertEqual(first.status_code, 200, first.content)
+        self.bound_to(wave, EXTERNAL_ID)
+        self.assertNotIn(
+            WARNING_FRAME_CHANGED,
+            first.json()['details']['warnings'],
+        )
+
+        changed = self.post(self.payload(planned_end_date='2027-04-30'))
+
+        self.assertEqual(changed.status_code, 200, changed.content)
+        self.assertIn(
+            WARNING_FRAME_CHANGED,
+            changed.json()['details']['warnings'],
+        )
+        # §5.4: уже сгруппированные циклы не переотнос**ятся** — только замечание.
+        self.bound_to(wave, EXTERNAL_ID)
+
+
+class ReleaseStageGroupingAtomicityTests(ReleaseStageGroupingApiTestBase):
+    """Атомарность шагов 5 и 6 (§5.3): отказ реестра откатывает привязки.
+
+    M-2 аудита С5: инвариант «отказ шага 6 откатывает привязки цикла вместе с
+    этапом и вехами» объявлен в ARCHITECTURE 1.44 п. 4, но закоммиченного
+    теста не имел. Подмена ``register_external_id`` — единственный способ
+    воспроизвести отказ реестра без порчи строк реестра.
+    """
+
+    def _post_with_registry_error(self, error):
+        wave = self._wave(sections=[self.section_ar])
+        with mock.patch(
+            'storage.domain.services.spine_release_stages.register_external_id',
+            side_effect=error,
+        ):
+            response = self.post()
+        return wave, response
+
+    def test_registry_conflict_rolls_back_bindings(self):
+        """``ExternalIdConflict`` → ``409``, цикл в рамке остаётся свободным."""
+        wave, response = self._post_with_registry_error(
+            ExternalIdConflict('та же версия факта, другой хеш'),
+        )
+
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['code'], 'idempotency_conflict')
+        self.bound_to(wave, None)
+        self.assertNoWrite()
+
+    def test_registry_version_rollback_rolls_back_bindings(self):
+        """``ExternalIdVersionRollback`` → ``422``, привязки тоже откатаны."""
+        wave, response = self._post_with_registry_error(
+            ExternalIdVersionRollback('версия старее активной'),
+        )
+
+        self.assertEqual(response.status_code, 422, response.content)
+        self.assertEqual(response.json()['code'], 'version_rollback')
+        self.bound_to(wave, None)
+        self.assertNoWrite()

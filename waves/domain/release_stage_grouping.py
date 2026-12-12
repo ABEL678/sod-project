@@ -32,6 +32,14 @@
 Ручное отнесение заполняет **пустую** привязку и не отбирает цикл у другого
 этапа (перевешивание личности этапа в v1 не поддержано — §5.4).
 
+**Смена границ после группировки (§5.4).** Приём с изменёнными плановыми
+датами уже сгруппированные циклы **не** переотносит (§5.4, строка «Смена
+границ (даты)»), но и молчать об этом нельзя: иначе ГИП увидит новые границы и
+посчитает, что циклы отнесены по ним. Прежние даты записи этапа приходят
+параметром ``previous_frame`` (снимаются до перезаписи записи) и при
+фактическом изменении дают замечание :data:`WARNING_FRAME_CHANGED` в
+:attr:`WaveGroupingResult.warnings` и запись в журнал.
+
 **Группировка выполняется только при приёме этапа (В4).** Отдельного
 пересчёта вне приёма контракт не вводит: функция — чистая доменная операция с
 явными параметрами (этап, рамка, область, решение лида), не завязанная на
@@ -81,6 +89,15 @@ CLOSED_STAGE_STATUSES = frozenset({STATUS_ACCEPTED, STATUS_CLOSED})
 # молчать об этом запрещено — ГИП считал бы группировку выполненной.
 WARNING_FRAME_NOT_SET = 'release_stage_frame_missing'
 
+# §5.4, строка «Смена границ (даты)»: рамка изменена после группировки.
+# Переотнесения нет — и ровно поэтому расхождение обязано быть видимым.
+WARNING_FRAME_CHANGED = 'release_stage_frame_changed'
+
+# Ручное решение лида при отменённом этапе не применяется (§5.4) и не
+# теряется молча (m-5 аудита С5): код замечания вместо тишины.
+WARNING_DECISION_IGNORED = 'release_stage_decision_ignored'
+
+
 def _empty_binding():
     """Условие «цикл ни к какому этапу не отнесён».
 
@@ -114,10 +131,12 @@ class LeadDecision:
 class WaveGroupingResult:
     """Итог группировки — диагностика для ответа приёма и журнала.
 
-    ``grouped`` — PK циклов, отнесённых к этапу этим вызовом (автоматика плюс
-    ручное отнесение); ``detached`` — PK освобождённых циклов (``cancelled``);
-    ``skipped_assigned`` — сколько кандидатов пропущено, потому что цикл уже
-    отнесён (к этому или другому этапу, В2); ``warnings`` — коды замечаний для
+    ``grouped`` — PK циклов, к которым этим вызовом применена привязка
+    (автоматика плюс ручное отнесение); ``detached`` — PK освобождённых циклов
+    (``cancelled``); ``skipped_assigned`` — сколько кандидатов пропущено,
+    потому что цикл уже отнесён (к этому или другому этапу, В2): циклы рамки с
+    непустой привязкой плюс ручные ``attach``, не заполнившиеся из-за занятой
+    привязки (без двойного счёта); ``warnings`` — коды замечаний для
     ``details.warnings[]`` (§5.2.1); ``frame_applied`` — сработала ли рамка
     (``False`` у отмены, у закрытого этапа и у этапа без плановых дат).
     """
@@ -182,7 +201,13 @@ def _wave_section_keys(wave_ids):
 
 
 def _bind_waves(wave_ids, external_id):
-    """Записать привязку пачкой; возвращает PK фактически изменённых строк.
+    """Записать привязку пачкой; вернуть PK циклов, к которым она применена.
+
+    Возвращаются **запрошенные** PK, а не результат сверки с ``rowcount``:
+    цикл мог быть удалён конкурентной транзакцией (удаление волны блокировку
+    проекта не берёт), и фактически изменённых строк тогда меньше. Число из
+    ``update()`` уходит в журнал как диагностика: построчная сверка ради
+    точного перечня стоила бы отдельного запроса, а привязка здесь пакетная.
 
     ``QuerySet.update()`` не проводит строки через ``Wave.save()``: статусная
     машина цикла не затрагивается (статус здесь не меняется), а ``updated_at``
@@ -192,10 +217,16 @@ def _bind_waves(wave_ids, external_id):
     ids = sorted(set(wave_ids))
     if not ids:
         return ()
-    Wave.objects.filter(pk__in=ids).update(
+    updated = Wave.objects.filter(pk__in=ids).update(
         release_stage_external_id=external_id,
         updated_at=timezone.now(),
     )
+    if updated != len(ids):
+        logger.warning(
+            'группировка этапа %r: привязка применена к %s строкам из %s '
+            'запрошенных (циклы удалены параллельно?)',
+            external_id, updated, len(ids),
+        )
     return tuple(ids)
 
 
@@ -230,15 +261,18 @@ def group_waves(
     planned_end_date=None,
     section_scope=None,
     decision=None,
+    previous_frame=None,
 ):
     """Отнести циклы проекта к этапу по §5.3 шаг 5 и вернуть итог.
 
     Параметры — явные (В5): ``project`` и ``external_id`` (этап), рамка
     ``planned_start_date..planned_end_date`` (§5.3 шаг 5), ``section_scope``
-    (нормализованный список кодов либо ``None``) и ``decision``
-    (:class:`LeadDecision`) — решение лида. Транзакция приёма этапа сюда не
-    входит: сервис сам держит свою транзакцию и порядок блокировок, поэтому
-    ручное отнесение вызывает его напрямую.
+    (нормализованный список кодов либо ``None``), ``decision``
+    (:class:`LeadDecision`) — решение лида и ``previous_frame`` — прежние
+    плановые даты записи этапа ``(start, end)``, снятые до её перезаписи
+    (``None`` — этап принимается впервые; §5.4 «Смена границ»). Транзакция
+    приёма этапа сюда не входит: сервис сам держит свою транзакцию и порядок
+    блокировок, поэтому ручное отнесение вызывает его напрямую.
 
     Правила в порядке применения:
 
@@ -256,6 +290,10 @@ def group_waves(
        свой раздел). Уже отнесённые циклы пропускаются (В2).
     5. Ручное решение лида применяется поверх: ``detach`` снимает, ``attach``
        заполняет пустую привязку.
+
+    Во всех ветках, кроме отмены, при изменённой рамке и уже отнесённых циклах
+    добавляется :data:`WARNING_FRAME_CHANGED`: циклы при этом не
+    переотносится (§5.4), но расхождение видно ГИПу.
     """
     if project is None or getattr(project, 'pk', None) is None:
         raise ValueError('group_waves: не указан проект')
@@ -266,16 +304,22 @@ def group_waves(
     with transaction.atomic():
         _lock_project(project)
 
+        # Отмена отвязывает циклы — предупреждать «рамка изменена после
+        # группировки» не о чем: сгруппированного после вызова не остаётся.
         if status == STATUS_CANCELLED:
             return _cancel_stage(project, external_id, decision)
 
+        frame_warnings = _frame_change_warnings(
+            project, external_id, previous_frame,
+            planned_start_date, planned_end_date,
+        )
         if status in CLOSED_STAGE_STATUSES:
             logger.info(
                 'группировка этапа %r проекта %s: статус %r — новые циклы '
                 'не привязываются (§5.4)',
                 external_id, project.code, status,
             )
-            return WaveGroupingResult()
+            return WaveGroupingResult(warnings=frame_warnings)
 
         if planned_start_date is None or planned_end_date is None:
             logger.warning(
@@ -284,7 +328,7 @@ def group_waves(
                 external_id, project.code,
             )
             return WaveGroupingResult(
-                warnings=(WARNING_FRAME_NOT_SET,),
+                warnings=frame_warnings + (WARNING_FRAME_NOT_SET,),
             )
 
         return _group_by_frame(
@@ -294,7 +338,36 @@ def group_waves(
             planned_end_date=planned_end_date,
             section_scope=section_scope,
             decision=decision,
+            frame_warnings=frame_warnings,
         )
+
+
+def _frame_change_warnings(project, external_id, previous_frame, start, end):
+    """Замечание «рамка изменена после группировки» (§5.4) либо пустой набор.
+
+    Сравниваются **прежние** плановые даты записи этапа с датами принимаемого
+    конверта. Замечание нужно, только если рамка действительно изменилась и к
+    этапу уже отнесены циклы: привязки при смене границ не переотносится
+    (§5.4), поэтому без диагностики расхождение «границы новые, циклы по
+    старым» прошло бы молча. Отсутствие ``previous_frame`` — этап принимается
+    впервые, группировать было нечего.
+    """
+    if previous_frame is None:
+        return ()
+    if tuple(previous_frame) == (start, end):
+        return ()
+    if not Wave.objects.filter(
+        project=project,
+        release_stage_external_id=external_id,
+    ).exists():
+        return ()
+    logger.warning(
+        'группировка этапа %r проекта %s: рамка изменена после группировки — '
+        'было %s..%s, стало %s..%s; отнесённые циклы не переотнесены (§5.4)',
+        external_id, project.code, previous_frame[0], previous_frame[1],
+        start, end,
+    )
+    return (WARNING_FRAME_CHANGED,)
 
 
 def _cancel_stage(project, external_id, decision):
@@ -303,20 +376,32 @@ def _cancel_stage(project, external_id, decision):
     Фильтр строго по ``external_id`` отменяемого этапа: циклы других этапов
     (в том числе отнесённые лидом вручную) остаются нетронутыми, а
     освобождённые циклы в этом же вызове ни к какому этапу не переотносится.
-    ``decision.detach`` здесь ничего не добавляет: отменяются все циклы этапа,
-    а снять с отменённого этапа уже нечего.
-    """
+
+     ``decision`` при отмене не применяется: снимать с отменённого этапа
+     нечего (отвязывается всё), а относить к нему — противоречит §5.4. Непустое
+     решение при этом не теряется молча (m-5 аудита С5): в результат уходит
+     замечание :data:`WARNING_DECISION_IGNORED`, в журнал — предупреждение.
+     """
     bound = Wave.objects.filter(
         project=project,
         release_stage_external_id=external_id,
     ).values_list('pk', flat=True)
     detached = _detach_waves(bound)
+    warnings = ()
+    if decision.attach or decision.detach:
+        logger.warning(
+            'группировка этапа %r проекта %s: этап отменён — ручное решение '
+            'лида (attach %s, detach %s) не применено (§5.4)',
+            external_id, project.code, len(decision.attach),
+            len(decision.detach),
+        )
+        warnings = (WARNING_DECISION_IGNORED,)
     logger.info(
         'группировка этапа %r проекта %s: этап отменён — отвязано циклов %s '
         '(циклы не удалены, другие этапы не тронуты; §5.4)',
         external_id, project.code, len(detached),
     )
-    return WaveGroupingResult(detached=detached)
+    return WaveGroupingResult(detached=detached, warnings=warnings)
 
 
 def _group_by_frame(
@@ -327,6 +412,7 @@ def _group_by_frame(
     planned_end_date,
     section_scope,
     decision,
+    frame_warnings=(),
 ):
     """Автоматика по рамке плюс ручное решение лида (§5.3 шаг 5, §5.3.1)."""
     detach_ids = set(decision.detach)
@@ -359,6 +445,7 @@ def _group_by_frame(
     manual = _manual_attach(project, external_id, decision, detach_ids)
     skipped_assigned = _already_assigned_count(
         project, decision, detach_ids,
+        (planned_start_date, planned_end_date),
     )
     # Ручное снятие: снимается только цикл **этого** этапа — привязку другого
     # этапа лид через этот вход не трогает.
@@ -383,6 +470,7 @@ def _group_by_frame(
         grouped=grouped,
         detached=detached,
         skipped_assigned=skipped_assigned,
+        warnings=frame_warnings,
         frame_applied=True,
     )
 
@@ -410,15 +498,32 @@ def _manual_attach(project, external_id, decision, detach_ids):
     return tuple(allowed)
 
 
-def _already_assigned_count(project, decision, detach_ids):
-    """Сколько ручных кандидатов пропущено: цикл уже отнесён (В2)."""
-    ids = [pk for pk in decision.attach if pk not in detach_ids]
-    if not ids:
-        return 0
-    free = Wave.objects.filter(project=project, pk__in=ids).filter(
-        _empty_binding(),
-    ).count()
-    return len(ids) - free
+def _already_assigned_count(project, decision, detach_ids, frame):
+    """Сколько кандидатов пропущено: цикл уже отнесён (В2, §5.3 шаг 5).
+
+    Считаются оба вида пропуска, без двойного счёта: циклы рамки с непустой
+    привязкой (автоматика их не переотносит) и циклы из ручного ``attach``,
+    у которых привязка уже занята. Снятые (``detach``) в счёт не идут — снятый
+    цикл не пропущен, он освобождён.
+    """
+    start, end = frame
+    assigned = set(
+        Wave.objects
+        .filter(project=project)
+        .exclude(_empty_binding())
+        .filter(start_date__lte=end, end_date__gte=start)
+        .exclude(pk__in=detach_ids)
+        .values_list('pk', flat=True)
+    )
+    manual = [pk for pk in decision.attach if pk not in detach_ids]
+    if manual:
+        assigned.update(
+            Wave.objects
+            .filter(project=project, pk__in=manual)
+            .exclude(_empty_binding())
+            .values_list('pk', flat=True)
+        )
+    return len(assigned)
 
 
 __all__ = [
@@ -426,6 +531,8 @@ __all__ = [
     'STATUS_ACCEPTED',
     'STATUS_CANCELLED',
     'STATUS_CLOSED',
+    'WARNING_DECISION_IGNORED',
+    'WARNING_FRAME_CHANGED',
     'WARNING_FRAME_NOT_SET',
     'LeadDecision',
     'WaveGroupingResult',

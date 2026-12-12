@@ -17,7 +17,12 @@
 * ``cancelled``: отвязка в ``null``, циклы не удаляются, чужие этапы целы (§5.4);
 * ``accepted`` / ``closed``: новые циклы не привязываются (§5.4);
 * решение лида: заполняет пустую привязку, чужой цикл не отбирает, ``detach``
-  снимает (В5, В6).
+  снимает (В5, В6);
+* смена границ после группировки: замечание ``release_stage_frame_changed``,
+  переотнесения нет (§5.4, M-1 аудита С5);
+* решение лида при ``cancelled`` не применяется и не теряется молча (m-5);
+* цикл без комплектов при заданной области не относится; при ``cancelled``
+  свободный цикл рамки остаётся ``None`` (m-8).
 """
 
 from datetime import date
@@ -38,6 +43,8 @@ from storage.domain.models import (
 from storage.domain.spine_models import SpineReleaseStage
 from waves.domain.models import Increment, IncrementItem, Wave
 from waves.domain.release_stage_grouping import (
+    WARNING_DECISION_IGNORED,
+    WARNING_FRAME_CHANGED,
     WARNING_FRAME_NOT_SET,
     LeadDecision,
     group_waves,
@@ -215,6 +222,13 @@ class GroupingFrameTest(WaveGroupingTestBase):
         self._group(section_scope=None)
         self.assertEqual(self._bound(wave), STAGE)
 
+    def test_wave_without_increments_not_grouped_under_scope(self):
+        """m-8(а): цикл без комплектов разделов не имеет — при области не относим."""
+        wave = self._wave(FRAME_START, FRAME_END)
+        result = self._group(section_scope=['АР'])
+        self.assertEqual(result.grouped, ())
+        self.assertIsNone(self._bound(wave))
+
 
 class GroupingLifecycleTest(WaveGroupingTestBase):
     """Инварианты В2, В1 и статусная часть §5.4."""
@@ -271,6 +285,86 @@ class GroupingLifecycleTest(WaveGroupingTestBase):
         self.assertEqual(result.grouped, ())
         self.assertIsNone(self._bound(wave))
 
+    def test_cancelled_leaves_free_wave_in_frame_unbound(self):
+        """m-8(б): при отмене свободный цикл рамки остаётся ``None``."""
+        bound = self._wave(FRAME_START, FRAME_END)
+        free = self._wave(FRAME_START, FRAME_END)
+        Wave.objects.filter(pk=bound.pk).update(
+            release_stage_external_id=STAGE,
+        )
+
+        result = self._group(status=SpineReleaseStage.STATUS_CANCELLED)
+
+        self.assertEqual(result.detached, (bound.pk,))
+        self.assertEqual(result.grouped, ())
+        self.assertIsNone(self._bound(free))
+
+
+class GroupingFrameChangeTest(WaveGroupingTestBase):
+    """§5.4 «Смена границ (даты)»: рамка изменена после группировки (M-1).
+
+    Приём с новыми плановыми датами уже сгруппированные циклы не переотносит
+    (§5.4), но расхождение «границы новые, циклы по старым» обязано быть видно:
+    иначе ГИП считает, что отнесение сделано по объявленной рамке.
+    """
+
+    def _group_changed_frame(self, **kwargs):
+        kwargs.setdefault('planned_start_date', FRAME_START)
+        kwargs.setdefault('planned_end_date', date(2027, 1, 31))
+        kwargs.setdefault('previous_frame', (FRAME_START, FRAME_END))
+        return self._group(**kwargs)
+
+    def test_changed_frame_with_grouped_wave_warns(self):
+        """Даты изменились, циклы уже отнесены — замечание, привязка цела."""
+        wave = self._wave(FRAME_START, FRAME_END)
+        self._group()
+        self.assertEqual(self._bound(wave), STAGE)
+
+        result = self._group_changed_frame()
+
+        self.assertIn(WARNING_FRAME_CHANGED, result.warning_list())
+        self.assertEqual(result.grouped, ())
+        self.assertEqual(self._bound(wave), STAGE)
+
+    def test_unchanged_frame_does_not_warn(self):
+        """Тот же факт заново — рамка не менялась, замечания нет."""
+        self._wave(FRAME_START, FRAME_END)
+        self._group()
+
+        result = self._group(previous_frame=(FRAME_START, FRAME_END))
+
+        self.assertEqual(result.warning_list(), [])
+
+    def test_first_acceptance_does_not_warn(self):
+        """Первый приём: прежних дат нет, сравнивать не с чем."""
+        self._wave(FRAME_START, FRAME_END)
+
+        result = self._group()
+
+        self.assertEqual(result.warning_list(), [])
+
+    def test_changed_frame_without_grouped_waves_does_not_warn(self):
+        """Рамка изменилась, но циклов у этапа нет — предупреждать не о чем."""
+        self._wave(date(2028, 1, 1), date(2028, 2, 1))
+
+        result = self._group_changed_frame()
+
+        self.assertEqual(result.warning_list(), [])
+
+    def test_changed_frame_on_closed_stage_still_warns(self):
+        """``accepted``/``closed``: новых привязок нет, но замечание видно."""
+        wave = self._wave(FRAME_START, FRAME_END)
+        Wave.objects.filter(pk=wave.pk).update(
+            release_stage_external_id=STAGE,
+        )
+
+        result = self._group_changed_frame(
+            status=SpineReleaseStage.STATUS_CLOSED,
+        )
+
+        self.assertEqual(result.warning_list(), [WARNING_FRAME_CHANGED])
+        self.assertEqual(self._bound(wave), STAGE)
+
 
 class GroupingLeadDecisionTest(WaveGroupingTestBase):
     """Ручное решение лида: интерфейс поверх сервиса без переделки (В5, В6)."""
@@ -305,6 +399,19 @@ class GroupingLeadDecisionTest(WaveGroupingTestBase):
         Wave.objects.filter(pk=wave.pk).update(release_stage_external_id='')
         self._group()
         self.assertEqual(self._bound(wave), STAGE)
+
+    def test_cancelled_ignores_decision_but_reports_it(self):
+        """m-5: при отмене решение лида не применяется — и не теряется молча."""
+        wave = self._wave(FRAME_START, FRAME_END)
+
+        result = self._group(
+            status=SpineReleaseStage.STATUS_CANCELLED,
+            decision=LeadDecision(attach=(wave.pk,)),
+        )
+
+        self.assertEqual(result.grouped, ())
+        self.assertEqual(result.warning_list(), [WARNING_DECISION_IGNORED])
+        self.assertIsNone(self._bound(wave))
 
 
 class GroupingLockOrderTest(WaveGroupingTestBase):
