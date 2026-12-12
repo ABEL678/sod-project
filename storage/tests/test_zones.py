@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, TransactionTestCase
 
+from storage.apps import _handle_post_migrate, _schema_ready
 from storage.domain.models import (
     ChangeSetEntry,
     Company,
@@ -1324,3 +1328,62 @@ class VirtualZoneTest(TestCase):
         self._upload(self.developer, 'VZ-WIP')
         document.refresh_from_db()
         self.assertGreater(document.versions.count(), 1)
+
+class PostMigrateSchemaGuardTests(TestCase):
+    """``post_migrate`` не пишет данные на схеме, не совпавшей с моделью.
+
+    ``post_migrate`` вызывается после изменения схемы: понижение миграции,
+    удаляющей колонку, роняло обработчик ``ProgrammingError``. Теперь он
+    сначала сверяет таблицы и колонки через интроспекцию (MINOR-8 аудита С14).
+    """
+
+    def setUp(self):
+        self.company = Company.objects.create(name='Зоны post_migrate')
+        self.admin = User.objects.create_user('zone-guard', password='pass')
+        UserProfile.objects.update_or_create(
+            user=self.admin,
+            defaults={'role': 'admin', 'company': self.company},
+        )
+        self.project = Project.objects.create(
+            company=self.company,
+            code='GUARD-1',
+            name='Проект без зон',
+            status='active',
+            created_by=self.admin,
+        )
+        Folder.objects.filter(project=self.project).delete()
+        self.sender = SimpleNamespace(name='storage')
+
+    def _zone_count(self):
+        return Folder.objects.filter(
+            project=self.project,
+            section__isnull=True,
+            parent__isnull=True,
+        ).count()
+
+    def test_real_schema_is_ready(self):
+        self.assertTrue(
+            _schema_ready({
+                Project._meta.db_table: {'id', 'created_by_id'},
+                Folder._meta.db_table: {'id', 'zone'},
+            })
+        )
+
+    def test_missing_column_is_not_ready(self):
+        self.assertFalse(
+            _schema_ready({
+                Project._meta.db_table: {'id', 'object_type_source_gone'},
+            })
+        )
+
+    def test_missing_table_is_not_ready(self):
+        self.assertFalse(_schema_ready({'storage_table_gone': {'id'}}))
+
+    def test_handler_writes_nothing_when_schema_differs(self):
+        with patch('storage.apps._schema_ready', return_value=False):
+            _handle_post_migrate(sender=self.sender)
+        self.assertEqual(self._zone_count(), 0)
+
+    def test_handler_creates_zones_on_matching_schema(self):
+        _handle_post_migrate(sender=self.sender)
+        self.assertEqual(self._zone_count(), len(Folder.ZONE_CHOICES))

@@ -44,6 +44,7 @@ from storage.domain.services import (
     AssignmentRejected,
     AssignmentValueAlreadySet,
     ExternalIdConflict,
+    ExternalIdRegistryError,
     PresetNotFound,
     SectionSnapshotOverflow,
     apply_assignment,
@@ -178,6 +179,28 @@ def _assignment_schema_error(serializer):
         status=422,
         details=details,
         errors=serializer.errors,
+    )
+
+
+# ``Idempotency-Key`` — §2: «≤100, = call_key». Значение приходит из заголовка
+# и целиком контролируется клиентом, поэтому предел проверяется на входе
+# маршрута (``422`` в конверте §2.2), а не отдаётся реестру: реестр хранит
+# ключ до 120 символов и отвергает более длинный ``ExternalIdFactInvalid``,
+# которого нет в цепочке ``except`` вьюхи, — это давало ``500`` по вине
+# входных данных (MAJOR-3 аудита С14).
+IDEMPOTENCY_KEY_MAX_LENGTH = 100
+
+
+def _idempotency_key_error(request):
+    """``422 payload_rejected`` на ``Idempotency-Key`` длиннее предела §2."""
+    key = request.headers.get('Idempotency-Key', '')
+    if len(key) <= IDEMPOTENCY_KEY_MAX_LENGTH:
+        return None
+    return error_response(
+        'payload_rejected',
+        f'Idempotency-Key: длина {len(key)} больше '
+        f'{IDEMPOTENCY_KEY_MAX_LENGTH} (§2)',
+        status=422,
     )
 
 
@@ -644,7 +667,8 @@ class ProjectAssignmentSyncView(APIView):
     вход, в котором ГИП меняет правду СОД, поэтому ответы у него свои (§2.3):
     ``404`` — чужой/несуществующий проект (изоляция по компании токена),
     ``422`` ``payload_rejected`` — тело не проходит схему, ``422`` с
-    ``details.reason="reason_required"`` — нет обоснования, ``409``
+    ``details.reason="reason_required"`` — нет обоснования, ``422`` — заголовок
+    ``Idempotency-Key`` длиннее 100 символов (§2), ``409``
     ``state_conflict`` с ``details.reason="value_already_set"`` — в СОД уже
     задано другое значение, ``409`` ``idempotency_conflict`` — тот же
     ``external_id`` с другим фактом, ``200 {status:"duplicate"}`` — повтор без
@@ -667,6 +691,12 @@ class ProjectAssignmentSyncView(APIView):
         )
         if not serializer.is_valid():
             return _assignment_schema_error(serializer)
+
+        # Заголовок проверяется до сервиса: конверт §2.2 не должен зависеть от
+        # того, какой предел длины выберет реестр (MAJOR-3).
+        key_error = _idempotency_key_error(request)
+        if key_error is not None:
+            return key_error
 
         data = serializer.validated_data
         try:
@@ -712,6 +742,14 @@ class ProjectAssignmentSyncView(APIView):
                 status=409,
                 details={'external_id': data['external_id']},
             )
+        except ExternalIdRegistryError as exc:
+            # ``ExternalIdFactInvalid`` / ``ExternalIdObjectMismatch`` /
+            # ``ExternalIdVersionRollback`` текущим порядком шагов
+            # недостижимы: соответствие ``external_id`` → объект проверяется
+            # чтением реестра до регистрации. Но конверт §2.3 не должен
+            # зависеть от порядка шагов сервиса — иначе любая будущая правка
+            # превращает отказ в ``500`` (MINOR-5 аудита С14).
+            return error_response('payload_rejected', str(exc), status=422)
 
         return Response(
             {

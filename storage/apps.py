@@ -1,6 +1,11 @@
+import logging
+
 from django.apps import AppConfig
 from django.apps import apps as django_apps
+from django.db import DatabaseError, connection
 from django.db.models.signals import post_migrate
+
+logger = logging.getLogger(__name__)
 
 
 class StorageConfig(AppConfig):
@@ -11,6 +16,36 @@ class StorageConfig(AppConfig):
         # (post_save на User). dispatch_uid в signals.py защищает от
         # повторного подключения при autoreload.
         from storage.domain import signals  # noqa: F401
+
+
+def _schema_ready(required_columns):
+    """Есть ли в БД все колонки, которые трогает обработчик (``post_migrate``).
+
+    ``post_migrate`` вызывается **после** изменения схемы, поэтому на любом
+    понижении миграции, удаляющей колонку (например, 0061 и
+    ``object_type_source``), запрос по полной строке модели падал
+    ``ProgrammingError`` и ломал сам цикл миграции. Интроспекция снимает
+    причину, а не следствие: обработчик не пишет данные на схеме, которая не
+    совпадает с моделью, и перестаёт зависеть от того, какие поля когда-нибудь
+    появятся у моделей. Отсутствие таблиц/колонок — не ошибка: молча выходим.
+    """
+    try:
+        with connection.cursor() as cursor:
+            tables = set(connection.introspection.table_names(cursor))
+            for table, columns in required_columns.items():
+                if table not in tables:
+                    return False
+                described = {
+                    field.name
+                    for field in connection.introspection.get_table_description(
+                        cursor, table,
+                    )
+                }
+                if set(columns) - described:
+                    return False
+    except DatabaseError:
+        return False
+    return True
 
 
 def _handle_post_migrate(sender, **kwargs):
@@ -24,15 +59,34 @@ def _handle_post_migrate(sender, **kwargs):
     except LookupError:
         return
 
+    # Таблицы и колонки, которых касается обработчик. Проверка обязательна:
+    # схема БД на момент `post_migrate` может уже не совпадать с моделью
+    # (см. докстринг `_schema_ready`).
+    required_columns = {
+        Project._meta.db_table: {'id', 'created_by_id'},
+        Folder._meta.db_table: {
+            'id',
+            'project_id',
+            'section_id',
+            'parent_id',
+            'name',
+            'order',
+            'zone',
+            'created_by_id',
+        },
+    }
+    if not _schema_ready(required_columns):
+        logger.info(
+            'post_migrate storage: схема не совпадает с моделью — '
+            'бэкфилл зон пропущен',
+        )
+        return
+
     required_zones = {code for code, _ in Folder.ZONE_CHOICES}
     canonical_names = {'01. В работе', '02. На согласовании', '03. Опубликовано', '04. Архив'}
 
-    # Только ключ и автор: обработчик `post_migrate` работает **после** того,
-    # как схема уже изменена, поэтому полная строка проекта может содержать
-    # поля, которых в базе ещё/уже нет — `SELECT` по всем колонкам падал
-    # `ProgrammingError` на любом понижении миграции, удаляющей колонку
-    # (проверено циклом `upgrade → downgrade → upgrade` для 0061). Обработчику
-    # нужны ровно `pk` и `created_by_id` — их и просим.
+    # Обработчику нужны только ключ и автор: остальные колонки проекта ему не
+    # нужны ни сейчас, ни при появлении новых полей модели.
     projects = Project.objects.only('pk', 'created_by_id')
     for project in projects:
         existing = set(

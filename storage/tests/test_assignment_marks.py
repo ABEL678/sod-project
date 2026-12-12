@@ -133,6 +133,50 @@ class SectionOriginTests(AssignmentMarkTestBase):
             "Требования к эксплуатации (уточнено)",
         )
 
+    def test_resaving_same_name_keeps_assigned_mark(self):
+        """Форма всегда шлёт ``name``/``code``: сохранение без правки — не правка."""
+        section = self._assigned_section()
+
+        rename_section(
+            self.admin,
+            section,
+            "Требования к эксплуатации",
+            code="ТР",
+        )
+
+        section.refresh_from_db()
+        self.assertEqual(section.origin, Section.ORIGIN_ASSIGNED)
+        self.assertEqual(section.assigned_by_label, "Иванов Иван (ГИП)")
+        self.assertIsNotNone(section.assigned_at)
+
+    def test_code_change_clears_mark_and_snapshot_shows_manual(self):
+        """Правка кода — тоже изменение значения; К0-a видит ``origin="manual"``."""
+        from storage.domain.services import build_sections_snapshot
+
+        section = self._assigned_section()
+
+        rename_section(
+            self.admin,
+            section,
+            "Требования к эксплуатации",
+            code="ТР2",
+        )
+
+        section.refresh_from_db()
+        self.assertEqual(section.code, "ТР2")
+        self.assertEqual(section.origin, Section.ORIGIN_MANUAL)
+        self.assertIsNone(section.assigned_by_label)
+        self.assertIsNone(section.assigned_at)
+
+        row = next(
+            item
+            for item in build_sections_snapshot(self.project)["sections"]
+            if item["code"] == "ТР2"
+        )
+        self.assertEqual(row["origin"], "manual")
+        self.assertIsNone(row["assigned_by_label"])
+        self.assertIsNone(row["assigned_at"])
+
     def test_manual_rename_keeps_preset_origin(self):
         section = Section.objects.create(
             project=self.project,
@@ -146,6 +190,58 @@ class SectionOriginTests(AssignmentMarkTestBase):
 
         section.refresh_from_db()
         self.assertEqual(section.origin, Section.ORIGIN_PRESET)
+
+
+class RestoreFromTrashSourceTests(AssignmentMarkTestBase):
+    """Восстановление из корзины — ручная правка, а не задание ГИП (§3.7).
+
+    Ветка восстановления в :func:`storage.domain.services.create_project`
+    перезаписывает карточку проекта. Если тип объекта при этом меняется,
+    значение задал человек, и признак «задано ГИП» обязан сняться — иначе
+    снимок К0-a отдавал бы ``object_type_source="gip"`` для чужого значения.
+    """
+
+    def _restore(self, object_type):
+        from storage.domain.services import create_project, delete_project
+
+        delete_project(self.admin, self.project)
+        restored = create_project(
+            self.company,
+            code="MARKS-1",
+            name="Проект меток",
+            created_by=self.admin,
+            gip=self.admin,
+            stage=Project.STAGE_PD,
+            object_type=object_type,
+        )
+        restored.refresh_from_db()
+        return restored
+
+    def test_restore_with_other_object_type_clears_gip_mark(self):
+        from storage.domain.services import build_sections_snapshot
+
+        restored = self._restore("industrial")
+
+        self.assertEqual(restored.pk, self.project.pk)
+        self.assertEqual(restored.object_type, "industrial")
+        self.assertEqual(
+            restored.object_type_source,
+            Project.OBJECT_TYPE_SOURCE_SOD,
+        )
+        self.assertEqual(
+            build_sections_snapshot(restored)["object_type_source"],
+            "sod",
+        )
+
+    def test_restore_without_value_changes_keeps_mark(self):
+        """Значение не менялось — это не правка, признак задания остаётся."""
+        restored = self._restore("public")
+
+        self.assertEqual(restored.object_type, "public")
+        self.assertEqual(
+            restored.object_type_source,
+            Project.OBJECT_TYPE_SOURCE_GIP,
+        )
 
 
 class SnapshotSourceTests(AssignmentMarkTestBase):

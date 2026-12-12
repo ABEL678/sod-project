@@ -269,21 +269,31 @@ def rename_section(
     (``origin="assigned"``), происхождение становится ``manual``, а пара
     ``assigned_by_label`` / ``assigned_at`` очищается. Дальше значение живёт
     как обычное правое СОД, и снимок К0-a перестаёт показывать признак задания.
+
+    Пометка снимается **только при реальном изменении** значимых полей
+    (``name``/``code``). Форма переименования отправляет их всегда, поэтому
+    безусловное снятие стирало бы признак задания при «открыть раздел и
+    нажать Сохранить», а это не правка (то же правило, что в
+    ``update_project``).
     """
     _ensure_content_manager(user, section.project)
     name = (name or '').strip()
     if not name:
         raise ValueError("Название раздела обязательно")
+    # Сравнение — со значением **до** присваивания: иначе «изменилось» было бы
+    # тождественно «вызвали».
+    changed = name != (section.name or '')
     section.name = name
     update_fields = ['name']
     if code is not None:
         code = (code or '').strip()
         if not code:
             raise ValueError("Код раздела обязателен")
+        changed = changed or code != (section.code or '')
         section.code = code
         section.full_code = generate_gost_code(section.project.base_code, code)
         update_fields.extend(['code', 'full_code'])
-    if section.origin == Section.ORIGIN_ASSIGNED:
+    if changed and section.origin == Section.ORIGIN_ASSIGNED:
         section.origin = Section.ORIGIN_MANUAL
         section.assigned_by_label = None
         section.assigned_at = None

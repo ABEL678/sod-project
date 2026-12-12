@@ -99,6 +99,11 @@ def create_project(
     ``P`` нормализуется до ``PD``, неизвестное значение (``EP``/``ЭП``/``p``…)
     отвергается ``ValueError`` **до** записи в базу — и при создании, и в
     ветке восстановления из корзины.
+
+    ``object_type`` в ветке восстановления — ручная правка значения в СОД: если
+    значение меняется, признак «задано ГИП» снимается (``object_type_source``
+    становится ``sod``), иначе возвращённый из корзины проект остался бы с
+    ложным источником (§3.1/§3.7 контракта спайна).
     """
     actor = created_by or gip
     if actor is None:
@@ -145,22 +150,28 @@ def create_project(
         project.deleted_at = None
         if stage:
             project.stage = stage
-        if object_type:
+        update_fields = [
+            'company',
+            'base_code',
+            'name',
+            'customer_org',
+            'created_by',
+            'status',
+            'is_deleted',
+            'deleted_at',
+            'stage',
+            'object_type',
+        ]
+        if object_type and object_type != project.object_type:
+            # Смена значения при восстановлении — ручная правка в СОД, а не
+            # задание ГИП: пометка «задано ГИП» снимается вместе со значением
+            # (§3.7), иначе удалённый проект с ``source="gip"`` возвращался бы
+            # к жизни с ложным источником и снимок К0-a врал бы о том, кто
+            # задал тип объекта.
             project.object_type = object_type
-        project.save(
-            update_fields=[
-                'company',
-                'base_code',
-                'name',
-                'customer_org',
-                'created_by',
-                'status',
-                'is_deleted',
-                'deleted_at',
-                'stage',
-                'object_type',
-            ]
-        )
+            project.object_type_source = Project.OBJECT_TYPE_SOURCE_SOD
+            update_fields.append('object_type_source')
+        project.save(update_fields=update_fields)
         # Состав команды: старый ГИП снимается, новый (если задан) назначается.
         project.memberships.filter(role_in_project='gip').update(
             role_in_project='developer'

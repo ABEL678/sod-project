@@ -31,6 +31,7 @@
 
 import hashlib
 import re
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -272,6 +273,26 @@ class AssignmentSchemaTests(AssignmentSyncTestBase):
     def test_naive_assigned_at_rejected(self):
         self._assert_schema_error(self.payload(assigned_at="2026-12-12T09:30:00"))
 
+    def test_reason_longer_than_limit(self):
+        """``reason`` ≤500 (§3.7): отказ формы, а не ``500``."""
+        self._assert_schema_error(self.payload(reason="о" * 501))
+
+    def test_section_name_longer_than_limit(self):
+        self._assert_schema_error(
+            self.payload(kind="section", value="ТР", name="н" * 256),
+        )
+
+    def test_initiator_label_longer_than_limit(self):
+        self._assert_schema_error(self.payload(initiator_label="и" * 256))
+
+    def test_get_method_not_allowed(self):
+        response = self.client.get(
+            SYNC_URL.format(code=self.project.code),
+            HTTP_AUTHORIZATION=f"Bearer {self.raw}",
+        )
+        self.assertEqual(response.status_code, 405)
+        self.assertNoWrite()
+
     def test_reason_missing_gives_reason_required(self):
         data = self.payload()
         data.pop("reason")
@@ -504,6 +525,35 @@ class AssignmentValueAlreadySetTests(AssignmentSyncTestBase):
         self.assertEqual(section.origin, Section.ORIGIN_PRESET)
         self.assertEqual(self.assignments().count(), 0)
 
+    def test_archived_section_code_is_value_already_set(self):
+        """Архивный раздел (§3.5) код в проекте сохраняет — задание не дублирует.
+
+        §3.7 шаг 2 говорит «только если кода нет в проекте»; архивный раздел
+        код сохраняет, поэтому отказ ``409 value_already_set`` — осознанное
+        решение (MINOR-4 аудита С14), а не пропущенный фильтр ``state``.
+        """
+        Section.objects.create(
+            project=self.project,
+            code="ТР",
+            name="Требования (архив)",
+            order=1,
+            origin=Section.ORIGIN_PRESET,
+            state=Section.STATE_ARCHIVED,
+        )
+        response = self.post(
+            self.payload(kind="section", value="ТР", name="Требования"),
+        )
+
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(
+            response.json()["details"]["reason"], "value_already_set",
+        )
+        self.assertEqual(
+            Section.objects.filter(project=self.project, code="ТР").count(),
+            1,
+        )
+        self.assertEqual(self.assignments().count(), 0)
+
     def test_section_existing_with_same_name_is_not_rewritten(self):
         Section.objects.create(
             project=self.project,
@@ -549,3 +599,63 @@ class AssignmentIsolationTests(AssignmentSyncTestBase):
         second.refresh_from_db()
         self.assertEqual(second.object_type, "public")
         self.assertEqual(second.object_type_source, "gip")
+
+
+class AssignmentIdempotencyKeyTests(AssignmentSyncTestBase):
+    """``Idempotency-Key`` — заголовок клиента, предел §2 проверяется на входе.
+
+    Длинный ключ раньше доходил до реестра, реестр отвергал его
+    ``ExternalIdFactInvalid``, и маршрут отвечал ``500`` вне конверта §2.2.
+    Теперь отказ — ``422 payload_rejected`` и ноль записи (MAJOR-3 аудита С14).
+    """
+
+    def test_key_longer_than_contract_limit_is_422(self):
+        response = self.post(**{"HTTP_IDEMPOTENCY_KEY": "k" * 121})
+
+        self.assertEqual(response.status_code, 422, response.content)
+        body = response.json()
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(body["code"], "payload_rejected")
+        self.assertIn("Idempotency-Key", body["error"])
+        self.assertNoWrite()
+
+    def test_key_of_101_rejected_as_boundary_of_section_2(self):
+        response = self.post(**{"HTTP_IDEMPOTENCY_KEY": "k" * 101})
+
+        self.assertEqual(response.status_code, 422, response.content)
+        self.assertNoWrite()
+
+    def test_key_of_exactly_100_is_accepted(self):
+        key = "k" * 100
+        response = self.post(**{"HTTP_IDEMPOTENCY_KEY": key})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.assignments().get().call_key, key)
+
+
+class AssignmentRegistryFailureTests(AssignmentSyncTestBase):
+    """Отказ реестра на шаге 6 откатывает значение и остаётся в конверте §2.3.
+
+    Проверяется и атомарность (применённое значение не остаётся без следа в
+    журнале заданий), и конверт: ``ExternalIdFactInvalid`` — наследник
+    ``ExternalIdRegistryError``, а не ``500`` (MINOR-3/MINOR-5 аудита С14).
+    """
+
+    def test_registry_error_rolls_back_value_and_stays_in_envelope(self):
+        from storage.domain.services.spine_external_ids import (
+            ExternalIdFactInvalid,
+        )
+
+        with patch(
+            "storage.domain.services.spine_assignments.register_external_id",
+            side_effect=ExternalIdFactInvalid("реестр отверг факт"),
+        ):
+            response = self.post()
+
+        self.assertEqual(response.status_code, 422, response.content)
+        body = response.json()
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(body["code"], "payload_rejected")
+        self.assertIn("реестр отверг факт", body["error"])
+        # Ноль записи: значение откатилось вместе с регистрацией (§3.7 шаг 6).
+        self.assertNoWrite()
