@@ -73,6 +73,21 @@ class Wave(models.Model):
         db_index=True,
         verbose_name="Статус",
     )
+    # Отнесение цикла к принятому этапу выпуска — пакет С5 (§5.3 шаг 5
+    # контракта спайна). Хранится **external_id ГИП**, а не FK на запись
+    # ``SpineReleaseStage``: этап живёт в ``storage``, а цикл — проектная
+    # сущность; FK протянул бы зависимость контура циклов на спайн и
+    # запретил бы отвязку без удаления строки этапа (§5.4 ``cancelled``).
+    # Пусто — цикл ни к какому этапу не отнесён (большинство циклов).
+    # Инвариант В2: непустое значение автоматика не трогает никогда,
+    # независимо от того, кто его поставил (приём этапа или лид вручную).
+    release_stage_external_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        verbose_name="Этап выпуска (внешний ID)",
+        help_text="Отнесение цикла к принятому этапу ГИП (§5.3 шаг 5)",
+    )
     created_by = models.ForeignKey(
         User,
         on_delete=models.PROTECT,
@@ -102,6 +117,16 @@ class Wave(models.Model):
             models.Index(
                 fields=['project', 'start_date'],
                 name='wave_proj_start_idx',
+            ),
+            # Отнесение циклов к этапу (С5). Индекс **частичный**: поле
+            # пусто у большинства циклов, поэтому обычный индекс по нему
+            # почти целиком состоит из NULL и выборке не помогает. Условие
+            # ``IS NOT NULL`` (PostgreSQL) сужает индекс до отнесённых
+            # строк — их и ищет отчёт К3 (§5.8).
+            models.Index(
+                fields=['release_stage_external_id'],
+                name='wave_release_stage_idx',
+                condition=models.Q(release_stage_external_id__isnull=False),
             ),
         ]
 
