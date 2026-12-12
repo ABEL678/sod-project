@@ -373,9 +373,13 @@ def _frame_change_warnings(project, external_id, previous_frame, start, end):
     этапу уже отнесены циклы: привязки при смене границ не переотносится
     (§5.4), поэтому без диагностики расхождение «границы новые, циклы по
     старым» прошло бы молча. Отсутствие ``previous_frame`` — этап принимается
-    впервые, группировать было нечего.
+    впервые, группировать было нечего. Пара ``(None, None)`` — тот же случай:
+    ``apply_record`` для **новой** записи этапа возвращает обе даты ``None``
+    (``spine_release_stage_record.py``), то есть запись существовала, а рамки
+    не было. Считать это «рамка изменилась» — ложное срабатывание, если цикл
+    был привязан вручную до первого приёма с датами (С5-1).
     """
-    if previous_frame is None:
+    if previous_frame is None or tuple(previous_frame) == (None, None):
         return ()
     if tuple(previous_frame) == (start, end):
         return ()

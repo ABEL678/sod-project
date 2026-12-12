@@ -343,6 +343,24 @@ class GroupingFrameChangeTest(WaveGroupingTestBase):
 
         self.assertEqual(result.warning_list(), [])
 
+    def test_first_acceptance_after_manual_attach_does_not_warn(self):
+        """С5-1: рамки не было — ``(None, None)``, ручная привязка не «изменение».
+
+        Запись этапа создаётся при первом приёме без дат (``apply_record``
+        возвращает ``(None, None)``), а цикл мог быть отнесён лидом вручную
+        до этого приёма. Приём с датами в такой ситуации объявляет «рамка
+        изменена после группировки», хотя рамки не задавали ни разу — замечание
+        ложное.
+        """
+        wave = self._wave(date(2027, 5, 1), date(2027, 6, 1))
+        self._group(decision=LeadDecision(attach=(wave.pk,)))
+        self.assertEqual(self._bound(wave), STAGE)
+
+        result = self._group(previous_frame=(None, None))
+
+        self.assertEqual(result.warning_list(), [])
+        self.assertEqual(self._bound(wave), STAGE)
+
     def test_changed_frame_without_grouped_waves_does_not_warn(self):
         """Рамка изменилась, но циклов у этапа нет — предупреждать не о чем."""
         self._wave(date(2028, 1, 1), date(2028, 2, 1))
