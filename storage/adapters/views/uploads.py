@@ -30,6 +30,7 @@ from openpyxl.styles import Font
 from storage.domain.models import (
     ChangePermission,
     DesignTask,
+    Document,
     DocumentVersion,
     Folder,
     RfiTask,
@@ -101,6 +102,22 @@ class DocumentUploadAjaxView(LoginRequiredMixin, View):
         # upload_document сгенерирует шифр по ГОСТ Р 21.101 и определит
         # тип по расширению файла.
         doc_type = (request.POST.get('doc_type') or '').strip()
+
+        # §3.5: архивный раздел — факт, а не рабочий раздел. **Новый** документ
+        # в него не заводится (иначе архив снова ведёт себя как активный), а
+        # новая версия существующего документа архивного раздела — законная
+        # работа с фактами: раздел и код у неё уже заданы документом.
+        if section.state != Section.STATE_ACTIVE:
+            already_exists = bool(code) and Document.objects.filter(
+                project=project,
+                section=section,
+                code=code,
+            ).exists()
+            if not already_exists:
+                return JsonResponse(
+                    {'error': 'Раздел в архиве: загрузка нового документа запрещена'},
+                    status=400,
+                )
 
         # SPEC 2.0, волна 0, п. 5: причина версии из формы. Источник
         # передаётся строкой «<тип>:<id>» и проверяется на принадлежность

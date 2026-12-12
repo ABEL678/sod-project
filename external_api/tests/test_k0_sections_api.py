@@ -17,10 +17,10 @@ from django.utils import timezone
 from external_api.models import ApiToken
 from storage.domain.models import Company, Project, Section, UserProfile
 from storage.domain.project_templates import (
-    CANONICAL_MARKS,
     PD_SECTIONS,
     PRESETS,
 )
+from storage.domain.services.project_templates import create_project_from_template
 
 User = get_user_model()
 
@@ -322,19 +322,48 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         self.assertEqual(origins["РУЧНОЙ"], "preset")
 
     def test_canonical_mark_comes_from_model(self):
-        """``canonical_mark`` — поле модели, справочник только её источник."""
-        canonical = CANONICAL_MARKS[0]["mark"]
-        self._section(canonical, order=1, canonical_mark=canonical)
-        self._section("НЕМАРКА", order=2)
+        """``canonical_mark`` — поле модели, и оно заполняется штатным созданием.
+
+        Проверка честная: проект создаётся обычным путём развёртывания пресета
+        (``create_project_from_template``), марка руками не подставляется.
+        Раньше тест сам передавал ``canonical_mark`` в строку, поэтому был
+        зелёным при полностью неработающем заполнении поля (BLOCKER-1).
+        """
+        project = create_project_from_template(
+            company=self.company,
+            code="K0-MARK",
+            name="Проект штатного создания",
+            customer_id=None,
+            gip=None,
+            created_by=self.admin,
+            base_code="9090-90",
+            stage=Project.STAGE_PD,
+            object_type="residential",
+            deploy_scope="pd",
+        )
 
         data = self._get(
-            SECTIONS_URL.format(code=self.project.code),
+            SECTIONS_URL.format(code=project.code),
             self.read_raw,
         ).json()
         marks = {row["code"]: row["canonical_mark"] for row in data["sections"]}
 
-        self.assertEqual(marks[canonical], canonical)
-        self.assertIsNone(marks["НЕМАРКА"])
+        self.assertEqual(marks["АР"], "АР")
+        self.assertIsNone(marks["ПЗ"], "код ПП № 87 маркой ГОСТ не является")
+
+        # Снимок читает именно поле: прямое обнуление в БД видно в ответе
+        # (справочник на лету не подставляется — §3.2).
+        Section.objects.filter(project=project, code="АР").update(
+            canonical_mark=None,
+        )
+        cleared = self._get(
+            SECTIONS_URL.format(code=project.code),
+            self.read_raw,
+        ).json()
+        cleared_marks = {
+            row["code"]: row["canonical_mark"] for row in cleared["sections"]
+        }
+        self.assertIsNone(cleared_marks["АР"])
 
     def test_state_comes_from_model(self):
         """Архивный раздел остаётся в снимке со ``state="archived"`` (§3.5)."""

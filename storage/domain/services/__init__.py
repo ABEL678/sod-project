@@ -133,6 +133,7 @@ from storage.domain.services.access import (
     get_deleted_projects,
     get_my_company,
     get_project_membership,
+    get_selectable_sections,
     get_user_company,
     list_project_participants,
 )

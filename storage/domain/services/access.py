@@ -193,6 +193,24 @@ def get_accessible_sections(user: User, project: Project):
     return queryset.order_by('order', 'code')
 
 
+def get_selectable_sections(user: User, project: Project):
+    """Разделы проекта, которые можно выбрать для **нового** факта (§3.5).
+
+    Архивный раздел — факт, а не рабочий раздел: по §3.5 «факты на архивный
+    код остаются валидными» (его документы, задания и строка в снимке К0-a с
+    ``state="archived"`` никуда не деваются), но новый документ или новое
+    задание в него не заводятся — иначе архив снова ведёт себя как активный
+    раздел и «ожидание vs факт» расходится с решением человека.
+
+    Поэтому чтение идёт через ``get_accessible_sections`` (архивные видны
+    везде, где они объясняют историю), а выбор для записи — через эту
+    функцию. Список прав и изоляция по компании общие с чтением.
+    """
+    return get_accessible_sections(user, project).filter(
+        state=Section.STATE_ACTIVE,
+    )
+
+
 def _ensure_project_access(user: User, project: Project) -> None:
     """Проверяет доступ к проекту без повторных EXISTS в одном запросе.
 

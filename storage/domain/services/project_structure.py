@@ -14,6 +14,7 @@ from storage.domain.project_templates import (
     RD_SECTIONS,
     ROOT_SUPERFOLDERS,
     ROOT_SUPERFOLDER_NAMES,
+    canonical_mark,
 )
 
 from storage.domain.services.common import _code_prefix, generate_gost_code
@@ -54,8 +55,46 @@ def _ensure_root_superfolders(project: Project, actor: User) -> dict[str, Folder
     return superfolders
 
 
+def _restore_redeployed(
+    section: Section,
+    reactivate_section_pks: set[int] | None,
+) -> None:
+    """Возвращает раздел в работу, только если его архивировала эта же операция.
+
+    §3.5: архив — состояние факта, а не признак «раздел временно убран».
+    Повторное развёртывание шаблона/пресета не вправе отменять решение
+    человека: раздел, заархивированный вручную, остаётся в архиве. Исключение —
+    ``reset_project_structure``: раздел, который архивируется и тут же
+    разворачивается заново в рамках одной операции, возвращается в работу
+    (набор pk передаётся вызывающим).
+    """
+    if reactivate_section_pks and section.pk in reactivate_section_pks:
+        mark_section_active(section)
+
+
+def _fill_missing_mark(section: Section) -> None:
+    """Дозаполняет марку по справочнику, если поле пусто (§3.2).
+
+    Страховка для строк, созданных до пакета С3 или вставленных мимо
+    ``create_section``/``get_or_create``: марка — производная от кода, её
+    отсутствие у кода из ``CANONICAL_MARKS`` — ложный факт, а не «честное
+    отсутствие».
+    """
+    if section.canonical_mark:
+        return
+    mark = canonical_mark(section.code)
+    if mark is None:
+        return
+    section.canonical_mark = mark
+    section.save(update_fields=['canonical_mark', 'updated_at'])
+
+
 def _ensure_project_sections(
-    project: Project, actor: User, template: dict, selected_codes=ALL_SECTIONS,
+    project: Project,
+    actor: User,
+    template: dict,
+    selected_codes=ALL_SECTIONS,
+    reactivate_section_pks: set[int] | None = None,
 ) -> dict[str, Section]:
     """Создаёт разделы-марки для проекта по шаблону (идемпотентно).
 
@@ -64,6 +103,10 @@ def _ensure_project_sections(
     маркер) и ``None`` означают «весь набор шаблона» — прежнее поведение
     команд и тестов, которые выбор не передают. Пустой выбор и коды вне
     набора шаблона — ``ValueError`` (см. ``section_selection``).
+
+    ``reactivate_section_pks`` — разделы, архивированные этой же операцией
+    (``reset_project_structure``): только они возвращаются в работу при
+    повторном развёртывании, остальные архивные остаются архивными (§3.5).
 
     Возвращает словарь {mark_code: Section}. COMMON не создаётся.
     Повторный вызов — no-op (разделы уже существуют).
@@ -89,12 +132,12 @@ def _ensure_project_sections(
                     'name': section_data['name'].replace('Раздел ', ''),
                     'order': len(result) + 1,
                     'origin': Section.ORIGIN_PRESET,
+                    'canonical_mark': canonical_mark(mark),
                 },
             )
             if not created:
-                # Раздел мог остаться в архиве от прежнего состава: состав
-                # развёртывается заново, значит раздел снова в работе.
-                mark_section_active(section_obj)
+                _fill_missing_mark(section_obj)
+                _restore_redeployed(section_obj, reactivate_section_pks)
             if created:
                 result[mark] = section_obj
 
@@ -114,10 +157,12 @@ def _ensure_project_sections(
                     'name': section_data['name'],
                     'order': len(result) + 1,
                     'origin': Section.ORIGIN_PRESET,
+                    'canonical_mark': canonical_mark(mark),
                 },
             )
             if not created:
-                mark_section_active(section_obj)
+                _fill_missing_mark(section_obj)
+                _restore_redeployed(section_obj, reactivate_section_pks)
             if created:
                 result[mark] = section_obj
 
@@ -137,6 +182,9 @@ def _get_or_create_common_section(project: Project) -> Section:
         defaults={
             'name': 'Общие документы',
             'order': 0,
+            # COMMON — служебный код вне справочника: марки нет (§3.2),
+            # значение задаётся явно, а не остаётся «неинициализированным».
+            'canonical_mark': canonical_mark('COMMON'),
         },
     )
     return section
@@ -328,17 +376,28 @@ def _populate_project_template(
     template: dict,
     actor: User,
     selected_codes=ALL_SECTIONS,
+    reactivate_section_pks: set[int] | None = None,
 ) -> None:
     """Создаёт только базовый верхний каркас выбранного шаблона.
 
     ``selected_codes`` — выбранные пользователем разделы: и разделы, и папки
     создаются только по ним (``ALL_SECTIONS`` — весь набор шаблона).
+
+    ``reactivate_section_pks`` — pk разделов, которые эта операция только что
+    заархивировала (см. ``_restore_redeployed``); по умолчанию архивные
+    разделы не возвращаются в работу.
     """
     wanted = resolve_template_selection(selected_codes, template)
     selected_marks = None if wanted is None else set(wanted)
     superfolders = _ensure_root_superfolders(project, actor)
     _create_ird_structure(project, actor, superfolders)
-    sections = _ensure_project_sections(project, actor, template, selected_codes)
+    sections = _ensure_project_sections(
+        project,
+        actor,
+        template,
+        selected_codes,
+        reactivate_section_pks,
+    )
     if template.get('pd'):
         _create_pd_structure(project, actor, superfolders, sections, selected_marks)
     if template.get('rd'):
@@ -376,11 +435,11 @@ def reset_project_structure(actor: User, project: Project) -> dict:
     # (в том числе из корзины) или с назначениями уходит в архив, а не в
     # удаление — иначе CASCADE унёс бы историю документов, а PROTECT на
     # назначениях уронил бы пересоздание структуры.
-    archived_sections = 0
+    archived_pks: set[int] = set()
     removed_sections = 0
     for section in Section.objects.filter(project=project):
         if remove_section(section) == SECTION_ARCHIVED:
-            archived_sections += 1
+            archived_pks.add(section.pk)
         else:
             removed_sections += 1
 
@@ -388,7 +447,15 @@ def reset_project_structure(actor: User, project: Project) -> dict:
     before_folders = Folder.objects.filter(project=project).count()
     before_sections = Section.objects.filter(project=project).count()
 
-    _populate_project_template(project, template, actor)
+    # Раздел, заархивированный этим же пересозданием, возвращается в работу
+    # вместе с повторным развёртыванием (решение человека не отменяется —
+    # архивными остаются только разделы вне шаблона, §3.5).
+    _populate_project_template(
+        project,
+        template,
+        actor,
+        reactivate_section_pks=archived_pks,
+    )
     if project.template_key != template_key:
         project.template_key = template_key
         project.save(update_fields=['template_key'])
@@ -396,7 +463,15 @@ def reset_project_structure(actor: User, project: Project) -> dict:
     return {
         'removed_folders': removed_folders,
         'removed_sections': removed_sections,
-        'archived_sections': archived_sections,
+        # Сколько разделов осталось в архиве после пересоздания: разделы,
+        # вернувшиеся в работу повторным развёртыванием, сюда не входят
+        # (MINOR-2 аудита: раньше число означало «заархивировано по ходу»,
+        # а читалось как «архивных», и пара «1 архивирован / 0 архивных»
+        # вводила в заблуждение).
+        'archived_sections': Section.objects.filter(
+            project=project,
+            state=Section.STATE_ARCHIVED,
+        ).count(),
         'created_folders': (
             Folder.objects.filter(project=project).count() - before_folders
         ),

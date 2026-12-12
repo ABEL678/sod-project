@@ -26,6 +26,7 @@ from storage.domain.services import (
     get_accessible_projects,
     get_readable_documents,
     get_sections_with_counts,
+    get_selectable_sections,
     issue_task,
     ru_plural,
 )
@@ -68,9 +69,19 @@ class TaskCreateView(LoginRequiredMixin, View):
         """Разделы проекта для формы — как во вкладке «Задания».
 
         get_sections_with_counts исключает сервисный COMMON: задания
-        выдаются между смежными проектными разделами (спека 2.1).
+        выдаются между смежными проектными разделами (спека 2.1). Архивные
+        разделы в выбор не попадают (§3.5, ``get_selectable_sections``):
+        архив — факт, а не рабочий раздел, но из чтения он не исчезает.
         """
-        return list(get_sections_with_counts(request.user, project))
+        selectable = set(
+            get_selectable_sections(request.user, project).values_list(
+                'pk', flat=True,
+            )
+        )
+        return [
+            section for section in get_sections_with_counts(request.user, project)
+            if section.pk in selectable
+        ]
 
     def _form_context(self, request, project, form_data=None, errors=None):
         """Разделы, участники, шаблоны + сохранённый ввод при ошибках."""
@@ -79,7 +90,10 @@ class TaskCreateView(LoginRequiredMixin, View):
         # пусто из-за get_accessible_sections, поэтому берём напрямую.
         if _can_issue_task(request.user, project):
             sections = list(
-                Section.objects.filter(project=project).exclude(
+                Section.objects.filter(
+                    project=project,
+                    state=Section.STATE_ACTIVE,
+                ).exclude(
                     code='COMMON'
                 ).order_by('code', 'name')
             )

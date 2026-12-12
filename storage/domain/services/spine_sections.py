@@ -41,8 +41,8 @@ from django.utils import timezone
 
 from storage.domain.models import Project, Section
 from storage.domain.project_templates import (
-    CANONICAL_MARKS,
     PRESETS,
+    canonical_mark,
     subsection_code,
 )
 from storage.domain.stages import STAGE_PD, STAGE_PP, STAGE_RD, normalize_stage
@@ -72,9 +72,6 @@ TEMPLATE_BY_STAGE = {
     STAGE_PD: 'PD_87',
     STAGE_RD: 'RD_GOST',
 }
-
-_CANONICAL_MARK_CODES = frozenset(item['mark'] for item in CANONICAL_MARKS)
-
 
 class SectionSnapshotOverflow(ValueError):
     """Состав проекта превышает предел полного снимка (§3.1)."""
@@ -107,12 +104,6 @@ def iso_z(moment) -> str:
     if timezone.is_naive(moment):
         moment = timezone.make_aware(moment, dt_timezone.utc)
     return moment.astimezone(dt_timezone.utc).isoformat().replace('+00:00', 'Z')
-
-
-def canonical_mark(code: str):
-    """Марка по ``CANONICAL_MARKS`` либо ``None``, если соответствия нет."""
-    value = (code or '').strip()
-    return value if value in _CANONICAL_MARK_CODES else None
 
 
 def preset_key(stage, object_type):

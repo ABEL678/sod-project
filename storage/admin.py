@@ -187,6 +187,10 @@ class SectionAdmin(admin.ModelAdmin):
             else:
                 removed.append(section.code)
         if archived:
+            # Админка не должна сообщать о «deleted successfully» после
+            # архивации строки (MINOR-4): флаг гасит стандартное сообщение
+            # ModelAdmin.response_delete, своё сообщение выдаётся здесь.
+            request.section_archived_delete = True
             self.message_user(
                 request,
                 'Переведены в архив (есть документы или назначения): '
@@ -205,6 +209,21 @@ class SectionAdmin(admin.ModelAdmin):
 
     def delete_queryset(self, request, queryset):
         self._remove_with_contract(request, list(queryset))
+
+    def response_delete(self, request, obj_display, obj_id):
+        """Гасит «было удалено успешно», если строка ушла в архив (§3.5).
+
+        MINOR-4 аудита: раздел с документами/назначениями не удаляется —
+        пользователь не должен считать документы уничтоженными.
+        """
+        if getattr(request, 'section_archived_delete', False):
+            opts = self.opts
+            return HttpResponseRedirect(
+                reverse(
+                    f'{self.admin_site.name}:{opts.app_label}_{opts.model_name}_changelist'
+                )
+            )
+        return super().response_delete(request, obj_display, obj_id)
 
     @admin.action(description='Архивировать выбранные разделы')
     def archive_sections(self, request, queryset):

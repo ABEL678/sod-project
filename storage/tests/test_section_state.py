@@ -18,6 +18,7 @@ from importlib import import_module
 
 from django.apps import apps as global_apps
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import migrations
 from django.test import TestCase
 from django.urls import reverse
@@ -37,10 +38,15 @@ from storage.domain.services import (
     build_sections_snapshot,
     create_section,
     delete_section,
+    get_accessible_sections,
+    get_selectable_sections,
     reset_project_structure,
     restore_section,
 )
-from storage.domain.services.project_templates import create_project_from_template
+from storage.domain.services.project_templates import (
+    create_project_from_template,
+    deploy_preset_to_project,
+)
 from storage.domain.services.section_lifecycle import (
     SECTION_ARCHIVED,
     SECTION_REMOVED,
@@ -141,14 +147,61 @@ class MigrationBackfillTests(SectionLifecycleTestCase):
             {item['mark'] for item in CANONICAL_MARKS},
         )
 
-    def test_backfill_sets_state_and_origin(self):
+    def test_backfill_preserves_existing_state_and_origin(self):
+        """Повторный upgrade не стирает архив и provenance (MAJOR-4).
+
+        Прежний безусловный ``Section.objects.update(state='active',
+        origin='preset')`` обнулял историю при цикле ``0057 → 0058``; теперь
+        заполняются только пустые значения.
+        """
         self._section('АР', state=Section.STATE_ARCHIVED, origin=Section.ORIGIN_MANUAL)
+        self._section('КР', state=Section.STATE_ARCHIVED, origin=Section.ORIGIN_ASSIGNED)
 
         _run_backfill()
 
-        section = self.project.sections.get(code='АР')
-        self.assertEqual(section.state, Section.STATE_ACTIVE)
-        self.assertEqual(section.origin, Section.ORIGIN_PRESET)
+        archived = self.project.sections.get(code='АР')
+        self.assertEqual(archived.state, Section.STATE_ARCHIVED)
+        self.assertEqual(archived.origin, Section.ORIGIN_MANUAL)
+        assigned = self.project.sections.get(code='КР')
+        self.assertEqual(assigned.state, Section.STATE_ARCHIVED)
+        self.assertEqual(assigned.origin, Section.ORIGIN_ASSIGNED)
+
+    def test_backfill_does_not_clear_assigned_fields(self):
+        """Признак задания ГИП (§3.7) data-шаг не трогает."""
+        moment = timezone.now()
+        section = self._section(
+            'ЗАДАНО',
+            origin=Section.ORIGIN_ASSIGNED,
+            assigned_by_label='ГИП Иванов',
+            assigned_at=moment,
+        )
+
+        _run_backfill()
+
+        section.refresh_from_db()
+        self.assertEqual(section.origin, Section.ORIGIN_ASSIGNED)
+        self.assertEqual(section.assigned_by_label, 'ГИП Иванов')
+        self.assertEqual(section.assigned_at, moment)
+
+    def test_backfill_is_idempotent(self):
+        """Повторный прогон data-шага ничего не меняет (MINOR-8)."""
+        self._section('АР', order=1, state=Section.STATE_ARCHIVED)
+        self._section('ИОС', order=2)
+        self._section('ИОС3', order=3)
+        _run_backfill()
+
+        def snapshot():
+            return list(
+                Section.objects.filter(project=self.project)
+                .order_by('code')
+                .values(
+                    'code', 'state', 'origin', 'canonical_mark', 'parent_code',
+                )
+            )
+
+        first = snapshot()
+        _run_backfill()
+        self.assertEqual(snapshot(), first)
 
     def test_backfill_fills_canonical_mark_from_reference(self):
         self._section('АР')
@@ -203,8 +256,14 @@ class MigrationBackfillTests(SectionLifecycleTestCase):
         self.assertEqual(self.project.sections.get(code='ИОС1').parent_code, 'ИОС')
         self.assertIsNone(self.project.sections.get(code='ИОС1.1').parent_code)
 
-    def test_backfill_prefers_longest_parent(self):
-        """При двух кандидатах берётся самый длинный код родителя."""
+    def test_backfill_links_subsection_to_top_level_parent(self):
+        """Родитель подраздела — только верхний уровень (MINOR-3).
+
+        Прежний алгоритм отдавал ``ИОС123`` родителем подраздел ``ИОС12``,
+        хотя докстрока (и §3.3.1 контракта) требуют раздел верхнего уровня:
+        родителем подраздела может быть только код, который сам подразделом
+        не является.
+        """
         self._section('ИОС', order=1)
         self._section('ИОС1', order=2)
         self._section('ИОС12', order=3)
@@ -212,7 +271,10 @@ class MigrationBackfillTests(SectionLifecycleTestCase):
 
         _run_backfill()
 
-        self.assertEqual(self.project.sections.get(code='ИОС123').parent_code, 'ИОС12')
+        self.assertIsNone(self.project.sections.get(code='ИОС').parent_code)
+        self.assertEqual(self.project.sections.get(code='ИОС1').parent_code, 'ИОС')
+        self.assertEqual(self.project.sections.get(code='ИОС12').parent_code, 'ИОС')
+        self.assertEqual(self.project.sections.get(code='ИОС123').parent_code, 'ИОС')
 
     def test_reverse_clears_backfilled_fields(self):
         self._section('ИОС', order=1)
@@ -369,6 +431,185 @@ class SectionOriginTests(SectionLifecycleTestCase):
         self.assertEqual(origins, {Section.ORIGIN_PRESET})
 
 
+class CanonicalMarkOnCreationTests(SectionLifecycleTestCase):
+    """BLOCKER-1: марка (§3.2) заполняется на **всех** путях создания раздела.
+
+    До правки поле заполнял только backfill миграции ``0058``, поэтому у любого
+    проекта, созданного после миграции, ``canonical_mark`` оставался ``null``,
+    а снимок К0-a читает именно поле. Тесты ниже создают разделы штатными
+    путями (ручное создание, шаблон, пресет) и не подставляют марку руками.
+    """
+
+    def _preset_project(self, code, *, stage=Project.STAGE_PD, object_type='residential', deploy_scope='pd'):
+        return create_project_from_template(
+            company=self.company,
+            code=code,
+            name='Пресетный проект',
+            customer_id=None,
+            gip=None,
+            created_by=self.admin,
+            base_code='7777-77',
+            stage=stage,
+            object_type=object_type,
+            deploy_scope=deploy_scope,
+        )
+
+    def test_manual_creation_fills_mark_from_reference(self):
+        section = create_section(
+            project=self.project,
+            code='АР',
+            name='Архитектурные решения',
+            order=1,
+            user=self.admin,
+        )
+        self.assertEqual(section.canonical_mark, 'АР')
+
+        outside = create_section(
+            project=self.project,
+            code='ПЗ',
+            name='Пояснительная записка',
+            order=2,
+            user=self.admin,
+        )
+        self.assertIsNone(outside.canonical_mark, 'код ПП № 87 маркой ГОСТ не является')
+
+    def test_template_deployment_fills_marks(self):
+        project = create_project_from_template(
+            company=self.company,
+            code='S3-MARK-TPL',
+            name='Шаблонный проект',
+            customer_id=None,
+            gip=None,
+            created_by=self.admin,
+            template_key='FULL',
+            base_code='8888-88',
+        )
+
+        marks = dict(project.sections.values_list('code', 'canonical_mark'))
+        self.assertEqual(marks['АР'], 'АР')
+        self.assertEqual(marks['КЖ'], 'КЖ')
+        self.assertIsNone(marks['КР'], 'КР — наследуемый код шаблона, марки В.1 нет')
+        self.assertIsNone(marks['COMMON'], 'COMMON — служебный код вне справочника')
+
+    def test_preset_deployment_fills_marks(self):
+        project = self._preset_project('S3-MARK-PRESET')
+
+        marks = dict(project.sections.values_list('code', 'canonical_mark'))
+        self.assertEqual(marks['АР'], 'АР')
+        self.assertEqual(marks['ТХ'], 'ТХ')
+        self.assertIsNone(marks['ПЗ'])
+        self.assertIsNone(marks['ИОС'])
+
+    def test_redeploy_fills_missing_mark_of_existing_row(self):
+        """Марка дозаполняется при повторном развёртывании, если поля нет."""
+        project = self._preset_project('S3-MARK-REFILL')
+        Section.objects.filter(project=project, code='АР').update(canonical_mark=None)
+
+        deploy_preset_to_project(self.admin, project, 'pd')
+
+        self.assertEqual(
+            project.sections.get(code='АР').canonical_mark,
+            'АР',
+            'повторное развёртывание обязано закрыть ложный null',
+        )
+
+    def test_mark_helper_is_single_source(self):
+        """Один хелпер марки: ``project_templates.canonical_mark`` (§3.2)."""
+        from storage.domain.project_templates import canonical_mark
+        from storage.domain.services import spine_sections
+
+        self.assertIs(spine_sections.canonical_mark, canonical_mark)
+        self.assertEqual(canonical_mark('АР'), 'АР')
+        self.assertIsNone(canonical_mark('ПЗ'))
+        self.assertIsNone(canonical_mark(''))
+        self.assertIsNone(canonical_mark(None))
+
+
+class ArchiveDurabilityTests(SectionLifecycleTestCase):
+    """MAJOR-1: повторное развёртывание не снимает архив (§3.5)."""
+
+    def _preset_project(self, code='S3-DUR-1'):
+        return create_project_from_template(
+            company=self.company,
+            code=code,
+            name='Пресетный проект',
+            customer_id=None,
+            gip=None,
+            created_by=self.admin,
+            base_code='9999-99',
+            stage=Project.STAGE_RD,
+            object_type='residential',
+            deploy_scope='rd',
+        )
+
+    def test_redeploy_keeps_manually_archived_section(self):
+        project = self._preset_project()
+        section = project.sections.get(code='АР')
+        archive_section(self.admin, section)
+
+        deploy_preset_to_project(self.admin, project, 'rd')
+
+        section.refresh_from_db()
+        self.assertEqual(
+            section.state,
+            Section.STATE_ARCHIVED,
+            'решение человека об архивации не отменяется повторным развёртыванием',
+        )
+
+    def test_redeploy_keeps_other_sections_active(self):
+        project = self._preset_project('S3-DUR-2')
+        Section.objects.filter(project=project).update(state=Section.STATE_ACTIVE)
+        archive_section(self.admin, project.sections.get(code='КР'))
+
+        deploy_preset_to_project(self.admin, project, 'rd')
+
+        states = dict(project.sections.values_list('code', 'state'))
+        self.assertEqual(states['КР'], Section.STATE_ARCHIVED)
+        self.assertEqual(states['АР'], Section.STATE_ACTIVE)
+
+
+class ArchivedSectionSelectionTests(SectionLifecycleTestCase):
+    """MAJOR-2: архивный раздел виден в чтении, но не выбирается для записи."""
+
+    def test_archived_section_stays_readable_but_not_selectable(self):
+        self._section('АР', order=1)
+        self._section('КР', order=2, state=Section.STATE_ARCHIVED)
+
+        readable = set(
+            get_accessible_sections(self.admin, self.project)
+            .values_list('code', flat=True)
+        )
+        selectable = set(
+            get_selectable_sections(self.admin, self.project)
+            .values_list('code', flat=True)
+        )
+
+        self.assertEqual(readable, {'АР', 'КР'}, 'архив не исчезает из чтения')
+        self.assertEqual(selectable, {'АР'}, 'архив не предлагается для нового факта')
+
+    def test_upload_of_new_document_into_archived_section_is_rejected(self):
+        section = self._section('АР', state=Section.STATE_ARCHIVED)
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse('storage:document_upload_ajax', args=[self.project.pk]),
+            {
+                'section_id': section.pk,
+                'code': 'АР-01',
+                'name': 'Новый чертёж',
+                'reason_type': 'other',
+                'reason_text': 'Тестовая причина',
+                'file': SimpleUploadedFile(
+                    'plan.pdf', b'data', content_type='application/pdf',
+                ),
+            },
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('архиве', response.json()['error'])
+        self.assertEqual(self.project.documents.count(), 0)
+
+
 class ResetStructureArchiveTests(SectionLifecycleTestCase):
     """``reset_project_structure``: удаление раздела идёт по §3.5."""
 
@@ -462,7 +703,12 @@ class ResetStructureArchiveTests(SectionLifecycleTestCase):
         stats = reset_project_structure(self.admin, project)
 
         section.refresh_from_db()
-        self.assertEqual(stats['archived_sections'], 1)
+        self.assertEqual(
+            stats['archived_sections'],
+            0,
+            'MINOR-2: «архивных» — сколько разделов осталось в архиве после '
+            'пересоздания, а не сколько было заархивировано по ходу',
+        )
         self.assertEqual(section.state, Section.STATE_ACTIVE)
         document.refresh_from_db()
         self.assertEqual(document.section_id, section.pk)

@@ -19,6 +19,7 @@ from storage.domain.models import (
 from storage.domain.project_templates import (
     PRESETS,
     PROJECT_TEMPLATES,
+    canonical_mark,
     subsection_code,
 )
 
@@ -32,11 +33,12 @@ from storage.domain.services.folders import create_folder
 from storage.domain.services.project_structure import (
     _create_ird_structure,
     _ensure_root_superfolders,
+    _fill_missing_mark,
     _get_or_create_common_section,
     _populate_project_template,
+    _restore_redeployed,
 )
 from storage.domain.services.projects import create_project, create_section
-from storage.domain.services.section_lifecycle import mark_section_active
 from storage.domain.services.section_selection import (
     ALL_SECTIONS,
     PRESET_SCOPES,
@@ -157,6 +159,10 @@ def create_project_from_template(
                 index,
                 user=actor,
                 force=True,
+                # Разделы приходят из шаблона: происхождение — «из
+                # предустановки» (§3.2, MINOR-1 аудита). Раньше значение
+                # оставалось умолчанием `manual` — ложный факт.
+                origin=Section.ORIGIN_PRESET,
             )
             sections[section.code] = section
 
@@ -209,6 +215,7 @@ def _populate_presets(
     actor: User,
     deploy_scope: str,
     selected_codes=ALL_SECTIONS,
+    reactivate_section_pks: set[int] | None = None,
 ) -> None:
     """Разворачивает пресеты PRESETS[(stage, object_type)] по deploy_scope.
 
@@ -221,6 +228,10 @@ def _populate_presets(
     только при отсутствии (get_or_create), переименования существующих
     разделов не выполняются. Пресет РД с кодом, уже созданным ПД/ПП-пресетом
     (например, ЭОМ), не дублирует раздел: коды уникальны в проекте.
+
+    ``reactivate_section_pks`` — разделы, которые эта же операция заархивировала
+    (сейчас таких путей нет: повторное развёртывание пресета архив не снимает,
+    §3.5). Параметр оставлен, чтобы правило было единым с шаблонным путём.
     """
     selected = resolve_scope_selection(
         selected_codes,
@@ -248,12 +259,12 @@ def _populate_presets(
                     'name': item['name'],
                     'order': index,
                     'origin': Section.ORIGIN_PRESET,
+                    'canonical_mark': canonical_mark(mark),
                 },
             )
             if not created:
-                # Раздел мог остаться в архиве: пресет разворачивается заново,
-                # значит раздел снова в работе (§3.5).
-                mark_section_active(section_obj)
+                _fill_missing_mark(section_obj)
+                _restore_redeployed(section_obj, reactivate_section_pks)
             sections[mark] = section_obj
         # Заполняем full_code только у разделов без шифра: существующие не трогаем.
         for section in project.sections.filter(full_code=''):

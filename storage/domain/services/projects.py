@@ -35,6 +35,7 @@ from storage.domain.services.access import (
 )
 from storage.domain.services.folders import _folder_full_code
 from storage.domain.services.project_structure import _ensure_project_zones
+from storage.domain.project_templates import canonical_mark
 from storage.domain.stages import ensure_known_stage
 
 
@@ -463,4 +464,8 @@ def create_section(
         name=name,
         order=int(order or 0),
         origin=origin,
+        # Марка — факт строки (§3.2): вычисляется тем же справочником
+        # (``project_templates.canonical_mark``), что отдаёт К0-b. Без этого
+        # поле оставалось ``null`` у всех разделов, созданных после 0058.
+        canonical_mark=canonical_mark(code),
     )
