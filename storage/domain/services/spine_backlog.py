@@ -39,6 +39,10 @@
 элемент не проходит форму (нет ``external_id``,   элемент в ``rejected[]``
 ``formulation``, плохая оценка, приоритет вне     (``partial``), остальные
 1–5, испорченный ``implementation_plan``)         принимаются
+``external_id`` повторён внутри пакета (§1.2)     первое вхождение
+                                                 принимается, каждое
+                                                 следующее — в ``rejected[]``
+                                                 (``idempotency_conflict``)
 ``section_code`` нет в актуальном составе К0-a    элемент в ``rejected[]``
 (§3.5)                                            (``unknown_section_code``)
 ``section_code`` архивного раздела (§3.5)         ``200``, элемент принимается,
@@ -151,9 +155,25 @@ WARNING_ARCHIVED_SECTION = 'archived_section_code'
 # Границы полей — по ширине полей хранилища и конверта ГИП.
 EXTERNAL_ID_MAX_LENGTH = 100
 SECTION_CODE_MAX_LENGTH = 20
-FORMULATION_MAX_LENGTH = 500
+# ``formulation``: 1000, а не 500 (правка по аудиту B2). Правда о составе работ —
+# ГИП (§1.1), а его собственный предел — 1000: API
+# ``application/dto/spine.py::BacklogItemCreate`` (``max_length=1000``) и поле
+# модели ``adapters/db/models/backlog_item.py`` (``String(1000)``). Предел 500 у
+# приёмника означал бы **вечный** отказ на легальных данных ГИП (§3.5: отказ
+# элемента, но отправитель отклонённые элементы не перечитывает), поэтому
+# принимающая граница приведена к границе источника истины. Граница подлежит
+# закреплению в контракте (ревизия 2.7, вопрос 1 записки
+# ``_analysis/sod_k1_backlog.md``).
+FORMULATION_MAX_LENGTH = 1000
 STATE_MAX_LENGTH = 20
 RELEASE_STAGE_EXTERNAL_ID_MAX_LENGTH = 100
+# Длина одного критерия готовности (DoD) из ``implementation_plan`` — **отдельная**
+# граница, а не ``FORMULATION_MAX_LENGTH`` (правка по аудиту I4): у отправителя
+# длина критерия не ограничена вовсе (JSONB ``list[str]``), в контракте предел не
+# назван. Приёмник ограничивает её ради воспроизводимости контракта приёма;
+# значение выбрано равным пределу формулировки, чтобы правка одного предела не
+# меняла смысл другого молча. Вопрос — на ревизию 2.7.
+DOD_CRITERION_MAX_LENGTH = 1000
 # ``estimate_norm_hours`` — ``DecimalField(max_digits=10, decimal_places=2)``:
 # предел целой части 10 - 2 = 8 разрядов, дробная часть — ровно два знака.
 ESTIMATE_MAX_INTEGER_DIGITS = 8
@@ -324,8 +344,11 @@ def _implementation_plan(value):
     if dod is None:
         plan['dod_criteria'] = []
     elif isinstance(dod, (list, tuple)):
+        # Номер критерия в причине: длина — единственная проверка списка, и без
+        # позиции ГИПу пришлось бы искать длинную строку самому (I4).
         plan['dod_criteria'] = [
-            _text('dod_criteria', item, FORMULATION_MAX_LENGTH) for item in dod
+            _text(f'dod_criteria[{position}]', item, DOD_CRITERION_MAX_LENGTH)
+            for position, item in enumerate(dod)
         ]
     else:
         raise BacklogItemRejected('implementation_plan.dod_criteria: ожидался список')
@@ -522,9 +545,10 @@ def apply_backlog(*, project, payload_version, release_stage_external_id,
                   items, call_key=''):
     """Принять состав работ К1 и вернуть итог (§13, §3.5, §7.1–7.3).
 
-    Шаги: конверт (схема, непустой набор) → поэлементная форма → сверка
-    ``section_code`` с актуальным составом К0-a **одним запросом** → запись
-    принятых элементов и регистрация версий в одной транзакции.
+    Шаги: конверт (схема, непустой набор) → поэлементная форма → отсев
+    повторов ``external_id`` внутри пакета (первое вхождение побеждает) →
+    сверка ``section_code`` с актуальным составом К0-a **одним запросом** →
+    запись принятых элементов и регистрация версий в одной транзакции.
 
     Сверка состава идёт **до** транзакции: она только читает ``Section``, а
     отказ по ней — отклонение элемента, а не откат пакета. Окно «раздел
@@ -559,6 +583,33 @@ def apply_backlog(*, project, payload_version, release_stage_external_id,
                 exc.reason,
                 str(exc),
             ))
+
+    # Дубль ``external_id`` **внутри** одного пакета (I5): §1.2 запрещает
+    # переиспользовать идентификатор, а приёмник раньше молча принимал оба
+    # элемента — второй перезаписывал строку, давал вторую версию в реестре и
+    # ``accepted`` на один факт, итог зависел от порядка в ``items[]``.
+    # Правило приёмника: побеждает **первое** вхождение по порядку конверта,
+    # каждое последующее — ``rejected[]`` с ``idempotency_conflict`` (перечень
+    # ``details.reason`` §2.3 не расширяется). Правило стоит **до** сверки
+    # разделов: личность элемента от состава проекта не зависит, поэтому
+    # решение не меняется от того, завели ли раздел между вызовами.
+    seen = {}
+    unique = []
+    for index, item in cleaned:
+        first_index = seen.get(item['external_id'])
+        if first_index is not None:
+            rejected.append(_rejected_entry(
+                index,
+                item['external_id'],
+                REASON_IDEMPOTENCY_CONFLICT,
+                f'external_id {item["external_id"]!r} повторён в конверте '
+                f'(первое вхождение — index {first_index}); идентификатор не '
+                f'переиспользуется в одном пакете (§1.2)',
+            ))
+            continue
+        seen[item['external_id']] = index
+        unique.append((index, item))
+    cleaned = unique
 
     states = section_state_map(project, [item['section_code'] for _, item in cleaned])
     archived_codes = []
@@ -667,7 +718,9 @@ __all__ = [
     'BacklogItemRejected',
     'BacklogOutcome',
     'BacklogRejected',
+    'DOD_CRITERION_MAX_LENGTH',
     'EXTERNAL_ID_MAX_LENGTH',
+    'FORMULATION_MAX_LENGTH',
     'REASON_EMPTY_ITEMS',
     'REASON_IDEMPOTENCY_CONFLICT',
     'REASON_OBJECT_MISMATCH',

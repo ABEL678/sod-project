@@ -600,8 +600,11 @@ class SpineBacklogItem(models.Model):
         verbose_name='Код раздела (К0-a)',
         help_text='Валидируется по актуальному составу проекта при приёме (§3.5)',
     )
+    # 1000 — предел источника истины (ГИП: ``BacklogItem.formulation``,
+    # ``String(1000)``), а не 500 (правка по аудиту B2): иначе формулировка
+    # 501–1000 символов, легальная у ГИП, отклонялась бы приёмником навсегда.
     formulation = models.CharField(
-        max_length=500,
+        max_length=1000,
         verbose_name='Формулировка работы',
     )
     estimate_norm_hours = models.DecimalField(
