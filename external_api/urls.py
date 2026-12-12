@@ -14,6 +14,7 @@ from external_api.views import (
     SpecificationListView,
     VorCreateView,
 )
+from external_api.views_k3 import ProjectIncrementsView
 from external_api.views_release_stage import ProjectReleaseStageSyncView
 
 urlpatterns = [
@@ -49,6 +50,15 @@ urlpatterns = [
         "section-presets/<str:stage>/<str:object_type>/",
         SectionPresetView.as_view(),
         name="api_section_preset",
+    ),
+    # К3 спайна (С6 + С13): статусы комплектов, группировка по этапу и отчёт о
+    # покрытии разделов. Схема `k3-sets-v1`, обязательный query-параметр
+    # `release_stage_external_id` (§4 контракта ред. 2.5). Путь и имя схемы —
+    # те, которые уже вызывает ГИП (`PULL_PATHS[K3]`).
+    path(
+        "projects/<str:code>/increments/",
+        ProjectIncrementsView.as_view(),
+        name="api_project_increments",
     ),
     path(
         "projects/<str:code>/specifications/",
