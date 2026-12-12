@@ -14,6 +14,7 @@ from external_api.views import (
     SpecificationListView,
     VorCreateView,
 )
+from external_api.views_release_stage import ProjectReleaseStageSyncView
 
 urlpatterns = [
     path(
@@ -34,6 +35,15 @@ urlpatterns = [
         "projects/<str:code>/assignments/sync/",
         ProjectAssignmentSyncView.as_view(),
         name="api_project_assignment_sync",
+    ),
+    # Приём этапа выпуска (К2, пакет С4): входящий поток ГИП → СОД, схема
+    # `k2-stage-v1`, write-scope `release-stage:sync` (§5 контракта ред. 2.5).
+    # Путь не менялся при переименовании схемы `k2-frame-v1` → `k2-stage-v1`
+    # (решение В9); `DELETE` не заводится: удаление этапа не поддержано (§5.4).
+    path(
+        "projects/<str:code>/release-stage/sync/",
+        ProjectReleaseStageSyncView.as_view(),
+        name="api_project_release_stage_sync",
     ),
     path(
         "section-presets/<str:stage>/<str:object_type>/",

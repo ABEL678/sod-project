@@ -47,6 +47,8 @@ IDENTITY`` (проверено ``sqlmigrate storage 0059`` и ``pg_indexes``), �
 
 from django.db import models
 
+from storage.domain.stages import STAGE_CHOICES
+
 
 class SpineExternalId(models.Model):
     """Соответствие «внешний идентификатор ↔ объект СОД» в пределах проекта.
@@ -154,4 +156,179 @@ class SpineExternalId(models.Model):
             f'{self.source}:{self.external_id}'
             f' → {self.object_type}#{self.object_id}'
             f' @{self.payload_version}{"" if self.is_active else " (закрыта)"}'
+        )
+
+class SpineReleaseStage(models.Model):
+    """Тонкая запись принятого этапа выпуска — К2 контракта спайна (§5, С4).
+
+    Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md`` ред. 2.5, §5.1–5.5 и
+    §9 (строки С4 и С12). Этап — **управленческое решение ГИП**, а не
+    проектная сущность: рекомендация ред. 1 «завести в СОД модель
+    ``ReleaseStage``» отменена (П2). Поэтому здесь нет ни назначений разделов,
+    ни состава работ, ни комплектов: запись держит **идентификатор ГИП и
+    снимок реквизитов** решения, а циклы привязываются к этапу не сюда, а в
+    ``Wave.release_stage_external_id`` (пакет С5, другой пакет).
+
+    ``external_id`` — ключ upsert, чей идентификатор принадлежит ГИП
+    (``gip-stage-<hex16>``), уникален **в проекте** (§5.1) — отсюда
+    уникальность ``(project, external_id)`` и отсутствие глобальной
+    уникальности: две компании могут получить один и тот же ``external_id``,
+    не конфликтуя (изоляция проекта, §7.2).
+
+    ``section_scope`` — **nullable список кодов**, не FK на ``Section`` (§5.2,
+    §9): разделы — правда СОД (П1), этап на них только **ссылается**. ``NULL``
+    — «этап по всем разделам проекта» (поведение ред. 2), список — сужение
+    области. Коды валидируются при приёме по актуальному составу (§5.2.1,
+    С12) и хранятся уже нормализованными (дедуплицированными и
+    отсортированными), чтобы версия факта не зависела от порядка в запросе.
+    Отдельной таблицей связь не заводится: §5.8.1 правило 5 и §9 прямо
+    говорят, что новых моделей П5 не добавляет.
+
+    ``milestones`` — снимок **полного** набора вех (§5.2: «полный набор вех»)
+    с состоянием каждой вехи: ``active`` либо ``cancelled``. Поэлементный
+    приём (§5.3 шаг 3: новые создаются, изменённые обновляются, отсутствующий
+    ``external_id`` → ``cancelled`` и **не удаляется**) выполняется над
+    снимком: веха, пропавшая из очередного полного набора, остаётся в списке
+    со ``state="cancelled"`` — «этап не может исчезнуть бесследно» (§5.4)
+    относится и к его вехам. Причина выбора снимка, а не дочерней таблицы, —
+    «тонкая запись (идентификатор + снимок реквизитов)» §9 и отсутствие
+    внешнего потребителя вех (К3–К5 их не отдают).
+
+    ``payload_version`` / ``payload_hash`` — версия **активного** факта этапа
+    по §7.1 (``k2-stage-v1.<sha256(canonical_json факта)[:12]>``). История
+    версий живёт в реестре ``spine_external_id`` (``object_type="release_stage"``,
+    append-only, §7.2): здесь — денормализация последнего принятого факта,
+    чтобы читать запись этапа одним запросом (К3 придёт сюда за эхом области,
+    §5.8).
+
+    Чего здесь нет и почему: ``Wave``-ссылки (С5), покрытия разделов
+    (§5.8.1 правило 5 — считается запросом и не хранится), удаления этапа
+    (§5.4: «удаление в ГИП не поддержано», допустима только отмена).
+    """
+
+    STATUS_PLAN = 'plan'
+    STATUS_IN_PROGRESS = 'in_progress'
+    STATUS_ACCEPTED = 'accepted'
+    STATUS_CLOSED = 'closed'
+    STATUS_CANCELLED = 'cancelled'
+    STATUS_CHOICES = [
+        (STATUS_PLAN, 'План'),
+        (STATUS_IN_PROGRESS, 'В работе'),
+        (STATUS_ACCEPTED, 'Принят'),
+        (STATUS_CLOSED, 'Закрыт'),
+        (STATUS_CANCELLED, 'Отменён'),
+    ]
+
+    # Состояние вехи внутри снимка (§5.3 шаг 3). ``cancelled`` — не удаление:
+    # веха остаётся в снимке, чтобы пропажа из полного набора была видна.
+    MILESTONE_ACTIVE = 'active'
+    MILESTONE_CANCELLED = 'cancelled'
+
+    project = models.ForeignKey(
+        'storage.Project',
+        on_delete=models.CASCADE,
+        related_name='release_stages',
+        verbose_name='Проект',
+    )
+    external_id = models.CharField(
+        max_length=100,
+        verbose_name='Внешний ID этапа (ГИП)',
+    )
+    name = models.CharField(max_length=255, verbose_name='Название этапа')
+    stage = models.CharField(
+        max_length=2,
+        choices=STAGE_CHOICES,
+        verbose_name='Стадия проекта',
+        help_text='PP — ПП, PD — ПД, RD — РД; EP не принимается (§1.3)',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        verbose_name='Состояние этапа в ГИП',
+    )
+    planned_start_date = models.DateField(
+        null=True, blank=True, verbose_name='Плановое начало',
+    )
+    planned_end_date = models.DateField(
+        null=True, blank=True, verbose_name='Плановое окончание',
+    )
+    actual_start_date = models.DateField(
+        null=True, blank=True, verbose_name='Фактическое начало',
+    )
+    actual_end_date = models.DateField(
+        null=True, blank=True, verbose_name='Фактическое окончание',
+    )
+    created_by_label = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Создатель (отображаемое имя)',
+        help_text='Отображаемое имя, не UUID и не ссылка на учётку (§5.2)',
+    )
+    approved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Момент утверждения решения в ГИП',
+    )
+    section_scope = models.JSONField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Область этапа (коды разделов)',
+        help_text='null — весь проект; список — нормализованные коды К0-a',
+    )
+    milestones = models.JSONField(
+        default=list,
+        blank=True,
+        verbose_name='Снимок вех этапа',
+        help_text='Полный набор вех; у каждой — state active/cancelled',
+    )
+    goal_candidate = models.JSONField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Кандидат цели цикла',
+        help_text='{formulation, approved_at} — цель фиксирует СОД (§5.7)',
+    )
+    notified_by_owner = models.BooleanField(
+        default=False,
+        verbose_name='Владелец уведомлён',
+    )
+    payload_version = models.CharField(
+        max_length=80,
+        blank=True,
+        default='',
+        verbose_name='Версия активного факта',
+    )
+    payload_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name='SHA-256 канонического JSON факта',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Получен')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлён')
+
+    class Meta:
+        db_table = 'spine_release_stage'
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project', 'external_id'],
+                name='uniq_spine_release_stage_external_id',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['project', 'status'],
+                name='spine_release_stage_status_idx',
+            ),
+        ]
+        verbose_name = 'Принятый этап выпуска'
+        verbose_name_plural = 'Принятые этапы выпуска'
+
+    def __str__(self):
+        return (
+            f'{self.external_id} ({self.stage}/{self.status})'
+            f' — {self.name} @{self.payload_version}'
         )

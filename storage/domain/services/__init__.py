@@ -516,3 +516,24 @@ from storage.domain.services.spine_assignments import (
     clean_assignment_input,
     list_assignments,
 )
+
+from storage.domain.services.spine_release_stages import (
+    REASON_EMPTY_SECTION_SCOPE,
+    REASON_UNKNOWN_STAGE,
+    SCHEMA_STAGE,
+    STATUS_PARTIAL,
+    WARNING_ARCHIVED_SECTION,
+    ReleaseStageEmptyScope,
+    ReleaseStageOutcome,
+    ReleaseStageRejected,
+    ReleaseStageUnknownSections,
+    ReleaseStageUnknownStage,
+    apply_release_stage,
+    build_stage_fact,
+    clean_stage_input,
+    get_release_stage,
+    list_release_stages,
+    merge_milestones,
+    normalize_section_scope,
+    validate_section_scope,
+)

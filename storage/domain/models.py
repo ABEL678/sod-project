@@ -2474,4 +2474,7 @@ class InboxCommand(models.Model):
 # отдельном модуле (правило «файл ≤ 800 строк»), но должна быть импортирована
 # здесь: Django обнаруживает модели приложения через ``storage.models`` →
 # ``storage.domain.models``, и без этого импорта ``makemigrations`` её не увидит.
-from storage.domain.spine_models import SpineExternalId  # noqa: E402,F401
+from storage.domain.spine_models import (  # noqa: E402,F401
+    SpineExternalId,
+    SpineReleaseStage,
+)
