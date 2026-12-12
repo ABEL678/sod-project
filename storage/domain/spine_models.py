@@ -518,3 +518,150 @@ class SpineReleaseStageCall(models.Model):
 
     def __str__(self):
         return f'{self.external_id} ← {self.call_key}'
+
+
+class SpineBacklogItem(models.Model):
+    """Принятый элемент состава работ — К1 вниз (ГИП → СОД, §1.1, §13).
+
+    Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md`` ред. 2.6: §1.1 (состав
+    работ и оценки нормо-часов — правда ГИП, ``BacklogItem``, приёмник СОД,
+    ключ обмена — ``external_id`` ГИП), §3.5 и §13 (``section_code``
+    валидируется по К0-a **по элементу**: неизвестный код отклоняет элемент, а
+    не конверт), §7.1–7.3 (версия факта, реестр, повтор), §2.3 (конверт).
+
+    **Это первая модель состава работ в СОД.** До пакета Ф3.1/К1 в СОД не было
+    ни ``BacklogItem``, ни ``WorkItem``, ни ``Estimate``: состав работ жил
+    только в ГИП, поэтому К1 вниз — не «ещё один маршрут поверх модели», а
+    новый приём с новым хранилищем.
+
+    Поля — **из конверта ГИП**, а не изобретённые (сверено с отправителем
+    ``backend/src/domain/services/spine_sync_service.py:466-490`` в
+    репозитории ``gip-assistant``): ``external_id``, ``formulation``,
+    ``estimate_norm_hours``, ``priority``, ``order_index``, ``section_code``,
+    ``state``. Конверт несёт ещё два реквизита размещения элемента:
+    ``release_stage_external_id`` (этап выпуска, к которому относится состав) и
+    необязательный блок ``implementation_plan`` (план решения) — оба
+    сохраняются как пришли, без FK: этап принимается отдельным потоком (К2), и
+    порядок «К2 раньше К1» контрактом не гарантирован, а связывать строку с
+    ещё не принятой записью значило бы либо отказать корректному конверту,
+    либо завести второй источник правды о соответствии.
+
+    ``section_code`` — **код К0-a проекта**, а не FK на ``Section`` (та же
+    логика, что у ``section_scope`` этапа, §5.2): разделы — правда СОД (П1),
+    К1 на них только ссылается. Код валидируется при приёме по актуальному
+    составу, **включая архивные**: архив (§3.5) код в проекте сохраняет, факты
+    на нём валидны, поэтому архивный код принимается с диагностикой в
+    ``details.warnings[]``, а неизвестный — отклоняется по элементу.
+
+    ``payload_version`` / ``payload_hash`` — версия **активного** факта
+    элемента по §7.1 (``k1-backlog-v1.<sha256(canonical_json факта)[:12]>``).
+    История версий живёт в реестре ``spine_external_id``
+    (``object_type="backlog_item"``, append-only, §7.2): здесь денормализация
+    последнего принятого факта, чтобы читать элемент одним запросом.
+
+    Идентификатор элемента принадлежит ГИП (``gip-backlog-<hex16>``), поэтому
+    уникальность — ``(project, external_id)``, без глобальной: один и тот же
+    ``external_id`` в двух компаниях не конфликтует (изоляция проекта, §7.2).
+    """
+
+    # Состояние элемента — перечень ГИП (``BacklogItemState``,
+    # ``backend/src/domain/value_objects/enums.py:553-560``). Контракт перечень
+    # не enumerated, поэтому неизвестное непустое значение не отвергается
+    # конвертом (§2.3: терпимость «сохранить как есть» на К1 не заявлена, но и
+    # расширяемый перечень объявлять ломающим изменением нечего — поле
+    # диагностическое и в факт версии входит как есть).
+    STATE_CHOICES = [
+        ('draft', 'Черновик'),
+        ('ready', 'Готов к работе'),
+        ('in_progress', 'В работе'),
+        ('done', 'Завершён'),
+        ('cancelled', 'Отменён'),
+    ]
+
+    project = models.ForeignKey(
+        'storage.Project',
+        on_delete=models.CASCADE,
+        related_name='spine_backlog_items',
+        verbose_name='Проект',
+    )
+    external_id = models.CharField(
+        max_length=100,
+        verbose_name='Внешний ID элемента (ГИП)',
+    )
+    release_stage_external_id = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='Внешний ID этапа выпуска (ГИП)',
+        help_text='Из конверта; FK не заводится — этап принимается потоком К2',
+    )
+    section_code = models.CharField(
+        max_length=20,
+        verbose_name='Код раздела (К0-a)',
+        help_text='Валидируется по актуальному составу проекта при приёме (§3.5)',
+    )
+    formulation = models.CharField(
+        max_length=500,
+        verbose_name='Формулировка работы',
+    )
+    estimate_norm_hours = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        verbose_name='Оценка, нормо-часы',
+    )
+    priority = models.PositiveSmallIntegerField(
+        verbose_name='Приоритет (1–5)',
+    )
+    order_index = models.IntegerField(
+        default=0,
+        verbose_name='Порядок в составе',
+    )
+    state = models.CharField(
+        max_length=20,
+        choices=STATE_CHOICES,
+        verbose_name='Состояние элемента в ГИП',
+    )
+    implementation_plan = models.JSONField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='План реализации (необязательный блок конверта)',
+        help_text='plan_start_date, plan_end_date, man_hours, dod_criteria',
+    )
+    payload_version = models.CharField(
+        max_length=80,
+        blank=True,
+        default='',
+        verbose_name='Версия активного факта',
+    )
+    payload_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name='SHA-256 канонического JSON факта',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Получен')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлён')
+
+    class Meta:
+        db_table = 'spine_backlog_item'
+        ordering = ['order_index', 'id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project', 'external_id'],
+                name='uniq_spine_backlog_item_external_id',
+            ),
+        ]
+        indexes = [
+            # Чтение состава работ проекта по разделу — будущий потребитель
+            # (отчёты Ф2.1 опираются на раздел и порядок, а не на этап).
+            models.Index(
+                fields=['project', 'section_code'],
+                name='spine_backlog_section_idx',
+            ),
+        ]
+        verbose_name = 'Элемент состава работ (К1)'
+        verbose_name_plural = 'Состав работ (К1)'
+
+    def __str__(self):
+        return f'{self.external_id} — {self.formulation}'
