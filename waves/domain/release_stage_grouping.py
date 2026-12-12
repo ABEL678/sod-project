@@ -135,7 +135,8 @@ class WaveGroupingResult:
     (автоматика плюс ручное отнесение); ``detached`` — PK освобождённых циклов
     (``cancelled``); ``skipped_assigned`` — сколько кандидатов пропущено,
     потому что цикл уже отнесён (к этому или другому этапу, В2): циклы рамки с
-    непустой привязкой плюс ручные ``attach``, не заполнившиеся из-за занятой
+    непустой привязкой (при заданной области — только те, чьи разделы в неё
+    входят, С5-2) плюс ручные ``attach``, не заполнившиеся из-за занятой
     привязки (без двойного счёта); ``warnings`` — коды замечаний для
     ``details.warnings[]`` (§5.2.1); ``frame_applied`` — сработала ли рамка
     (``False`` у отмены, у закрытого этапа и у этапа без плановых дат).
@@ -473,6 +474,7 @@ def _group_by_frame(
     skipped_assigned = _already_assigned_count(
         project, decision, detach_ids,
         (planned_start_date, planned_end_date),
+        scope_keys,
     )
     # Ручное снятие: снимается только цикл **этого** этапа — привязку другого
     # этапа лид через этот вход не трогает.
@@ -525,13 +527,21 @@ def _manual_attach(project, external_id, decision, detach_ids):
     return tuple(allowed)
 
 
-def _already_assigned_count(project, decision, detach_ids, frame):
+def _already_assigned_count(project, decision, detach_ids, frame, scope_keys=None):
     """Сколько кандидатов пропущено: цикл уже отнесён (В2, §5.3 шаг 5).
 
     Считаются оба вида пропуска, без двойного счёта: циклы рамки с непустой
     привязкой (автоматика их не переотносит) и циклы из ручного ``attach``,
     у которых привязка уже занята. Снятые (``detach``) в счёт не идут — снятый
     цикл не пропущен, он освобождён.
+
+    Область этапа (``scope_keys``) сужает циклы рамки тем же фильтром, что
+    отбирает кандидатов автоматики (:func:`_group_by_frame`): пропущенным
+    считается только то, что автоматика действительно рассматривала. Без этого
+    счётчик при заданной области завышался на циклы, кандидатами не бывшие, —
+    в том числе отнесённые к другим этапам вне области (С5-2). Ручной
+    ``attach`` областью не сужается ни здесь, ни в :func:`_manual_attach`: это
+    явный перечень лида, а не кандидат автоматики.
     """
     start, end = frame
     assigned = set(
@@ -542,6 +552,12 @@ def _already_assigned_count(project, decision, detach_ids, frame):
         .exclude(pk__in=detach_ids)
         .values_list('pk', flat=True)
     )
+    if scope_keys is not None and assigned:
+        sections = _wave_section_keys(assigned)
+        assigned = {
+            wave_id for wave_id in assigned
+            if sections.get(wave_id, set()) & scope_keys
+        }
     manual = [pk for pk in decision.attach if pk not in detach_ids]
     if manual:
         assigned.update(
