@@ -18,7 +18,7 @@ from storage.domain.project_templates import (
     subsection_code,
 )
 
-from storage.domain.services.common import _code_prefix, generate_gost_code
+from storage.domain.services.common import _code_prefix, generate_gost_code, logger
 from storage.domain.services.access import can_edit_project
 from storage.domain.services.folders import create_folder
 from storage.domain.services.section_lifecycle import (
@@ -114,11 +114,17 @@ def _ensure_subsection_sections(
     * ``name`` — полное наименование по ПП № 87 из справочника подразделов
       (``PD_SECTIONS``, элемент ``ИОС``): «Подраздел 5.N. …». Сокращения вида
       «ИОС2 — водоснабжение» недопустимы (решение владельца).
-    * ``order`` — порядок **внутри раздела** (1…6), а не позиция в плоском
-      списке разделов проекта: у подраздела своя область нумерации, а
-      принадлежность разделу несёт ``parent_code``. Плоский снимок К0-a
-      сортируется по ``order`` и коду, поэтому строки подраздела читаются
-      как его же строки, а не как самостоятельные разделы.
+    * ``order`` — **сплошной порядок в плоском составе проекта**: подраздел
+      стоит сразу за своим разделом, то есть ``order`` родителя + номер
+      подраздела (``ИОС`` = 5 → ``ИОС1`` = 6 … ``ИОС6`` = 11). Это то же
+      правило, что у образца пресета К0-b (§3.3: у ПД и ПП подразделы — 6…11)
+      и у миграции ``0060``: снимок К0-a сортируется по ``order``, поэтому
+      подразделы читаются сразу за строкой раздела, а не перемежаются с
+      чужими разделами (MAJOR-1 аудита 16.12.2026). Строки верхнего уровня,
+      идущие после ``ИОС``, при развёртывании нумеруются с учётом шести строк
+      подразделов — их ``order`` продолжается за 11.
+    * ``state`` — как у раздела-владельца: подраздел не появляется активным
+      под архивным ``ИОС`` (§3.5, MINOR-1 аудита 16.12.2026).
     * ``origin='preset'`` — подраздел приходит из предустановки (§3.2);
       ``canonical_mark`` — по ``canonical_mark(code)``, у подразделов ИОС
       марки ГОСТ нет (``None``). ``full_code`` дозаполняется общим правилом
@@ -133,6 +139,7 @@ def _ensure_subsection_sections(
     """
     rows: dict[str, Section] = {}
     parent_code = parent_section.code
+    base_order = int(parent_section.order or 0)
     for position, subsection in enumerate(subsections, start=1):
         code = subsection_code(parent_code, subsection)
         section_obj, created = Section.objects.get_or_create(
@@ -140,18 +147,29 @@ def _ensure_subsection_sections(
             code=code,
             defaults={
                 'name': subsection['name'],
-                'order': position,
+                'order': base_order + position,
                 'origin': Section.ORIGIN_PRESET,
                 'canonical_mark': canonical_mark(code),
                 'parent_code': parent_code,
+                'state': parent_section.state,
             },
         )
         if not created:
             _fill_missing_mark(section_obj)
             # Строка подраздела, заведённая мимо развёртывания (руками или
             # миграцией), получает признак вложенности: подраздел без
-            # ``parent_code`` — ложный факт «верхнего уровня».
+            # ``parent_code`` — ложный факт «верхнего уровня». Решение человека
+            # «раздел ИОС3 верхнего уровня» развёртывание переворачивает, поэтому
+            # факт перевешивания не остаётся тихим (MINOR-2 аудита 16.12.2026).
             if not section_obj.parent_code:
+                logger.warning(
+                    "Раздел %s (проект %s) заведён верхним уровнем, но по "
+                    "схеме подразделов относится к «%s»: parent_code "
+                    "проставлен развёртыванием",
+                    code,
+                    project.code,
+                    parent_code,
+                )
                 section_obj.parent_code = parent_code
                 section_obj.save(update_fields=['parent_code', 'updated_at'])
             _restore_redeployed(section_obj, reactivate_section_pks)
@@ -180,11 +198,24 @@ def _ensure_project_sections(
 
     Возвращает словарь {mark_code: Section}. COMMON не создаётся.
     Повторный вызов — no-op (разделы уже существуют).
+
+    ``order`` раздела — сплошной номер строки в плоском составе проекта:
+    строки подразделов ``ИОС`` занимают позиции за своим разделом, поэтому
+    нумерация продолжается за ними (MAJOR-1 аудита 16.12.2026). Правило одно
+    для шаблонного и пресетного путей и совпадает с образцом пресета К0-b
+    (§3.3: ``ИОС`` = 5, подразделы = 6…11).
     """
     wanted = resolve_template_selection(selected_codes, template)
     wanted_codes = None if wanted is None else set(wanted)
     result: dict[str, Section] = {}
     seen_codes: set[str] = set()
+    # ``order`` — сплошной номер строки в плоском составе проекта, включая
+    # строки подразделов (MAJOR-1 аудита 16.12.2026): подраздел занимает
+    # позицию за своим разделом, поэтому счётчик прибавляется и на длину
+    # списка подразделов. То же правило у пресетного пути и у миграции
+    # ``0060``; иначе «порядок» в К0-a и К0-b расходится, а плоский снимок
+    # перемежает подразделы с чужими разделами.
+    order_counter = 0
 
     # Собираем марки из ПД (по номерам ПП №87)
     if template.get('pd'):
@@ -195,12 +226,13 @@ def _ensure_project_sections(
             if wanted_codes is not None and mark not in wanted_codes:
                 continue
             seen_codes.add(mark)
+            order_counter += 1
             section_obj, created = Section.objects.get_or_create(
                 project=project,
                 code=mark,
                 defaults={
                     'name': section_data['name'].replace('Раздел ', ''),
-                    'order': len(result) + 1,
+                    'order': order_counter,
                     'origin': Section.ORIGIN_PRESET,
                     'canonical_mark': canonical_mark(mark),
                 },
@@ -223,6 +255,7 @@ def _ensure_project_sections(
                     section_data['subsections'],
                     reactivate_section_pks,
                 )
+                order_counter += len(section_data['subsections'])
 
     # Собираем марки из РД (по ГОСТ Р 21.101-2026)
     if template.get('rd'):
@@ -233,12 +266,13 @@ def _ensure_project_sections(
             if wanted_codes is not None and mark not in wanted_codes:
                 continue
             seen_codes.add(mark)
+            order_counter += 1
             section_obj, created = Section.objects.get_or_create(
                 project=project,
                 code=mark,
                 defaults={
                     'name': section_data['name'],
-                    'order': len(result) + 1,
+                    'order': order_counter,
                     'origin': Section.ORIGIN_PRESET,
                     'canonical_mark': canonical_mark(mark),
                 },

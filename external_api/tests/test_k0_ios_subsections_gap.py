@@ -74,6 +74,9 @@ class IosSubsectionsAgreementTests(TestCase):
         """К0-a: подразделы приходят строками — данные из модели, не подстановка."""
         snapshot = build_sections_snapshot(self.project)
         rows = self._subsection_rows(snapshot)
+        ios = next(
+            row for row in snapshot["sections"] if row["code"] == "ИОС"
+        )
 
         self.assertEqual([row["code"] for row in rows], IOS_SUBSECTION_CODES)
         self.assertEqual(
@@ -81,7 +84,11 @@ class IosSubsectionsAgreementTests(TestCase):
             [subsection["name"] for subsection in IOS_SUBSECTIONS],
             "наименования — полные по ПП № 87 из справочника СОД",
         )
-        self.assertEqual([row["order"] for row in rows], list(range(1, 7)))
+        self.assertEqual(
+            [row["order"] for row in rows],
+            list(range(ios["order"] + 1, ios["order"] + 7)),
+            "order подраздела — сплошное продолжение порядка раздела ИОС",
+        )
         self.assertEqual({row["origin"] for row in rows}, {"preset"})
         self.assertEqual({row["state"] for row in rows}, {"active"})
         self.assertEqual(
@@ -96,6 +103,56 @@ class IosSubsectionsAgreementTests(TestCase):
                 row["code"],
                 "точка живёт только в шифре тома ({base}-ИОС{N}.K)",
             )
+
+    def test_ios_subsections_follow_their_section_in_flat_snapshot(self):
+        """MAJOR-3: в плоском снимке К0-a подраздел идёт сразу за ``ИОС``.
+
+        Снимок сортируется по ``order`` и коду, поэтому проверяется именно
+        порядок строк: расхождение нумерации (MAJOR-1) делало бы эту проверку
+        красной. До правки такой проверки для К0-a не было ни в одном файле —
+        был только тест для К0-b.
+        """
+        snapshot = build_sections_snapshot(self.project)
+        codes = [row["code"] for row in snapshot["sections"]]
+
+        self.assertEqual(
+            codes.index("ИОС") + 1,
+            codes.index("ИОС1"),
+            "подразделы обязаны идти сразу за строкой раздела ИОС",
+        )
+        self.assertEqual(
+            [
+                row["order"] for row in snapshot["sections"]
+                # COMMON — служебный контейнер с order=0, в состав пресета он
+                # не входит и сплошную нумерацию не нарушает.
+                if row["code"] != "COMMON"
+            ],
+            list(range(1, len(codes))),
+            "порядок строк проекта — сплошной, без пересечения областей",
+        )
+
+    def test_full_row_sequence_matches_preset(self):
+        """MAJOR-1: К0-a и К0-b дают одинаковый порядок строк целиком.
+
+        Сравниваются коды, ``order`` и ``parent_code`` всех строк пресета и
+        проекта: у ПД-пресета это 19 строк (13 разделов + 6 подразделов),
+        где ``ИОС`` — пятая, подразделы — 6…11.
+        """
+        preset_rows = build_preset_snapshot(
+            Project.STAGE_PD, "residential",
+        )["sections"]
+        project_rows = [
+            row for row in build_sections_snapshot(self.project)["sections"]
+            if row["code"] != "COMMON"
+        ]
+
+        def quadruple(rows):
+            return [
+                (row["code"], row["order"], row["parent_code"], row["name"])
+                for row in rows
+            ]
+
+        self.assertEqual(quadruple(project_rows), quadruple(preset_rows))
 
     def test_no_preset_code_is_missing_from_project_snapshot(self):
         """§3.4: набор «есть в К0-b, нет в К0-a» пуст — архивировать нечего."""
@@ -117,7 +174,12 @@ class IosSubsectionsAgreementTests(TestCase):
         )
 
     def test_preset_and_project_subsection_rows_agree(self):
-        """Строки подразделов совпадают по коду, наименованию и родителю."""
+        """Строки подразделов совпадают по коду, наименованию, родителю и порядку.
+
+        ``order`` входит в сравнение с правки MAJOR-3 аудита 16.12.2026: без
+        него расхождение нумерации К0-a/К0-b (MAJOR-1) было невидимо — тест
+        оставался зелёным при любом порядке.
+        """
         preset_rows = self._subsection_rows(
             build_preset_snapshot(Project.STAGE_PD, "residential"),
         )
@@ -125,12 +187,13 @@ class IosSubsectionsAgreementTests(TestCase):
             build_sections_snapshot(self.project),
         )
 
-        def triple(rows):
+        def quadruple(rows):
             return [
-                (row["code"], row["name"], row["parent_code"]) for row in rows
+                (row["code"], row["name"], row["parent_code"], row["order"])
+                for row in rows
             ]
 
-        self.assertEqual(triple(project_rows), triple(preset_rows))
+        self.assertEqual(quadruple(project_rows), quadruple(preset_rows))
 
     def test_pp_project_also_has_subsection_rows(self):
         """ПП-пресет содержит ``ИОС``, значит подразделы есть и в ПП-проекте."""

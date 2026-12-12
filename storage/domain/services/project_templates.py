@@ -240,6 +240,11 @@ def _populate_presets(
     владельца 14.12.2026. Папки остаются прежними (``{base}-ИОС{N}`` и том
     ``{base}-ИОС{N}.K``); строка раздела нужна, чтобы снимок К0-a отдавал те
     же коды, что образец пресета К0-b (§3.2/§3.3).
+
+    ``order`` строки — сплошной номер в плоском составе проекта: подразделы
+    занимают позиции сразу за своим разделом (§3.3: ``ИОС`` = 5, подразделы
+    = 6…11), поэтому нумерация следующих разделов продолжается за ними
+    (MAJOR-1 аудита 16.12.2026).
     """
     selected = resolve_scope_selection(
         selected_codes,
@@ -251,6 +256,14 @@ def _populate_presets(
     _create_ird_structure(project, actor, superfolders)
     common = _get_or_create_common_section(project)
 
+    # ``order`` — сплошной номер строки в плоском составе проекта, включая
+    # строки подразделов (MAJOR-1 аудита 16.12.2026). Счётчик общий на весь
+    # проект (а не на стадию): у области 'full' ПД- и РД-ветки не должны
+    # начинать нумерацию заново. Правило одно с шаблонным путём
+    # (``_ensure_project_sections``) и с образцом пресета К0-b (§3.3:
+    # ``ИОС`` = 5, подразделы = 6…11) и с миграцией ``0060``.
+    order_counter = 0
+
     for stage in preset_stages(deploy_scope, project.stage):
         preset = PRESETS[(stage, project.object_type)]
         if selected is not None:
@@ -258,14 +271,15 @@ def _populate_presets(
         pd_branch = is_pd_branch(stage)
         root = superfolders['PD' if pd_branch else 'RD']
         sections: dict[str, Section] = {}
-        for index, item in enumerate(preset, start=1):
+        for item in preset:
             mark = item['mark']
+            order_counter += 1
             section_obj, created = Section.objects.get_or_create(
                 project=project,
                 code=mark,
                 defaults={
                     'name': item['name'],
-                    'order': index,
+                    'order': order_counter,
                     'origin': Section.ORIGIN_PRESET,
                     'canonical_mark': canonical_mark(mark),
                 },
@@ -289,6 +303,7 @@ def _populate_presets(
                     item['subsections'],
                     reactivate_section_pks,
                 )
+                order_counter += len(item['subsections'])
         # Заполняем full_code только у разделов без шифра: существующие не трогаем.
         for section in project.sections.filter(full_code=''):
             section.full_code = generate_gost_code(project.base_code, section.code)
