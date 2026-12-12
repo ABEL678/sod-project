@@ -92,13 +92,16 @@ class ProjectReleaseStageSyncView(APIView):
       rejected[], payload_version}`` — §5.3 шаг 6.
 
     Архивный раздел в области — **не** отказ: ``200`` и
-    ``details.warnings=["archived_section_in_scope"]`` (§5.2.1). **Ноль записи
+    ``details.warnings=["archived_section_in_scope"]`` (§5.2.1). Второе
+    замечание приёма — ``release_stage_frame_missing``: этап без плановых дат
+    циклы не относит, но об этом сообщается (В1 пакета С5). **Ноль записи
     на любом отказе**; ``partial`` — единственный неполный успех и только по
     отклонённым вехам (§5.3).
 
     Бизнес-логика и запись — ``services.apply_release_stage``; вьюха только
     вызывает сервис и переводит доменные исключения в единый конверт (§2.2).
-    Шаг 5 §5.3 (группировка циклов) — пакет С5, здесь не выполняется.
+    Шаг 5 §5.3 (группировка циклов) выполняется внутри приёма —
+    ``waves.domain.release_stage_grouping.group_waves``.
     """
 
     authentication_classes = [ApiTokenAuthentication]

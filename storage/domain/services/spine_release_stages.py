@@ -166,6 +166,10 @@ from storage.domain.services.spine_stage_scope import (
     scope_warnings,
     validate_section_scope,
 )
+# Шаг 5 §5.3 — группировка циклов (пакет С5). Связь «этап → цикл» принадлежит
+# домену циклов, поэтому сервис отнесения живёт в ``waves.domain``. Цикла
+# зависимостей нет: тот модуль читает модели ``waves``/``storage``, не сервисы.
+from waves.domain.release_stage_grouping import group_waves
 
 logger = logging.getLogger(__name__)
 
@@ -555,10 +559,14 @@ def apply_release_stage(*, project, attributes, call_key=''):
 
     Порядок: валидация области (С12, шаг 4) — **до** любой записи, затем
     повтор по реестру (§7.3), затем запись этапа (шаг 2) с поэлементным
-    приёмом вех (шаг 3, строки ``spine_release_stage_milestone``) и
-    регистрация версии в реестре (шаг 6) в одной транзакции. Шаг 5
-    (группировка циклов) — пакет С5, здесь не выполняется:
-    ``Wave.release_stage_external_id`` этим пакетом не заводится.
+    приёмом вех (шаг 3, строки ``spine_release_stage_milestone``), затем
+    группировка циклов (шаг 5, ``waves.domain.release_stage_grouping``) и
+    регистрация версии в реестре (шаг 6) — всё в одной транзакции.
+
+    Шаг 5 выполняется **только здесь** (В4): отдельного пересчёта вне приёма
+    контракт не вводит. Он не выполняется при ``duplicate`` (метод выходит
+    раньше записи) и при отказе конверта/области/реестра (ноль записи, §5.3);
+    при ``partial`` по вехам — выполняется: запись этапа состоялась.
 
     Повтор по ``Idempotency-Key`` проверяется **первым** среди повторов: повтор
     ``partial``-приёма обязан вернуть прежний ``rejected[]``, а не ``duplicate``
@@ -678,6 +686,22 @@ def apply_release_stage(*, project, attributes, call_key=''):
             payload_version=payload_version,
         )
 
+        # Шаг 5 (§5.3): группировка циклов. Стоит после всех проверок повтора
+        # (при ``duplicate`` и повторе ``Idempotency-Key`` метод выходит
+        # раньше — привязки не пересчитываются) и внутри транзакции приёма:
+        # отказ реестра ниже откатывает привязки вместе с этапом и вехами,
+        # ``partial`` по вехам шаг 5 не отменяет — запись этапа состоялась.
+        # Рамка — плановые даты конверта (В1: нет дат — группировки нет, но
+        # замечание в ответе и запись в журнал).
+        grouping = group_waves(
+            project=project,
+            external_id=external_id,
+            status=attributes['status'],
+            planned_start_date=attributes['planned_start_date'],
+            planned_end_date=attributes['planned_end_date'],
+            section_scope=scope,
+        )
+
         # Шаг 6: версия факта в реестре (§7.2). Отказ реестра
         # (``idempotency_conflict`` — та же версия с другим хешем,
         # ``version_rollback`` — откат) откатывает запись этапа целиком.
@@ -693,11 +717,13 @@ def apply_release_stage(*, project, attributes, call_key=''):
         )
         logger.info(
             'этап %r проекта %s принят: %s/%s, версия %s, вех %s '
-            '(принято %s, повторов %s, отклонено %s; строк: +%s ~%s −%s)',
+            '(принято %s, повторов %s, отклонено %s; строк: +%s ~%s −%s); '
+            'циклов отнесено %s, отвязано %s',
             external_id, project.code, attributes['stage'],
             attributes['status'], payload_version, len(merge.milestones),
             merge.accepted, merge.duplicates, len(merge.rejected),
             written['created'], written['updated'], written['cancelled'],
+            grouping.grouped_count, grouping.detached_count,
         )
 
         outcome = ReleaseStageOutcome(
@@ -706,7 +732,9 @@ def apply_release_stage(*, project, attributes, call_key=''):
             duplicates=merge.duplicates,
             payload_version=payload_version,
             rejected=merge.rejected,
-            warnings=scope_warnings(archived_codes),
+            # Замечания приёма: архивный раздел в области (С12, §5.2.1) и
+            # «рамка не задана — циклы не отнесены» (В1, шаг 5).
+            warnings=scope_warnings(archived_codes) + grouping.warning_list(),
             archived_section_codes=archived_codes,
             section_scope=scope,
         )
