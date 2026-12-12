@@ -23,7 +23,9 @@
 from datetime import date
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from storage.domain.models import (
     Company,
@@ -40,6 +42,7 @@ from waves.domain.release_stage_grouping import (
     LeadDecision,
     group_waves,
 )
+from waves.domain.services import create_wave
 
 User = get_user_model()
 
@@ -302,3 +305,92 @@ class GroupingLeadDecisionTest(WaveGroupingTestBase):
         Wave.objects.filter(pk=wave.pk).update(release_stage_external_id='')
         self._group()
         self.assertEqual(self._bound(wave), STAGE)
+
+
+class GroupingLockOrderTest(WaveGroupingTestBase):
+    """Порядок захвата блокировок: строка проекта — первой, затем строки циклов.
+
+    Сверка с существующими путями записи волн (``waves.domain.services``):
+    ``create_wave`` берёт ``select_for_update()`` по строке проекта
+    (``_allocate_wave_number``) **до** вставки цикла; переходы статуса
+    (``start_cycle`` / ``move_cycle_to_review`` / ``close_cycle``) блокируют
+    только строку цикла и строку проекта не трогают; приём этапа
+    (``apply_release_stage``) блокирует строку проекта первой. Группировка
+    встаёт в тот же порядок «проект → циклы» — поэтому дедлока между приёмом
+    этапа, созданием цикла и сменой статуса нет.
+
+    Проверка явная, по порядку SQL: сначала ``SELECT ... FOR UPDATE`` по
+    таблице проекта, только потом ``UPDATE`` по таблице циклов. Если порядок
+    когда-нибудь поменяют, тест упадёт — это и есть защита от дедлока.
+    """
+
+    def _sql(self):
+        with CaptureQueriesContext(connection) as captured:
+            self._group()
+        return [query['sql'] for query in captured.captured_queries]
+
+    def _index_of(self, statements, needle, *, start=0):
+        for index in range(start, len(statements)):
+            if needle in statements[index]:
+                return index
+        self.fail(f'в запросах нет {needle!r}: {statements}')
+
+    def test_grouping_locks_project_row_before_waves(self):
+        wave = self._wave(FRAME_START, FRAME_END)
+        statements = self._sql()
+
+        project_table = Project._meta.db_table
+        wave_table = Wave._meta.db_table
+        lock_index = self._index_of(statements, 'FOR UPDATE', start=0)
+        self.assertIn(
+            project_table, statements[lock_index],
+            'первая блокировка группировки — строка проекта',
+        )
+        update_index = next(
+            (
+                index for index, sql in enumerate(statements)
+                if sql.lstrip().upper().startswith('UPDATE')
+                and wave_table in sql
+            ),
+            None,
+        )
+        self.assertIsNotNone(update_index, 'привязка цикла не записана')
+        self.assertLess(
+            lock_index, update_index,
+            'строка проекта блокируется до обновления строк циклов',
+        )
+        wave.refresh_from_db()
+        self.assertEqual(wave.release_stage_external_id, STAGE)
+
+    def test_grouping_does_not_lock_wave_rows_explicitly(self):
+        """Циклы обновляются пачкой под блокировкой проекта, без своей блокировки.
+
+        Явный ``FOR UPDATE`` по строкам циклов означал бы второй порядок
+        захвата — источник дедлока с путём смены статуса, который держит
+        строку цикла и ждёт проект.
+        """
+        self._wave(FRAME_START, FRAME_END)
+        statements = self._sql()
+
+        wave_table = Wave._meta.db_table
+        locked_waves = [
+            sql for sql in statements
+            if 'FOR UPDATE' in sql and wave_table in sql
+        ]
+        self.assertEqual(locked_waves, [])
+
+    def test_wave_creation_locks_project_row_first(self):
+        """Существующий путь записи волн — тот же порядок (сверка, не догадка)."""
+        with CaptureQueriesContext(connection) as captured:
+            create_wave(
+                self.user, self.project, 'Новый цикл под блокировкой проекта',
+                FRAME_START, FRAME_END,
+            )
+        statements = [query['sql'] for query in captured.captured_queries]
+
+        project_table = Project._meta.db_table
+        wave_table = Wave._meta.db_table
+        lock_index = self._index_of(statements, 'FOR UPDATE')
+        self.assertIn(project_table, statements[lock_index])
+        insert_index = self._index_of(statements, f'INSERT INTO "{wave_table}"')
+        self.assertLess(lock_index, insert_index)
