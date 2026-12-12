@@ -348,6 +348,26 @@ class DoDTemplateItem(models.Model):
         return f'{self.order}. {self.label}'
 
 
+INCREMENT_EXTERNAL_ID_TEMPLATE = 'inc:{project_code}:{number}'
+
+
+def increment_external_id(project_code, number) -> str:
+    """``external_id`` комплекта по формату §1.2 контракта спайна (ред. 2.6).
+
+    Идентификатор присваивает **сторона-источник** — СОД (§1.2: «кто
+    присваивает — сторона-источник; присвоенный ``external_id`` неизменяем и
+    не переиспользуется»). Формат — рекомендация §1.2 дословно:
+    ``inc:{project_code}:{number}``. Номер уникален в пределах проекта
+    (``uniq_increment_number_per_project``), поэтому строка уникальна в
+    ``(project, source)`` — ровно то, что требует §7.2 от реестра
+    ``spine_external_id``. Ширина: ``inc:`` + код проекта (≤50) + ``:`` + номер
+    (≤10) < 100 символов поля, усечение не нужно.
+    """
+    return INCREMENT_EXTERNAL_ID_TEMPLATE.format(
+        project_code=project_code, number=number,
+    )
+
+
 class Increment(models.Model):
     """Предъявляемый комплект (R2, спека §2.2).
 
@@ -426,8 +446,22 @@ class Increment(models.Model):
         return f'{self.project.code}: комплект {self.number} — {self.name}'
 
     def save(self, *args, **kwargs):
-        """Запрет смены статуса в обход сервисов (как у ``Wave``)."""
+        """Запрет смены статуса в обход сервисов (как у ``Wave``).
+
+        Заодно исполняется инвариант ред. 2.6 (``К3-6``): **комплекта без
+        ``external_id`` не бывает**. Пустая строка недопустима: ГИП отклоняет
+        весь снимок К3, если у комплекта пустой ``external_id`` (§4), то есть
+        один недозаполненный комплект прячет от ГИПа весь этап. Заполнение
+        здесь — последний рубеж для путей, идущих мимо сервиса (скрипт,
+        фикстура, будущий импорт); штатный путь — ``create_increment``, он же
+        пишет строку реестра ``spine_external_id`` (§7.2).
+        """
         allow_status_change = kwargs.pop('allow_status_change', False)
+        if self._state.adding and not self.external_id:
+            if self.number is not None and self.project_id is not None:
+                self.external_id = increment_external_id(
+                    self.project.code, self.number,
+                )
         if not self._state.adding and not allow_status_change:
             old_status = (
                 Increment.objects.filter(pk=self.pk)

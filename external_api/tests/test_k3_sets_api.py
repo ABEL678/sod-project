@@ -311,13 +311,13 @@ class K3ExternalIdTests(K3TestBase):
 
         self.assertEqual(row['external_id'], 'sod-increment-1')
 
-    def test_increment_without_external_id_kept_with_null(self):
-        """Контракт поведение не задаёт: значение не выдумывается, факт не теряется.
+    def test_increment_without_external_id_is_impossible(self):
+        """Ред. 2.6 (``К3-6``): у комплекта в снимке всегда непустой id.
 
-        Строка отдаётся с ``external_id: null`` — комплект не выбрасывается
-        (иначе факт пропадает молча, §5.6), и синтетический идентификатор не
-        изобретается (§7.1: идентификатор присваивает сторона, а не СОД).
-        Открытый вопрос к контракту вынесен в worklog пакета.
+        До пакета К3-6 поле не заполнял никто (``create_increment`` его не
+        передавал), поэтому строка уходила с ``external_id: null``, а приёмник
+        отклоняет **весь** снимок этапа из-за одной такой строки (§4). Теперь
+        идентификатор присваивается при создании по формату §1.2.
         """
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
@@ -325,8 +325,27 @@ class K3ExternalIdTests(K3TestBase):
 
         row = self.rows(self.get())[0]
 
-        self.assertIsNone(row['external_id'])
-        self.assertEqual(row['number'], increment.number)
+        self.assertEqual(
+            row['external_id'],
+            f'inc:{self.project.code}:{increment.number}',
+        )
+
+    def test_snapshot_with_several_increments_has_no_empty_external_ids(self):
+        """Снимок из нескольких строк: пустых ``external_id`` нет ни в одной."""
+        first = self._wave(sections=[self.section_ar], name='Первый')
+        second = self._wave(sections=[self.section_archived], name='Второй')
+        self.bind(first)
+        self.bind(second)
+
+        rows = self.rows(self.get())
+
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertTrue(row['external_id'])
+            self.assertTrue(row['external_id'].startswith('inc:'))
+        self.assertEqual(
+            len({row['external_id'] for row in rows}), 2,
+        )
 
 
 class K3PayloadVersionTests(K3TestBase):

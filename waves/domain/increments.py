@@ -32,6 +32,10 @@ from issues.models import Issue
 from issues.services import ACTIVE_ISSUE_STATUSES
 
 from waves.domain import dod
+from waves.domain.increment_registry import (
+    external_id_taken,
+    register_increment,
+)
 from waves.domain.models import (
     DoDItem,
     DoDKind,
@@ -39,6 +43,7 @@ from waves.domain.models import (
     IncrementItem,
     IncrementStatusLog,
     Wave,
+    increment_external_id,
 )
 from waves.domain.services import (
     can_manage_cycles,
@@ -356,6 +361,16 @@ def _allocate_increment_number(project: Project) -> int:
     Блокировка строки проекта сериализует выдачу номеров, как в
     ``waves.domain.services._allocate_wave_number``. Вызывать только
     внутри ``transaction.atomic()``.
+
+    **С ред. 2.6 (``К3-6``) номер не переиспользуется** даже после удаления
+    комплекта с наибольшим номером (``delete_draft_increment`` удаляет строку
+    физически). Причина: ``external_id`` комплекта — производная номера
+    (§1.2, ``inc:{project_code}:{number}``), а присвоенный ``external_id``
+    «неизменяем и не переиспользуется» (§1.2), и реестр отвергает перевешивание
+    уже связанной строки на другой объект (§7.2). Поэтому занятыми считаются
+    номера, у которых есть строка реестра — в том числе оставшаяся от удалённого
+    комплекта: иначе удаление черновика и повторная сборка дали бы тот же
+    ``external_id`` на другом объекте, то есть отказ создания.
     """
     Project.objects.select_for_update().filter(pk=project.pk).exists()
     last_number = (
@@ -364,8 +379,10 @@ def _allocate_increment_number(project: Project) -> int:
         )['last']
         or 0
     )
-    return last_number + 1
-
+    candidate = last_number + 1
+    while external_id_taken(project, candidate):
+        candidate += 1
+    return candidate
 
 def _load_versions(project: Project, version_ids) -> list[DocumentVersion]:
     """Версии состава: того же проекта, документа не в корзине, без дублей."""
@@ -527,6 +544,9 @@ def create_increment(
             number=number,
             name=cleaned_name,
             status=Increment.Status.DRAFT,
+            # К3-6 (ред. 2.6): идентификатор присваивает СОД при создании —
+            # без него ГИП отклоняет весь снимок К3 (§4).
+            external_id=increment_external_id(project.code, number),
             created_by=user,
         )
         IncrementItem.objects.bulk_create(
@@ -534,9 +554,13 @@ def create_increment(
             for version in versions
         )
         _build_dod_snapshot(increment)
+        # §7.2: реестр — источник истины о соответствии. В той же транзакции.
+        register_increment(increment)
     logger.info(
-        "create_increment: user=%s increment=%s project=%s wave=%s items=%s",
+        "create_increment: user=%s increment=%s project=%s wave=%s items=%s "
+        "external_id=%s",
         user.pk, increment.pk, project.code, wave.pk, len(versions),
+        increment.external_id,
     )
     return increment
 

@@ -106,13 +106,23 @@ class IncrementCreationTests(IncrementTestBase):
         self.assertNotIn('Другая проверка', labels)
 
     def test_numbering_is_max_plus_one(self):
+        """Номер — ``max + 1``; удалённый черновик номер не освобождает.
+
+        Освобождение (``max + 1`` по оставшимся строкам) отменено пакетом
+        К3-6: ``external_id`` комплекта — производная номера (§1.2 контракта
+        спайна, ``inc:{project_code}:{number}``), а присвоенный идентификатор
+        «неизменяем и не переиспользуется» (§1.2), и реестр отвергает
+        перевешивание строки на другой объект (§7.2). Поэтому номер удалённого
+        комплекта остаётся занятым — см. ``_allocate_increment_number``.
+        """
         first = self._increment('Комплект 1')
         second = self._increment('Комплект 2')
         self.assertEqual((first.number, second.number), (1, 2))
 
         increments.delete_draft_increment(self.gip, second)
         third = self._increment('Комплект 3')
-        self.assertEqual(third.number, 2)
+        self.assertEqual(third.number, 3)
+        self.assertNotEqual(third.external_id, second.external_id)
 
     def test_name_required(self):
         with self.assertRaisesMessage(
