@@ -25,7 +25,11 @@ from external_api.models import ApiToken
 from external_api.permissions import HasScope
 from external_api.views import _api_project
 from storage.domain.spine_models import SpineReleaseStage
-from waves.domain.k3_sets import build_increments_snapshot
+from waves.domain.increment_id_gaps import MISSING_EXTERNAL_ID_REASON
+from waves.domain.k3_sets import (
+    IncrementExternalIdMissing,
+    build_increments_snapshot,
+)
 
 # §4: параметр обязателен. Предел длины — предел внешнего ID (§7.1, ≤100).
 STAGE_EXTERNAL_ID_PARAM = 'release_stage_external_id'
@@ -43,7 +47,13 @@ class ProjectIncrementsView(APIView):
       таким ``external_id`` в проекте нет (§5.1: «неизвестный этап в К3 →
       ``404``» — этап не «ещё не реализовано», его просто нет);
     * ``200`` — снимок; честно пустая выборка (у этапа пока нет комплектов) —
-      это ``200`` с ``increments: []``, а не ``501`` (§2.3, правило различения).
+      это ``200`` с ``increments: []``, а не ``501`` (§2.3, правило различения);
+    * ``409 state_conflict`` — в этапе есть комплект без ``external_id``, и
+      честный снимок собрать нельзя (дополнение 2.6, `К3-6`, §2.3/§4):
+      ``details.reason="increment_external_id_missing"``, ``details.count``,
+      ``details.increments[]`` — перечень комплектов. Отдавать ``null`` в строке
+      или молча выкидывать строку запрещено контрактом: первое приёмник
+      отклоняет целиком, второе — ложь о покрытии.
     """
 
     authentication_classes = [ApiTokenAuthentication]
@@ -80,4 +90,19 @@ class ProjectIncrementsView(APIView):
             raise NotFound(
                 f'Этап выпуска {raw!r} в проекте {project.code} не найден',
             )
-        return Response(build_increments_snapshot(project, stage))
+        try:
+            snapshot = build_increments_snapshot(project, stage)
+        except IncrementExternalIdMissing as exc:
+            return error_response(
+                'state_conflict',
+                'снимок К3 не отдан: у {} комплектов этапа нет external_id '
+                '(§4, К3-6) — перечень в details.increments; исправьте данные '
+                'и повторите запрос'.format(len(exc.increments)),
+                status=409,
+                details={
+                    'reason': MISSING_EXTERNAL_ID_REASON,
+                    'count': len(exc.increments),
+                    'increments': exc.increments,
+                },
+            )
+        return Response(snapshot)

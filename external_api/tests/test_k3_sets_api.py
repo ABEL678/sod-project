@@ -17,6 +17,7 @@ pull-ответов, обязательный ``release_stage_external_id``), §
 import re
 
 from django.test import TestCase
+from django.utils import timezone
 
 from external_api.models import ApiToken
 from external_api.tests.test_k2_release_stage_grouping_api import (
@@ -423,6 +424,147 @@ class K3NoWriteTests(K3TestBase):
             Wave.objects.get(pk=wave.pk).release_stage_external_id,
             before,
         )
+
+
+class K3MissingExternalIdTests(K3TestBase):
+    """Отказ снимка при комплекте без ``external_id`` (дополнение 2.6, `К3-6`).
+
+    Контракт (§2.3, §4, §5.6) запрещает оба обхода: `200` с `external_id: null`
+    (приёмник отклоняет весь снимок) и молчаливое выбрасывание строки (это ложь
+    о покрытии — `increments_count` падает, `has_gap` становится `true`). Поэтому
+    снимок в этом состоянии **не отдаётся**: `409 state_conflict` с перечнем.
+
+    Состояние «комплект без идентификатора» через сервис недостижимо
+    (`Increment.save` присваивает его при вставке), поэтому оно строится явно —
+    `QuerySet.update()` и снятие строк реестра: ровно так выглядят легаси-данные,
+    ручная правка в админке и импорт мимо ORM.
+    """
+
+    def _break_external_id(self, increment):
+        SpineExternalId.objects.filter(
+            project=self.project,
+            object_type='increment',
+            object_id=str(increment.pk),
+        ).delete()
+        Increment.objects.filter(pk=increment.pk).update(external_id=None)
+
+    def test_snapshot_refused_with_offender_list(self):
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        increment = Increment.objects.get(wave=wave)
+        self._break_external_id(increment)
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 409)
+        body = response.json()
+        self.assertEqual(body['status'], 'error')
+        self.assertEqual(body['code'], 'state_conflict')
+        self.assertEqual(
+            body['details']['reason'], 'increment_external_id_missing',
+        )
+        self.assertEqual(body['details']['count'], 1)
+        self.assertEqual(
+            body['details']['increments'],
+            [{
+                'increment_id': increment.pk,
+                'number': increment.number,
+                'project_code': self.project.code,
+            }],
+        )
+        # Никакой «частичной правды»: ни снимка, ни блока покрытия в теле нет.
+        self.assertNotIn('increments', body)
+        self.assertNotIn('section_coverage', body)
+        self.assertNotIn('unassigned_increments', body)
+        # Перечень в теле сохранён целиком — это и есть «честный отказ».
+        self.assertIn('details', body)
+
+    def test_refusal_lists_every_offender(self):
+        first = self._wave(sections=[self.section_ar], name='Первый')
+        second = self._wave(sections=[self.section_archived], name='Второй')
+        self.bind(first)
+        self.bind(second)
+        increments = sorted(
+            Increment.objects.filter(wave__in=[first, second]),
+            key=lambda item: item.number,
+        )
+        for increment in increments:
+            self._break_external_id(increment)
+
+        body = self.get().json()
+
+        self.assertEqual(body['details']['count'], 2)
+        self.assertEqual(
+            [item['increment_id'] for item in body['details']['increments']],
+            [increment.pk for increment in increments],
+        )
+
+    def test_snapshot_returns_after_data_fixed(self):
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        increment = Increment.objects.get(wave=wave)
+        self._break_external_id(increment)
+        self.assertEqual(self.get().status_code, 409)
+
+        restored = f'inc:{self.project.code}:{increment.number}'
+        Increment.objects.filter(pk=increment.pk).update(external_id=restored)
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()['increments'][0]['external_id'], restored,
+        )
+
+    def test_closed_registry_row_falls_back_to_denormalized_id(self):
+        """Закрытая строка реестра — не идентификатор; резерв — поле (§7.2)."""
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        increment = Increment.objects.get(wave=wave)
+        SpineExternalId.objects.filter(
+            project=self.project,
+            object_type='increment',
+            object_id=str(increment.pk),
+        ).update(is_active=False, superseded_at=timezone.now())
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()['increments'][0]['external_id'],
+            increment.external_id,
+        )
+
+    def test_deleted_registry_row_without_field_is_refused(self):
+        """Строка реестра удалена и поле пусто — отказ, а не `null`."""
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        increment = Increment.objects.get(wave=wave)
+        self._break_external_id(increment)
+        self.assertFalse(
+            SpineExternalId.objects.filter(
+                object_id=str(increment.pk),
+            ).exists(),
+        )
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['details']['count'], 1)
+
+    def test_increment_of_other_stage_does_not_block_snapshot(self):
+        """Отказ относится к этапу запроса, а не к проекту целиком."""
+        broken_stage = self._wave(sections=[self.section_ar], name='Чужой')
+        self.bind(broken_stage, STAGE_ID_2)
+        broken = Increment.objects.get(wave=broken_stage)
+        self._break_external_id(broken)
+        own = self._wave(sections=[self.section_ar], name='Свой')
+        self.bind(own)
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()['increments']), 1)
 
 
 class K3RouteTests(TestCase):

@@ -50,6 +50,10 @@ from django.utils import timezone
 from storage.domain.models import Section
 from storage.domain.spine_models import SpineExternalId
 from storage.domain.services import canonical_json, iso_z, list_external_ids
+from waves.domain.increment_id_gaps import (
+    IncrementExternalIdMissing,
+    snapshot_gaps,
+)
 from waves.domain.models import Increment, IncrementItem, IncrementStatusLog, Wave
 from waves.domain.release_stage_grouping import (
     no_stage_binding,
@@ -362,12 +366,31 @@ def build_increments_snapshot(project, stage):
     комплектов и (с пакетом С13) от блока покрытия, но не от момента вызова —
     поэтому ``generated_at`` в хеш не входит. Два вызова подряд по неизменному
     факту дают одну версию.
+
+    Raises:
+        IncrementExternalIdMissing: в этапе есть комплект без ``external_id``
+            (ни в реестре, ни в денормализованном поле). Снимок в этом случае
+            **не собирается** — дополнение 2.6 (`К3-6`), §2.3/§4.
     """
     wave_ids = stage_wave_ids(project, stage.external_id)
     increments = _stage_increments(project, wave_ids)
     registry = _registry_external_ids(
         project, [str(increment.pk) for increment in increments],
     )
+    # Дополнение 2.6 (`К3-6`, вариант «в»): комплект без `external_id` —
+    # честный отказ, а не `null` и не молча выкинутая строка. `null` приёмник
+    # отклоняет вместе со всем снимком (§4), а выкинутая строка превращается в
+    # ложь о покрытии: `increments_count` падает, `has_gap` становится `true`,
+    # и ГИП читает «раздел не отгружается» вместо «данные СОД неполны».
+    gaps = snapshot_gaps(increments, registry)
+    if gaps:
+        logger.warning(
+            'снимок К3 не отдан: этап %r проекта %s, комплектов без '
+            'external_id: %s (%s) — §4, дрейф данных',
+            stage.external_id, project.code, len(gaps),
+            ', '.join(str(gap['increment_id']) for gap in gaps),
+        )
+        raise IncrementExternalIdMissing(gaps)
     rows = [_increment_row(increment, registry) for increment in increments]
     unassigned = unassigned_increments(project)
     coverage = section_coverage(project, stage, wave_ids, increments)
@@ -394,6 +417,7 @@ def build_increments_snapshot(project, stage):
 
 __all__ = [
     'ACCEPTED_STATUSES',
+    'IncrementExternalIdMissing',
     'REGISTRY_OBJECT_TYPE_INCREMENT',
     'SCHEMA_SETS',
     'build_increments_snapshot',
