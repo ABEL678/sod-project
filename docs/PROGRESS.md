@@ -68,6 +68,17 @@
 ## Журнал (Changelog)
 
 
+### 21.12.2026 — Правки по остатку вердикта повторной проверки (H-1, H-2, H-3)
+
+**Ветка `feat/contract-2.6-increment-ids` (база `main` `ceef015`; правки поверх `df695b6` — коммита отчёта аудита `docs/audit/2026-12-15-contract-2.6-increment-ids.md`). Пуш не выполнялся, мержа в `main` нет. Отчёт аудита не правился.**
+
+1. **H-1 (MAJOR) — инвариант §1.2 держится и при явно заданном номере.** Новый шаг `reserve_increment_identity()` (`waves/domain/increment_registry.py`) вызывается из `Increment.save()` **до** `INSERT`: под блокировкой строки проекта проверяются история реестра (`external_id_taken` — строки любой активности, включая закрытые строки удалённых комплектов) и счётчик (`number <= increment_number_high_water`), при занятости — `ValidationError`, объект не создаётся и `external_id` не перевешивается. Живой дубль номера оставлен прежнему сторожу — `uniq_increment_number_per_project` (`IntegrityError`), тест `test_duplicate_number_rejected_by_db` не менялся. Сервис больше не занимает номер дважды: из `_allocate_increment_number` убран предварительный `reserve_increment_number` — номер занимается в единственном месте, на пути `save()`.
+2. **H-2 (MAJOR, смежный) — единый порядок блокировок «проект → счётчик → строки реестра».** `claim_increment_identity` обёрнут в `transaction.atomic()` и берёт блокировку проекта **до** счётчика; `reserve_increment_identity` — так же; `_allocate_increment_number` — как было (проект → счётчик). Порядок зафиксирован докстрингами/комментариями; тест `test_number_is_reserved_after_project_lock` проверяет его по последовательности SQL.
+3. **H-3 (MINOR, закрыт) — закрытие строки реестра на любом пути удаления.** Сигнал `pre_delete` на `Increment` (`waves/domain/models.py`, `dispatch_uid='waves_close_increment_row'`) вызывает `close_increment_registration`; дублирующий вызов из `delete_draft_increment` убран. `QuerySet.delete()`, массовое действие админки и каскад больше не оставляют активных строк-призраков; строка закрывается, а не удаляется — история §7.2 сохранена.
+4. **Тесты.** `waves/tests/test_increment_external_id.py` — +4: явный номер удалённого комплекта отклоняется (H-1); номер держит и счётчик без строк реестра (H-1); порядок блокировок по SQL (H-2); удаление мимо сервиса закрывает строку реестра (H-3). Существующие тесты не менялись и не ослаблялись.
+5. **Прогон.** `waves` + `external_api` + `storage` — `--parallel 4 --settings=accept_settings` (`PYTHONPATH` → `%TEMP%\sod_accept`): **`Ran 1861 tests in 90.887s` / `OK`** (было 1857); `makemigrations --check --dry-run` — «No changes detected»; миграций не добавлялось. Размеры файлов: `models.py` 736, `increments.py` 765, `increment_registry.py` 242, тест 489 — все ≤ 800.
+
+
 ### 21.12.2026 — Правки по вердикту аудита R1+R6 (MAJOR C-1, K-1; MINOR M-1, M-2, K-3)
 
 **Ветка `feat/contract-2.6-increment-ids` (база `main` `ceef015`; правки поверх `964469d` — коммита отчёта аудита `docs/audit/2026-12-15-contract-2.6-increment-ids.md`). Пуш не выполнялся, мержа в `main` нет.**
