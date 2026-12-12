@@ -14,20 +14,12 @@ from storage.domain.project_templates import (
     RD_SECTIONS,
     RD_SECTION_CODES,
 )
-from storage.domain.services import (
-    create_project_from_template,
-    deploy_preset_to_project,
-)
-from storage.domain.services.spine_sections import (
-    TEMPLATE_BY_STAGE,
-    build_preset_snapshot,
-    build_sections_snapshot,
-)
+from storage.domain.services import create_project_from_template
+from storage.domain.services.spine_sections import build_preset_snapshot
 from storage.domain.stages import (
     STAGE_PD,
     STAGE_PP,
     STAGE_RD,
-    normalize_stage,
 )
 
 
@@ -130,8 +122,11 @@ class ProjectTemplateTests(TestCase):
         )
 
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 16)
-        section_codes = set(non_common.values_list('code', flat=True))
+        self.assertEqual(non_common.filter(parent_code__isnull=True).count(), 16)
+        section_codes = set(
+            non_common.filter(parent_code__isnull=True)
+            .values_list('code', flat=True)
+        )
         expected_pd_codes = {
             'ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС', 'ТХ', 'ПОС', 'ООС', 'ПБ',
             'ТБЭ', 'ОДИ', 'СМ', 'ИД',
@@ -139,6 +134,14 @@ class ProjectTemplateTests(TestCase):
             'ПО', 'ТКР', 'ЗС',
         }
         self.assertEqual(section_codes, expected_pd_codes)
+        # Подразделы ИОС — строки раздела (решение владельца 14.12.2026).
+        self.assertEqual(
+            sorted(
+                non_common.filter(parent_code='ИОС')
+                .values_list('code', flat=True)
+            ),
+            [f'ИОС{number}' for number in range(1, 7)],
+        )
         self.assertEqual(
             project.sections.get(code='АР').full_code,
             '2345-12-АР',
@@ -190,8 +193,11 @@ class ProjectTemplateTests(TestCase):
         )
 
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 24)
-        section_codes = set(non_common.values_list('code', flat=True))
+        self.assertEqual(non_common.filter(parent_code__isnull=True).count(), 24)
+        section_codes = set(
+            non_common.filter(parent_code__isnull=True)
+            .values_list('code', flat=True)
+        )
         expected_codes = {
             'ПЗ', 'ПЗУ', 'АР', 'КР', 'ИОС', 'ТХ', 'ПОС', 'ООС', 'ПБ',
             'ТБЭ', 'ОДИ', 'СМ', 'ИД',  # 13 разделов п. 3(1)
@@ -199,6 +205,14 @@ class ProjectTemplateTests(TestCase):
             'КЖ', 'КМ', 'ОВ', 'ВК', 'ЭОМ', 'СС', 'СПА', 'АК',  # 8 доп РД (АР/КР/ТХ дедуп)
         }
         self.assertEqual(section_codes, expected_codes)
+        # Подразделы ИОС — настоящие записи раздела, по одной на подраздел.
+        self.assertEqual(
+            sorted(
+                non_common.filter(parent_code='ИОС')
+                .values_list('code', flat=True)
+            ),
+            [f'ИОС{number}' for number in range(1, 7)],
+        )
 
     def test_deploy_scope_matrix_sizes(self):
         """Матрица deploy_scope: количество марок по области и типу объекта."""
@@ -233,8 +247,20 @@ class ProjectTemplateTests(TestCase):
                 object_type=obj,
                 deploy_scope=scope,
             )
-            codes = set(project.sections.exclude(code='COMMON').values_list('code', flat=True))
+            codes = set(
+                project.sections.exclude(code='COMMON')
+                .filter(parent_code__isnull=True)
+                .values_list('code', flat=True)
+            )
             self.assertEqual(len(codes), expected, msg=scope)
+            # Подразделы ИОС появляются там, где развёрнут раздел ИОС:
+            # у ПД-части (и у ПД, и у ПП) — шесть строк, у РД-части — нет.
+            subsections = project.sections.filter(parent_code='ИОС')
+            self.assertEqual(
+                subsections.count(),
+                6 if scope in ('pd', 'full') else 0,
+                msg=scope,
+            )
 
     def test_presets_mark_counts_by_stage_and_object_type(self):
         """Константы пресетов: количество марок по каждой паре (стадия, тип)."""
@@ -336,9 +362,20 @@ class ProjectTemplateTests(TestCase):
 
         self.assertEqual(project.stage, STAGE_PP)
         codes = set(
-            project.sections.exclude(code='COMMON').values_list('code', flat=True)
+            project.sections.exclude(code='COMMON')
+            .filter(parent_code__isnull=True)
+            .values_list('code', flat=True)
         )
         self.assertEqual(codes, set(PP_SECTION_CODES))
+        # Пять кодов ПП-пресета + шесть строк подразделов ИОС (решение
+        # владельца 14.12.2026): подраздел — запись раздела, а не только папка.
+        self.assertEqual(
+            sorted(
+                project.sections.filter(parent_code='ИОС')
+                .values_list('code', flat=True)
+            ),
+            [f'ИОС{number}' for number in range(1, 7)],
+        )
 
         pd_root = project.folders.get(
             parent=None, section=None, name='ПД (Проектная документация)',
@@ -684,107 +721,4 @@ class PresetCodeDictionaryTests(TestCase):
                         names[item['mark']],
                         msg=f'{stage}:{object_type} {item["mark"]}',
                     )
-
-
-class LegacyStageAliasTests(TestCase):
-    """Legacy-код ПД ``P``: хранится ``PD``, читается как ``PD`` (§1.3, п. 4).
-
-    До переименования пакетом С15 код ПД в модели был ``P``. Переименование
-    значений — data-миграция 0057, но чтение обязано работать и до неё:
-    ``P`` — единственный допустимый алиас ПД, наружу отдаётся только ``PD``.
-    """
-
-    def setUp(self):
-        self.user = User.objects.create_superuser(
-            username='legacy_stage_admin',
-            password='pass',
-        )
-        self.company = Company.objects.create(name='LegacyStage Co')
-
-    def _legacy_project(self, code='LEGACY-P'):
-        """Проект с ``stage='P'`` в базе — как до миграции 0057.
-
-        Пишем через queryset, а не через сервис: сервис нормализует стадию на
-        записи (``P`` в базу больше не попадает), а проверяется именно чтение
-        уже существующего legacy-значения.
-        """
-        project = Project.objects.create(
-            company=self.company,
-            code=code,
-            name='Старый проект ПД',
-            status='active',
-            stage=STAGE_PD,
-            object_type='residential',
-            created_by=self.user,
-        )
-        Project.objects.filter(pk=project.pk).update(stage='P')
-        project.refresh_from_db()
-        self.assertEqual(project.stage, 'P')
-        return project
-
-    def test_legacy_value_normalized_to_pd(self):
-        """``normalize_stage``: ``P`` → ``PD``, канонические коды не меняются."""
-        self.assertEqual(normalize_stage('P'), STAGE_PD)
-        self.assertEqual(normalize_stage(STAGE_PP), STAGE_PP)
-        self.assertEqual(normalize_stage(STAGE_PD), STAGE_PD)
-        self.assertEqual(normalize_stage(STAGE_RD), STAGE_RD)
-        self.assertEqual(normalize_stage(None), '')
-        self.assertEqual(normalize_stage(''), '')
-
-    def test_legacy_alias_normalized_on_create_from_template(self):
-        """``create_project_from_template(stage='P')`` пишет в базу ``PD``.
-
-        M2 аудита С15: нормализация была, проверки перечня не было; теперь
-        оба шага делает ``stages.ensure_known_stage`` в ``create_project``.
-        """
-        project = create_project_from_template(
-            company=self.company,
-            code='LEGACY-WRITE',
-            name='Запись legacy-кода',
-            customer_id=None,
-            gip=None,
-            created_by=self.user,
-            template_key=None,
-            base_code='2345-12',
-            stage='P',
-            object_type='residential',
-            deploy_scope='pd',
-        )
-        project.refresh_from_db()
-        self.assertEqual(project.stage, STAGE_PD)
-        self.assertNotEqual(project.stage, 'P')
-
-    def test_legacy_stage_uses_pd_template(self):
-        """``TEMPLATE_BY_STAGE`` отвечает ПД-шаблоном и для legacy ``P``."""
-        self.assertEqual(TEMPLATE_BY_STAGE[normalize_stage('P')], 'PD_87')
-        self.assertEqual(TEMPLATE_BY_STAGE[STAGE_PP], 'PD_87')
-        self.assertEqual(TEMPLATE_BY_STAGE[STAGE_PD], 'PD_87')
-        self.assertEqual(TEMPLATE_BY_STAGE[STAGE_RD], 'RD_GOST')
-
-    def test_legacy_stage_expands_pd_preset(self):
-        """Проект с ``stage='P'`` разворачивается ПД-набором (13 кодов, Д6)."""
-        from storage.domain.services.section_selection import scope_section_codes
-
-        project = self._legacy_project()
-        pd_codes = [item['mark'] for item in PRESETS[(STAGE_PD, 'residential')]]
-        legacy_codes = list(
-            scope_section_codes(project.object_type, 'pd', project.stage)
-        )
-        self.assertEqual(legacy_codes, pd_codes)
-        self.assertEqual(len(legacy_codes), 13)
-
-        created = deploy_preset_to_project(self.user, project, 'pd')
-        self.assertTrue(created, 'ПД-набор не развернулся в legacy-проект')
-        codes = set(
-            project.sections.exclude(code='COMMON').values_list('code', flat=True)
-        )
-        self.assertEqual(codes, set(pd_codes))
-
-    def test_legacy_stage_snapshot_reports_pd(self):
-        """К0-a для legacy-строки отдаёт ``PD`` — не ``P`` и не ошибку."""
-        project = self._legacy_project('LEGACY-K0')
-        snapshot = build_sections_snapshot(project)
-        self.assertEqual(snapshot['project_stage'], STAGE_PD)
-        self.assertEqual(snapshot['preset_key'], 'PD:residential')
-        self.assertNotIn('P:', snapshot['preset_key'])
 

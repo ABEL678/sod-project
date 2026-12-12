@@ -431,6 +431,53 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
             "подраздел маркой ГОСТ не является",
         )
 
+    def test_deployed_project_snapshot_has_ios_subsection_rows(self):
+        """К0-a штатно созданного проекта: подразделы ИОС — строки из модели.
+
+        Решение владельца 14.12.2026: подраздел — настоящая запись раздела
+        проекта (вложенная в «ИОС»). Шесть кодов ``ИОС1…ИОС6`` приходят в
+        снимке теми же, что отдаёт образец пресета К0-b (§3.3), поэтому
+        приёмник по §3.4 не считает их архивными. Проект создаётся обычным
+        развёртыванием пресета — значения не подставляются в тесте.
+        """
+        project = create_project_from_template(
+            company=self.company,
+            code="K0-IOS-ROWS",
+            name="Проект с подразделами ИОС",
+            customer_id=None,
+            gip=None,
+            created_by=self.admin,
+            base_code="9090-90",
+            stage=Project.STAGE_PD,
+            object_type="residential",
+            deploy_scope="pd",
+        )
+
+        data = self._get(
+            SECTIONS_URL.format(code=project.code),
+            self.read_raw,
+        ).json()
+        rows = {row["code"]: row for row in data["sections"]}
+
+        self.assertEqual(
+            sorted(
+                code for code in rows
+                if code.startswith("ИОС") and code != "ИОС"
+            ),
+            IOS_SUBSECTION_CODES,
+        )
+        for code in IOS_SUBSECTION_CODES:
+            self.assertEqual(rows[code]["parent_code"], "ИОС")
+            self.assertEqual(rows[code]["origin"], "preset")
+            self.assertEqual(rows[code]["state"], "active")
+            self.assertIsNone(rows[code]["canonical_mark"])
+        self.assertEqual(
+            rows["ИОС1"]["name"],
+            "Подраздел 5.1. Система электроснабжения",
+            "наименование — полное по ПП № 87, из справочника СОД",
+        )
+        self.assertIsNone(rows["ИОС"]["parent_code"])
+
     def test_assigned_fields_are_reported_only_for_assigned_origin(self):
         """``assigned_by_label`` / ``assigned_at`` — только у ``origin=assigned``."""
         moment = timezone.now()

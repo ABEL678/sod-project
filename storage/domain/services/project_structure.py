@@ -15,6 +15,7 @@ from storage.domain.project_templates import (
     ROOT_SUPERFOLDERS,
     ROOT_SUPERFOLDER_NAMES,
     canonical_mark,
+    subsection_code,
 )
 
 from storage.domain.services.common import _code_prefix, generate_gost_code
@@ -89,6 +90,75 @@ def _fill_missing_mark(section: Section) -> None:
     section.save(update_fields=['canonical_mark', 'updated_at'])
 
 
+def _ensure_subsection_sections(
+    project: Project,
+    parent_section: Section,
+    subsections,
+    reactivate_section_pks: set[int] | None = None,
+) -> dict[str, Section]:
+    """Создаёт строки ``Section`` подразделов раздела (идемпотентно).
+
+    Решение владельца (14.12.2026): **подраздел — настоящая запись раздела
+    проекта**, вложенная в раздел-владелец (``parent_code``), а не только
+    папка хранения. До этой правки образец пресета К0-b отдавал строки
+    ``ИОС1…ИОС6``, а в проекте их не было — приёмник по §3.4 считал коды
+    архивными. Теперь и развёртывание пресета (``_populate_presets``), и
+    шаблонный путь создают строки раздела, поэтому расхождение закрыто на
+    обоих путях.
+
+    Правила строки:
+
+    * ``code`` — из ``subsection_code(parent_code, subsection)`` — того же
+      единственного источника, что у снимков К0-b и у шифров папок
+      (``{base}-ИОС{N}`` и том ``{base}-ИОС{N}.K``); точки в коде нет.
+    * ``name`` — полное наименование по ПП № 87 из справочника подразделов
+      (``PD_SECTIONS``, элемент ``ИОС``): «Подраздел 5.N. …». Сокращения вида
+      «ИОС2 — водоснабжение» недопустимы (решение владельца).
+    * ``order`` — порядок **внутри раздела** (1…6), а не позиция в плоском
+      списке разделов проекта: у подраздела своя область нумерации, а
+      принадлежность разделу несёт ``parent_code``. Плоский снимок К0-a
+      сортируется по ``order`` и коду, поэтому строки подраздела читаются
+      как его же строки, а не как самостоятельные разделы.
+    * ``origin='preset'`` — подраздел приходит из предустановки (§3.2);
+      ``canonical_mark`` — по ``canonical_mark(code)``, у подразделов ИОС
+      марки ГОСТ нет (``None``). ``full_code`` дозаполняется общим правилом
+      ``generate_gost_code`` (``{base}-ИОС{N}``) на шаге полных шифров.
+
+    ``reactivate_section_pks`` — разделы, архивированные этой же операцией
+    (``reset_project_structure``): только они возвращаются в работу, архив,
+    поставленный человеком, развёртывание не снимает (§3.5).
+
+    Возвращает ``{code: Section}``. Повторный вызов — no-op: папки и строки
+    подразделов уже существуют, дубликатов не появляется.
+    """
+    rows: dict[str, Section] = {}
+    parent_code = parent_section.code
+    for position, subsection in enumerate(subsections, start=1):
+        code = subsection_code(parent_code, subsection)
+        section_obj, created = Section.objects.get_or_create(
+            project=project,
+            code=code,
+            defaults={
+                'name': subsection['name'],
+                'order': position,
+                'origin': Section.ORIGIN_PRESET,
+                'canonical_mark': canonical_mark(code),
+                'parent_code': parent_code,
+            },
+        )
+        if not created:
+            _fill_missing_mark(section_obj)
+            # Строка подраздела, заведённая мимо развёртывания (руками или
+            # миграцией), получает признак вложенности: подраздел без
+            # ``parent_code`` — ложный факт «верхнего уровня».
+            if not section_obj.parent_code:
+                section_obj.parent_code = parent_code
+                section_obj.save(update_fields=['parent_code', 'updated_at'])
+            _restore_redeployed(section_obj, reactivate_section_pks)
+        rows[code] = section_obj
+    return rows
+
+
 def _ensure_project_sections(
     project: Project,
     actor: User,
@@ -140,6 +210,19 @@ def _ensure_project_sections(
                 _restore_redeployed(section_obj, reactivate_section_pks)
             if created:
                 result[mark] = section_obj
+            # Подраздел — настоящая запись раздела проекта (решение владельца
+            # 14.12.2026): строки ``ИОС1…ИОС6`` с ``parent_code='ИОС'``
+            # создаются и на шаблонном пути. Без этого «пересоздать
+            # структуру» (``reset_project_structure`` → шаблон FULL) снова
+            # оставлял бы проект без подразделов, а К0-a — без тех строк,
+            # которые отдаёт К0-b.
+            if section_data.get('subsections'):
+                _ensure_subsection_sections(
+                    project,
+                    section_obj,
+                    section_data['subsections'],
+                    reactivate_section_pks,
+                )
 
     # Собираем марки из РД (по ГОСТ Р 21.101-2026)
     if template.get('rd'):

@@ -182,8 +182,20 @@ class DeployPresetToProjectTests(TestCase):
         deploy_preset_to_project(self.user, project, 'pd')
         self.assertEqual(
             set(
-                project.sections.exclude(code='COMMON').values_list('code', flat=True)
+                project.sections.exclude(code='COMMON')
+                .filter(parent_code__isnull=True)
+                .values_list('code', flat=True)
             ),
             {item['mark'] for item in PRESETS[(Project.STAGE_PP, 'residential')]},
             'у ПП разворачивается ПП-пресет (5 кодов), а не ПД',
+        )
+        # Строки верхнего уровня — пять кодов пресета; подразделы ИОС идут
+        # отдельными записями раздела (решение владельца 14.12.2026), поэтому
+        # проверка выше считает только верхний уровень.
+        self.assertEqual(
+            sorted(
+                project.sections.filter(parent_code='ИОС')
+                .values_list('code', flat=True)
+            ),
+            [f'ИОС{number}' for number in range(1, 7)],
         )

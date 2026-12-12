@@ -33,6 +33,7 @@ from storage.domain.services.folders import create_folder
 from storage.domain.services.project_structure import (
     _create_ird_structure,
     _ensure_root_superfolders,
+    _ensure_subsection_sections,
     _fill_missing_mark,
     _get_or_create_common_section,
     _populate_project_template,
@@ -232,6 +233,13 @@ def _populate_presets(
     ``reactivate_section_pks`` — разделы, которые эта же операция заархивировала
     (сейчас таких путей нет: повторное развёртывание пресета архив не снимает,
     §3.5). Параметр оставлен, чтобы правило было единым с шаблонным путём.
+
+    Подразделы раздела ``ИОС`` разворачиваются **строками раздела**
+    (``Section`` с ``parent_code='ИОС'``, коды ``ИОС1…ИОС6``, полные
+    наименования ПП № 87) и одновременно папками хранения — решение
+    владельца 14.12.2026. Папки остаются прежними (``{base}-ИОС{N}`` и том
+    ``{base}-ИОС{N}.K``); строка раздела нужна, чтобы снимок К0-a отдавал те
+    же коды, что образец пресета К0-b (§3.2/§3.3).
     """
     selected = resolve_scope_selection(
         selected_codes,
@@ -266,6 +274,21 @@ def _populate_presets(
                 _fill_missing_mark(section_obj)
                 _restore_redeployed(section_obj, reactivate_section_pks)
             sections[mark] = section_obj
+            # Подраздел — настоящая запись раздела проекта (решение владельца
+            # 14.12.2026): строки ``ИОС1…ИОС6`` с ``parent_code='ИОС'``,
+            # полными наименованиями ПП № 87 и происхождением «из
+            # предустановки». Пресет К0-b отдаёт те же строки (общий источник
+            # кода — ``subsection_code``), поэтому расхождения «в образце
+            # подразделы, в проекте их нет» больше не существует. Папки
+            # подразделов и томов ниже создаются как прежде — это структура
+            # хранения, а не замена записи раздела.
+            if pd_branch and item.get('subsections'):
+                _ensure_subsection_sections(
+                    project,
+                    section_obj,
+                    item['subsections'],
+                    reactivate_section_pks,
+                )
         # Заполняем full_code только у разделов без шифра: существующие не трогаем.
         for section in project.sections.filter(full_code=''):
             section.full_code = generate_gost_code(project.base_code, section.code)

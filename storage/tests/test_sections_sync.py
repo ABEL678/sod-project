@@ -48,7 +48,12 @@ class TestEnsureProjectSections(TestCase):
         self.company = Company.objects.create(name='Синхронизация')
 
     def test_full_template_creates_24_sections(self):
-        """Сценарий 1: FULL → 24 Section, дедуп АР/КР/ТХ."""
+        """Сценарий 1: FULL → 24 раздела справочника, дедуп АР/КР/ТХ.
+
+        Считаются строки верхнего уровня (``parent_code`` пуст): с 16.12.2026
+        подразделы ``ИОС`` — настоящие записи раздела (решение владельца
+        14.12.2026), поэтому общее число строк проекта больше на шесть.
+        """
         project = create_project_from_template(
             company=self.company,
             code='FULL-1',
@@ -62,7 +67,13 @@ class TestEnsureProjectSections(TestCase):
 
         # COMMON создаётся как технический контейер — исключаем его
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 24)
+        self.assertEqual(non_common.filter(parent_code__isnull=True).count(), 24)
+        self.assertEqual(
+            non_common.filter(parent_code='ИОС').count(),
+            6,
+            'подразделы ИОС — строки раздела, а не только папки',
+        )
+        self.assertEqual(non_common.count(), 30)
         codes = set(non_common.values_list('code', flat=True))
         # ПД: 16 (13 п. 3(1) + ПО/ТКР/ЗС) + РД доп: 8 (АР/КР/ТХ уже есть в ПД)
         self.assertIn('АР', codes)
@@ -81,7 +92,11 @@ class TestEnsureProjectSections(TestCase):
         self.assertTrue(project.sections.filter(code='COMMON').exists())
 
     def test_pd_87_creates_16_sections(self):
-        """PD_87 → 16 разделов ПД (13 п. 3(1) + 3 раздела п. 3(2))."""
+        """PD_87 → 16 разделов ПД (13 п. 3(1) + 3 раздела п. 3(2)) + 6 подразделов.
+
+        Строки верхнего уровня — состав шаблона; подразделы ``ИОС1…ИОС6``
+        считаются отдельно: это записи раздела, вложенные в ``ИОС``.
+        """
         project = create_project_from_template(
             company=self.company,
             code='PD-1',
@@ -94,7 +109,14 @@ class TestEnsureProjectSections(TestCase):
         )
 
         non_common = project.sections.exclude(code='COMMON')
-        self.assertEqual(non_common.count(), 16)
+        self.assertEqual(non_common.filter(parent_code__isnull=True).count(), 16)
+        self.assertEqual(
+            sorted(
+                non_common.filter(parent_code='ИОС')
+                .values_list('code', flat=True)
+            ),
+            [f'ИОС{number}' for number in range(1, 7)],
+        )
         codes = set(non_common.values_list('code', flat=True))
         self.assertIn('АР', codes)
         self.assertIn('КР', codes)
@@ -222,7 +244,15 @@ class TestSectionsWithContext(TestCase):
         sections = list(get_sections_with_counts(self.user, project))
         codes = [s.code for s in sections]
         self.assertNotIn('COMMON', codes)
-        self.assertEqual(len(sections), 24)
+        # 24 раздела справочника (FULL: 16 ПД + 8 РД-доп) + 6 подразделов
+        # ИОС: подраздел — настоящая запись раздела проекта (решение владельца
+        # 14.12.2026), поэтому список разделов проекта включает и его.
+        self.assertEqual(len(sections), 30)
+        self.assertEqual(
+            len([sec for sec in sections if sec.parent_code]),
+            6,
+            'из них шесть строк — подразделы ИОС',
+        )
 
     def test_task_form_sections_populated(self):
         """Форма задания показывает разделы (не пусто)."""
@@ -383,14 +413,22 @@ class TestResetProjectStructure(TestCase):
         )
 
         initial_sections = project.sections.exclude(code='COMMON').count()
-        self.assertEqual(initial_sections, 24)
+        self.assertEqual(initial_sections, 30)
 
         from storage.domain.services import reset_project_structure
         result = reset_project_structure(self.user, project)
 
-        # COMMON пересоздаётся тоже — итого 25, но non-common = 24
-        non_common_after = project.sections.exclude(code='COMMON').count()
-        self.assertEqual(non_common_after, 24)
+        # COMMON пересоздаётся тоже; non-common = 24 раздела + 6 подразделов.
+        # Подразделы не теряются при пересоздании: шаблонный путь создаёт их
+        # так же, как пресетный, — иначе К0-a после сброса структуры снова
+        # разошёлся бы с образцом пресета.
+        non_common_after = project.sections.exclude(code='COMMON')
+        self.assertEqual(non_common_after.filter(parent_code__isnull=True).count(), 24)
+        self.assertEqual(non_common_after.count(), 30)
+        self.assertEqual(
+            non_common_after.filter(parent_code='ИОС').count(),
+            6,
+        )
 
 
 class TestResidentialTemplate(TestCase):
