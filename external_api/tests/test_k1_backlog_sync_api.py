@@ -27,7 +27,13 @@
 * реестр: строка ``object_type="backlog_item"``, ``source="assistant"``,
   ``object_id`` = PK строки хранилища, ``call_key`` = ``Idempotency-Key``;
 * пустой ``items`` → ``422 payload_rejected`` с ``details.reason="empty_items"``
-  (П3), ноль записи.
+  (П3), ноль записи;
+* пределы длин сверены с отправителем: ``formulation`` 1000 символов —
+  принимается (B2), 1001 — отказ элемента; критерий DoD — свой предел с
+  позицией в причине (I4);
+* дубль ``external_id`` **внутри** пакета: первое вхождение принимается,
+  следующее — ``rejected[]`` с ``idempotency_conflict`` (I5), повтор пакета
+  стабилен.
 """
 
 import hashlib
@@ -526,3 +532,132 @@ class BacklogIdempotencyTests(BacklogSyncTestBase):
         body = response.json()
         self.assertEqual(body["rejected"][0]["reason"], "version_rollback")
         self.assertEqual(str(self.row().estimate_norm_hours), "20.00")
+
+
+class BacklogLimitsTests(BacklogSyncTestBase):
+    """Пределы длин, согласованные с отправителем (правки по аудиту B2 и I4).
+
+    ГИП — источник истины по составу работ (§1.1): ``formulation`` у него
+    ``String(1000)``/``max_length=1000``, поэтому 1000 символов — **легальные**
+    данные, и приёмник обязан их принять. Критерий DoD у отправителя не ограничен
+    вовсе; у приёмника своя граница, названная в причине отказа вместе с позицией.
+    """
+
+    def test_formulation_of_1000_chars_is_accepted(self):
+        # B2: предел 500 отклонял бы легальную формулировку ГИП навсегда.
+        response = self.post(self.payload(self.item(formulation="я" * 1000)))
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["accepted"], 1)
+        self.assertEqual(body["rejected"], [])
+        self.assertEqual(len(self.row().formulation), 1000)
+
+    def test_formulation_over_1000_rejected_by_element(self):
+        response = self.post(
+            self.payload(
+                self.item(),
+                self.item(
+                    EXTERNAL_ID_2,
+                    formulation="я" * 1001,
+                    section_code="КР",
+                    order_index=2,
+                ),
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "partial")
+        self.assertEqual(body["accepted"], 1)
+        self.assertEqual(body["rejected"][0]["external_id"], EXTERNAL_ID_2)
+        self.assertEqual(body["rejected"][0]["reason"], "payload_rejected")
+        self.assertIn("1000", body["rejected"][0]["detail"])
+
+    def test_dod_criterion_of_1000_chars_is_accepted(self):
+        response = self.post(self.payload(self.item(
+            implementation_plan={
+                "plan_start_date": "2027-01-11",
+                "plan_end_date": "2027-02-11",
+                "man_hours": "8.00",
+                "dod_criteria": ["я" * 1000],
+            },
+        )))
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["accepted"], 1)
+        self.assertEqual(body["rejected"], [])
+        self.assertEqual(len(self.row().implementation_plan["dod_criteria"][0]), 1000)
+
+    def test_long_dod_criterion_rejected_by_element_with_position(self):
+        # I4: у критерия DoD **свой** предел, и причина называет позицию в списке.
+        response = self.post(
+            self.payload(
+                self.item(),
+                self.item(
+                    EXTERNAL_ID_2,
+                    section_code="КР",
+                    order_index=2,
+                    implementation_plan={"dod_criteria": ["короткий", "я" * 1001]},
+                ),
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["accepted"], 1)
+        self.assertEqual(body["rejected"][0]["reason"], "payload_rejected")
+        self.assertIn("dod_criteria[1]", body["rejected"][0]["detail"])
+
+
+class BacklogIntraPacketDuplicateTests(BacklogSyncTestBase):
+    """Дубль ``external_id`` внутри одного пакета (правка по аудиту I5).
+
+    §1.2 запрещает переиспользовать идентификатор. Правило приёмника —
+    предсказуемое и не зависящее от порядка записи: побеждает **первое**
+    вхождение, каждое следующее отклоняется с ``idempotency_conflict`` и
+    позицией в конверте. Идемпотентность не ломается: повтор пакета даёт тот же
+    перечень отклонённых, а факт остаётся один.
+    """
+
+    def _duplicate_packet(self):
+        return self.payload(
+            self.item(formulation="Первая формулировка"),
+            self.item(formulation="Вторая формулировка"),
+        )
+
+    def test_second_occurrence_is_rejected_not_overwritten(self):
+        response = self.post(self._duplicate_packet())
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "partial")
+        self.assertEqual(body["accepted"], 1)
+        self.assertEqual(body["duplicates"], 0)
+        self.assertEqual(len(body["rejected"]), 1)
+        rejected = body["rejected"][0]
+        self.assertEqual(rejected["index"], 1)
+        self.assertEqual(rejected["external_id"], EXTERNAL_ID_1)
+        self.assertEqual(rejected["reason"], "idempotency_conflict")
+        self.assertIn("index 0", rejected["detail"])
+        # Один факт: строка не перезаписана вторым элементом, версия одна.
+        self.assertEqual(self.rows().filter(external_id=EXTERNAL_ID_1).count(), 1)
+        self.assertEqual(self.row().formulation, "Первая формулировка")
+        self.assertEqual(self.registry().filter(external_id=EXTERNAL_ID_1).count(), 1)
+
+    def test_repeat_of_duplicate_packet_is_stable(self):
+        self.post(self._duplicate_packet())
+
+        response = self.post(self._duplicate_packet())
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        # Первый элемент — повтор того же факта (§7.3), второй — снова дубль
+        # внутри пакета: тот же ``rejected[]``, роста строк и версий нет.
+        self.assertEqual(body["status"], "partial")
+        self.assertEqual(body["accepted"], 0)
+        self.assertEqual(body["duplicates"], 1)
+        self.assertEqual(body["rejected"][0]["reason"], "idempotency_conflict")
+        self.assertEqual(self.rows().count(), 1)
+        self.assertEqual(self.registry().count(), 1)
