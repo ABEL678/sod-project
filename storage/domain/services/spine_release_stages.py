@@ -60,15 +60,17 @@
 объявлял бы версию факта, которого ещё не принял). Незнакомая схема —
 ``422 payload_rejected`` (§2.3, «схема не поддержана»).
 
-**Вехи: снимок, а не таблица (§5.3 шаг 3).** Приходит **полный** набор вех.
-Новая веха добавляется в снимок со ``state="active"``, изменённая обновляется,
-пропавшая из набора переводится в ``state="cancelled"`` и **не удаляется** —
-так «этап не исчезает бесследно» (§5.4) выполняется и для вех. Веха, которую
-нельзя принять (нет ``external_id``/``formulation``, неизвестный тип,
+**Вехи: отдельная таблица, приём поштучный (§5.3 шаг 3).** Приходит **полный**
+набор вех, а живут они строками ``spine_release_stage_milestone`` (решение
+владельца 15.12.2026 — «отдельная таблица вех»; до пакета С4-Б это был снимок
+JSON в записи этапа). Новая веха создаётся со ``state="active"``, изменённая
+обновляется, пропавшая из полного набора переводится в ``state="cancelled"`` и
+**не удаляется** — так «этап не исчезает бесследно» (§5.4) выполняется и для
+вех. Веха, которую нельзя принять (нет ``external_id``/``formulation``,
 испорченная дата), попадает в ``rejected[]``, а не роняет весь конверт:
-``partial`` — штатный ответ §5.3 шага 6. Обоснование выбора снимка вместо
-дочерней таблицы — §9 («тонкая запись: идентификатор и снимок реквизитов») и
-отсутствие внешнего потребителя вех (К3–К5 их не отдают).
+``partial`` — штатный ответ §5.3 шага 6. Снимок удалён вместе с колонкой
+(миграция ``0063`` переносит данные): два источника правды о вехах
+недопустимы, после появления строк снимок устаревал бы молча.
 
 **``section_scope`` валидируется по факту, а не по справочнику (§5.2.1).**
 Сверка идёт с актуальным составом К0-a — строками ``Section`` проекта,
@@ -92,7 +94,11 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 
 from storage.domain.models import Project
-from storage.domain.spine_models import SpineExternalId, SpineReleaseStage
+from storage.domain.spine_models import (
+    SpineExternalId,
+    SpineReleaseStage,
+    SpineReleaseStageMilestone,
+)
 from storage.domain.stages import STAGE_CODES
 from storage.domain.services.spine_external_ids import (
     STATUS_DUPLICATE,
@@ -141,8 +147,8 @@ STATUSES = tuple(code for code, _ in SpineReleaseStage.STATUS_CHOICES)
 # ``partial`` — статус §5.3 шага 6 для конверта с отклонёнными вехами.
 STATUS_PARTIAL = 'partial'
 
-MILESTONE_ACTIVE = SpineReleaseStage.MILESTONE_ACTIVE
-MILESTONE_CANCELLED = SpineReleaseStage.MILESTONE_CANCELLED
+MILESTONE_ACTIVE = SpineReleaseStageMilestone.STATE_ACTIVE
+MILESTONE_CANCELLED = SpineReleaseStageMilestone.STATE_CANCELLED
 
 # Поля-даты реквизитов §5.2: плановая рамка — границы этапа, фактическая рамка.
 DATE_FIELDS = (
@@ -155,7 +161,26 @@ DATE_FIELDS = (
 
 @dataclass(frozen=True)
 class MilestoneMerge:
-    """Итог поэлементного приёма вех (§5.3 шаг 3)."""
+    """Итог поэлементного приёма вех (§5.3 шаг 3) и счётчики ответа §5.3 шага 6.
+
+    ``milestones`` — полный набор вех **после** приёма (активные и отменённые),
+    отсортированный по ``external_id``: он входит в факт этапа и в его хеш.
+
+    Счётчики считаются **по вехам**, а не по конверту (одна веха = единица):
+
+    * ``accepted`` — веха, которая записана в таблицу этим приёмом: новая,
+      изменённая (формулировка/тип/дата) и повторно присланная отменённая;
+    * ``duplicates`` — веха, которая уже лежит такой же и активной: ни записи,
+      ни изменения ``updated_at``; сюда же попадает повтор ``external_id``
+      внутри одного присланного набора (адресация строки — по нему, поэтому
+      второй экземпляр того же факта — повтор, а не новая веха);
+    * ``rejected`` — веха, которую нельзя принять (нет ``external_id`` или
+      ``formulation``, испорченная дата): ``partial`` + запись этапа (§5.3).
+
+    Отмена (веха пропала из полного набора) в счётчики **не входит**: это
+    состояние вехи, а не принятый элемент конверта; она видна в
+    ``milestones[*].state="cancelled"`` и в журнале строк.
+    """
 
     milestones: list
     accepted: int
@@ -361,20 +386,25 @@ def clean_stage_input(
     }
 
 
-def merge_milestones(stored, incoming):
-    """Поэлементный приём вех над снимком (§5.3 шаг 3).
+def merge_milestones(existing, incoming):
+    """Поэлементный приём вех над строками таблицы (§5.3 шаг 3).
+
+    ``existing`` — факты вех, уже лежащих строками
+    (``milestone_facts(stage.milestones.all())``), ``incoming`` — присланный
+    **полный** набор §5.2. Функция чистая: ничего не пишет и не читает БД,
+    поэтому её результат — это и факт для хеша версии (§7.1), и план записи.
 
     Правила: новая веха добавляется (``accepted``), изменённая обновляется
     (``accepted``), совпавшая не пишется (``duplicates``), а веха, которой нет
     в очередном **полном** наборе, переводится в ``state="cancelled"`` и
-    остаётся в снимке — удаления нет, как и у самого этапа (§5.4). Повторно
-    присланная отменённая веха снова становится ``active`` (``accepted``):
-    отмена — состояние, а не приговор.
+    остаётся строкой — удаления нет, как и у самого этапа (§5.4). Отмена в
+    счётчики ``accepted``/``duplicates`` не входит: это состояние вехи, а не
+    принятый элемент конверта. Повторно присланная отменённая веха снова
+    становится ``active`` (``accepted``): отмена — состояние, а не приговор.
 
-    Отклонённая веха (нет ``external_id``/``formulation``, неизвестный тип,
-    испорченная дата) не роняет конверт: она попадает в ``rejected[]`` со
-    своим индексом в присланном списке, а остальные вехи принимаются —
-    ``partial`` (§5.3 шаг 6).
+    Отклонённая веха (нет ``external_id``/``formulation``, испорченная дата) не
+    роняет конверт: она попадает в ``rejected[]`` со своим индексом в
+    присланном списке, а остальные вехи принимаются — ``partial`` (§5.3 шаг 6).
     """
     merged = []
     seen = set()
@@ -400,7 +430,7 @@ def merge_milestones(stored, incoming):
         key = milestone['external_id']
         if key in seen:
             # Дубль вехи в одном наборе: первый уже принят, второй — тот же
-            # факт (снимок адресуется по ``external_id``), поэтому это не
+            # факт (строки адресуются по ``external_id``), поэтому это не
             # запись, а повтор.
             duplicates += 1
             continue
@@ -408,9 +438,7 @@ def merge_milestones(stored, incoming):
         merged.append(milestone)
 
     by_id = {}
-    for item in stored or ():
-        if not isinstance(item, dict):
-            continue
+    for item in existing or ():
         key = item.get('external_id')
         if not isinstance(key, str) or not key:
             continue
@@ -510,6 +538,116 @@ def _milestone_date(value):
     )
 
 
+def milestone_fact(row):
+    """Факт вехи из строки таблицы — та же форма, что у элемента §5.2.
+
+    Возвращает ровно признаки схемы (``external_id``, ``formulation``,
+    ``milestone_type``, ``planned_date``) плюс ``state`` — состояние вехи
+    входит в факт этапа, поэтому смена ``active``/``cancelled`` меняет версию
+    факта (§7.1, «версия на факт»).
+    """
+    return {
+        'external_id': row.external_id,
+        'formulation': row.formulation,
+        'milestone_type': row.milestone_type,
+        'planned_date': (
+            row.planned_date.isoformat() if row.planned_date else None
+        ),
+        'state': row.state or MILESTONE_ACTIVE,
+    }
+
+
+def milestone_facts(rows):
+    """Факты вех этапа в каноническом порядке (по ``external_id``, §5.3 шаг 3).
+
+    Порядок фиксирован: он входит в канонический JSON факта этапа и в хеш
+    версии (§7.1), поэтому набор вех, присланный в другом порядке, не должен
+    выглядеть новой версией.
+    """
+    return sorted(
+        (milestone_fact(row) for row in rows or ()),
+        key=lambda item: item['external_id'],
+    )
+
+
+def milestone_payload_hash(fact):
+    """SHA-256 канонического JSON факта вехи (§7.1, на факт).
+
+    Версия вехи отдельным ``object_type`` в реестр §7.2 не пишется: типы
+    объектов реестра перечислены, и вех среди них нет. Хеш держит строку
+    проверяемой на месте, а версионируется этап.
+    """
+    return hashlib.sha256(
+        canonical_json(fact).encode('utf-8'),
+    ).hexdigest()
+
+
+def _sync_milestone_rows(stage, facts, *, rows_by_id, payload_version):
+    """Привести строки вех этапа к результату приёма (§5.3 шаг 3).
+
+    Три операции и ни одной четвёртой: создать новую строку, обновить
+    изменённую, перевести пропавшую в ``cancelled``. Удаления нет — «этап не
+    исчезает бесследно» (§5.4) распространяется на его вехи. Неизменённые
+    строки не перезаписываются: ``updated_at`` остаётся моментом последнего
+    реального изменения, иначе отмена вехи была бы неотличима от повтора.
+    """
+    written = {'created': 0, 'updated': 0, 'cancelled': 0}
+    for fact in facts:
+        payload_hash = milestone_payload_hash(fact)
+        row = rows_by_id.get(fact['external_id'])
+        if row is None:
+            SpineReleaseStageMilestone.objects.create(
+                stage=stage,
+                external_id=fact['external_id'],
+                formulation=fact['formulation'],
+                milestone_type=fact['milestone_type'],
+                planned_date=_date_value(fact['planned_date']),
+                state=fact['state'],
+                payload_version=payload_version,
+                payload_hash=payload_hash,
+            )
+            written['created'] += 1
+            continue
+
+        unchanged = (
+            row.formulation == fact['formulation']
+            and row.milestone_type == fact['milestone_type']
+            and _date_value(fact['planned_date']) == row.planned_date
+            and row.state == fact['state']
+        )
+        if unchanged:
+            continue
+
+        was_active = row.state != MILESTONE_CANCELLED
+        row.formulation = fact['formulation']
+        row.milestone_type = fact['milestone_type']
+        row.planned_date = _date_value(fact['planned_date'])
+        row.state = fact['state']
+        row.payload_version = payload_version
+        row.payload_hash = payload_hash
+        row.save(
+            update_fields=[
+                'formulation',
+                'milestone_type',
+                'planned_date',
+                'state',
+                'payload_version',
+                'payload_hash',
+                'updated_at',
+            ],
+        )
+        written['updated'] += 1
+        if was_active and fact['state'] == MILESTONE_CANCELLED:
+            written['cancelled'] += 1
+
+    return written
+
+
+def _date_value(value):
+    """Дата строкой ``YYYY-MM-DD`` → ``date`` (или ``None``) для записи."""
+    return parse_date(value) if value else None
+
+
 def build_stage_fact(*, project_code, attributes, milestones):
     """Канонический факт этапа (§5.2) и его версия (§7.1).
 
@@ -554,12 +692,14 @@ def _date_or_none(value):
     return value.isoformat() if value is not None else None
 
 
-def _apply_record(record, *, attributes, milestones, payload_version, payload_hash):
+def _apply_record(record, *, attributes, payload_version, payload_hash):
     """Записать активный факт этапа в тонкую запись (§5.3 шаг 2).
 
     Пишутся все реквизиты: переименование, смена границ, статуса и области —
     штатные версии одной записи (§5.4), а не новый этап. История версий
-    остаётся в реестре (§7.2), здесь — только активный факт.
+    остаётся в реестре (§7.2), здесь — только активный факт. Вех здесь нет:
+    они живут строками (:func:`_sync_milestone_rows`), снимок удалён
+    миграцией ``0063``.
     """
     record.name = attributes['name']
     record.stage = attributes['stage']
@@ -571,7 +711,6 @@ def _apply_record(record, *, attributes, milestones, payload_version, payload_ha
     record.created_by_label = attributes['created_by_label']
     record.approved_at = attributes['approved_at']
     record.section_scope = attributes['section_scope']
-    record.milestones = milestones
     record.goal_candidate = attributes['goal_candidate']
     record.notified_by_owner = attributes['notified_by_owner']
     record.payload_version = payload_version
@@ -585,12 +724,15 @@ def apply_release_stage(*, project, attributes, call_key=''):
 
     Порядок: валидация области (С12, шаг 4) — **до** любой записи, затем
     повтор по реестру (§7.3), затем запись этапа (шаг 2) с поэлементным
-    приёмом вех (шаг 3) и регистрация версии в реестре (шаг 6) в одной
-    транзакции. Шаг 5 (группировка циклов) — пакет С5, здесь не выполняется:
+    приёмом вех (шаг 3, строки ``spine_release_stage_milestone``) и
+    регистрация версии в реестре (шаг 6) в одной транзакции. Шаг 5
+    (группировка циклов) — пакет С5, здесь не выполняется:
     ``Wave.release_stage_external_id`` этим пакетом не заводится.
 
     Атомарность (§5.3): любое исключение из этого метода откатывает и запись
-    этапа, и регистрацию, поэтому отказ «не оставляет» половинчатого этапа.
+    этапа, и строки вех, и регистрацию, поэтому отказ «не оставляет»
+    половинчатого этапа. Проверка повтора (§7.3) стоит **до** любой записи
+    строк: повтор того же факта не двигает ``updated_at`` ни у этапа, ни у вех.
     """
     if project is None or getattr(project, 'pk', None) is None:
         raise ReleaseStageRejected('project: не указан проект')
@@ -613,8 +755,13 @@ def apply_release_stage(*, project, attributes, call_key=''):
             .filter(project=project, external_id=external_id)
             .first()
         )
+        rows = list(
+            SpineReleaseStageMilestone.objects.select_for_update().filter(
+                stage=stored,
+            )
+        ) if stored is not None else []
         merge = merge_milestones(
-            stored.milestones if stored is not None else [],
+            milestone_facts(rows),
             attributes['milestones'],
         )
         _fact, payload_hash, payload_version = build_stage_fact(
@@ -624,8 +771,8 @@ def apply_release_stage(*, project, attributes, call_key=''):
         )
 
         # §7.3: точный повтор активной версии — ответ без записи и без новой
-        # строки реестра. Проверяется до записи этапа, иначе повтор менял бы
-        # ``updated_at`` и выглядел бы принятым заново.
+        # строки реестра. Проверяется до записи этапа и вех, иначе повтор менял
+        # бы ``updated_at`` и выглядел бы принятым заново.
         active = get_external_id(
             project=project,
             source=SOURCE_ASSISTANT,
@@ -653,9 +800,17 @@ def apply_release_stage(*, project, attributes, call_key=''):
         _apply_record(
             record,
             attributes=attributes,
-            milestones=merge.milestones,
             payload_version=payload_version,
             payload_hash=payload_hash,
+        )
+
+        # Шаг 3: вехи поштучно — новые создаются, изменённые обновляются,
+        # отсутствующие в полном наборе отменяются (не удаляются).
+        written = _sync_milestone_rows(
+            record,
+            merge.milestones,
+            rows_by_id={row.external_id: row for row in rows},
+            payload_version=payload_version,
         )
 
         # Шаг 6: версия факта в реестре (§7.2). Отказ реестра
@@ -673,10 +828,11 @@ def apply_release_stage(*, project, attributes, call_key=''):
         )
         logger.info(
             'этап %r проекта %s принят: %s/%s, версия %s, вех %s '
-            '(принято %s, отклонено %s)',
+            '(принято %s, повторов %s, отклонено %s; строк: +%s ~%s −%s)',
             external_id, project.code, attributes['stage'],
             attributes['status'], payload_version, len(merge.milestones),
-            merge.accepted, len(merge.rejected),
+            merge.accepted, merge.duplicates, len(merge.rejected),
+            written['created'], written['updated'], written['cancelled'],
         )
 
     return ReleaseStageOutcome(
@@ -729,6 +885,9 @@ __all__ = [
     'get_release_stage',
     'list_release_stages',
     'merge_milestones',
+    'milestone_fact',
+    'milestone_facts',
+    'milestone_payload_hash',
     'normalize_section_scope',
     'validate_section_scope',
 ]

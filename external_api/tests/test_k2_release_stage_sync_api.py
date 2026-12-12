@@ -20,7 +20,9 @@
   → ``200`` + ``details.warnings``; дубли — дедупликация в эхе; ``null`` — все
   разделы;
 * вехи: поэлементный приём (новая/изменённая/пропавшая → ``cancelled``),
-  отклонённая веха → ``partial`` с ``rejected[]`` при записи этапа;
+  отклонённая веха → ``partial`` с ``rejected[]`` при записи этапа; вехи
+  живут **отдельной таблицей** (пакет С4-Б), поэтому их строки проверяются
+  отдельным модулем ``test_k2_release_stage_milestones_api.py``;
 * идемпотентность: тот же факт → ``duplicate`` без записи; новая версия
   (переименование, смена области) → ``ok`` и старая версия закрыта в реестре;
   откат → ``422 version_rollback``; та же версия с другим хешем → ``409
@@ -39,7 +41,11 @@ from django.test import TestCase
 
 from external_api.models import ApiToken
 from storage.domain.models import Company, Project, Section, UserProfile
-from storage.domain.spine_models import SpineExternalId, SpineReleaseStage
+from storage.domain.spine_models import (
+    SpineExternalId,
+    SpineReleaseStage,
+    SpineReleaseStageMilestone,
+)
 
 User = get_user_model()
 
@@ -202,10 +208,36 @@ class ReleaseStageSyncTestBase(TestCase):
     def stage(self):
         return self.stages().get(external_id=EXTERNAL_ID)
 
+    def milestone_rows(self, project=None):
+        """Строки вех этапа из **отдельной таблицы** (§5.3 шаг 3, пакет С4-Б)."""
+        return SpineReleaseStageMilestone.objects.filter(
+            stage__project=project or self.project,
+        ).order_by("external_id")
+
+    def milestone_facts(self):
+        """Факты вех этапа: те же признаки, что в схеме §5.2, плюс ``state``.
+
+        Снимка вех в записи этапа больше нет (миграция ``0063``), поэтому
+        тесты читают состояние вех из таблицы, а не из JSON-поля.
+        """
+        return [
+            {
+                "external_id": row.external_id,
+                "formulation": row.formulation,
+                "milestone_type": row.milestone_type,
+                "planned_date": (
+                    row.planned_date.isoformat() if row.planned_date else None
+                ),
+                "state": row.state,
+            }
+            for row in self.milestone_rows()
+        ]
+
     def assertNoWrite(self, project=None):
-        """Ноль записи на отказе: ни записи этапа, ни строки реестра."""
+        """Ноль записи на отказе: этап, его вехи и строка реестра."""
         project = project or self.project
         self.assertEqual(self.stages(project).count(), 0)
+        self.assertEqual(self.milestone_rows(project).count(), 0)
         self.assertEqual(self.registry(project).count(), 0)
 
 
@@ -427,9 +459,9 @@ class ReleaseStageApplyTests(ReleaseStageSyncTestBase):
         self.assertEqual(stage.created_by_label, "Иванов Иван (ГИП)")
         self.assertTrue(stage.notified_by_owner)
         self.assertEqual(stage.payload_version, body["payload_version"])
-        self.assertEqual(len(stage.milestones), 2)
+        self.assertEqual(len(self.milestone_facts()), 2)
         self.assertEqual(
-            [item["state"] for item in stage.milestones],
+            [item["state"] for item in self.milestone_facts()],
             ["active", "active"],
         )
 
@@ -480,7 +512,7 @@ class ReleaseStageApplyTests(ReleaseStageSyncTestBase):
         self.assertEqual(body["status"], "ok")
         self.assertEqual(body["accepted"], 1)
         self.assertEqual(body["duplicates"], 2)
-        self.assertEqual(len(self.stage().milestones), 3)
+        self.assertEqual(len(self.milestone_facts()), 3)
 
     def test_changed_milestone_is_updated(self):
         self.post()
@@ -497,13 +529,13 @@ class ReleaseStageApplyTests(ReleaseStageSyncTestBase):
         self.assertEqual(response.json()["accepted"], 1)
         updated = {
             item["external_id"]: item
-            for item in self.stage().milestones
+            for item in self.milestone_facts()
         }["gip-ms-1"]
         self.assertEqual(updated["formulation"], "Согласование ПД (уточнено)")
         self.assertEqual(updated["planned_date"], "2027-02-05")
 
     def test_absent_milestone_is_cancelled_not_deleted(self):
-        """§5.3 шаг 3: пропавшая веха → ``cancelled``, снимок её хранит."""
+        """§5.3 шаг 3: пропавшая веха → ``cancelled``, строка остаётся."""
         self.post()
         response = self.post(
             self.payload(
@@ -516,10 +548,12 @@ class ReleaseStageApplyTests(ReleaseStageSyncTestBase):
         self.assertEqual(response.status_code, 200, response.content)
         states = {
             item["external_id"]: item["state"]
-            for item in self.stage().milestones
+            for item in self.milestone_facts()
         }
         self.assertEqual(states["gip-ms-1"], "active")
         self.assertEqual(states["gip-ms-2"], "cancelled")
+        # Удаления нет: отменённая веха — по-прежнему строка таблицы (§5.4).
+        self.assertEqual(self.milestone_rows().count(), 2)
 
     def test_rejected_milestone_gives_partial_and_stage_is_written(self):
         """§5.3: ``partial`` возможен только при отклонённых вехах."""
@@ -549,7 +583,7 @@ class ReleaseStageApplyTests(ReleaseStageSyncTestBase):
         # Запись этапа при ``partial`` выполняется полностью (§5.3).
         self.assertEqual(self.stages().count(), 1)
         self.assertEqual(self.registry().count(), 1)
-        self.assertEqual(len(self.stage().milestones), 1)
+        self.assertEqual(len(self.milestone_facts()), 1)
 
     def test_partial_does_not_break_registry_version(self):
         payload = self.payload(

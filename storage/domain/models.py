@@ -2477,4 +2477,5 @@ class InboxCommand(models.Model):
 from storage.domain.spine_models import (  # noqa: E402,F401
     SpineExternalId,
     SpineReleaseStage,
+    SpineReleaseStageMilestone,
 )

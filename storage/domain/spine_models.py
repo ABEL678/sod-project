@@ -184,15 +184,12 @@ class SpineReleaseStage(models.Model):
     Отдельной таблицей связь не заводится: §5.8.1 правило 5 и §9 прямо
     говорят, что новых моделей П5 не добавляет.
 
-    ``milestones`` — снимок **полного** набора вех (§5.2: «полный набор вех»)
-    с состоянием каждой вехи: ``active`` либо ``cancelled``. Поэлементный
-    приём (§5.3 шаг 3: новые создаются, изменённые обновляются, отсутствующий
-    ``external_id`` → ``cancelled`` и **не удаляется**) выполняется над
-    снимком: веха, пропавшая из очередного полного набора, остаётся в списке
-    со ``state="cancelled"`` — «этап не может исчезнуть бесследно» (§5.4)
-    относится и к его вехам. Причина выбора снимка, а не дочерней таблицы, —
-    «тонкая запись (идентификатор + снимок реквизитов)» §9 и отсутствие
-    внешнего потребителя вех (К3–К5 их не отдают).
+    **Вех в этой записи нет.** До пакета С4-Б вехи лежали снимком JSON в
+    колонке ``milestones``; решением владельца от 15.12.2026 («отдельная
+    таблица вех») они вынесены в :class:`SpineReleaseStageMilestone` —
+    поштучный приём, состояние и отмены (§5.3 шаг 3) живут строками, и
+    источник правды о вехах ровно один. Снимок был бы вторым источником правды
+    и после появления строк устаревал бы молча.
 
     ``payload_version`` / ``payload_hash`` — версия **активного** факта этапа
     по §7.1 (``k2-stage-v1.<sha256(canonical_json факта)[:12]>``). История
@@ -219,10 +216,9 @@ class SpineReleaseStage(models.Model):
         (STATUS_CANCELLED, 'Отменён'),
     ]
 
-    # Состояние вехи внутри снимка (§5.3 шаг 3). ``cancelled`` — не удаление:
-    # веха остаётся в снимке, чтобы пропажа из полного набора была видна.
-    MILESTONE_ACTIVE = 'active'
-    MILESTONE_CANCELLED = 'cancelled'
+    # Состояние вехи — вынесено в ``SpineReleaseStageMilestone`` (решение
+    # владельца 15.12.2026: вехи отдельной таблицей). Константы состояния
+    # живут на модели вехи, здесь их больше нет, чтобы словарь не двоился.
 
     project = models.ForeignKey(
         'storage.Project',
@@ -277,12 +273,6 @@ class SpineReleaseStage(models.Model):
         verbose_name='Область этапа (коды разделов)',
         help_text='null — весь проект; список — нормализованные коды К0-a',
     )
-    milestones = models.JSONField(
-        default=list,
-        blank=True,
-        verbose_name='Снимок вех этапа',
-        help_text='Полный набор вех; у каждой — state active/cancelled',
-    )
     goal_candidate = models.JSONField(
         null=True,
         blank=True,
@@ -331,4 +321,123 @@ class SpineReleaseStage(models.Model):
         return (
             f'{self.external_id} ({self.stage}/{self.status})'
             f' — {self.name} @{self.payload_version}'
+        )
+
+
+class SpineReleaseStageMilestone(models.Model):
+    """Веха этапа выпуска — **отдельная строка** (§5.3 шаг 3, таблица 0063).
+
+    Решение владельца от 15.12.2026: «отдельная таблица вех» — поштучный
+    приём, состояние и отмены. До него вехи лежали снимком JSON в
+    ``SpineReleaseStage.milestones``; пакет С4-Б вынес их строками и удалил
+    колонку снимка (миграция ``0063`` переносит данные и обратима):
+    два источника правды о вехах недопустимы — после появления строк снимок
+    устаревал бы молча, а «пропавшая веха» и «веха в снимке» расходились бы.
+
+    Признаки вехи — дословно из схемы §5.2 (``milestones[]``):
+    ``external_id`` (идентификатор ГИП), ``formulation``, ``milestone_type``,
+    ``planned_date``. Придуманных полей нет: §5.2 перечисляет ровно эти
+    четыре, и ничего больше веха не несёт.
+
+    ``state`` — состояние вехи по §5.3 шаг 3: ``active`` либо ``cancelled``.
+    ``cancelled`` — **не удаление**: веха, пропавшая из очередного полного
+    набора, остаётся строкой с этим состоянием, поэтому «этап не исчезает
+    бесследно» (§5.4) выполняется и для вех; повторно присланная веха снова
+    становится ``active`` — отмена это состояние, а не приговор.
+
+    ``payload_hash`` / ``payload_version`` — версия и хеш **факта вехи**:
+    ``payload_hash`` = ``sha256(canonical_json факта вехи)`` (те же четыре
+    признака + состояние), ``payload_version`` — версия факта этапа
+    (``k2-stage-v1.<sha256[:12]>``), при которой содержимое строки последний
+    раз менялось. Отдельного ``object_type`` в реестре ``spine_external_id``
+    веха не получает: §7.2 перечисляет типы объектов реестра и вех среди них
+    нет, поэтому версионируется этап, а строка вехи хранит версию, под которой
+    была записана (нужна для диагностики «когда веха отменилась»).
+
+    ``created_at`` / ``updated_at`` — время приёма строки и последнего
+    изменения; ``auto_now`` у ``updated_at`` даёт момент отмены, отдельного
+    ``cancelled_at`` не заводим: состояние — единственный источник, а
+    дублирующая колонка разошлась бы с ним при реактивации.
+    """
+
+    STATE_ACTIVE = 'active'
+    STATE_CANCELLED = 'cancelled'
+    STATE_CHOICES = [
+        (STATE_ACTIVE, 'Действует'),
+        (STATE_CANCELLED, 'Отменена'),
+    ]
+
+    stage = models.ForeignKey(
+        SpineReleaseStage,
+        on_delete=models.CASCADE,
+        related_name='milestones',
+        verbose_name='Этап выпуска',
+    )
+    external_id = models.CharField(
+        max_length=100,
+        verbose_name='Внешний ID вехи (ГИП)',
+    )
+    formulation = models.CharField(
+        max_length=500,
+        verbose_name='Формулировка вехи',
+    )
+    milestone_type = models.CharField(
+        max_length=40,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Тип вехи',
+    )
+    planned_date = models.DateField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Плановая дата',
+    )
+    state = models.CharField(
+        max_length=20,
+        choices=STATE_CHOICES,
+        default=STATE_ACTIVE,
+        verbose_name='Состояние вехи',
+    )
+    payload_version = models.CharField(
+        max_length=80,
+        blank=True,
+        default='',
+        verbose_name='Версия факта этапа при записи строки',
+    )
+    payload_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        verbose_name='SHA-256 канонического JSON факта вехи',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Получена')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлена')
+
+    class Meta:
+        db_table = 'spine_release_stage_milestone'
+        ordering = ['external_id']
+        constraints = [
+            # Ключ адресации вехи внутри этапа — её внешний идентификатор:
+            # полный набор адресуется им (§5.2), поэтому повторная пара
+            # «один этап + один external_id» невозможна на уровне схемы.
+            models.UniqueConstraint(
+                fields=['stage', 'external_id'],
+                name='uniq_spine_release_stage_ms_external_id',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['stage', 'state'],
+                name='spine_stage_ms_state_idx',
+            ),
+        ]
+        verbose_name = 'Веха этапа выпуска'
+        verbose_name_plural = 'Вехи этапа выпуска'
+
+    def __str__(self):
+        return (
+            f'{self.external_id} ({self.state})'
+            f' — {self.formulation}'
         )
