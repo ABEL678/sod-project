@@ -23,6 +23,22 @@
 :func:`build_increments_snapshot`; ни вьюх, ни схем запросов. Отдельный модуль,
 а не часть ``waves.domain.services``, по правилу репозитория «файл ≤ 800
 строк»: это отдельная тема — снимок спайна, а не статусная машина цикла.
+
+**Отчёт о покрытии (§5.8, пакет С13).** Пять обязательных полей конверта:
+``coverage_applied``, ``section_scope`` (эхо применённой области),
+``section_coverage[]``, ``uncovered_sections[]``, ``out_of_scope_waves``.
+Правила счёта §5.8.1 исполняются здесь, а не во вьюхе:
+
+* мультираздельный цикл засчитывается в **каждый** свой раздел (§5.3.1,
+  правило OR) — поэтому сумма ``increments_count`` по строкам может превышать
+  число комплектов этапа, а итоги суммированием не выводятся (правило 2);
+* ``has_gap`` ⇔ ``increments_count == 0`` (правило 1);
+* ``uncovered_sections`` — ровно коды с ``has_gap=true`` (правило 4);
+* покрытие входит в канонический JSON факта, то есть в ``payload_version``
+  (правило 3): смена области в ГИП меняет версию снимка, даже если комплекты
+  не менялись;
+* покрытие не хранится — считается запросом из ``Wave`` + ``Section`` +
+  ``Increment``/``IncrementStatusLog`` (правило 5).
 """
 
 import hashlib
@@ -31,9 +47,10 @@ from collections import defaultdict
 
 from django.utils import timezone
 
+from storage.domain.models import Section
 from storage.domain.spine_models import SpineExternalId
 from storage.domain.services import canonical_json, iso_z, list_external_ids
-from waves.domain.models import Increment, IncrementItem, Wave
+from waves.domain.models import Increment, IncrementItem, IncrementStatusLog, Wave
 from waves.domain.release_stage_grouping import (
     no_stage_binding,
     section_code_key,
@@ -47,6 +64,15 @@ SCHEMA_SETS = 'k3-sets-v1'
 
 # Тип объекта реестра для комплекта (§7.2).
 REGISTRY_OBJECT_TYPE_INCREMENT = SpineExternalId.ObjectType.INCREMENT
+
+# Статусы «принято» (§5.6, §5.8.1: `accepted_count`).
+ACCEPTED_STATUSES = frozenset({
+    Increment.Status.ACCEPTED,
+    Increment.Status.ACCEPTED_WITH_REMARKS,
+})
+
+# Ключ сортировки разделов, которых нет в проекте: в конец списка.
+_ORDER_MISSING = 10 ** 9
 
 
 def _digest12(data) -> str:
@@ -144,6 +170,165 @@ def _increment_row(increment, registry):
     }
 
 
+def _scope_codes(section_scope):
+    """**Эхо** применённой области (§5.8), ``None`` — этап по всем разделам.
+
+    Хранимая область нормализована при приёме К2 (``strip`` + дедупликация +
+    сортировка, ``spine_stage_scope.normalize_section_scope``), но **не** по
+    правилу группировки: «АР» и « ар » там остаются двумя разными кодами, хотя
+    при отнесении цикла к этапу это один код (В3). Поэтому эхо дедуплицируется
+    здесь тем же :func:`section_code_key` — второй копии правила нормализации
+    не заводится (требование i-1 аудита пакета С5). Порядок сохраняется
+    хранимый (он уже отсортирован при приёме), исходное написание кода — тоже:
+    §5.8.1 говорит «код из ``section_scope``».
+
+    Пустой список (``[]``) запрещён при приёме (§5.2.1), поэтому трактуется
+    как «область не задана»: ``coverage_applied=true`` с пустым перечнем строк
+    был бы противоречием сам себе.
+    """
+    if not section_scope:
+        return None
+    seen, codes = set(), []
+    for raw in section_scope:
+        key = section_code_key(raw)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        codes.append(str(raw).strip())
+    return codes or None
+
+
+def _sections_by_code(project, codes):
+    """Строки разделов проекта по нормализованному коду: ``order`` и ``state``.
+
+    ``order`` — порядок строк покрытия (§5.8: «порядок — ``order`` из К0-a»),
+    ``state`` — состояние раздела на момент снимка (§5.8.1: ``active`` либо
+    ``archived``). Выборка идёт по проекту целиком, без ``code__in``: разделов
+    в проекте ≤ ~60 (§3.1), а сравнение всё равно нормализованное — точное
+    совпадение строк здесь ничего не гарантирует.
+    """
+    keys = {section_code_key(code) for code in codes}
+    result = {}
+    rows = (
+        Section.objects
+        .filter(project=project)
+        .values_list('code', 'order', 'state')
+    )
+    for code, order, state in rows:
+        key = section_code_key(code)
+        if key in keys and key not in result:
+            result[key] = {'order': order, 'state': state}
+    return result
+
+
+def _current_statuses(increments):
+    """Текущий статус комплектов: последняя запись ``IncrementStatusLog``.
+
+    §5.8.1 задаёт ``accepted_count`` «по ``IncrementStatusLog``»: журнал —
+    история, поэтому берётся **последняя** запись комплекта. Если записей нет
+    вовсе (комплект создан сразу в статусе — импорт, фикстура, скрипт), статус
+    берётся из поля ``Increment.status``: иначе такой комплект молча выпал бы
+    из счётчика, а счётчик обязан быть видимым фактом.
+    """
+    ids = [increment.pk for increment in increments]
+    logged = {}
+    if ids:
+        rows = (
+            IncrementStatusLog.objects
+            .filter(increment_id__in=ids)
+            .order_by('created_at', 'pk')
+            .values_list('increment_id', 'new_status')
+        )
+        for increment_id, new_status in rows:
+            logged[increment_id] = new_status
+    return {
+        increment.pk: logged.get(increment.pk, increment.status)
+        for increment in increments
+    }
+
+
+def section_coverage(project, stage, wave_ids, increments):
+    """Блок покрытия §5.8 по этапу ``stage`` — пять обязательных полей.
+
+    Считается **запросом**, не хранится (правило 5 §5.8.1). Вход — уже
+    собранные циклы этапа и их комплекты: ``increments`` — строки
+    ``increments[]`` снимка, поэтому «покрытие» и «что отгружается» не могут
+    разойтись по составу.
+
+    Раздел цикла — разделы документов его комплектов (В3 группировки): правило
+    OR §5.3.1 означает, что цикл с разделами «ЭС» и «ИОС» засчитывается
+    в **каждый** из них, и это учтено на двух уровнях — ``waves_count``
+    (цикл в каждый свой раздел) и ``increments_count`` (комплект в каждый свой
+    раздел). Отсюда сумма строк может превышать число комплектов этапа.
+    """
+    scope = _scope_codes(stage.section_scope)
+    if scope is None:
+        # Область не объявлена: считать не по чему, покрытия нет (§5.8:
+        # `section_coverage = null` при `coverage_applied = false`).
+        return {
+            'coverage_applied': False,
+            'section_scope': None,
+            'section_coverage': None,
+            'uncovered_sections': [],
+            'out_of_scope_waves': 0,
+        }
+
+    scope_keys = {section_code_key(code) for code in scope}
+    sections = _sections_by_code(project, scope)
+    increment_keys = _increment_section_keys(
+        [increment.pk for increment in increments],
+    )
+    wave_keys = defaultdict(set)
+    for wave_id in wave_ids:
+        # Цикл этапа без комплектов остаётся в словаре с пустым множеством:
+        # «разделов нет» — не то же, что «цикл вне области» (его не обвиняем).
+        wave_keys[wave_id]
+    for increment in increments:
+        wave_keys[increment.wave_id] |= increment_keys.get(increment.pk, set())
+    statuses = _current_statuses(increments)
+
+    indexed = []
+    for code in scope:
+        key = section_code_key(code)
+        hits = [
+            increment for increment in increments
+            if key in increment_keys.get(increment.pk, ())
+        ]
+        sections_count = len(hits)
+        row = {
+            'code': code,
+            'section_state': sections.get(key, {}).get(
+                'state', Section.STATE_ARCHIVED,
+            ),
+            'waves_count': sum(1 for keys in wave_keys.values() if key in keys),
+            'increments_count': sections_count,
+            'accepted_count': sum(
+                1 for increment in hits
+                if statuses.get(increment.pk) in ACCEPTED_STATUSES
+            ),
+            'has_gap': sections_count == 0,
+        }
+        order = sections.get(key, {}).get('order', _ORDER_MISSING)
+        indexed.append(((order, key), row))
+    indexed.sort(key=lambda item: item[0])
+    rows = [row for _, row in indexed]
+
+    return {
+        'coverage_applied': True,
+        'section_scope': scope,
+        'section_coverage': rows,
+        # Правило 4 §5.8.1: ровно коды с `has_gap=true`, из тех же строк.
+        'uncovered_sections': [row['code'] for row in rows if row['has_gap']],
+        # §5.3.1: цикл вне области не отвязывается, а диагностируется. Цикл
+        # считается вне области, только если разделы у него есть и ни один не
+        # входит в область; цикл без разделов не обвиняется — доказательства нет.
+        'out_of_scope_waves': sum(
+            1 for keys in wave_keys.values()
+            if keys and not (keys & scope_keys)
+        ),
+    }
+
+
 def build_increments_snapshot(project, stage):
     """Снимок К3 для этапа ``stage`` проекта ``project`` (§4, §5.6).
 
@@ -159,13 +344,21 @@ def build_increments_snapshot(project, stage):
     )
     rows = [_increment_row(increment, registry) for increment in increments]
     unassigned = unassigned_increments(project)
+    coverage = section_coverage(project, stage, wave_ids, increments)
 
+    # Покрытие входит в канонический JSON факта: смена области в ГИП меняет
+    # `payload_version` снимка, даже если комплекты не менялись (§5.8.1 п. 3).
     fact = {
         'schema_version': SCHEMA_SETS,
         'release_stage_external_id': stage.external_id,
         'project_code': project.code,
         'increments': rows,
         'unassigned_increments': unassigned,
+        'coverage_applied': coverage['coverage_applied'],
+        'section_scope': coverage['section_scope'],
+        'section_coverage': coverage['section_coverage'],
+        'uncovered_sections': coverage['uncovered_sections'],
+        'out_of_scope_waves': coverage['out_of_scope_waves'],
     }
     payload = dict(fact)
     payload['payload_version'] = f'{SCHEMA_SETS}.{_digest12(fact)}'
@@ -174,9 +367,11 @@ def build_increments_snapshot(project, stage):
 
 
 __all__ = [
+    'ACCEPTED_STATUSES',
     'REGISTRY_OBJECT_TYPE_INCREMENT',
     'SCHEMA_SETS',
     'build_increments_snapshot',
+    'section_coverage',
     'stage_wave_ids',
     'unassigned_increments',
 ]
