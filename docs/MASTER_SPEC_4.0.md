@@ -354,6 +354,7 @@
 - **Объём по реестру:** R15-часть 1 — реестр соответствия «элемент состава работ ↔ задание ↔ комплект ↔ том», идемпотентная синхронизация; связь цикла с релиз-этапом (release_stage_ref); регресс печатных форм 9/9а и 10; приёмочный аудит вехи Ф2.
 - **Критерии готовности:** задания и комплекты пилотного объекта имеют external_id; повторная синхронизация не создаёт дублей; burn-up этапа в СОД готов к сверке с ГИП-Ассистентом (Ф3).
 - **Зависимости:** контракт К1 (проектирование начинается здесь, реализация — Ф3).
+- **Уточнение 15.12.2026:** часть Ф2.3 — **реестр `external_id` (С7 контракта)** — выполнена досрочно вместе с Э2/Ф3.0, см. пакет **Ф3.0.2** ниже. Остаток пакета Ф2.3 не закрыт: связь цикла с релиз-этапом (`release_stage_ref`, С5), регресс печатных форм 9/9а и 10, приёмочный аудит вехи.
 
 ---
 
@@ -369,6 +370,15 @@
 - **Критерии готовности выполнены:** `makemigrations --check` — «No changes detected»; `manage.py check` — 0 issues; цикл upgrade → `migrate --check` → downgrade до `0057` → upgrade пройден на dev-базе `sod` (до и после — 26 строк; после backfill: `active`/`preset` 26 из 26, марок 9, `parent_code` 0 — строк-подразделов в базе нет); `storage` — 1227 тестов OK, `external_api` — 70 тестов OK; снимок К0-a больше не подставляет значения (проверено контрактными тестами).
 - **Вне объёма (N/A):** маршрут задания ГИП (§3.7, пакет С14) не реализовывался — в модели есть только признаки `origin='assigned'`/`assigned_by_label`/`assigned_at`; `create_section()` такой origin отвергает, чтобы признак нельзя было поставить мимо задания.
 - **Документация:** `docs/ARCHITECTURE.md` 1.33 (модель `Section`, жизненный цикл раздела), `docs/PROGRESS.md` (запись 15.12.2026).
+
+### Ф3.0.2 «С7 контракта (ред. 2.5): реестр `external_id` и отчёт о дублях (В11)» — выполнено 15.12.2026
+
+Ссылка на источник истины — `docs/SPINE_CONTRACTS_K1_K5.md` ред. 2.5, §7.1 (тройка идемпотентности и версия факта), §7.2 (состав таблицы `spine_external_id`, ограничения, В11), §7.3 (поведение при повторе), §9 (строка С7). Спека не правилась. Оценка контракта — **M**: пакет с миграцией.
+
+- **Что сделано (СОД):** модель `SpineExternalId` (`storage/domain/spine_models.py`, таблица `spine_external_id`) — одна таблица на все контракты: `project` (изоляция проекта), `source`, `external_id`, `object_type` (перечень §7.2, включая `release_stage` и `assignment`), `object_id`, `payload_version`, `payload_hash`, `call_key`, `is_active`, `created_at`/`superseded_at`; ограничения — partial unique `(project, source, external_id) WHERE is_active`, unique `(project, source, external_id, payload_version)`, index `(project, object_type, external_id)`, все в `Meta` модели; миграция `storage.0059_spine_external_id_registry` (обратима). Сервис `storage/domain/services/spine_external_ids.py`: `register_external_id` (§7.3 — `duplicate` на тот же хеш, `409` на ту же версию с другим хешем, `422` на откат, закрытие прежней версии при новой), `get_external_id` по тройке, `list_external_ids` — журнал по `object_type` (в том числе будущие задания `assignment`). Отчёт о дублях (В11) — `storage/domain/services/external_id_duplicates.py` + `manage.py report_external_id_duplicates`.
+- **Критерии готовности выполнены:** `makemigrations --check` — «No changes detected»; `manage.py check` — 0 issues; цикл upgrade → `migrate --check` → downgrade до `0058` → upgrade пройден на dev-базе `sod` (`SELECT datname` сверен; 113 → 114 записей в `django_migrations`, 0 строк в реестре до и после — таблица новая); `storage` + `external_api` — 1340 тестов OK (добавлено 28); отчёт о дублях запускается и печатает числа по четырём полям (на dev-базе: `Issue` 6 строк / заполнено 0, `DesignTask` 2/0, `RfiTask` 0/0, `Increment` 2/0 — дублей 0); `UNIQUE` на денормализованные поля **не добавлен** — по В11 это следующий шаг после отчёта.
+- **Вне объёма (N/A):** реестр не подключён к К1/К2/К4/К5-потокам; чтение заголовка `Idempotency-Key` из HTTP и регистрация фактов приходят с пакетами С4 (К2) и С14 (задание) — в сервисе уже есть `call_key` и правила §7.1/§7.3, которых этим пакетам не хватит лишь на разбор заголовка.
+- **Документация:** `docs/ARCHITECTURE.md` 1.35 (модель `SpineExternalId` в §3.2), `docs/PROGRESS.md` (запись 15.12.2026). Worklog — `C:\Users\abelo\Stream Harness\_analysis\sod_s7_external_id_registry.md`.
 
 ### Ф3.0 «С15 контракта (ред. 2.4): стадия ПП, ПП-пресет и выравнивание ПД `P → PD`» — выполнено 14.12.2026
 

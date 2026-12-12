@@ -479,3 +479,23 @@ from storage.domain.services.spine_sections import (
     iso_z,
     preset_key,
 )
+
+from storage.domain.services.spine_external_ids import (
+    EXTERNAL_ID_MAX_LENGTH,
+    STATUS_DUPLICATE,
+    STATUS_OK,
+    ExternalIdConflict,
+    ExternalIdFactInvalid,
+    ExternalIdRegistryError,
+    ExternalIdVersionRollback,
+    RegistrationResult,
+    get_external_id,
+    list_external_ids,
+    register_external_id,
+)
+
+from storage.domain.services.external_id_duplicates import (
+    DuplicateValue,
+    FieldDuplicates,
+    collect_external_id_duplicates,
+)

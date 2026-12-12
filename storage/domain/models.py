@@ -2445,3 +2445,10 @@ class InboxCommand(models.Model):
 
     def __str__(self):
         return f'Inbox({self.project.code}, seq={self.seq}, {self.type})'
+
+
+# Пакет С7: реестр ``external_id`` спайна (§7.2 контракта). Модель живёт в
+# отдельном модуле (правило «файл ≤ 800 строк»), но должна быть импортирована
+# здесь: Django обнаруживает модели приложения через ``storage.models`` →
+# ``storage.domain.models``, и без этого импорта ``makemigrations`` её не увидит.
+from storage.domain.spine_models import SpineExternalId  # noqa: E402,F401
