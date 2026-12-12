@@ -17,6 +17,7 @@
 
 from external_api.tests.test_k3_sets_api import STAGE_ID, STAGE_ID_2, K3TestBase
 from storage.domain.models import Section
+from storage.domain.services.section_lifecycle import SECTION_REMOVED, remove_section
 from storage.domain.spine_models import SpineReleaseStage
 from waves.domain.models import Increment, IncrementItem, IncrementStatusLog
 
@@ -254,6 +255,106 @@ class CoverageRowsTests(CoverageTestBase):
         body = self.body()
 
         self.assertEqual(body['uncovered_sections'], ['ТХ'])
+
+
+class CoverageMissingStateTests(CoverageTestBase):
+    """Третье состояние ``section_state="missing"`` (дополнение 2.6 № 2, `К3-4`).
+
+    Сценарий достижим и без обхода контракта: пустой раздел (без документов и
+    назначений) удаляется **физически** — `remove_section()` держит §3.5, —
+    а код остаётся в `section_scope` этапа, потому что приём К2 был раньше.
+    До `К3-4` снимок подставлял такому коду `archived`, то есть сообщал
+    состояние, которого не наблюдал (§2.3, «честное отсутствие»).
+
+    Матрица: раздела нет → `missing` + WARNING в лог (один на снимок, с кодом
+    раздела и проектом); существующий раздел по-прежнему отдаёт `active` либо
+    `archived`; порядок строки (в конец) и арифметика покрытия не меняются;
+    инвариант «`uncovered_sections` ≡ множество `has_gap`» держится.
+    """
+
+    LOGGER_NAME = 'waves.domain.k3_sets'
+
+    def drop_section(self, section):
+        """Физическое удаление пустого раздела — через сервис, а не мимо него."""
+        self.assertEqual(remove_section(section), SECTION_REMOVED)
+        self.assertFalse(Section.objects.filter(pk=section.pk).exists())
+
+    def test_missing_section_reported_as_missing_with_warning(self):
+        """Код в области, раздела нет → ``missing``, а не подставленный `archived`."""
+        self.stage_with_scope(['АР', 'КР'])
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        self.drop_section(self.section_kr)
+
+        with self.assertLogs(self.LOGGER_NAME, level='WARNING') as logs:
+            body = self.body()
+
+        self.assertEqual(self.row_of(body, 'КР')['section_state'], 'missing')
+        self.assertIn('КР', logs.output[0], 'код раздела обязан быть в логе')
+        self.assertIn(self.project.code, logs.output[0], 'проект обязан быть в логе')
+
+    def test_missing_row_goes_last_and_stays_gap(self):
+        """Порядок строки и арифметика прежние: `missing` — не «покрыто»."""
+        self.stage_with_scope(['АР', 'КР', 'ТХ'])
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        self.drop_section(self.section_kr)
+
+        with self.assertLogs(self.LOGGER_NAME, level='WARNING'):
+            body = self.body()
+
+        codes = [row['code'] for row in body['section_coverage']]
+        self.assertEqual(codes[-1], 'КР', 'исчезнувший раздел — в конце списка')
+        row = self.row_of(body, 'КР')
+        self.assertEqual(row['increments_count'], 0)
+        self.assertEqual(row['waves_count'], 0)
+        self.assertEqual(row['accepted_count'], 0)
+        self.assertTrue(row['has_gap'])
+        self.assertEqual(
+            body['uncovered_sections'], ['ТХ', 'КР'],
+            'uncovered_sections — ровно коды с has_gap (§5.8.1 п. 4), '
+            'в порядке строк покрытия',
+        )
+        present = self.row_of(body, 'АР')
+        self.assertFalse(present['has_gap'])
+        self.assertEqual(present['increments_count'], 1)
+        self.assertEqual(present['section_state'], Section.STATE_ACTIVE)
+
+    def test_archived_and_missing_are_distinguishable(self):
+        """Наличие раздела — `archived`, отсутствие — `missing`: это разные факты."""
+        self.stage_with_scope(['АР', 'ТХ', 'КР'])
+        wave = self._wave(sections=[self.section_archived])
+        self.bind(wave)
+        self.drop_section(self.section_kr)
+
+        with self.assertLogs(self.LOGGER_NAME, level='WARNING'):
+            body = self.body()
+
+        self.assertEqual(
+            self.row_of(body, 'ТХ')['section_state'], Section.STATE_ARCHIVED,
+        )
+        self.assertEqual(self.row_of(body, 'КР')['section_state'], 'missing')
+
+    def test_warning_is_one_per_snapshot(self):
+        """Два исчезнувших раздела — одна запись в логе, оба кода в ней."""
+        self.stage_with_scope(['АР', 'КР', 'ТХ'])
+        self.drop_section(self.section_kr)
+        self.drop_section(self.section_archived)
+
+        with self.assertLogs(self.LOGGER_NAME, level='WARNING') as logs:
+            body = self.body()
+
+        warns = [line for line in logs.output if 'missing' in line]
+        self.assertEqual(len(warns), 1, logs.output)
+        self.assertIn('КР', warns[0])
+        self.assertIn('ТХ', warns[0])
+        self.assertEqual(
+            {
+                row['code'] for row in body['section_coverage']
+                if row['section_state'] == 'missing'
+            },
+            {'КР', 'ТХ'},
+        )
 
 
 class CoverageOrRuleTests(CoverageTestBase):

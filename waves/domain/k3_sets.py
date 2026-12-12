@@ -33,6 +33,11 @@
   правило OR) — поэтому сумма ``increments_count`` по строкам может превышать
   число комплектов этапа, а итоги суммированием не выводятся (правило 2);
 * ``has_gap`` ⇔ ``increments_count == 0`` (правило 1);
+* ``section_state`` трёхзначен с дополнения 2.6 № 2 (пункт К3-4):
+  ``active``/``archived`` — состояние раздела из БД, ``missing`` — кода нет в
+  актуальном составе проекта (подставлять ``archived`` запрещено, §2.3);
+  такой дрейф «область vs состав» не проходит молча — в лог уходит WARNING
+  (один на снимок), а порядок строки и арифметика покрытия не меняются;
 * ``uncovered_sections`` — ровно коды с ``has_gap=true`` (правило 4);
 * покрытие входит в канонический JSON факта, то есть в ``payload_version``
   (правило 3): смена области в ГИП меняет версию снимка, даже если комплекты
@@ -77,6 +82,15 @@ ACCEPTED_STATUSES = frozenset({
 
 # Ключ сортировки разделов, которых нет в проекте: в конец списка.
 _ORDER_MISSING = 10 ** 9
+
+# Третье значение ``section_state`` (дополнение 2.6 № 2, пункт К3-4): код
+# объявлен в области этапа, но раздела с таким кодом **нет в актуальном
+# составе проекта** — раздел удалён физически (§3.5: пустой раздел без
+# документов и назначений удаляется, занятый уходит в архив). Это **не**
+# состояние раздела в БД: ``Section.state`` знает только ``active`` и
+# ``archived``, а ``missing`` — наблюдение снимка, поэтому константа живёт
+# здесь, а не в модели.
+SECTION_STATE_MISSING = 'missing'
 
 
 def _digest12(data) -> str:
@@ -220,9 +234,11 @@ def _sections_by_code(project, codes):
 
     ``order`` — порядок строк покрытия (§5.8: «порядок — ``order`` из К0-a»),
     ``state`` — состояние раздела на момент снимка (§5.8.1: ``active`` либо
-    ``archived``). Выборка идёт по проекту целиком, без ``code__in``: разделов
-    в проекте ≤ ~60 (§3.1), а сравнение всё равно нормализованное — точное
-    совпадение строк здесь ничего не гарантирует.
+    ``archived``). Раздела, которого в проекте нет, в словаре нет вовсе, и
+    ``section_coverage()`` отдаёт для него третье значение ``missing`` (К3-4) —
+    сама эта выборка подстановок не делает. Выборка идёт по проекту целиком,
+    без ``code__in``: разделов в проекте ≤ ~60 (§3.1), а сравнение всё равно
+    нормализованное — точное совпадение строк здесь ничего не гарантирует.
     """
     keys = {section_code_key(code) for code in codes}
     result = {}
@@ -305,6 +321,20 @@ def section_coverage(project, stage, wave_ids, increments):
 
     scope_keys = {section_code_key(code) for code in scope}
     sections = _sections_by_code(project, scope)
+    missing_codes = [
+        code for code in scope if section_code_key(code) not in sections
+    ]
+    if missing_codes:
+        # К3-4: код объявлен в области, но раздела с ним в актуальном составе
+        # проекта нет — дрейф «область vs состав» перестаёт быть бесшумным.
+        # Один WARNING на снимок, с кодом раздела и проектом: иначе исчезнувший
+        # раздел молча читался бы как архивный.
+        logger.warning(
+            'снимок К3: коды области отсутствуют в актуальном составе проекта '
+            '%s (%s) — section_state=%s, раздел удалён физически; порядок '
+            'строки и арифметика покрытия не меняются (К3-4)',
+            project.code, ', '.join(missing_codes), SECTION_STATE_MISSING,
+        )
     increment_keys = _increment_section_keys(
         [increment.pk for increment in increments],
     )
@@ -325,10 +355,14 @@ def section_coverage(project, stage, wave_ids, increments):
             if key in increment_keys.get(increment.pk, ())
         ]
         sections_count = len(hits)
+        section = sections.get(key)
         row = {
             'code': code,
-            'section_state': sections.get(key, {}).get(
-                'state', Section.STATE_ARCHIVED,
+            # К3-4: раздела нет в составе проекта — отдаётся ``missing``, а не
+            # подставленный ``archived``: архив у несуществующего раздела не
+            # наблюдался (§2.3, честное отсутствие).
+            'section_state': (
+                section['state'] if section else SECTION_STATE_MISSING
             ),
             'waves_count': sum(1 for keys in wave_keys.values() if key in keys),
             'increments_count': sections_count,
