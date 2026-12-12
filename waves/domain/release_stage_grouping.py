@@ -32,6 +32,18 @@
 Ручное отнесение заполняет **пустую** привязку и не отбирает цикл у другого
 этапа (перевешивание личности этапа в v1 не поддержано — §5.4).
 
+**Ручное ``attach`` областью не сужается — и счётчик пропусков это учитывает
+(С5-2, дополнение MINOR).** Ручной ``attach`` — явный перечень лида, а не
+кандидат автоматики, поэтому область этапа его не отсекает: решение лида
+приоритетнее области (§5.3.1), и поведение от этой правки не меняется. Но
+диагностика обязана быть честной: циклы ручного ``attach``, у которых
+привязка уже занята и которые при этом **вне области** этапа (разделы есть и
+ни один не входит в ``section_scope``), — не «пропущенные кандидаты», а
+циклы вне области. Они считаются отдельным счётчиком
+:attr:`WaveGroupingResult.manual_out_of_scope` и в ``skipped_assigned`` не
+входят; правило «доказательства нет» то же, что у ``out_of_scope_waves``
+(§5.8.1 п. 8): цикл без разделов «вне области» не считается.
+
 **Смена границ после группировки (§5.4).** Приём с изменёнными плановыми
 датами уже сгруппированные циклы **не** переотносит (§5.4, строка «Смена
 границ (даты)»), но и молчать об этом нельзя: иначе ГИП увидит новые границы и
@@ -137,14 +149,20 @@ class WaveGroupingResult:
     потому что цикл уже отнесён (к этому или другому этапу, В2): циклы рамки с
     непустой привязкой (при заданной области — только те, чьи разделы в неё
     входят, С5-2) плюс ручные ``attach``, не заполнившиеся из-за занятой
-    привязки (без двойного счёта); ``warnings`` — коды замечаний для
-    ``details.warnings[]`` (§5.2.1); ``frame_applied`` — сработала ли рамка
-    (``False`` у отмены, у закрытого этапа и у этапа без плановых дат).
+    привязки и **входящие** в область (без двойного счёта);
+    ``manual_out_of_scope`` — ручные ``attach`` с занятой привязкой, которые
+    при этом **вне** области этапа (разделы есть и ни один не входит в
+    ``section_scope``): это не пропуск кандидата, а цикл вне области, и в
+    ``skipped_assigned`` он не входит (учёт «вне области», §5.8.1 п. 8);
+    ``warnings`` — коды замечаний для ``details.warnings[]`` (§5.2.1);
+    ``frame_applied`` — сработала ли рамка (``False`` у отмены, у закрытого
+    этапа и у этапа без плановых дат).
     """
 
     grouped: tuple = ()
     detached: tuple = ()
     skipped_assigned: int = 0
+    manual_out_of_scope: int = 0
     warnings: tuple = ()
     frame_applied: bool = False
 
@@ -471,7 +489,7 @@ def _group_by_frame(
         }
 
     manual = _manual_attach(project, external_id, decision, detach_ids)
-    skipped_assigned = _already_assigned_count(
+    skipped_assigned, manual_out_of_scope = _already_assigned_count(
         project, decision, detach_ids,
         (planned_start_date, planned_end_date),
         scope_keys,
@@ -489,16 +507,17 @@ def _group_by_frame(
     logger.info(
         'группировка этапа %r проекта %s: рамка %s..%s, область %s, '
         'кандидатов %s, отнесено %s (вручную %s), снято вручную %s, '
-        'уже отнесено и пропущено %s',
+        'уже отнесено и пропущено %s (вне области, не пропуск: %s)',
         external_id, project.code, planned_start_date, planned_end_date,
         'все разделы' if scope_keys is None else sorted(scope_keys),
         len(candidates), len(grouped), len(manual), len(detached),
-        skipped_assigned,
+        skipped_assigned, manual_out_of_scope,
     )
     return WaveGroupingResult(
         grouped=grouped,
         detached=detached,
         skipped_assigned=skipped_assigned,
+        manual_out_of_scope=manual_out_of_scope,
         warnings=frame_warnings,
         frame_applied=True,
     )
@@ -530,6 +549,11 @@ def _manual_attach(project, external_id, decision, detach_ids):
 def _already_assigned_count(project, decision, detach_ids, frame, scope_keys=None):
     """Сколько кандидатов пропущено: цикл уже отнесён (В2, §5.3 шаг 5).
 
+    Возвращает пару ``(skipped, manual_out_of_scope)``: ``skipped`` — сколько
+    кандидатов пропущено (в ответ приёма и в журнал), ``manual_out_of_scope`` —
+    сколько циклов ручного ``attach`` не посчитано пропуском, потому что они
+    вне области этапа.
+
     Считаются оба вида пропуска, без двойного счёта: циклы рамки с непустой
     привязкой (автоматика их не переотносит) и циклы из ручного ``attach``,
     у которых привязка уже занята. Снятые (``detach``) в счёт не идут — снятый
@@ -539,9 +563,17 @@ def _already_assigned_count(project, decision, detach_ids, frame, scope_keys=Non
     отбирает кандидатов автоматики (:func:`_group_by_frame`): пропущенным
     считается только то, что автоматика действительно рассматривала. Без этого
     счётчик при заданной области завышался на циклы, кандидатами не бывшие, —
-    в том числе отнесённые к другим этапам вне области (С5-2). Ручной
-    ``attach`` областью не сужается ни здесь, ни в :func:`_manual_attach`: это
-    явный перечень лида, а не кандидат автоматики.
+    в том числе отнесённые к другим этапам вне области (С5-2).
+
+    Ручной ``attach`` областью **не сужается** — ни здесь, ни в
+    :func:`_manual_attach`: это явный перечень лида, а ручное решение
+    приоритетнее области (§5.3.1), поэтому поведение от учёта не меняется.
+    Но считать такие циклы «пропущенными кандидатами» неверно: цикл, чьи
+    разделы все вне области, пропуском этапа не был. Он уходит в отдельный
+    счётчик ``manual_out_of_scope`` — учёт «вне области», а не «пропущено».
+    Правило «доказательства нет» то же, что у ``out_of_scope_waves``
+    (§5.8.1 п. 8): цикл **без** разделов вне области не считается — пустое
+    множество разделов не доказывает, что он вне области.
     """
     start, end = frame
     assigned = set(
@@ -559,14 +591,26 @@ def _already_assigned_count(project, decision, detach_ids, frame, scope_keys=Non
             if sections.get(wave_id, set()) & scope_keys
         }
     manual = [pk for pk in decision.attach if pk not in detach_ids]
+    manual_out_of_scope = 0
     if manual:
-        assigned.update(
+        manual_bound = set(
             Wave.objects
             .filter(project=project, pk__in=manual)
             .exclude(_empty_binding())
             .values_list('pk', flat=True)
         )
-    return len(assigned)
+        if scope_keys is not None and manual_bound:
+            # Разделы есть и ни один не в области — только это «вне области».
+            manual_sections = _wave_section_keys(manual_bound)
+            outside = {
+                wave_id for wave_id in manual_bound
+                if manual_sections.get(wave_id)
+                and not (manual_sections.get(wave_id) & scope_keys)
+            }
+            manual_out_of_scope = len(outside)
+            manual_bound -= outside
+        assigned.update(manual_bound)
+    return len(assigned), manual_out_of_scope
 
 
 __all__ = [
