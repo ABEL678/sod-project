@@ -486,6 +486,7 @@ from storage.domain.services.spine_external_ids import (
     STATUS_OK,
     ExternalIdConflict,
     ExternalIdFactInvalid,
+    ExternalIdObjectMismatch,
     ExternalIdRegistryError,
     ExternalIdVersionRollback,
     RegistrationResult,

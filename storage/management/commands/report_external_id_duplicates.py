@@ -28,6 +28,11 @@ class Command(BaseCommand):
             'Пустые и NULL значения дублями не считаются; '
             'сравнение — в пределах проекта.'
         )
+        self.stdout.write(
+            'Внимание (В11): у Issue граница проекта идёт через '
+            'document.project — UNIQUE по такому пути в PostgreSQL невыразим, '
+            'потребуется денормализованное поле project_id.'
+        )
         for field in report:
             self.stdout.write('')
             self.stdout.write(f'{field.label}')

@@ -12,6 +12,10 @@
   ``superseded_at``), а не удаляет её;
 * изоляция проектов: один и тот же ``external_id`` в двух проектах не
   конфликтует и читается раздельно;
+* личность объекта неизменна (§7.1): тот же ``external_id`` нельзя перевесить
+  на другой объект (ни через ``duplicate``, ни через новую версию), а законная
+  смена версии того же объекта проходит — ``get_external_id`` чужой объект не
+  возвращает;
 * журнал по типу объекта (``object_type="assignment"``, §7.2) читается в
   пределах проекта.
 
@@ -30,6 +34,7 @@ from storage.domain.services import (
     STATUS_OK,
     ExternalIdConflict,
     ExternalIdFactInvalid,
+    ExternalIdObjectMismatch,
     ExternalIdVersionRollback,
     get_external_id,
     list_external_ids,
@@ -118,10 +123,12 @@ class RegistryRegisterTests(RegistryTestBase):
     def test_new_version_closes_previous_row(self):
         first = self._register()
 
+        # Смена версии — это новый факт о том же объекте (§7.1): object_id
+        # остаётся прежним, иначе это уже перевешивание идентификатора,
+        # которое отвергается (см. RegistryObjectIdentityTests).
         second = self._register(
             payload_version='k2-stage-v1.bbbb',
             payload_hash=HASH_B,
-            object_id='43',
         )
 
         self.assertEqual(second.status, STATUS_OK)
@@ -130,7 +137,8 @@ class RegistryRegisterTests(RegistryTestBase):
         self.assertFalse(first_row.is_active)
         self.assertIsNotNone(first_row.superseded_at)
         self.assertTrue(second.row.is_active)
-        self.assertEqual(second.row.object_id, '43')
+        self.assertEqual(second.row.object_id, '42')
+        self.assertEqual(second.row.payload_version, 'k2-stage-v1.bbbb')
         self.assertEqual(
             SpineExternalId.objects.filter(is_active=True).count(), 1,
         )
@@ -197,8 +205,13 @@ class RegistryRegisterTests(RegistryTestBase):
             {'object_type': 'unknown_type'},
             {'payload_hash': 'not-a-hash'},
             {'external_id': ''},
+            {'external_id': ' '},
+            {'external_id': '   '},
             {'external_id': 'x' * 101},
             {'source': ''},
+            {'source': 'assitant'},
+            {'object_id': '   '},
+            {'payload_version': ' '},
             {'call_key': 'k' * 121},
         )
         for overrides in cases:
@@ -206,6 +219,145 @@ class RegistryRegisterTests(RegistryTestBase):
                 with self.assertRaises(ExternalIdFactInvalid):
                     self._register(**overrides)
         self.assertEqual(SpineExternalId.objects.count(), 0)
+
+    def test_registration_of_absent_project_is_domain_error(self):
+        """Проекта нет в БД — доменный отказ, а не ``Project.DoesNotExist``."""
+        with self.assertRaises(ExternalIdFactInvalid):
+            self._register(project=Project(pk=999999))
+
+
+class RegistryObjectIdentityTests(RegistryTestBase):
+    """§7.1: один ``external_id`` = один объект; версия — не личность.
+
+    Ключевое: перевешивание идентификатора на другой объект — отказ, а не
+    молчаливая перезапись; законная смена версии того же объекта проходит.
+    """
+
+    def test_relinking_external_id_to_other_object_is_rejected(self):
+        first = self._register()
+
+        with self.assertRaises(ExternalIdObjectMismatch) as ctx:
+            self._register(
+                payload_version='k2-stage-v1.bbbb',
+                payload_hash=HASH_B,
+                object_id='43',
+            )
+
+        # Отказ явный и объясняет расхождение, а не «просто ошибка».
+        self.assertIn('release_stage#42', str(ctx.exception))
+        self.assertIn('release_stage#43', str(ctx.exception))
+        self.assertEqual(SpineExternalId.objects.count(), 1)
+        active = SpineExternalId.objects.get(is_active=True)
+        self.assertEqual(active.pk, first.row.pk)
+        self.assertEqual(active.object_id, '42')
+        self.assertEqual(active.payload_version, 'k2-stage-v1.aaaa')
+
+    def test_relinking_to_other_object_type_is_rejected(self):
+        self._register()
+
+        with self.assertRaises(ExternalIdObjectMismatch):
+            self._register(
+                object_type='issue',
+                payload_version='k2-stage-v1.bbbb',
+                payload_hash=HASH_B,
+            )
+
+        self.assertEqual(SpineExternalId.objects.count(), 1)
+        self.assertEqual(
+            SpineExternalId.objects.get(is_active=True).object_type,
+            'release_stage',
+        )
+
+    def test_relinking_is_not_masked_by_idempotent_duplicate(self):
+        """Повтор того же факта под другим объектом — отказ, а не ``duplicate``.
+
+        Иначе сервис вернул бы вызывающему строку чужого объекта как успех.
+        """
+        self._register()
+
+        with self.assertRaises(ExternalIdObjectMismatch):
+            self._register(object_id='43')
+
+        self.assertEqual(SpineExternalId.objects.count(), 1)
+
+    def test_get_external_id_never_returns_foreign_object(self):
+        self._register()
+        with self.assertRaises(ExternalIdObjectMismatch):
+            self._register(
+                payload_version='k2-stage-v1.bbbb',
+                payload_hash=HASH_B,
+                object_id='43',
+            )
+
+        match = get_external_id(
+            project=self.project, source='assistant', external_id='stage-1',
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.object_type, 'release_stage')
+        self.assertEqual(match.object_id, '42')
+
+    def test_legal_version_change_of_same_object_passes(self):
+        first = self._register()
+
+        second = self._register(
+            payload_version='k2-stage-v1.bbbb',
+            payload_hash=HASH_B,
+        )
+
+        self.assertEqual(second.status, STATUS_OK)
+        self.assertEqual(second.row.object_type, 'release_stage')
+        self.assertEqual(second.row.object_id, '42')
+        self.assertEqual(SpineExternalId.objects.count(), 2)
+        self.assertFalse(SpineExternalId.objects.get(pk=first.row.pk).is_active)
+        match = get_external_id(
+            project=self.project, source='assistant', external_id='stage-1',
+        )
+        self.assertEqual(match.pk, second.row.pk)
+        self.assertEqual(match.object_id, '42')
+
+    def test_other_project_may_keep_its_own_object(self):
+        """Изоляция: отказ по одному проекту не трогает чужой проект."""
+        own = self._register()
+        self._register(project=self.other_project, object_id='99')
+        with self.assertRaises(ExternalIdObjectMismatch):
+            self._register(
+                payload_version='k2-stage-v1.bbbb',
+                payload_hash=HASH_B,
+                object_id='43',
+            )
+
+        self.assertEqual(
+            get_external_id(
+                project=self.project,
+                source='assistant',
+                external_id='stage-1',
+            ).pk,
+            own.row.pk,
+        )
+        self.assertEqual(
+            get_external_id(
+                project=self.other_project,
+                source='assistant',
+                external_id='stage-1',
+            ).object_id,
+            '99',
+        )
+
+    def test_payload_version_and_hash_consistency_is_caller_duty(self):
+        """Сервис не сверяет суффикс версии с хешем — это обязанность вызывающего.
+
+        Формула §7.1 (``<schema>.<sha256 факта>[:12]>``) считается в пакетах
+        К1/К2/С4, где живёт канонический JSON факта. Поведение §7.3 от этого не
+        зависит: откат распознаётся по хешу, а не по строке версии.
+        """
+        result = self._register(
+            payload_version='k2-stage-v1.abc', payload_hash=HASH_A,
+        )
+
+        self.assertEqual(result.status, STATUS_OK)
+        self.assertEqual(result.row.payload_version, 'k2-stage-v1.abc')
+        self.assertEqual(result.row.payload_hash, HASH_A)
 
 
 class RegistryConstraintTests(RegistryTestBase):

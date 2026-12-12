@@ -16,6 +16,7 @@ from io import StringIO
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
 
 from issues.models import Issue
@@ -240,7 +241,14 @@ class DuplicatesReportTests(DuplicatesReportTestBase):
         self.assertEqual(issue_report.affected_projects, 2)
 
     def test_denormalized_fields_have_no_unique_constraint(self):
-        """В11: ``UNIQUE`` на четыре поля не вводится — отчёт лишь показывает дубли."""
+        """В11: ``UNIQUE`` на четыре поля не вводится — отчёт лишь показывает дубли.
+
+        Проверяется не только ``field.unique`` (это поймало бы лишь
+        однопольное ограничение), но и **фактический** DDL таблицы: любой
+        уникальный индекс или констрейнт, покрывающий ``external_id`` — одно-
+        или многопольный. Будущий шаг В11 — как раз ``UNIQUE (project,
+        external_id)``, и он должен красить этот тест, а не проходить мимо.
+        """
         for model, field_name in (
             (Issue, 'external_id'),
             (DesignTask, 'external_id'),
@@ -250,12 +258,31 @@ class DuplicatesReportTests(DuplicatesReportTestBase):
             with self.subTest(model=model.__name__):
                 field = model._meta.get_field(field_name)
                 self.assertFalse(field.unique)
-                unique_constraints = [
-                    constraint.fields
+                # 1. Ограничения модели: никакое уникальное не упоминает поле.
+                unique_field_sets = [
+                    list(constraint.fields)
                     for constraint in model._meta.constraints
-                    if hasattr(constraint, 'fields')
+                    if getattr(constraint, 'fields', None)
                 ]
-                self.assertNotIn([field_name], unique_constraints)
+                for fields in unique_field_sets:
+                    self.assertNotIn(field_name, fields)
+                # 2. Фактический DDL: ни один уникальный индекс таблицы не
+                #    покрывает колонку (учитывает и multi-column UNIQUE).
+                with connection.cursor() as cursor:
+                    db_constraints = connection.introspection.get_constraints(
+                        cursor, model._meta.db_table,
+                    )
+                covering = sorted(
+                    name
+                    for name, constraint in db_constraints.items()
+                    if constraint.get('unique')
+                    and field.column in (constraint.get('columns') or ())
+                )
+                self.assertEqual(
+                    covering, [],
+                    f'{model.__name__}.{field_name}: в БД появилась '
+                    f'уникальность {covering}, а по В11 её вводить нельзя',
+                )
 
 
 class ReportCommandTests(DuplicatesReportTestBase):
@@ -282,6 +309,7 @@ class ReportCommandTests(DuplicatesReportTestBase):
         self.assertIn(DUPLICATE, output)
         self.assertIn('— 2 строки', output)
         self.assertIn('UNIQUE на денормализованные поля не вводится', output)
+        self.assertIn('у Issue граница проекта идёт через document.project', output)
 
     def test_command_reports_absence_of_duplicates(self):
         output = self._run()

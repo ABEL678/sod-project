@@ -22,6 +22,11 @@
   он принадлежит проекту через документ (``document.project``), так же как
   его ищет синхронизация (``services/api_gateway.sync_issues``); у
   ``DesignTask`` / ``RfiTask`` / ``Increment`` проект — прямое поле.
+  **Следствие для следующего шага В11:** ``UNIQUE`` по такому пути в
+  PostgreSQL невыразим — для ``Issue`` потребуется денормализованное поле
+  ``project_id`` (или expression-index по ``document.project_id``). Отчёт об
+  этом предупреждает отдельной строкой вывода, чтобы ограничение не начали
+  вводить «в лоб».
 """
 
 from dataclasses import dataclass
