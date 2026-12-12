@@ -441,3 +441,80 @@ class SpineReleaseStageMilestone(models.Model):
             f'{self.external_id} ({self.state})'
             f' — {self.formulation}'
         )
+
+
+class SpineReleaseStageCall(models.Model):
+    """Сохранённый ответ К2 по ``Idempotency-Key`` — воспроизведение (§7.3).
+
+    §7.3 обязывает СОД «читать заголовок, сохранять его и при повторе того же
+    ключа с тем же ``payload_hash`` отвечать **тем же результатом** в течение
+    24 ч». Одного поля ``spine_external_id.call_key`` для этого мало: там ключ —
+    диагностика (§7.2), а не тело ответа, поэтому повтор ``partial``-приёма
+    терял ``rejected[]`` — перечень вех, по которому ГИП чинит заявку
+    (M-3 приёмочного аудита С4+С12).
+
+    Здесь лежит **тело успешного ответа** (``200``) целиком: ``status``,
+    ``accepted``, ``duplicates``, ``rejected[]``, ``payload_version`` и
+    ``details`` приёма. Повтор с тем же ``call_key`` и тем же ``payload_hash``
+    возвращает её дословно и **не пишет ничего** — ни этап, ни вехи, ни реестр.
+
+    Ключ строки — ``(project, external_id, call_key)``: ключ идемпотентности
+    ГИП считает по телу запроса (§7.3, ``call: sha256(project|stage|schema|
+    body)[:40]``), а тело содержит ``external_id``, поэтому пара «ключ +
+    идентификатор» и есть «одна отправка». ``payload_hash`` — хеш факта того
+    ответа: он и решает, воспроизводить результат или обрабатывать запрос
+    заново (тот же ключ с другим хешем — уже другая отправка).
+
+    Окно 24 ч считается по ``updated_at``: строка перезаписывается, когда под
+    тем же ключом пришёл другой факт. Записи не чистятся задачей: строка
+    переиспользуется по ключу, а «мёртвые» ключи живут журналом диагностики —
+    уборка срока потребовала бы планировщика, которого в этом пакете нет.
+    """
+
+    project = models.ForeignKey(
+        'storage.Project',
+        on_delete=models.CASCADE,
+        related_name='release_stage_calls',
+        verbose_name='Проект',
+    )
+    external_id = models.CharField(
+        max_length=100,
+        verbose_name='Внешний ID этапа (ГИП)',
+    )
+    call_key = models.CharField(
+        max_length=120,
+        verbose_name='Idempotency-Key',
+        help_text='Значение заголовка; пустой ключ не сохраняется (§7.3)',
+    )
+    payload_hash = models.CharField(
+        max_length=64,
+        verbose_name='SHA-256 факта сохранённого ответа',
+    )
+    response = models.JSONField(
+        verbose_name='Тело ответа 200 (§5.3 шаг 6)',
+        help_text='status, accepted, duplicates, rejected[], '
+                  'payload_version, details',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Получен')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлён')
+
+    class Meta:
+        db_table = 'spine_release_stage_call'
+        ordering = ['-updated_at', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project', 'external_id', 'call_key'],
+                name='uniq_spine_release_stage_call_key',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['project', 'call_key'],
+                name='spine_stage_call_key_idx',
+            ),
+        ]
+        verbose_name = 'Сохранённый ответ приёма этапа'
+        verbose_name_plural = 'Сохранённые ответы приёма этапов'
+
+    def __str__(self):
+        return f'{self.external_id} ← {self.call_key}'

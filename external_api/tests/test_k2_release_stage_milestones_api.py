@@ -171,6 +171,105 @@ class ReleaseStageMilestoneTableTests(ReleaseStageSyncTestBase):
             ["gip-ms-1"],
         )
 
+    def test_rejected_milestone_does_not_cancel_accepted_one(self):
+        """M-1 аудита С4+С12: отказ по вехе не гасит уже принятую.
+
+        Основание для ``cancelled`` — **отсутствие** ``external_id`` в полном
+        наборе (§5.3 шаг 3). Элемент, который присутствует, но не прошёл
+        разбор, уходит в ``rejected[]``, и уже принятый факт этапа от него не
+        меняется: ни состояния вехи, ни версии этапа, ни строки реестра.
+        """
+        first = self.post(
+            self.payload(
+                milestones=self.milestones(
+                    ("gip-ms-1", "Согласование ПД", "approval", "2027-02-01"),
+                ),
+            ),
+        )
+        self.assertEqual(first.status_code, 200, first.content)
+        version = self.stage().payload_version
+        updated_at = self.stage().updated_at
+        registry_rows = self.registry().count()
+
+        # Тот же ``external_id``, но с испорченной датой: элемент отклонён.
+        response = self.post(
+            self.payload(
+                milestones=[
+                    {
+                        "external_id": "gip-ms-1",
+                        "formulation": "Согласование ПД",
+                        "milestone_type": "approval",
+                        "planned_date": "01.02.2027",
+                    },
+                ],
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual(body["status"], "partial")
+        self.assertEqual(
+            [item["external_id"] for item in body["rejected"]],
+            ["gip-ms-1"],
+        )
+        # Веха осталась активной: её прислали, значит отменять нечего.
+        self.assertEqual(
+            self.milestone_rows().get(external_id="gip-ms-1").state,
+            "active",
+        )
+        # Факт этапа не изменился: ни новой версии, ни записи, ни строки
+        # реестра — повтор не выглядит принятым заново.
+        self.assertEqual(self.stage().payload_version, version)
+        self.assertEqual(self.stage().updated_at, updated_at)
+        self.assertEqual(self.registry().count(), registry_rows)
+        self.assertEqual(body["payload_version"], version)
+
+    def test_duplicate_counts_active_milestones_only(self):
+        """MINOR-3 аудита С4+С12: счётчик повтора считает активные вехи.
+
+        Отменённая веха остаётся строкой, но принятым элементом конверта не
+        является, поэтому «повторов» в ответе ровно столько, сколько активных
+        вех набора, а не сколько всего строк.
+        """
+        self.post(
+            self.payload(
+                milestones=self.milestones(
+                    ("gip-ms-1", "Согласование ПД", "approval", "2027-02-01"),
+                    ("gip-ms-2", "Передача в экспертизу", "handover", "2027-03-01"),
+                    ("gip-ms-3", "Приёмка этапа", "acceptance", "2027-04-01"),
+                ),
+            ),
+        )
+        cancelled = self.post(
+            self.payload(
+                milestones=self.milestones(
+                    ("gip-ms-1", "Согласование ПД", "approval", "2027-02-01"),
+                    ("gip-ms-2", "Передача в экспертизу", "handover", "2027-03-01"),
+                ),
+            ),
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.content)
+        self.assertEqual(
+            self.milestone_rows().get(external_id="gip-ms-3").state,
+            "cancelled",
+        )
+
+        response = self.post(
+            self.payload(
+                milestones=self.milestones(
+                    ("gip-ms-1", "Согласование ПД", "approval", "2027-02-01"),
+                    ("gip-ms-2", "Передача в экспертизу", "handover", "2027-03-01"),
+                ),
+            ),
+        )
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(body["status"], "duplicate")
+        self.assertEqual(body["accepted"], 0)
+        # Две активные вехи из трёх строк — вот счётчик повтора.
+        self.assertEqual(body["duplicates"], 2)
+
     def test_scope_refusal_leaves_no_milestone_rows(self):
         """Атомарность §5.3: отказ по области — ноль записи, включая вехи."""
         response = self.post(

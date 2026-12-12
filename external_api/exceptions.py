@@ -100,6 +100,38 @@ def error_response(
     )
 
 
+def flatten_serializer_errors(errors, prefix=None) -> str:
+    """«Человеческий текст» из ошибок сериализатора для поля ``error`` (§2.2).
+
+    Вложенные объекты схемы (``goal_candidate`` К2, §5.2) разворачиваются
+    рекурсией с префиксом поля: ``goal_candidate.formulation: Это поле не может
+    быть пустым.`` Прежняя версия отдавала вложенное значение ``repr``-ом
+    ``ErrorDetail`` — не человеческим текстом (MINOR-4 аудита С4+С12).
+
+    Живёт здесь, а не в ``views``: это сборка текста конверта §2.2, и рядом с
+    ``_error_message`` ей место; заодно ``views.py`` вернулся под правило
+    «файл ≤ 800 строк» (AGENTS.md 1.4).
+    """
+    parts = []
+    items = errors.items() if isinstance(errors, dict) else [(None, errors)]
+    for field, value in items:
+        name = None if field in (None, 'non_field_errors') else field
+        if prefix and name is not None:
+            name = f'{prefix}.{name}'
+        elif prefix:
+            name = prefix
+        if isinstance(value, dict):
+            nested = flatten_serializer_errors(value, prefix=name)
+            if nested:
+                parts.append(nested)
+            continue
+        messages = value if isinstance(value, (list, tuple)) else [value]
+        for message in messages:
+            text = str(message)
+            parts.append(text if name is None else f'{name}: {text}')
+    return '; '.join(part for part in parts if part)
+
+
 def _error_code(exc, status: int) -> str:
     code = getattr(exc, 'default_code', '') or ''
     if code in CONTRACT_ERROR_CODES:

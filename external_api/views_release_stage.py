@@ -19,13 +19,16 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from external_api.authentication import ApiTokenAuthentication
-from external_api.exceptions import error_payload, error_response
+from external_api.exceptions import (
+    error_payload,
+    error_response,
+    flatten_serializer_errors,
+)
 from external_api.models import ApiToken
 from external_api.permissions import HasScope
 from external_api.serializers import ReleaseStageSyncSerializer
 from external_api.views import (
     _api_project,
-    _flatten_serializer_errors,
     _has_error_code,
     _idempotency_key_error,
 )
@@ -60,7 +63,7 @@ def _release_stage_schema_error(serializer):
             break
     return error_response(
         'payload_rejected',
-        _flatten_serializer_errors(serializer.errors),
+        flatten_serializer_errors(serializer.errors),
         status=422,
         details=details,
         errors=serializer.errors,

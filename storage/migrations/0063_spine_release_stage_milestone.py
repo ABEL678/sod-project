@@ -139,6 +139,15 @@ def copy_snapshot_to_rows(apps, schema_editor):
             seen.add(external_id)
             state = item.get('state')
             if state not in ('active', 'cancelled'):
+                # Значение вне перечня в снимке мог поставить только сам
+                # `merge_milestones`, поэтому подстановка «угадывает» — и по
+                # правилу data-шага обязана быть шумной (MINOR-5 аудита
+                # С4+С12): иначе отменённая веха «оживёт» без следа.
+                logger.warning(
+                    'веха %r этапа id=%s: state=%r вне перечня '
+                    'active/cancelled — записана как active',
+                    external_id, stage_id, state,
+                )
                 state = 'active'
             milestone_type = item.get('milestone_type')
             if not isinstance(milestone_type, str) or not milestone_type:

@@ -23,6 +23,7 @@ from external_api.exceptions import (
     NotSupportedError,
     SnapshotLimitExceeded,
     error_response,
+    flatten_serializer_errors as _flatten_serializer_errors,
 )
 from external_api.models import ApiToken
 from external_api.permissions import HasScope
@@ -131,18 +132,6 @@ class ProjectCreateView(APIView):
 def _validation_message(exc):
     """Человеческий текст доменной ValidationError для конверта ошибок."""
     return "; ".join(str(message) for message in exc.messages) or "Ошибка валидации"
-
-
-def _flatten_serializer_errors(errors):
-    """«человеческий текст» из ошибок сериализатора для поля ``error`` (§2.2)."""
-    parts = []
-    items = errors.items() if isinstance(errors, dict) else [(None, errors)]
-    for field, value in items:
-        messages = value if isinstance(value, (list, tuple)) else [value]
-        for message in messages:
-            text = str(message)
-            parts.append(text if field in (None, 'non_field_errors') else f'{field}: {text}')
-    return '; '.join(parts) or 'Запрос не прошёл проверку схемы'
 
 
 def _has_error_code(errors, code):

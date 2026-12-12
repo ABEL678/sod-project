@@ -76,3 +76,18 @@ class ReleaseStageSchemaTests(ReleaseStageSyncTestBase):
 
         self.assertNotIn(self.raw, str(body))
         self.assertIn("errors", body)
+
+    def test_nested_schema_error_is_human_text(self):
+        """Вложенная ошибка схемы — «поле.поле: текст», не ``repr`` (MINOR-4).
+
+        ``goal_candidate`` — единственное вложенное поле схемы §5.2, и ГИП
+        показывает ``error`` человеку: ``repr`` ``ErrorDetail`` в этом тексте
+        нечитаем.
+        """
+        body = self.assertRejected(
+            self.payload(goal_candidate={"formulation": "", "approved_at": None}),
+        )
+
+        self.assertIn("goal_candidate.formulation:", body["error"])
+        self.assertNotIn("ErrorDetail", body["error"])
+        self.assertNotIn("code='blank'", body["error"])
