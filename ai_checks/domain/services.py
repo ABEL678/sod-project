@@ -375,6 +375,11 @@ def _matrix_task_lines_text(project) -> str:
     return '\n'.join(['Задания:'] + lines)
 
 
+# top_k=4 (было 5) — замер бюджета контекста: фрагмент теперь уходит до
+# модели целиком (до 1400 символов против прежних 600), поэтому четыре
+# полных фрагмента несут больше текста, чем пять обрезанных, а контекст
+# вместе с блоком «Матрица заданий» укладывается в ~10 000 символов
+# в предельном случае.
 def rag_answer(
     question: str,
     project_id: int | None = None,
@@ -383,7 +388,7 @@ def rag_answer(
     section_code: str | None = None,
     source_type: str | None = None,
     model: str | None = None,
-    top_k: int = 5,
+    top_k: int = 4,
     embedding_service: EmbeddingService | None = None,
     vector_backend=None,
     project_backend=None,
@@ -575,9 +580,13 @@ def rag_answer(
             if source.get('page'):
                 meta_parts.append(f'лист {source["page"]}')
             meta = f' ({", ".join(meta_parts)})' if meta_parts else ''
+            # Срез 1400 ≥ CHUNK_SIZE + CHUNK_OVERLAP: чанк доезжает до
+            # модели целиком, иначе обрезанный хвост фрагмента и даёт
+            # честное «Нет информации…» на вопрос, ответ на который лежит
+            # в отрезанной части.
             source_lines.append(
                 f'[{index}] {source["document_title"]}{meta}:\n'
-                f'{source["text"][:600]}'
+                f'{source["text"][:1400]}'
             )
         if matrix_summary_text:
             matrix_block = (
@@ -623,6 +632,9 @@ def rag_answer(
                         '<cell>, <br> и т.д.). Пиши обычным текстом. Для '
                         'списков используй перенос строки и дефис. '
                         'Не выдумывай факты и числа. '
+                        'Если фрагменты относятся к теме вопроса, но прямого '
+                        'ответа не содержат, кратко укажи, что найдено и чего '
+                        'не хватает, прежде чем писать «Нет информации». '
                         'Если в контексте есть блок «Матрица заданий '
                         '(автосводка)», используй его числа для вопросов '
                         'о заданиях, парах и статусах — они актуальны на '
