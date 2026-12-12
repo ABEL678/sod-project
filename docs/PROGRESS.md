@@ -1,6 +1,6 @@
 # PROGRESS.md — Статус проекта
 
-**Дата обновления:** 18.12.2026
+**Дата обновления:** 19.12.2026
 
 > **История аудита (26.11.2026):** каталог `docs/audit/` удалён из репозитория; его содержимое
 > вынесено в `audit-history-2026-11.zip` (хранится вне репо). Будущие аудиты складываются
@@ -66,6 +66,18 @@
 - [x] **Документация:** ARCHITECTURE.md, MASTER_SPEC.md, CONTEXT.md, PROGRESS.md обновлены.
 
 ## Журнал (Changelog)
+
+### 19.12.2026 — Пакеты С4 + С12 и С4-Б: правки по вердикту приёмочного аудита (M-1…M-3, MINOR-4)
+
+**Ветка `feat/release-stage-sync`; коммиты пакета — `231c318` (С4+С12: маршрут, схема, валидация области), `be292e1` (С4-Б: вехи отдельной таблицей), `64ab4ad` (правки по вердикту). Git-операции в этом шаге не выполнялись, пуш не выполнялся — ветка в `origin` не отправлена.** Отчёт аудита — **`docs/audit/2026-12-15-c4-release-stage.md`** (вердикт `CHANGES REQUIRED`; BLOCKER нет, три MAJOR: M-1, M-2, M-3, плюс MINOR-4). Спека `docs/SPINE_CONTRACTS_K1_K5.md` ред. 2.5 **не правилась**: правки закрывают расхождение кода с §7.3 и правило репозитория «файл ≤ 800 строк», а не меняют требования. Маршрут, схема `k2-stage-v1`, scope `release-stage:sync`, форма ответа §5.3 шага 6 и правила С12 не менялись.
+
+1. **M-1 — отказ по вехе больше не гасит уже принятую.** `merge_milestones()` собирает `protected` (`external_id` из `rejected[]`) и цикл отмены пропускает эти ключи (`storage/domain/services/spine_release_stage_milestones.py`). Веха, которая в наборе **есть**, но не разобрана (испорченная дата, пустая `formulation`, длина > 500), остаётся `active` — от неё версия этапа не меняется, ответ — `partial` с её `external_id`. Отмена по-прежнему только для **отсутствующих** в наборе (§5.3 шаг 3). Тест: `test_rejected_milestone_does_not_cancel_accepted_one`.
+2. **M-3 — повтор по `Idempotency-Key` воспроизводит сохранённый ответ (§7.3, окно 24 ч).** Новая модель `SpineReleaseStageCall` (`storage/domain/spine_models.py`, таблица `spine_release_stage_call`, миграция `storage.0064_spine_release_stage_call`, обратима: `downgrade` удаляет таблицу, факты остаются в записях этапа, вех и реестре). Хранится тело ответа `200` целиком (`status`, `accepted`, `duplicates`, `rejected[]`, `payload_version`, `details`) под ключом `(project, external_id, call_key)` — unique `uniq_spine_release_stage_call_key`, index `(project, call_key)`. Сервис: `replay_release_stage_call()` (только чтение; нет строки / другой `payload_hash` / ключ старше `CALL_REPLAY_WINDOW` / пустой заголовок → replay нет) и `_remember_release_stage_call()` (`update_or_create` в той же транзакции, что запись этапа и реестра). Проверка воспроизведения стоит **первой** среди повторов — до ветки `duplicate`: иначе повтор `partial`-приёма терял `rejected[]`. Строки в реестре `spine_external_id` журнал не заводит (§7.2 такого типа объекта не знает, `call_key` там — диагностика). Тесты: новый модуль `external_api/tests/test_k2_release_stage_idempotency_api.py` — **10**.
+3. **M-2 — сервис вернулся под правило «файл ≤ 800 строк».** `spine_release_stages.py` — **771** строка; вынесены `spine_release_stage_milestones.py` (395 строк) и `spine_release_stage_fields.py` (54 строки: строковые проверки §5.2, общие для этапа и вех — импорт между тематическими модулями дал бы цикл). Публичный API — реэкспорт в `storage/domain/services/__init__.py`; вызывающие (`external_api/serializers.py`, `views_release_stage.py`) не менялись, `spine_stage_scope.py` (С12) остался 189 строк.
+4. **MINOR-4 — человеческий текст вложенной ошибки схемы.** `flatten_serializer_errors()` перенесён в `external_api/exceptions.py` рядом с `_error_message` и разворачивает вложенный объект рекурсией с префиксом поля (`goal_candidate.formulation: Это поле не может быть пустым.` вместо `repr` `ErrorDetail`); `external_api/views.py` избавлен от локальной копии. Тест: `test_nested_schema_error_is_human_text`.
+5. **MINOR-3 — счётчик повтора — по активным вехам.** `duplicates` в ветке `duplicate`/`partial` считается как `MilestoneMerge.active_count` (отменённая веха — состояние строки, а не принятый элемент конверта). Тест: `test_duplicate_counts_active_milestones_only`.
+6. **Тесты пакета.** `external_api/tests/test_k2_release_stage_sync_api.py` — 40, `test_k2_release_stage_schema_api.py` — 14, `test_k2_release_stage_milestones_api.py` — 10, `test_k2_release_stage_idempotency_api.py` — 10; итого **74** (счётчики 53 в записи 17.12.2026 и 8 в записи 18.12.2026 относятся к состоянию до третьего коммита и не переписаны). Отдельный прогон suite по третьему коммиту **не зафиксирован** ни в одной записи (прогоны 1490 и 1498 тестов — из записей 17.12 и 18.12.2026); этот шаг — документационный.
+7. **Отложено осознанно и не менялось: группировка циклов (§5.3 шаг 5, пакет С5).** Маршрут по-прежнему **принимает и валидирует** этап и ведёт вехи, но **циклы к этапу не относятся**: `Wave.release_stage_external_id` в коде не заведён (только упоминание как «пакет С5» в докстринге модели), К3 не отдаёт `section_coverage`/`out_of_scope_waves`, `uncovered_sections` не считается. Зафиксировано в `docs/ARCHITECTURE.md` 1.43 (§3.2.1 «Отложено»), записи 17.12/18.12.2026 и `docs/MASTER_SPEC_4.0.md` (Ф3.1). «Этап принят» ≠ «циклы сгруппированы».
 
 ### 18.12.2026 — Пакет С4-Б: вехи этапа — отдельной таблицей (поштучный приём, отмены, счётчики ответа)
 
