@@ -15,6 +15,7 @@ from external_api.views import (
     VorCreateView,
 )
 from external_api.views_k3 import ProjectIncrementsView
+from external_api.views_backlog import ProjectBacklogSyncView
 from external_api.views_release_stage import ProjectReleaseStageSyncView
 
 urlpatterns = [
@@ -45,6 +46,14 @@ urlpatterns = [
         "projects/<str:code>/release-stage/sync/",
         ProjectReleaseStageSyncView.as_view(),
         name="api_project_release_stage_sync",
+    ),
+    # К1 вниз (Э5): входящий поток ГИП → СОД, схема `k1-backlog-v1`, write-scope
+    # `backlog:sync` (§1.1, §13 контракта ред. 2.6). Приём поэлементный: плохой
+    # элемент уходит в `rejected[]`, пакет не отбрасывается (§3.5).
+    path(
+        "projects/<str:code>/backlog/sync/",
+        ProjectBacklogSyncView.as_view(),
+        name="api_project_backlog_sync",
     ),
     path(
         "section-presets/<str:stage>/<str:object_type>/",

@@ -16,6 +16,13 @@ from storage.domain.services.spine_assignments import (
     AssignmentRejected,
     clean_assignment_input,
 )
+from storage.domain.services.spine_backlog import (
+    REASON_EMPTY_ITEMS,
+    RELEASE_STAGE_EXTERNAL_ID_MAX_LENGTH,
+    BacklogEmptyItems,
+    BacklogRejected,
+    clean_backlog_envelope,
+)
 from storage.domain.services.spine_release_stages import (
     CREATED_BY_LABEL_MAX_LENGTH,
     REASON_UNKNOWN_STAGE,
@@ -484,4 +491,52 @@ class ReleaseStageSyncSerializer(serializers.Serializer):
         except ReleaseStageRejected as exc:
             raise serializers.ValidationError(str(exc), code="payload_rejected")
         attrs.update(cleaned)
+        return attrs
+
+
+class BacklogSyncSerializer(serializers.Serializer):
+    """Состав работ — схема ``k1-backlog-v1`` (§1.1, §13 контракта спайна).
+
+    Конверт ГИП (сверено с отправителем ``spine_sync_service.push_backlog_items``
+    в репозитории ``gip-assistant``): ``payload_version``, ``project_code``,
+    ``release_stage_external_id``, ``items[]``. Поля элемента — ``external_id``,
+    ``formulation``, ``estimate_norm_hours``, ``priority``, ``order_index``,
+    ``section_code``, ``state`` и необязательный ``implementation_plan``.
+
+    **Поэлементная проверка здесь не выполняется:** отклонённый элемент — это
+    ``rejected[]`` в ответе ``200`` (§3.5, §13), а не ``422`` на весь конверт,
+    поэтому элементы разбирает сервис
+    (:func:`storage.domain.services.clean_item_input`). Сериализатор отвечает
+    только за конверт: обязательные реквизиты, совпадение ``project_code`` с
+    путём и непустой ``items`` (П3 — пустой успешный ответ запрещён).
+    """
+
+    payload_version = serializers.CharField(max_length=40)
+    project_code = serializers.CharField(max_length=50)
+    release_stage_external_id = serializers.CharField(
+        max_length=RELEASE_STAGE_EXTERNAL_ID_MAX_LENGTH,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    items = serializers.ListField()
+
+    def validate(self, attrs):
+        expected_code = self.context.get("project_code")
+        if expected_code and attrs["project_code"] != expected_code:
+            raise serializers.ValidationError(
+                "project_code не совпадает с кодом проекта в пути",
+                code="project_code_mismatch",
+            )
+        try:
+            clean_backlog_envelope(
+                payload_version=attrs["payload_version"],
+                items=attrs["items"],
+            )
+        except BacklogEmptyItems as exc:
+            raise serializers.ValidationError(
+                str(exc), code=REASON_EMPTY_ITEMS,
+            )
+        except BacklogRejected as exc:
+            raise serializers.ValidationError(str(exc), code="payload_rejected")
         return attrs

@@ -537,3 +537,25 @@ from storage.domain.services.spine_release_stages import (
     normalize_section_scope,
     validate_section_scope,
 )
+
+from storage.domain.services.spine_backlog import (
+    REASON_EMPTY_ITEMS,
+    REASON_IDEMPOTENCY_CONFLICT,
+    REASON_OBJECT_MISMATCH,
+    REASON_PAYLOAD_REJECTED,
+    REASON_UNKNOWN_SECTION_CODE,
+    REASON_VERSION_ROLLBACK,
+    SCHEMA_BACKLOG,
+    WARNING_ARCHIVED_SECTION,
+    BacklogEmptyItems,
+    BacklogItemRejected,
+    BacklogOutcome,
+    BacklogRejected,
+    apply_backlog,
+    build_envelope_version,
+    build_item_fact,
+    clean_backlog_envelope,
+    clean_item_input,
+    list_backlog_items,
+    section_state_map,
+)
