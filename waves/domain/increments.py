@@ -33,6 +33,7 @@ from issues.services import ACTIVE_ISSUE_STATUSES
 
 from waves.domain import dod
 from waves.domain.increment_registry import (
+    close_increment_registration,
     external_id_taken,
     register_increment,
 )
@@ -44,6 +45,8 @@ from waves.domain.models import (
     IncrementStatusLog,
     Wave,
     increment_external_id,
+    increment_number_high_water,
+    reserve_increment_number,
 )
 from waves.domain.services import (
     can_manage_cycles,
@@ -356,21 +359,29 @@ def increment_issues(increment: Increment):
 
 
 def _allocate_increment_number(project: Project) -> int:
-    """Номер комплекта: ``max(number) + 1`` под блокировкой проекта.
+    """Номер комплекта: ``max(счётчик, max(number)) + 1`` под блокировкой проекта.
 
     Блокировка строки проекта сериализует выдачу номеров, как в
     ``waves.domain.services._allocate_wave_number``. Вызывать только
     внутри ``transaction.atomic()``.
 
-    **С ред. 2.6 (``К3-6``) номер не переиспользуется** даже после удаления
-    комплекта с наибольшим номером (``delete_draft_increment`` удаляет строку
-    физически). Причина: ``external_id`` комплекта — производная номера
-    (§1.2, ``inc:{project_code}:{number}``), а присвоенный ``external_id``
-    «неизменяем и не переиспользуется» (§1.2), и реестр отвергает перевешивание
-    уже связанной строки на другой объект (§7.2). Поэтому занятыми считаются
-    номера, у которых есть строка реестра — в том числе оставшаяся от удалённого
-    комплекта: иначе удаление черновика и повторная сборка дали бы тот же
-    ``external_id`` на другом объекте, то есть отказ создания.
+    **Номер не переиспользуется** (§1.2): присвоенный ``external_id``
+    «неизменяем и не переиспользуется», а ``external_id`` комплекта —
+    производная номера (``inc:{project_code}:{number}``). Держат это два
+    независимых механизма, поэтому оба учтены при выдаче:
+
+    1. **монотонный счётчик проекта** (``IncrementNumberSequence``) — хранит
+       наибольший выданный номер и растёт на любой вставке комплекта, включая
+       заведённые в обход сервиса; удаление комплекта его не откатывает
+       (правка K-1 — до неё ``max(number) + 1`` отдавал номер удалённого
+       черновика заново);
+    2. **занятость в реестре** (``external_id_taken``) — номера, чья строка
+       ``spine_external_id`` осталась историей удалённого комплекта. Шаг
+       оставлен как страховка для данных, попавших в базу до появления
+       счётчика.
+
+    Пропуски номеров («1, 3») — штатное следствие: реестр §7.2 отверг бы
+    перевешивание уже связанной строки на другой объект.
     """
     Project.objects.select_for_update().filter(pk=project.pk).exists()
     last_number = (
@@ -379,9 +390,11 @@ def _allocate_increment_number(project: Project) -> int:
         )['last']
         or 0
     )
-    candidate = last_number + 1
+    candidate = max(increment_number_high_water(project), last_number) + 1
     while external_id_taken(project, candidate):
         candidate += 1
+    # Номер занимается до создания строки: откат транзакции вернёт и его.
+    reserve_increment_number(project, candidate)
     return candidate
 
 def _load_versions(project: Project, version_ids) -> list[DocumentVersion]:
@@ -720,7 +733,16 @@ def mark_ready(user: User, increment: Increment) -> Increment:
 
 
 def delete_draft_increment(user: User, increment: Increment) -> None:
-    """Удаление комплекта в «Черновике» (спека §4)."""
+    """Удаление комплекта в «Черновике» (спека §4).
+
+    Строка удаляется физически, но **идентичность не освобождается** (§1.2):
+    активная строка реестра ``spine_external_id`` закрывается
+    (``is_active=False``, ``superseded_at``) в той же транзакции — история §7.2
+    не показывает удалённый объект живым, — а занятость номера остаётся и в
+    реестре, и в монотонном счётчике проекта (``IncrementNumberSequence``),
+    поэтому новый комплект не получит ни прежний номер, ни прежний
+    ``external_id``.
+    """
     _ensure_can_manage(user, increment.project)
     if increment.status != Increment.Status.DRAFT:
         raise ValueError(
@@ -728,6 +750,7 @@ def delete_draft_increment(user: User, increment: Increment) -> None:
         )
     increment_pk = increment.pk
     with transaction.atomic():
+        close_increment_registration(increment)
         increment.delete()
     logger.info(
         "delete_draft_increment: user=%s increment=%s",

@@ -368,6 +368,74 @@ def increment_external_id(project_code, number) -> str:
     )
 
 
+class IncrementNumberSequence(models.Model):
+    """Монотонная выдача номеров комплектов в пределах проекта (правка K-1).
+
+    Зачем отдельная таблица. Номер комплекта — часть его ``external_id``
+    (``inc:{project_code}:{number}``, формат-рекомендация §1.2 контракта), а
+    присвоенный идентификатор «неизменяем и не переиспользуется» (§1.2).
+    ``max(number) + 1`` этого не обеспечивал: физически удалённый комплект
+    исчезает из таблицы вместе со своим номером, и следующая сборка получила бы
+    тот же ``external_id`` для **другого** объекта. Счётчик хранит наибольший
+    выданный номер и растёт в :meth:`Increment.save` на **любой** вставке — в
+    том числе когда комплект заведён в обход сервиса и когда строку реестра
+    ``spine_external_id`` записать не удалось. Удаление комплекта счётчик не
+    откатывает, поэтому номер остаётся занятым навсегда.
+
+    Строка создаётся лениво (первая вставка комплекта в проекте); проекты без
+    комплектов строки не имеют.
+    """
+
+    project = models.OneToOneField(
+        Project,
+        on_delete=models.CASCADE,
+        related_name='increment_number_sequence',
+        verbose_name="Проект",
+    )
+    last_number = models.PositiveIntegerField(
+        default=0,
+        verbose_name="Наибольший выданный номер",
+    )
+    updated_at = models.DateTimeField(
+        auto_now=True, verbose_name="Дата обновления",
+    )
+
+    class Meta:
+        verbose_name = "Счётчик номеров комплектов"
+        verbose_name_plural = "Счётчики номеров комплектов"
+
+    def __str__(self):
+        return f'{self.project.code}: номера до {self.last_number}'
+
+
+def increment_number_high_water(project) -> int:
+    """Наибольший номер, когда-либо выданный в проекте (правка K-1)."""
+    if project is None or project.pk is None:
+        return 0
+    return (
+        IncrementNumberSequence.objects
+        .filter(project=project)
+        .values_list('last_number', flat=True)
+        .first()
+        or 0
+    )
+
+
+def reserve_increment_number(project, number) -> None:
+    """Занять номер в счётчике проекта (правка K-1).
+
+    Только вверх: ``last_number`` не уменьшается, поэтому удаление комплекта
+    номер не освобождает. Условный ``UPDATE`` вместо чтения-записи — операция
+    идемпотентна и не откатывает уже выданный номер при гонке.
+    """
+    if project is None or project.pk is None or not number:
+        return
+    IncrementNumberSequence.objects.get_or_create(project=project)
+    IncrementNumberSequence.objects.filter(
+        project=project, last_number__lt=number,
+    ).update(last_number=number)
+
+
 class Increment(models.Model):
     """Предъявляемый комплект (R2, спека §2.2).
 
@@ -448,21 +516,39 @@ class Increment(models.Model):
     def save(self, *args, **kwargs):
         """Запрет смены статуса в обход сервисов (как у ``Wave``).
 
-        Заодно исполняется инвариант ред. 2.6 (``К3-6``): **комплекта без
-        ``external_id`` не бывает**. Пустая строка недопустима: ГИП отклоняет
-        весь снимок К3, если у комплекта пустой ``external_id`` (§4), то есть
-        один недозаполненный комплект прячет от ГИПа весь этап. Заполнение
-        здесь — последний рубеж для путей, идущих мимо сервиса (скрипт,
-        фикстура, будущий импорт); штатный путь — ``create_increment``, он же
-        пишет строку реестра ``spine_external_id`` (§7.2).
+        Заодно исполняются инварианты ред. 2.6 (``К3-6`` + правка K-1):
+
+        1. **комплекта без ``external_id`` не бывает** — пустое значение при
+           вставке заполняется по формату §1.2. Пустая строка недопустима:
+           ГИП отклоняет весь снимок К3, если у комплекта пустой
+           ``external_id`` (§4), то есть один недозаполненный комплект прячет
+           от ГИПа весь этап;
+        2. **идентификатор занимается на любом пути создания** — номер уходит в
+           монотонный счётчик проекта, а строка реестра ``spine_external_id``
+           пишется здесь же (``claim_increment_identity``). Реестр может
+           отказать (конфликт размеченного вручную идентификатора) — тогда
+           факт уходит WARNING-ом; номер при этом уже занят счётчиком, поэтому
+           повторного использования не будет;
+        3. **номер не переиспользуется после удаления** — счётчик не
+           откатывается (``delete_draft_increment`` строку счётчика не
+           трогает).
+
+        ``bulk_create`` и ``QuerySet.update()`` ``save()`` обходят — это общий
+        контракт Django, а не оговорка этого инварианта; путь импорта данных
+        обязан идти через ORM-объекты.
+
+        Штатный путь — ``create_increment``: он выдаёт номер сервисом,
+        присваивает идентификатор и регистрирует его в реестре в той же
+        транзакции (отказ реестра откатывает комплект).
         """
         allow_status_change = kwargs.pop('allow_status_change', False)
-        if self._state.adding and not self.external_id:
+        is_new = self._state.adding
+        if is_new and not self.external_id:
             if self.number is not None and self.project_id is not None:
                 self.external_id = increment_external_id(
                     self.project.code, self.number,
                 )
-        if not self._state.adding and not allow_status_change:
+        if not is_new and not allow_status_change:
             old_status = (
                 Increment.objects.filter(pk=self.pk)
                 .values_list('status', flat=True)
@@ -471,6 +557,12 @@ class Increment(models.Model):
             if old_status is not None and old_status != self.status:
                 raise ValidationError(INCREMENT_STATUS_CHANGE_ERROR)
         super().save(*args, **kwargs)
+        if is_new:
+            # Локальный импорт: ``increment_registry`` импортирует эту модель
+            # на уровне модуля — обратный импорт был бы циклическим.
+            from waves.domain.increment_registry import claim_increment_identity
+
+            claim_increment_identity(self)
 
 
 class IncrementItem(models.Model):

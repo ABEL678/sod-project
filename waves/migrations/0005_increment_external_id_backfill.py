@@ -28,11 +28,17 @@
    денормализация у них остаётся, то есть К3 продолжает отдавать непустое
    значение. Поимённый разбор — задача отчёта о дублях (§7.2, В11).
 
-Обратный ход снимает ровно то, что создал прямой: строки реестра комплектов
-этого проекта (``source="sod"``, совпадающие по объекту и идентификатору) и
-значение поля, если оно совпадает с форматом §1.2. Состав, чек-лист и статусы
-комплектов не затрагиваются. Повторный прямой ход идемпотентен: существующая
-активная строка реестра не переписывается.
+Обратный ход снимает строки реестра, созданные прямым ходом: удаляются только
+**активные** строки комплектов этого проекта (``source="sod"``), совпадающие с
+комплектом по ``object_id`` и ``external_id`` **и по версии факта**
+(``payload_version``/``payload_hash`` по §7.1 — тот же расчёт ``_fact()``).
+Строки с другой версией (разметка вручную, история прежних версий) и закрытые
+строки остаются: обратимость точна «по объекту, идентификатору и версии
+факта», но не «по факту создания» — совпадающую по всем трём признакам ручную
+строку от созданной миграцией отличить нечем. Значение поля снимается, если
+оно совпадает с форматом §1.2. Состав, чек-лист и статусы комплектов не
+затрагиваются. Повторный прямой ход идемпотентен: существующая активная строка
+реестра не переписывается. Числа «до/после» пишутся в лог миграции.
 
 Зависимости — ``waves.0004`` (поле ``Wave.release_stage_external_id``) и
 ``storage.0059`` (таблица ``spine_external_id``): миграция пишет в реестр
@@ -89,6 +95,15 @@ def assign_increment_external_ids(apps, schema_editor):
     Increment = apps.get_model('waves', 'Increment')
     Registry = apps.get_model('storage', 'SpineExternalId')
 
+    increments_before = Increment.objects.count()
+    empty_before = (
+        Increment.objects.filter(external_id__isnull=True).count()
+        + Increment.objects.filter(external_id='').count()
+    )
+    registry_before = Registry.objects.filter(
+        source=SOURCE_SOD, object_type=OBJECT_TYPE_INCREMENT,
+    ).count()
+
     assigned = registered = skipped = 0
     for increment in (
         Increment.objects.select_related('project').order_by('pk').iterator()
@@ -139,27 +154,49 @@ def assign_increment_external_ids(apps, schema_editor):
         registered += 1
 
     logger.info(
-        'waves.0005: идентификаторов присвоено %s, строк реестра добавлено %s, '
+        'waves.0005: до — комплектов %s (без external_id %s), строк реестра '
+        'increment %s; после — строк реестра %s; присвоено %s, добавлено %s, '
         'пропущено из-за занятого external_id %s',
+        increments_before, empty_before, registry_before,
+        Registry.objects.filter(
+            source=SOURCE_SOD, object_type=OBJECT_TYPE_INCREMENT,
+        ).count(),
         assigned, registered, skipped,
     )
 
 
 def clear_increment_external_ids(apps, schema_editor):
-    """Снять присвоенное: строки реестра комплектов проекта и поле по формату."""
+    """Снять присвоенное: строки реестра этой миграции и поле по формату.
+
+    Удаляются только активные строки, совпадающие с комплектом по
+    ``object_id``, ``external_id`` и версии факта (§7.1) — строки с другой
+    версией и закрытые строки не трогаются. Числа до/после — в лог.
+    """
     Increment = apps.get_model('waves', 'Increment')
     Registry = apps.get_model('storage', 'SpineExternalId')
+
+    registry_before = Registry.objects.filter(
+        source=SOURCE_SOD, object_type=OBJECT_TYPE_INCREMENT,
+    ).count()
 
     removed = cleared = 0
     for increment in (
         Increment.objects.select_related('project').order_by('pk').iterator()
     ):
+        if not increment.external_id:
+            continue
+        payload_version, payload_hash = _fact(
+            increment.external_id, increment.project.code, increment.number,
+        )
         removed += Registry.objects.filter(
             project_id=increment.project_id,
             source=SOURCE_SOD,
             object_type=OBJECT_TYPE_INCREMENT,
             external_id=increment.external_id,
             object_id=str(increment.pk),
+            is_active=True,
+            payload_version=payload_version,
+            payload_hash=payload_hash,
         ).delete()[0]
         if increment.external_id == _external_id(
             increment.project.code, increment.number,
@@ -169,8 +206,12 @@ def clear_increment_external_ids(apps, schema_editor):
             cleared += 1
 
     logger.info(
-        'waves.0005 (обратный ход): строк реестра удалено %s, '
-        'идентификаторов снято %s',
+        'waves.0005 (обратный ход): строк реестра increment было %s, стало %s '
+        '(удалено %s); идентификаторов снято %s',
+        registry_before,
+        Registry.objects.filter(
+            source=SOURCE_SOD, object_type=OBJECT_TYPE_INCREMENT,
+        ).count(),
         removed, cleared,
     )
 

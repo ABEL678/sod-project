@@ -24,7 +24,7 @@ from external_api.tests.test_k2_release_stage_grouping_api import (
 )
 from storage.domain.models import Section
 from storage.domain.services import register_external_id
-from storage.domain.spine_models import SpineReleaseStage
+from storage.domain.spine_models import SpineExternalId, SpineReleaseStage
 from waves.domain.k3_sets import SCHEMA_SETS
 from waves.domain.models import Increment, Wave
 
@@ -278,10 +278,24 @@ class K3FilterTests(K3TestBase):
 class K3ExternalIdTests(K3TestBase):
     """``external_id`` комплекта — через реестр (§7.2, строка С6)."""
 
+    def _reset_increment_registry(self, increment):
+        """Снять строки реестра комплекта — состояние «до К3-6» для приоритета.
+
+        С правкой K-1 создание комплекта **само** пишет строку реестра, поэтому
+        сценарий «реестр пуст» приходится строить явно: иначе активным
+        источником был бы автоматически присвоенный ``inc:{code}:{number}``.
+        """
+        SpineExternalId.objects.filter(
+            project=self.project,
+            object_type='increment',
+            object_id=str(increment.pk),
+        ).delete()
+
     def test_registry_is_source_of_truth(self):
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
         increment = Increment.objects.get(wave=wave)
+        self._reset_increment_registry(increment)
         Increment.objects.filter(pk=increment.pk).update(
             external_id='sod-denorm-1',
         )
@@ -303,6 +317,7 @@ class K3ExternalIdTests(K3TestBase):
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
         increment = Increment.objects.get(wave=wave)
+        self._reset_increment_registry(increment)
         Increment.objects.filter(pk=increment.pk).update(
             external_id='sod-increment-1',
         )

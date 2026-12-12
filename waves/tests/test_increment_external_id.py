@@ -21,15 +21,26 @@ from storage.domain.services.spine_external_ids import SOURCE_SOD
 
 from waves.domain import increments
 from waves.domain.increment_registry import increment_fact
-from waves.domain.models import Increment, increment_external_id
+from waves.domain.models import (
+    Increment,
+    IncrementNumberSequence,
+    increment_external_id,
+)
 from waves.tests.increment_base import IncrementTestBase
 
 BACKFILL_MODULE = 'waves.migrations.0005_increment_external_id_backfill'
+SEQUENCE_MODULE = 'waves.migrations.0006_increment_number_sequence'
 
 
 def _backfill(name):
     """Функция миграции бэкфилла: ``(apps, None)`` — schema_editor не нужен."""
     module = importlib.import_module(BACKFILL_MODULE)
+    return getattr(module, name)(apps, None)
+
+
+def _sequence_migration(name):
+    """Шаг миграции счётчика номеров; ``apps`` — актуальные модели (см. K-4)."""
+    module = importlib.import_module(SEQUENCE_MODULE)
     return getattr(module, name)(apps, None)
 
 
@@ -128,6 +139,89 @@ class IncrementExternalIdTests(IncrementTestBase):
             ).exists(),
         )
 
+    def test_orm_created_increment_registers_registry_row(self):
+        """K-1(а): путь мимо сервиса тоже оставляет строку реестра (§7.2)."""
+        increment = Increment.objects.create(
+            project=self.project,
+            wave=self.wave,
+            number=42,
+            name='Комплект мимо сервиса',
+            created_by=self.gip,
+        )
+
+        row = SpineExternalId.objects.get(
+            project=self.project,
+            source=SOURCE_SOD,
+            external_id=increment_external_id(self.project.code, 42),
+        )
+        self.assertEqual(row.object_id, str(increment.pk))
+        self.assertEqual(row.object_type, SpineExternalId.ObjectType.INCREMENT)
+        self.assertTrue(row.is_active)
+
+    def test_orm_created_number_is_not_reused_after_deletion(self):
+        """K-1(б): удаление комплекта мимо сервиса не открывает номер заново.
+
+        До правки номер считался свободным, если строки реестра нет: комплект,
+        заведённый в обход сервиса и удалённый, отдавал свой ``external_id``
+        новому объекту — прямое нарушение §1.2.
+        """
+        bypass = Increment.objects.create(
+            project=self.project,
+            wave=self.wave,
+            number=7,
+            name='Комплект мимо сервиса',
+            created_by=self.gip,
+        )
+        bypass_external_id = bypass.external_id
+        increments.delete_draft_increment(self.gip, bypass)
+
+        created = self._increment('После удаления')
+
+        self.assertGreater(created.number, 7)
+        self.assertNotEqual(created.external_id, bypass_external_id)
+        self.assertEqual(
+            Increment.objects.filter(
+                project=self.project, number=7,
+            ).count(),
+            0,
+        )
+        self.assertEqual(
+            IncrementNumberSequence.objects.get(project=self.project).last_number,
+            created.number,
+        )
+
+    def test_delete_draft_increment_closes_registry_row(self):
+        """K-3: активная строка реестра удалённого комплекта закрывается (§7.2)."""
+        increment = self._increment('Черновик')
+        external_id = increment.external_id
+
+        increments.delete_draft_increment(self.gip, increment)
+
+        row = SpineExternalId.objects.get(
+            project=self.project,
+            source=SOURCE_SOD,
+            external_id=external_id,
+        )
+        self.assertFalse(row.is_active)
+        self.assertIsNotNone(row.superseded_at)
+        # Закрытая строка держит номер: номер занят и в реестре, и счётчиком.
+        self.assertEqual(
+            IncrementNumberSequence.objects.get(project=self.project).last_number,
+            increment.number,
+        )
+
+    def test_sequence_counts_issued_numbers(self):
+        """Счётчик хранит наибольший выданный номер проекта (K-1)."""
+        first = self._increment('Комплект 1')
+        second = self._increment('Комплект 2')
+
+        self.assertEqual(first.number, 1)
+        self.assertEqual(second.number, 2)
+        self.assertEqual(
+            IncrementNumberSequence.objects.get(project=self.project).last_number,
+            2,
+        )
+
 
 class IncrementExternalIdBackfillTests(IncrementTestBase):
     """Бэкфилл ``waves.0005``: формат §1.2, строка реестра, обратный ход."""
@@ -186,6 +280,45 @@ class IncrementExternalIdBackfillTests(IncrementTestBase):
             ).exists(),
         )
 
+    def test_reverse_keeps_foreign_and_closed_rows(self):
+        """M-1: обратный ход снимает только строки своей версии факта."""
+        _backfill('assign_increment_external_ids')
+        self.increment.refresh_from_db()
+        payload_version, payload_hash = increment_fact(self.increment)
+        SpineExternalId.objects.create(
+            project=self.project,
+            source=SOURCE_SOD,
+            external_id=increment_external_id(
+                self.project.code, self.increment.number,
+            ),
+            object_type=SpineExternalId.ObjectType.INCREMENT,
+            object_id=str(self.increment.pk),
+            payload_version='k3-sets-v1.manual000000',
+            payload_hash=payload_hash,
+            is_active=False,
+        )
+
+        _backfill('clear_increment_external_ids')
+
+        self.assertEqual(
+            SpineExternalId.objects.filter(
+                project=self.project, object_type='increment',
+            ).count(),
+            1,
+        )
+        self.assertTrue(
+            SpineExternalId.objects.filter(
+                project=self.project,
+                payload_version='k3-sets-v1.manual000000',
+            ).exists(),
+        )
+        self.assertFalse(
+            SpineExternalId.objects.filter(
+                project=self.project,
+                payload_version=payload_version,
+            ).exists(),
+        )
+
     def test_reverse_keeps_composition_and_checklist(self):
         items = self.increment.items.count()
         dod_items = self.increment.dod_items.count()
@@ -195,3 +328,33 @@ class IncrementExternalIdBackfillTests(IncrementTestBase):
         self.increment.refresh_from_db()
         self.assertEqual(self.increment.items.count(), items)
         self.assertEqual(self.increment.dod_items.count(), dod_items)
+
+class IncrementNumberSequenceMigrationTests(IncrementTestBase):
+    """Миграция ``waves.0006`` — счётчик по истории и обратный ход (K-1)."""
+
+    def test_seed_uses_registry_history_of_deleted_increment(self):
+        """Счётчик поднимается по реестру: номер физически удалённого занят."""
+        increment = self._increment('Удалённый черновик')
+        number = increment.number
+        increments.delete_draft_increment(self.gip, increment)
+        # Состояние «до миграции»: счётчика нет, история осталась в реестре.
+        IncrementNumberSequence.objects.all().delete()
+
+        _sequence_migration('seed_increment_number_sequences')
+
+        self.assertEqual(
+            IncrementNumberSequence.objects.get(project=self.project).last_number,
+            number,
+        )
+
+    def test_reverse_drops_counters(self):
+        """Обратный ход снимает строки счётчиков (выдача возвращается к max+1)."""
+        self._increment('Комплект')
+
+        _sequence_migration('drop_increment_number_sequences')
+
+        self.assertFalse(
+            IncrementNumberSequence.objects.filter(
+                project=self.project,
+            ).exists(),
+        )
