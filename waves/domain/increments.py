@@ -33,7 +33,6 @@ from issues.services import ACTIVE_ISSUE_STATUSES
 
 from waves.domain import dod
 from waves.domain.increment_registry import (
-    close_increment_registration,
     external_id_taken,
     register_increment,
 )
@@ -46,7 +45,6 @@ from waves.domain.models import (
     Wave,
     increment_external_id,
     increment_number_high_water,
-    reserve_increment_number,
 )
 from waves.domain.services import (
     can_manage_cycles,
@@ -380,6 +378,12 @@ def _allocate_increment_number(project: Project) -> int:
        оставлен как страховка для данных, попавших в базу до появления
        счётчика.
 
+    Сам номер занимается не здесь, а в ``Increment.save()``
+    (``reserve_increment_identity``, правки H-1/H-2): там же проверяется
+    занятость номера, и там же номер уходит в счётчик под тем же порядком
+    блокировок «проект → счётчик». Двойное занятие здесь было бы вторым
+    источником истины и расходилось бы с отказом при явном номере.
+
     Пропуски номеров («1, 3») — штатное следствие: реестр §7.2 отверг бы
     перевешивание уже связанной строки на другой объект.
     """
@@ -393,8 +397,6 @@ def _allocate_increment_number(project: Project) -> int:
     candidate = max(increment_number_high_water(project), last_number) + 1
     while external_id_taken(project, candidate):
         candidate += 1
-    # Номер занимается до создания строки: откат транзакции вернёт и его.
-    reserve_increment_number(project, candidate)
     return candidate
 
 def _load_versions(project: Project, version_ids) -> list[DocumentVersion]:
@@ -742,6 +744,12 @@ def delete_draft_increment(user: User, increment: Increment) -> None:
     реестре, и в монотонном счётчике проекта (``IncrementNumberSequence``),
     поэтому новый комплект не получит ни прежний номер, ни прежний
     ``external_id``.
+
+    Закрытие строки реестра делает сигнал ``pre_delete`` модели
+    (``waves.domain.models._close_increment_registration_on_delete``, правка
+    H-3), а не этот сервис: иначе путь удаления мимо сервиса оставлял бы
+    активную строку-призрак. Здесь остаётся только проверка прав, статуса и
+    границы транзакции.
     """
     _ensure_can_manage(user, increment.project)
     if increment.status != Increment.Status.DRAFT:
@@ -750,7 +758,6 @@ def delete_draft_increment(user: User, increment: Increment) -> None:
         )
     increment_pk = increment.pk
     with transaction.atomic():
-        close_increment_registration(increment)
         increment.delete()
     logger.info(
         "delete_draft_increment: user=%s increment=%s",

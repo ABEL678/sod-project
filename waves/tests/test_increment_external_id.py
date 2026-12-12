@@ -15,6 +15,9 @@ import importlib
 from unittest.mock import patch
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from storage.domain.spine_models import SpineExternalId
 from storage.domain.services.spine_external_ids import SOURCE_SOD
@@ -220,6 +223,132 @@ class IncrementExternalIdTests(IncrementTestBase):
         self.assertEqual(
             IncrementNumberSequence.objects.get(project=self.project).last_number,
             2,
+        )
+
+    def test_explicit_number_of_deleted_increment_is_refused(self):
+        """H-1: явный номер удалённого комплекта не занимается повторно (§1.2).
+
+        До правки проверка была только на активной строке реестра: закрытая
+        строка удалённого комплекта не мешала вставке с тем же номером, и тот
+        же ``external_id`` уезжал на новый объект — обход §1.2 через явный
+        ``number``.
+        """
+        deleted = Increment.objects.create(
+            project=self.project,
+            wave=self.wave,
+            number=7,
+            name='Удаляемый комплект',
+            created_by=self.gip,
+        )
+        deleted_external_id = deleted.external_id
+        increments.delete_draft_increment(self.gip, deleted)
+
+        with self.assertRaisesMessage(
+            ValidationError, 'уже выдавался',
+        ):
+            Increment.objects.create(
+                project=self.project,
+                wave=self.wave,
+                number=7,
+                name='Подмена идентификатора',
+                created_by=self.gip,
+            )
+
+        # Объекта нет и идентификатор не перевешен на другой объект.
+        self.assertFalse(
+            Increment.objects.filter(project=self.project, number=7).exists(),
+        )
+        active_rows = SpineExternalId.objects.filter(
+            project=self.project,
+            source=SOURCE_SOD,
+            external_id=deleted_external_id,
+            is_active=True,
+        )
+        self.assertFalse(active_rows.exists())
+
+    def test_explicit_number_is_refused_without_registry_row(self):
+        """H-1: номер держит и счётчик — даже если строки реестра нет."""
+        created = Increment.objects.create(
+            project=self.project,
+            wave=self.wave,
+            number=5,
+            name='Комплект мимо сервиса',
+            created_by=self.gip,
+        )
+        # Состояние «истории в реестре нет»: занятость держит только счётчик.
+        SpineExternalId.objects.filter(
+            project=self.project, object_type='increment',
+        ).delete()
+        created.delete()
+
+        with self.assertRaisesMessage(ValidationError, 'уже выдавался'):
+            Increment.objects.create(
+                project=self.project,
+                wave=self.wave,
+                number=5,
+                name='Повтор номера',
+                created_by=self.gip,
+            )
+
+    def test_number_is_reserved_after_project_lock(self):
+        """H-2: порядок блокировок «проект → счётчик» на пути ``save()``.
+
+        Обратный порядок (счётчик → проект) давал цикл с сервисной выдачей
+        номера (``_allocate_increment_number``) и дедлок. Проверяется по
+        последовательности SQL: ``FOR UPDATE`` строки проекта идёт до записи в
+        ``waves_incrementnumbersequence``.
+        """
+        self._increment('Первый комплект')
+
+        with CaptureQueriesContext(connection) as queries:
+            Increment.objects.create(
+                project=self.project,
+                wave=self.wave,
+                number=10,
+                name='Второй комплект',
+                created_by=self.gip,
+            )
+
+        sql = [query['sql'] for query in queries.captured_queries]
+        counter_table = IncrementNumberSequence._meta.db_table
+        project_lock = next(
+            index for index, text in enumerate(sql)
+            if 'FOR UPDATE' in text and 'storage_project' in text
+        )
+        counter_write = next(
+            index for index, text in enumerate(sql)
+            if counter_table in text
+            and (text.lstrip().upper().startswith('UPDATE')
+                 or text.lstrip().upper().startswith('INSERT'))
+        )
+        self.assertLess(project_lock, counter_write)
+
+    def test_delete_outside_service_closes_registry_row(self):
+        """H-3: любой путь удаления закрывает строку реестра (§7.2).
+
+        ``QuerySet.delete()`` идёт через коллектор Django и ``Model.delete()``
+        не вызывает — сторож стоит на ``pre_delete`` модели, поэтому строка не
+        остаётся активной на удалённый объект.
+        """
+        increment = self._increment('Комплект мимо сервиса')
+        external_id = increment.external_id
+
+        Increment.objects.filter(pk=increment.pk).delete()
+
+        row = SpineExternalId.objects.get(
+            project=self.project,
+            source=SOURCE_SOD,
+            external_id=external_id,
+        )
+        self.assertFalse(row.is_active)
+        self.assertIsNotNone(row.superseded_at)
+        # История осталась: номер по-прежнему занят.
+        self.assertTrue(
+            SpineExternalId.objects.filter(
+                project=self.project,
+                source=SOURCE_SOD,
+                external_id=external_id,
+            ).exists(),
         )
 
 

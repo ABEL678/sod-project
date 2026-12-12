@@ -24,8 +24,11 @@
 import hashlib
 import logging
 
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.utils import timezone
 
+from storage.domain.models import Project
 from storage.domain.services import canonical_json, register_external_id
 from storage.domain.services.spine_external_ids import (
     SOURCE_SOD,
@@ -33,11 +36,22 @@ from storage.domain.services.spine_external_ids import (
 )
 from storage.domain.spine_models import SpineExternalId
 from waves.domain.k3_sets import SCHEMA_SETS
-from waves.domain.models import increment_external_id, reserve_increment_number
+from waves.domain.models import (
+    Increment,
+    increment_external_id,
+    increment_number_high_water,
+    reserve_increment_number,
+)
 
 logger = logging.getLogger(__name__)
 
 INCREMENT_OBJECT_TYPE = SpineExternalId.ObjectType.INCREMENT
+
+# Отказ «идентификатор занят» — один текст на все пути создания.
+INCREMENT_NUMBER_REUSE_ERROR = (
+    'Номер {number} в проекте {code} уже выдавался: номер комплекта и его '
+    'external_id не переиспользуются (§1.2)'
+)
 
 
 def external_id_taken(project, number) -> bool:
@@ -99,6 +113,59 @@ def register_increment(increment) -> None:
     )
 
 
+def reserve_increment_identity(increment) -> None:
+    """Проверить занятость номера и занять его **до** вставки (H-1, H-2).
+
+    Зачем отдельный шаг до ``INSERT``: до правки номер занимался только
+    счётчиком «только вверх» (``reserve_increment_number``) и только после
+    вставки, поэтому вызывающий, задавший ``number`` **явно**, мог занять
+    номер удалённого комплекта: уникальность ``(project, number)`` свободна,
+    а проверка личности в реестре (``register_external_id``) смотрит только
+    **активную** строку — закрытая история удалённого объекта не мешала, и
+    тот же ``external_id`` уезжал на новый объект (обход §1.2). Здесь отказ
+    приходит до создания объекта: переиспользования нет, строки-сироты нет.
+
+    Занятость определяется по двум независимым источникам истории:
+
+    1. **реестр** (``external_id_taken``) — строки ``spine_external_id``
+       любой активности, включая закрытые строки удалённых комплектов;
+    2. **счётчик** (``IncrementNumberSequence``) — наибольший выданный номер
+       проекта: ``number <= last_number`` значит «номер уже выдавался».
+       Счётчик нужен для случаев, где строки реестра нет (запись реестра
+       отказала мягко, данные попали в базу до миграции ``0006``).
+
+    Порядок блокировок — **проект → счётчик** (H-2), как в
+    ``create_increment`` (``_allocate_increment_number``) и в
+    ``register_external_id``: обратный порядок давал бы цикл
+    «счётчик → проект» и дедлок между сервисным созданием и созданием мимо
+    сервиса в одном проекте. Строка проекта берётся первой и держится до
+    конца блока, поэтому проверка и занятие номера сериализованы.
+
+    Вызывается из ``Increment.save()`` при вставке, то есть покрывает **все**
+    ORM-пути создания (сервис, скрипт, фикстура, импорт).
+    """
+    project = increment.project
+    number = increment.number
+    if project is None or project.pk is None or not number:
+        return
+    # Живой комплект с тем же номером — страж уникальности
+    # ``uniq_increment_number_per_project`` (IntegrityError на INSERT), а не
+    # переиспользование идентификатора: отказ оставляем прежнему механизму.
+    if Increment.objects.filter(project_id=project.pk, number=number).exists():
+        return
+    message = INCREMENT_NUMBER_REUSE_ERROR.format(
+        number=number, code=project.code,
+    )
+    with transaction.atomic():
+        # Порядок блокировок: проект → счётчик (H-2), см. докстринг.
+        Project.objects.select_for_update().only('pk').get(pk=project.pk)
+        if external_id_taken(project, number):
+            raise ValidationError(message)
+        if number <= increment_number_high_water(project):
+            raise ValidationError(message)
+        reserve_increment_number(project, number)
+
+
 def claim_increment_identity(increment) -> bool:
     """Занять номер и записать строку реестра на **любом** пути создания (K-1).
 
@@ -118,26 +185,36 @@ def claim_increment_identity(increment) -> bool:
        Факт уходит WARNING-ом — расхождение диагностируемо, а повторного
        использования номера не будет: его держит счётчик.
 
+    Порядок блокировок внутри — **проект → счётчик → строки реестра** (H-2).
+    Реестр сам берёт строку проекта (``register_external_id``), поэтому проект
+    берётся здесь **до** счётчика: иначе пути «сервис» (проект → счётчик) и
+    «мимо сервиса» (счётчик → проект) образовывали бы цикл и дедлок.
+
     Возвращает ``True``, если строка реестра записана (или уже была).
     """
-    reserve_increment_number(increment.project, increment.number)
-    if not increment.external_id:
-        logger.warning(
-            'комплект pk=%s проекта %s создан без external_id — строка реестра '
-            'не пишется (номер %s занят счётчиком)',
-            increment.pk, increment.project_id, increment.number,
+    with transaction.atomic():
+        # Порядок блокировок: проект → счётчик (H-2), см. докстринг.
+        Project.objects.select_for_update().only('pk').get(
+            pk=increment.project_id,
         )
-        return False
-    try:
-        register_increment(increment)
-    except ExternalIdRegistryError as exc:
-        logger.warning(
-            'комплект pk=%s проекта %s: идентификатор %r не зарегистрирован в '
-            'реестре — %s',
-            increment.pk, increment.project_id, increment.external_id, exc,
-        )
-        return False
-    return True
+        reserve_increment_number(increment.project, increment.number)
+        if not increment.external_id:
+            logger.warning(
+                'комплект pk=%s проекта %s создан без external_id — строка '
+                'реестра не пишется (номер %s занят счётчиком)',
+                increment.pk, increment.project_id, increment.number,
+            )
+            return False
+        try:
+            register_increment(increment)
+        except ExternalIdRegistryError as exc:
+            logger.warning(
+                'комплект pk=%s проекта %s: идентификатор %r не '
+                'зарегистрирован в реестре — %s',
+                increment.pk, increment.project_id, increment.external_id, exc,
+            )
+            return False
+        return True
 
 
 def close_increment_registration(increment) -> int:

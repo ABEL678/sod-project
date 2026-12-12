@@ -531,7 +531,14 @@ class Increment(models.Model):
            повторного использования не будет;
         3. **номер не переиспользуется после удаления** — счётчик не
            откатывается (``delete_draft_increment`` строку счётчика не
-           трогает).
+           трогает);
+        4. **занятость номера проверяется до вставки** (правка H-1) — в том
+           числе когда вызывающий задал ``number`` (или ``external_id``) явно:
+           проверяются история реестра и счётчик, и при занятом номере
+           создание отклоняется ``ValidationError`` до ``INSERT``. Иначе явный
+           номер удалённого комплекта проходил бы мимо проверки личности
+           реестра (она смотрит только активную строку) и ``external_id``
+           уезжал бы на новый объект — обход §1.2.
 
         ``bulk_create`` и ``QuerySet.update()`` ``save()`` обходят — это общий
         контракт Django, а не оговорка этого инварианта; путь импорта данных
@@ -543,6 +550,17 @@ class Increment(models.Model):
         """
         allow_status_change = kwargs.pop('allow_status_change', False)
         is_new = self._state.adding
+        # Локальный импорт: ``increment_registry`` импортирует эту модель на
+        # уровне модуля — обратный импорт был бы циклическим.
+        if is_new:
+            from waves.domain.increment_registry import (
+                claim_increment_identity,
+                reserve_increment_identity,
+            )
+
+            # H-1/H-2: занятость номера проверяется и номер занимается **до**
+            # вставки, порядок блокировок — проект → счётчик.
+            reserve_increment_identity(self)
         if is_new and not self.external_id:
             if self.number is not None and self.project_id is not None:
                 self.external_id = increment_external_id(
@@ -558,11 +576,33 @@ class Increment(models.Model):
                 raise ValidationError(INCREMENT_STATUS_CHANGE_ERROR)
         super().save(*args, **kwargs)
         if is_new:
-            # Локальный импорт: ``increment_registry`` импортирует эту модель
-            # на уровне модуля — обратный импорт был бы циклическим.
-            from waves.domain.increment_registry import claim_increment_identity
-
             claim_increment_identity(self)
+
+
+@receiver(pre_delete, sender=Increment, dispatch_uid='waves_close_increment_row')
+def _close_increment_registration_on_delete(sender, instance, **kwargs):
+    """Закрыть строку реестра при удалении комплекта — единственная точка (H-3).
+
+    До правки строку реестра закрывал только сервис
+    ``delete_draft_increment``, поэтому любой другой путь удаления
+    (``QuerySet.delete()``, админское массовое действие, каскад) оставлял
+    активную строку на несуществующий объект: ``list_external_ids`` с
+    ``active_only=True`` показывал призрак, а отчёт о дублях врал. Механизм
+    «на уровне модели» уже выбран для K-1 (``save()``), здесь — тот же приём,
+    по образцу ``_block_non_planned_wave_delete``: ``QuerySet.delete()`` и
+    каскад идут через коллектор Django, ``Model.delete()`` не вызывают, а
+    ``pre_delete`` отправляется для каждого объекта до SQL-DELETE.
+
+    Строка **не удаляется**, а закрывается (``is_active=False``,
+    ``superseded_at``): занятость номера и запрет переиспользования
+    ``external_id`` держатся на истории реестра (§7.2), поэтому закрытие
+    здесь только убирает объект из активных соответствий.
+    """
+    # Локальный импорт: ``increment_registry`` импортирует эту модель на
+    # уровне модуля — обратный импорт был бы циклическим.
+    from waves.domain.increment_registry import close_increment_registration
+
+    close_increment_registration(instance)
 
 
 class IncrementItem(models.Model):
