@@ -78,6 +78,18 @@ class Project(models.Model):
         ('linear', 'Линейный'),
     ]
 
+    # Кем задано текущее значение типа объекта (контракт спайна ред. 2.5,
+    # §3.1/§3.7, пакет С14): `sod` — человеком в СОД (норма), `gip` — разовым
+    # заданием ГИП. Признак только описывает происхождение значения и не даёт
+    # ГИП права менять тип повторно; ручная правка значения в СОД снимает
+    # признак (`update_project` возвращает `sod`).
+    OBJECT_TYPE_SOURCE_SOD = 'sod'
+    OBJECT_TYPE_SOURCE_GIP = 'gip'
+    OBJECT_TYPE_SOURCE_CHOICES = [
+        (OBJECT_TYPE_SOURCE_SOD, 'Задано в СОД'),
+        (OBJECT_TYPE_SOURCE_GIP, 'Задано заданием ГИП'),
+    ]
+
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='projects', verbose_name="Компания")
     code = models.CharField(max_length=50, unique=True, verbose_name="Шифр")
     base_code = models.CharField(
@@ -121,6 +133,17 @@ class Project(models.Model):
         blank=True,
         default=None,
         verbose_name="Тип объекта",
+    )
+    # Признак «задано ГИП» (§3.1, §3.7). `null` — значения нет: он выставляется
+    # только вместе со значением `object_type` и снимается вместе с ним.
+    object_type_source = models.CharField(
+        max_length=10,
+        choices=OBJECT_TYPE_SOURCE_CHOICES,
+        null=True,
+        blank=True,
+        default=OBJECT_TYPE_SOURCE_SOD,
+        verbose_name="Кем задан тип объекта",
+        help_text="sod — человеком в СОД, gip — разовым заданием ГИП",
     )
     is_deleted = models.BooleanField(default=False, verbose_name="Удален")
     deleted_at = models.DateTimeField(null=True, blank=True, verbose_name="Дата удаления")

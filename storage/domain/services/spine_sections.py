@@ -20,6 +20,9 @@
   запроса, а не факт строки.
 * ``assigned_by_label`` / ``assigned_at`` (§3.2, с 2.3) — заполнены только
   для ``origin="assigned"``; у остальных происхождений ``null``.
+* ``object_type_source`` конверта (§3.1, с 2.3) — поле
+  ``Project.object_type_source``: ``sod`` — значение задано человеком в СОД,
+  ``gip`` — разовым заданием ГИП (§3.7); ``null``, когда значения нет.
 
 Версия строки и снимка — по §7.1: ``<schema>.<sha256(canonical_json факта)[:12]>``.
 ``updated_at`` / ``generated_at`` / сами ``payload_version`` в хеш не входят:
@@ -184,6 +187,12 @@ def build_sections_snapshot(project: Project) -> dict:
         # Ключ при этом остаётся в конверте: отсутствие ключа неотличимо от
         # ошибки сериализации, null — это факт «у проекта тип не заполнен».
         'object_type': project.object_type or None,
+        # Кем задано значение (§3.1, с 2.3): `sod` — норма, `gip` — разовое
+        # задание ГИП (§3.7). `null` — значения нет, поэтому источник тоже
+        # отсутствует: признак говорят о происхождении значения, а не о себе.
+        'object_type_source': (
+            project.object_type_source if project.object_type else None
+        ),
         'preset_key': preset_key(project.stage, project.object_type),
         'sections': rows,
     }

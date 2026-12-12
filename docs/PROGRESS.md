@@ -1,6 +1,6 @@
 # PROGRESS.md — Статус проекта
 
-**Дата обновления:** 16.12.2026
+**Дата обновления:** 17.12.2026
 
 > **История аудита (26.11.2026):** каталог `docs/audit/` удалён из репозитория; его содержимое
 > вынесено в `audit-history-2026-11.zip` (хранится вне репо). Будущие аудиты складываются
@@ -66,6 +66,19 @@
 - [x] **Документация:** ARCHITECTURE.md, MASTER_SPEC.md, CONTEXT.md, PROGRESS.md обновлены.
 
 ## Журнал (Changelog)
+
+### 17.12.2026 — Пакет С14: задание сверху (входящий маршрут ГИП → СОД, схема `k6-assignment-v1`, scope `project:assign`)
+
+**Ветка `feat/assignment-sync` (старт от `main` `a53877f`; дерево на старте чистое). Git-операции в этом шаге не выполнялись, пуш не выполнялся.** Спека `docs/SPINE_CONTRACTS_K1_K5.md` ред. 2.5 **не правилась**; маршрут, имя схемы и scope — зафиксированы вместе с пакетом (§3.7 «Транспорт», §9 строка С14). К2/К3 не реализовывались, К0/К4/К5 не менялись (в К0-a добавлено только поле `object_type_source` по §3.1).
+
+1. **Модель и миграция.** `Project.object_type_source` — `sod` (норма, default) / `gip` (разовое задание ГИП) / `null` (значения нет), миграция `storage.0061_project_object_type_source` (`AddField` + обратимый `RunPython`: у проектов без значения признак снимается). Поля раздела `origin`/`assigned_by_label`/`assigned_at` и перечень `object_type="assignment"` в реестре были заведены пакетами С3/С7 — этот шаг их **использует**, а не добавляет.
+2. **Снимок К0-a** (`storage/domain/services/spine_sections.py`) читает признак из модели: `object_type_source` входит в канонический JSON снимка (§3.1), поэтому меняет его `payload_version` — как и предписано §3.1.1 «версия на факт». Правок структуры снимка не потребовалось: строка раздела уже отдавала `origin` + пару `assigned_*`.
+3. **Маршрут** `POST /api/v1/projects/{code}/assignments/sync/` (`external_api/urls.py`, `ProjectAssignmentSyncView`), scope `ApiToken.Scope.PROJECT_ASSIGN = "project:assign"`. Вьюха без бизнес-логики: `AssignmentSyncSerializer` (валидация по таблице атрибутов §3.7; `assigned_at` требует часовой пояс — §2) и доменный сервис `storage/domain/services/spine_assignments.apply_assignment()` — шаги 2–6 §3.7 в одной транзакции под блокировкой строки проекта.
+4. **Конверт ошибок** (§2.2/§2.3, только коды из перечня): `404 not_found` (чужой/несуществующий проект), `422 payload_rejected` (тело не по схеме; `details.reason="reason_required"` — нет обоснования), `409 state_conflict` (`details.reason="value_already_set"` — значение уже задано и отличается), `409 idempotency_conflict` (тот же `external_id` с другим фактом), `200 {status:"duplicate", accepted:false}` (значение уже такое же либо повтор того же факта). **Ноль записи на любом отказе** — проверяется в каждом негативном тесте (`assertNoWrite`).
+5. **Идемпотентность и реестр** (§7.1–7.3): факт задания — канонический JSON восьми атрибутов, версия `<schema>.<sha256[:12]>`, `Idempotency-Key` читается и хранится как `call_key`. Задание пишется в `spine_external_id` строкой `object_type="assignment"`, `object_id` = PK проекта; история заданий читается `list_external_ids(object_type="assignment")`, отдельной таблицы журнала нет (§7.2, §9).
+6. **Пометка «задано ГИП» снимается ручной правкой** (§3.7): `update_project(object_type=...)` возвращает `sod` (пустое значение → `null`), `rename_section(...)` переводит `origin="assigned"` в `manual` и очищает `assigned_*`. В карточку проекта добавлено поле «Тип объекта» — без него человек не мог исправить значение, пришедшее заданием.
+7. **Попутная правка ради цикла миграции.** `storage/apps.py::_handle_post_migrate` грузил полную строку `Project`; после `post_migrate` схема уже изменена, поэтому любое понижение миграции с удалением колонки падало `ProgrammingError` (поймано на `0061`). Запрос сужен до `.only('pk', 'created_by_id')` — обработчику больше ничего не нужно.
+8. **Тесты.** Новые `external_api/tests/test_k6_assignment_sync_api.py` (32 теста: авторизация/scope, чужой и несуществующий проект, 13 негативов схемы, `reason_required`, применение `object_type` и `section`, пометка в К0-a, `call_key`, `duplicate` ×3, `idempotency_conflict`, `value_already_set` ×2, изоляция проектов) и `storage/tests/test_assignment_marks.py` (11 тестов: снятие/сохранение признака, `null` при очистке значения, отказ на неизвестном типе, снимок). Существующие тесты не удалялись. Прогоны: `external_api` + затронутые модули `storage` — **351 тест, OK**; `manage.py check` — 0 issues; `makemigrations --check` — «No changes detected»; `static/js/sw-bypass-list.js` — перегенерация не нужна (`scripts/build_design_tokens.py --check` — OK: маршрут живёт под префиксом `/api/`). Цикл `0061` на dev-базе `sod` (`SELECT datname` сверен): upgrade → `makemigrations --check` → downgrade до `0060` (колонки нет) → upgrade (колонка есть), все шаги `exit 0`. Worklog — `C:\Users\abelo\Stream Harness\_analysis\sod_c14_assignment.md`.
 
 ### 16.12.2026 — Подразделы ИОС: правки по вердикту аудита (второй коммит, `CHANGES REQUIRED`: 1 BLOCKER / 3 MAJOR / 6 MINOR / 3 INFO)
 

@@ -103,6 +103,22 @@ def _customer_id_from_post(request):
     return request.POST.get('customer_id') or None
 
 
+def _object_type_from_post(request):
+    """Тип объекта из формы правки; _UNSET, если поле не передавалось.
+
+    Поле добавлено в карточку проекта правкой С14: человек в СОД должен иметь
+    возможность исправить значение, заданное разовым заданием ГИП (§3.7:
+    «после ручной правки значения в СОД признак снимается»). Формы, которые
+    поле не присылают (старые страницы, команды), значение не трогают —
+    иначе сохранение карточки обнуляло бы тип объекта.
+    """
+    from storage.domain.services import _UNSET
+
+    if 'object_type' not in request.POST:
+        return _UNSET
+    return (request.POST.get('object_type') or '').strip() or None
+
+
 class ProjectCreateView(LoginRequiredMixin, View):
     def post(self, request):
         if not can_create_project(request.user):
@@ -251,6 +267,7 @@ class ProjectEditView(LoginRequiredMixin, View):
                 status=request.POST.get('status') or project.status,
                 stage=request.POST.get('stage', ''),
                 gip=gip,
+                object_type=_object_type_from_post(request),
             )
         except (PermissionDenied, ValueError) as exc:
             messages.error(request, str(exc))

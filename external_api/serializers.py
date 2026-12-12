@@ -1,10 +1,21 @@
 from decimal import Decimal
+import re
 
 from django.utils import timezone
 from rest_framework import serializers
 
 from issues.models import Issue
 from storage.domain.models import DesignTask, Project, RfiTask, Specification
+from storage.domain.services.spine_assignments import (
+    EXTERNAL_ID_MAX_LENGTH,
+    INITIATOR_LABEL_MAX_LENGTH,
+    NAME_MAX_LENGTH,
+    REASON_MAX_LENGTH,
+    REASON_REQUIRED,
+    AssignmentReasonRequired,
+    AssignmentRejected,
+    clean_assignment_input,
+)
 
 
 # Маппинг статусов DesignTask → ga_status (раздел 10.4 плана RFI).
@@ -265,3 +276,91 @@ class IssuePendingSerializer(serializers.ModelSerializer):
 
     def get_assignee_username(self, issue):
         return issue.assignee.username if issue.assignee else None
+
+
+class AssignmentDateTimeField(serializers.DateTimeField):
+    """Момент спайна: ISO-8601 **с часовым поясом** (§2 контракта).
+
+    DRF приводит наивную строку к aware-значению в текущем поясе, то есть
+    молча достраивает то, чего клиент не сказал. Для контракта это недопустимо:
+    «14:30:00» без пояса — либо UTC, либо местное время, и угадывание сдвигает
+    факт задания на часы. Поэтому пояс требуется в самой строке; формат ответа
+    и хранения — UTC с ``Z`` (§2).
+    """
+
+    _TZ_SUFFIX_RE = re.compile(r'(Z|z|[+-]\d{2}:?\d{2})$')
+
+    def to_internal_value(self, value):
+        moment = super().to_internal_value(value)
+        if isinstance(value, str) and not self._TZ_SUFFIX_RE.search(value.strip()):
+            raise serializers.ValidationError(
+                'ожидался момент с часовым поясом (Z или +hh:mm) — §2'
+            )
+        return moment
+
+
+class AssignmentSyncSerializer(serializers.Serializer):
+    """Задание сверху — схема ``k6-assignment-v1`` (§3.7 контракта спайна).
+
+    Тело несёт ровно один объект: тип объекта проекта **или** один раздел.
+    Поля и границы — дословно из таблицы атрибутов §3.7. Проверка значений —
+    :func:`storage.domain.services.clean_assignment_input` (единственная точка
+    правил домена): сериализатор отвечает только за типы, длины и за то, чтобы
+    отказ домена превратился в ``422 payload_rejected`` с нужным
+    ``details.reason`` (``reason_required`` — отдельный код §2.3).
+
+    ``project_code`` сверяется с кодом из пути: путь — периметр запроса, и
+    расхождение с телом не «пустое совпадение», а неверное тело (``422``), а не
+    ``404``: проект из пути существует, но задание адресовано другому.
+    """
+
+    external_id = serializers.CharField(
+        max_length=EXTERNAL_ID_MAX_LENGTH,
+    )
+    project_code = serializers.CharField(max_length=50)
+    kind = serializers.CharField(max_length=20)
+    # Точная граница значения (≤20 по §3.7) — правило домена: у `kind` разные
+    # перечни, поэтому здесь только грубый предел длины, чтобы отказ формы был
+    # внятным ("value: длина … больше 20"), а не "max_length".
+    value = serializers.CharField(max_length=255)
+    name = serializers.CharField(
+        max_length=NAME_MAX_LENGTH,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    reason = serializers.CharField(
+        max_length=REASON_MAX_LENGTH,
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    initiator_label = serializers.CharField(
+        max_length=INITIATOR_LABEL_MAX_LENGTH,
+    )
+    assigned_at = AssignmentDateTimeField()
+    payload_version = serializers.CharField(max_length=40)
+
+    def validate(self, attrs):
+        expected_code = self.context.get("project_code")
+        if expected_code and attrs["project_code"] != expected_code:
+            raise serializers.ValidationError(
+                "project_code не совпадает с кодом проекта в пути",
+                code="project_code_mismatch",
+            )
+        try:
+            cleaned = clean_assignment_input(
+                kind=attrs["kind"],
+                value=attrs["value"],
+                name=attrs.get("name", ""),
+                reason=attrs.get("reason", ""),
+                initiator_label=attrs["initiator_label"],
+                assigned_at=attrs["assigned_at"],
+                payload_version=attrs["payload_version"],
+            )
+        except AssignmentReasonRequired as exc:
+            raise serializers.ValidationError(str(exc), code=REASON_REQUIRED)
+        except AssignmentRejected as exc:
+            raise serializers.ValidationError(str(exc), code="payload_rejected")
+        attrs.update(cleaned)
+        return attrs

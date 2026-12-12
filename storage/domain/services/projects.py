@@ -249,6 +249,7 @@ def update_project(
     status: str | None = None,
     stage: str | None | object = _UNSET,
     gip: User | None | object = _UNSET,
+    object_type: str | None | object = _UNSET,
 ) -> Project:
     """Обновляет карточку проекта с проверкой прав.
 
@@ -259,6 +260,14 @@ def update_project(
     сохраняется как ``PD``, ``EP``/``ЭП``/``p``/``XX`` — ``ValueError`` с
     фактическим значением. Смена стадии у развёрнутого проекта разрешена и
     состав разделов не пересобирает (см. ``docs/ARCHITECTURE.md``).
+
+    ``object_type`` — правка типа объекта человеком в СОД (§3.1/§3.7 контракта
+    спайна): значение проверяется по ``Project.OBJECT_TYPE_CHOICES``, а при
+    изменении **снимается признак «задано ГИП»** — ``object_type_source``
+    возвращается к ``sod`` (нет значения — ``None``). Так значение, пришедшее
+    разовым заданием ГИП, после ручной правки живёт как обычное. Пересохранение
+    того же значения (форма отправила то же) пометку не снимает: правкой это не
+    является.
     """
     if not can_edit_project(user, project):
         raise PermissionDenied("Нет прав на редактирование проекта")
@@ -306,6 +315,22 @@ def update_project(
         if stage != project.stage:
             project.stage = stage
             update_fields.append('stage')
+
+    if object_type is not _UNSET:
+        object_type = (object_type or '').strip() or None
+        if object_type is not None and object_type not in dict(
+            Project.OBJECT_TYPE_CHOICES,
+        ):
+            raise ValueError(f"Неизвестный тип объекта: {object_type!r}")
+        if object_type != project.object_type:
+            project.object_type = object_type
+            update_fields.append('object_type')
+            # Ручная правка значения в СОД снимает пометку «задано ГИП»
+            # (§3.7: «после ручной правки значения в СОД признак снимается»).
+            project.object_type_source = (
+                Project.OBJECT_TYPE_SOURCE_SOD if object_type else None
+            )
+            update_fields.append('object_type_source')
 
     if gip is not _UNSET:
         current = project.gip

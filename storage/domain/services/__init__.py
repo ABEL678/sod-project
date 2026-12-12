@@ -500,3 +500,19 @@ from storage.domain.services.external_id_duplicates import (
     FieldDuplicates,
     collect_external_id_duplicates,
 )
+
+from storage.domain.services.spine_assignments import (
+    KIND_OBJECT_TYPE,
+    KIND_SECTION,
+    REASON_REQUIRED,
+    SCHEMA_ASSIGNMENT,
+    VALUE_ALREADY_SET,
+    AssignmentOutcome,
+    AssignmentReasonRequired,
+    AssignmentRejected,
+    AssignmentValueAlreadySet,
+    apply_assignment,
+    build_assignment_fact,
+    clean_assignment_input,
+    list_assignments,
+)

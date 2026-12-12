@@ -11,6 +11,14 @@ class ApiToken(models.Model):
         ISSUES_SYNC = "issues:sync", "Синхронизация замечаний"
         ISSUES_READ = "issues:read", "Чтение замечаний"
         TASKS_READ = "tasks:read", "Чтение заданий и RFI (ГИП-Ассистент)"
+        # Входящий write-scope задания сверху (контракт спайна ред. 2.5,
+        # §2.1/§3.7, пакет С14). Отдельный от `projects:create`: право задать
+        # одно значение проекта — не право создавать проекты, и оно не
+        # становится постоянным режимом записи ГИП в правду СОД.
+        PROJECT_ASSIGN = (
+            "project:assign",
+            "Задание сверху: тип объекта или раздел проекта (ГИП-Ассистент)",
+        )
 
     company = models.ForeignKey(
         "storage.Company",

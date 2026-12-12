@@ -29,6 +29,7 @@ from external_api.permissions import HasScope
 from external_api.serializers import (
     ApiRfiReadSerializer,
     ApiTaskReadSerializer,
+    AssignmentSyncSerializer,
     IssuePendingSerializer,
     IssueSyncSerializer,
     ProjectCreateSerializer,
@@ -37,8 +38,15 @@ from external_api.serializers import (
 )
 from storage.domain.models import Company, DesignTask, Project, RfiTask
 from storage.domain.services import (
+    REASON_REQUIRED,
+    VALUE_ALREADY_SET,
+    AssignmentReasonRequired,
+    AssignmentRejected,
+    AssignmentValueAlreadySet,
+    ExternalIdConflict,
     PresetNotFound,
     SectionSnapshotOverflow,
+    apply_assignment,
     build_preset_snapshot,
     build_sections_snapshot,
     create_api_token,
@@ -122,6 +130,55 @@ class ProjectCreateView(APIView):
 def _validation_message(exc):
     """Человеческий текст доменной ValidationError для конверта ошибок."""
     return "; ".join(str(message) for message in exc.messages) or "Ошибка валидации"
+
+
+def _flatten_serializer_errors(errors):
+    """«человеческий текст» из ошибок сериализатора для поля ``error`` (§2.2)."""
+    parts = []
+    items = errors.items() if isinstance(errors, dict) else [(None, errors)]
+    for field, value in items:
+        messages = value if isinstance(value, (list, tuple)) else [value]
+        for message in messages:
+            text = str(message)
+            parts.append(text if field in (None, 'non_field_errors') else f'{field}: {text}')
+    return '; '.join(parts) or 'Запрос не прошёл проверку схемы'
+
+
+def _has_error_code(errors, code):
+    """Есть ли среди ошибок сериализатора ошибка с конкретным DRF-кодом.
+
+    Нужно, чтобы отличить «нет обоснования» (``422`` с
+    ``details.reason="reason_required"``, §3.7 шаг 1) от прочей несхожести
+    тела: код ставит сериализатор, текст — домен.
+    """
+    items = errors.values() if isinstance(errors, dict) else [errors]
+    for value in items:
+        messages = value if isinstance(value, (list, tuple)) else [value]
+        for message in messages:
+            if getattr(message, 'code', '') == code:
+                return True
+    return False
+
+
+def _assignment_schema_error(serializer):
+    """``422`` на тело, не прошедшее схему задания (§3.7 шаг 1, §2.3).
+
+    Код только из перечня §2.3: ``payload_rejected``. Отдельный
+    ``details.reason="reason_required"`` ставится лишь тогда, когда причина
+    отказа — отсутствие обоснования: это различие зафиксировано §3.7, и ГИП
+    показывает его человеку как «задание без обоснования», а не как ошибку
+    формы.
+    """
+    details = None
+    if _has_error_code(serializer.errors, REASON_REQUIRED):
+        details = {'reason': REASON_REQUIRED}
+    return error_response(
+        'payload_rejected',
+        _flatten_serializer_errors(serializer.errors),
+        status=422,
+        details=details,
+        errors=serializer.errors,
+    )
 
 
 def _api_project(request, code):
@@ -578,6 +635,93 @@ class SectionPresetView(APIView):
                 "Пресет для такой пары «стадия + тип объекта» не задан",
             )
         return Response(snapshot)
+
+
+class ProjectAssignmentSyncView(APIView):
+    """POST /api/v1/projects/<code>/assignments/sync/ — задание сверху (§3.7).
+
+    Схема ``k6-assignment-v1``, scope ``project:assign``. Задание — единственный
+    вход, в котором ГИП меняет правду СОД, поэтому ответы у него свои (§2.3):
+    ``404`` — чужой/несуществующий проект (изоляция по компании токена),
+    ``422`` ``payload_rejected`` — тело не проходит схему, ``422`` с
+    ``details.reason="reason_required"`` — нет обоснования, ``409``
+    ``state_conflict`` с ``details.reason="value_already_set"`` — в СОД уже
+    задано другое значение, ``409`` ``idempotency_conflict`` — тот же
+    ``external_id`` с другим фактом, ``200 {status:"duplicate"}`` — повтор без
+    записи. **Ноль записи на любом отказе.**
+
+    Бизнес-логика и запись — ``services.apply_assignment``; вьюха только
+    вызывает сервис и переводит доменные исключения в единый конверт (§2.2).
+    """
+
+    authentication_classes = [ApiTokenAuthentication]
+    permission_classes = [IsAuthenticated, HasScope]
+    throttle_classes = [UserRateThrottle]
+    required_scope = ApiToken.Scope.PROJECT_ASSIGN
+
+    def post(self, request, code):
+        project = _api_project(request, code)
+        serializer = AssignmentSyncSerializer(
+            data=request.data,
+            context={'project_code': code},
+        )
+        if not serializer.is_valid():
+            return _assignment_schema_error(serializer)
+
+        data = serializer.validated_data
+        try:
+            outcome = apply_assignment(
+                project=project,
+                external_id=data['external_id'],
+                kind=data['kind'],
+                value=data['value'],
+                name=data.get('name', ''),
+                reason=data.get('reason', ''),
+                initiator_label=data['initiator_label'],
+                assigned_at=data['assigned_at'],
+                payload_version=data['payload_version'],
+                # ``Idempotency-Key`` (§2, §7.3): отсутствие заголовка не
+                # отвергается (совместимость 4A–4D) — хранится пустая строка.
+                call_key=request.headers.get('Idempotency-Key', ''),
+            )
+        except AssignmentReasonRequired as exc:
+            return error_response(
+                'payload_rejected',
+                str(exc),
+                status=422,
+                details={'reason': REASON_REQUIRED},
+            )
+        except AssignmentRejected as exc:
+            return error_response('payload_rejected', str(exc), status=422)
+        except AssignmentValueAlreadySet as exc:
+            return error_response(
+                'state_conflict',
+                str(exc),
+                status=409,
+                details={
+                    'reason': VALUE_ALREADY_SET,
+                    'kind': data['kind'],
+                    'requested_value': data['value'],
+                    'current_value': exc.current_value,
+                },
+            )
+        except ExternalIdConflict as exc:
+            return error_response(
+                'idempotency_conflict',
+                str(exc),
+                status=409,
+                details={'external_id': data['external_id']},
+            )
+
+        return Response(
+            {
+                'status': outcome.status,
+                'accepted': outcome.accepted,
+                'applied_value': outcome.applied_value,
+                'payload_version': outcome.payload_version,
+            },
+            status=200,
+        )
 
 
 class ProjectSpeedView(APIView):

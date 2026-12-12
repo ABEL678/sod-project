@@ -5,6 +5,7 @@ from external_api.views import (
     ApiTaskListView,
     IssuePendingView,
     IssueSyncView,
+    ProjectAssignmentSyncView,
     ProjectCreateView,
     ProjectPresentationsView,
     ProjectSectionsView,
@@ -26,6 +27,13 @@ urlpatterns = [
         "projects/<str:code>/sections/",
         ProjectSectionsView.as_view(),
         name="api_project_sections",
+    ),
+    # Задание сверху (С14): входящий поток ГИП → СОД, схема `k6-assignment-v1`,
+    # отдельный write-scope `project:assign` (§3.7 контракта ред. 2.5).
+    path(
+        "projects/<str:code>/assignments/sync/",
+        ProjectAssignmentSyncView.as_view(),
+        name="api_project_assignment_sync",
     ),
     path(
         "section-presets/<str:stage>/<str:object_type>/",

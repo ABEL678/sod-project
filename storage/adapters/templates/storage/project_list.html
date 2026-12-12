@@ -218,6 +218,18 @@
                                         <div class="form-text text-warning">Стадия вне перечня: сохранение карточки нормализует известный legacy-код (P → ПД) или отклонит неизвестное значение — молча обнулить стадию нельзя.</div>
                                     {% endif %}
                                 </div>
+                                <div class="col-7">
+                                    <label class="form-label small" for="projectObjectType{{ project.pk }}">Тип объекта</label>
+                                    <select class="form-select form-select-sm" id="projectObjectType{{ project.pk }}" name="object_type">
+                                        <option value="">Не указан</option>
+                                        {% for value, label in object_type_choices %}
+                                            <option value="{{ value }}"{% if project.object_type == value %} selected{% endif %}>{{ label }}</option>
+                                        {% endfor %}
+                                    </select>
+                                    {% if project.object_type_source == 'gip' %}
+                                        <div class="form-text">Значение задано разовым заданием ГИП; ручная правка снимает пометку.</div>
+                                    {% endif %}
+                                </div>
                                 <div class="col-12">
                                     <label class="form-label small" for="projectGip{{ project.pk }}">ГИП</label>
                                     <select class="form-select form-select-sm" id="projectGip{{ project.pk }}" name="gip">

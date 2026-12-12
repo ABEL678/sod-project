@@ -262,7 +262,14 @@ def rename_section(
     name: str,
     code: str | None = None,
 ) -> Section:
-    """Переименовывает раздел и пересчитывает шифры его папок."""
+    """Переименовывает раздел и пересчитывает шифры его папок.
+
+    Правка значения раздела человеком в СОД **снимает пометку «задано ГИП»**
+    (§3.2/§3.7 контракта спайна): у раздела, заведённого заданием
+    (``origin="assigned"``), происхождение становится ``manual``, а пара
+    ``assigned_by_label`` / ``assigned_at`` очищается. Дальше значение живёт
+    как обычное правое СОД, и снимок К0-a перестаёт показывать признак задания.
+    """
     _ensure_content_manager(user, section.project)
     name = (name or '').strip()
     if not name:
@@ -276,6 +283,11 @@ def rename_section(
         section.code = code
         section.full_code = generate_gost_code(section.project.base_code, code)
         update_fields.extend(['code', 'full_code'])
+    if section.origin == Section.ORIGIN_ASSIGNED:
+        section.origin = Section.ORIGIN_MANUAL
+        section.assigned_by_label = None
+        section.assigned_at = None
+        update_fields.extend(['origin', 'assigned_by_label', 'assigned_at'])
     section.save(update_fields=update_fields)
     for folder in Folder.objects.filter(
         section=section, parent__isnull=True, is_deleted=False

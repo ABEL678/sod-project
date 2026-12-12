@@ -27,7 +27,13 @@ def _handle_post_migrate(sender, **kwargs):
     required_zones = {code for code, _ in Folder.ZONE_CHOICES}
     canonical_names = {'01. В работе', '02. На согласовании', '03. Опубликовано', '04. Архив'}
 
-    projects = Project.objects.all()
+    # Только ключ и автор: обработчик `post_migrate` работает **после** того,
+    # как схема уже изменена, поэтому полная строка проекта может содержать
+    # поля, которых в базе ещё/уже нет — `SELECT` по всем колонкам падал
+    # `ProgrammingError` на любом понижении миграции, удаляющей колонку
+    # (проверено циклом `upgrade → downgrade → upgrade` для 0061). Обработчику
+    # нужны ровно `pk` и `created_by_id` — их и просим.
+    projects = Project.objects.only('pk', 'created_by_id')
     for project in projects:
         existing = set(
             Folder.objects.filter(
