@@ -201,6 +201,17 @@ from storage.domain.services.projects import (
     update_project,
 )
 
+from storage.domain.services.section_lifecycle import (
+    SECTION_ARCHIVED,
+    SECTION_REMOVED,
+    archive_section,
+    delete_section,
+    mark_section_active,
+    mark_section_archived,
+    remove_section,
+    restore_section,
+)
+
 from storage.domain.services.document_move import (
     _create_changeset_approval,
     _create_changeset_release,

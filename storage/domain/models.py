@@ -175,6 +175,42 @@ class Project(models.Model):
 
 
 class Section(models.Model):
+    """Раздел проекта — факт, из которого строится снимок К0-a.
+
+    Поля §3.2 контракта спайна (`docs/SPINE_CONTRACTS_K1_K5.md` ред. 2.5):
+    снимок К0-a читает строку раздела из модели, а не подставляет значения.
+    Отсюда `state` (архив вместо удаления, §3.5), `origin` и пара
+    `assigned_by_label` / `assigned_at` (происхождение: предустановка, ручное
+    создание в СОД, задание ГИП — §3.7), `parent_code` (подраздел лежит внутри
+    раздела-владельца), `canonical_mark` (марка по `CANONICAL_MARKS`) и
+    `updated_at` (момент изменения факта для диагностики расхождений).
+
+    `origin='assigned'` — только модель и признак задания: маршрут задания
+    ГИП (С14) в этот пакет не входит.
+
+    Индексов по `state` / `parent_code` намеренно нет: выборки разделов всегда
+    идут с префиксом проекта (существующий `unique_together` `(project, code)`
+    его обслуживает), разделов в проекте ≤ ~60 (§3.1), фильтр по состоянию
+    применяется внутри уже отобранного набора. `parent_code` не является
+    условием поиска — это факт строки, который читается вместе с ней.
+    """
+
+    STATE_ACTIVE = 'active'
+    STATE_ARCHIVED = 'archived'
+    STATE_CHOICES = [
+        (STATE_ACTIVE, 'Активен'),
+        (STATE_ARCHIVED, 'В архиве'),
+    ]
+
+    ORIGIN_PRESET = 'preset'
+    ORIGIN_MANUAL = 'manual'
+    ORIGIN_ASSIGNED = 'assigned'
+    ORIGIN_CHOICES = [
+        (ORIGIN_PRESET, 'Из предустановки'),
+        (ORIGIN_MANUAL, 'Добавлен в СОД вручную'),
+        (ORIGIN_ASSIGNED, 'Заведён заданием ГИП'),
+    ]
+
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='sections', verbose_name="Проект")
     code = models.CharField(max_length=20, verbose_name="Код раздела")
     full_code = models.CharField(
@@ -186,6 +222,49 @@ class Section(models.Model):
     name = models.CharField(max_length=255, verbose_name="Название")
     order = models.IntegerField(verbose_name="Порядок сортировки")
     folder_template = models.CharField(max_length=100, blank=True, verbose_name="Шаблон папки")
+    parent_code = models.CharField(
+        max_length=20,
+        null=True,
+        blank=True,
+        verbose_name="Код раздела-владельца",
+        help_text="Для подраздела — код раздела, внутри которого он лежит",
+    )
+    canonical_mark = models.CharField(
+        max_length=10,
+        null=True,
+        blank=True,
+        verbose_name="Марка по ГОСТ Р 21.101-2026",
+        help_text="null — соответствия в CANONICAL_MARKS нет",
+    )
+    state = models.CharField(
+        max_length=10,
+        choices=STATE_CHOICES,
+        default=STATE_ACTIVE,
+        verbose_name="Состояние",
+    )
+    origin = models.CharField(
+        max_length=10,
+        choices=ORIGIN_CHOICES,
+        default=ORIGIN_PRESET,
+        verbose_name="Происхождение",
+    )
+    assigned_by_label = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        verbose_name="Кем задано (отображаемое имя)",
+        help_text="Только для origin='assigned'",
+    )
+    assigned_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="Момент задания",
+        help_text="Только для origin='assigned'",
+    )
+    updated_at = models.DateTimeField(
+        auto_now=True,
+        verbose_name="Изменён",
+    )
 
     class Meta:
         unique_together = ('project', 'code')

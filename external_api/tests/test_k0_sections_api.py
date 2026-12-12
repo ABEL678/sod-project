@@ -7,10 +7,12 @@
 
 import hashlib
 import re
+from datetime import datetime, timezone as dt_timezone
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import TestCase
+from django.utils import timezone
 
 from external_api.models import ApiToken
 from storage.domain.models import Company, Project, Section, UserProfile
@@ -124,12 +126,13 @@ class K0ApiTestCase(TestCase):
             headers["HTTP_AUTHORIZATION"] = f"Bearer {raw}"
         return self.client.get(url, **headers)
 
-    def _section(self, code, name=None, order=1):
+    def _section(self, code, name=None, order=1, **extra):
         return Section.objects.create(
             project=self.project,
             code=code,
             name=name or f"Раздел {code}",
             order=order,
+            **extra,
         )
 
 
@@ -172,6 +175,10 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
             "order",
             "state",
             "origin",
+            "parent_code",
+            "canonical_mark",
+            "assigned_by_label",
+            "assigned_at",
             "payload_version",
             "updated_at",
         ):
@@ -180,7 +187,7 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         self.assertLessEqual(len(row["name"]), 255)
         self.assertIsInstance(row["order"], int)
         self.assertIn(row["state"], ("active", "archived"))
-        self.assertIn(row["origin"], ("preset", "manual"))
+        self.assertIn(row["origin"], ("preset", "manual", "assigned"))
         self.assertRegex(row["payload_version"], SECTIONS_VERSION_RE)
         self.assertRegex(row["updated_at"], ZULU_RE)
         self.assertIsNone(row["parent_code"])
@@ -197,7 +204,7 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         """
         self.project.object_type = None
         self.project.save(update_fields=["object_type"])
-        self._section("ПЗ", order=1)
+        self._section("ПЗ", order=1, origin=Section.ORIGIN_MANUAL)
 
         response = self._get(
             SECTIONS_URL.format(code=self.project.code),
@@ -233,7 +240,8 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
             "updated_at",
         ):
             self.assertNotEqual(row[field], "", msg=field)
-        # Пресета у проекта нет — раздел не может быть «из предустановки».
+        # Пресета у проекта нет, но это больше не влияет на ``origin``:
+        # значение — факт модели (§3.2, пакет С3), а не вывод из пресета.
         self.assertEqual(row["origin"], "manual")
 
     def test_project_stage_is_empty_string_without_stage(self):
@@ -258,6 +266,7 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
             code="ПЗ",
             name="Раздел ПЗ",
             order=1,
+            origin=Section.ORIGIN_MANUAL,
         )
 
         response = self._get(
@@ -291,10 +300,17 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
             [(1, "АР"), (1, "КМ"), (3, "КЖ")],
         )
 
-    def test_origin_reports_preset_and_manual_sections(self):
+    def test_origin_comes_from_model_not_from_preset(self):
+        """``origin`` — факт модели, а не вывод из пресета (§3.2, пакет С3).
+
+        До С3 значение вычислялось по совпадению кода с пресетом проекта:
+        «добавлен вручную» было диагнозом по справочнику. Теперь оно читается
+        из ``Section.origin``, поэтому снимок обязан отдать ровно то, что
+        записано, — в том числе когда запись расходится с составом пресета.
+        """
         preset_code = PRESETS[(Project.STAGE_PD, "residential")][0]["mark"]
-        self._section(preset_code, order=1)
-        self._section("РУЧНОЙ", order=2)
+        self._section(preset_code, order=1, origin=Section.ORIGIN_MANUAL)
+        self._section("РУЧНОЙ", order=2, origin=Section.ORIGIN_PRESET)
 
         data = self._get(
             SECTIONS_URL.format(code=self.project.code),
@@ -302,12 +318,13 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
         ).json()
         origins = {row["code"]: row["origin"] for row in data["sections"]}
 
-        self.assertEqual(origins[preset_code], "preset")
-        self.assertEqual(origins["РУЧНОЙ"], "manual")
+        self.assertEqual(origins[preset_code], "manual")
+        self.assertEqual(origins["РУЧНОЙ"], "preset")
 
-    def test_canonical_mark_comes_from_reference(self):
+    def test_canonical_mark_comes_from_model(self):
+        """``canonical_mark`` — поле модели, справочник только её источник."""
         canonical = CANONICAL_MARKS[0]["mark"]
-        self._section(canonical, order=1)
+        self._section(canonical, order=1, canonical_mark=canonical)
         self._section("НЕМАРКА", order=2)
 
         data = self._get(
@@ -318,6 +335,100 @@ class SectionsSnapshotApiTests(K0ApiTestCase):
 
         self.assertEqual(marks[canonical], canonical)
         self.assertIsNone(marks["НЕМАРКА"])
+
+    def test_state_comes_from_model(self):
+        """Архивный раздел остаётся в снимке со ``state="archived"`` (§3.5)."""
+        self._section("АР", order=1)
+        self._section("КР", order=2, state=Section.STATE_ARCHIVED)
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        states = {row["code"]: row["state"] for row in data["sections"]}
+
+        self.assertEqual(states["АР"], "active")
+        self.assertEqual(states["КР"], "archived")
+        self.assertEqual(
+            len(data["sections"]),
+            2,
+            "архивный раздел из снимка не исчезает — иначе приёмник не отличит "
+            "архивацию от удаления",
+        )
+
+    def test_updated_at_is_section_timestamp_not_request_moment(self):
+        """``updated_at`` строки — момент изменения факта, а не время запроса."""
+        section = self._section("АР", order=1)
+        stored = section.updated_at
+
+        first = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        second = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+
+        self.assertEqual(
+            first["sections"][0]["updated_at"],
+            second["sections"][0]["updated_at"],
+            "время запроса не должно попадать в строку раздела",
+        )
+        reported = datetime.fromisoformat(
+            first["sections"][0]["updated_at"].replace("Z", "+00:00"),
+        )
+        self.assertEqual(
+            reported,
+            stored.astimezone(dt_timezone.utc),
+            "снимок обязан отдавать Section.updated_at",
+        )
+
+    def test_parent_code_and_canonical_mark_of_subsection(self):
+        """Строка подраздела: ``parent_code`` — код раздела-владельца (§3.2)."""
+        self._section("ИОС", order=1, canonical_mark=None)
+        self._section("ИОС3", order=2, parent_code="ИОС")
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        rows = {row["code"]: row for row in data["sections"]}
+
+        self.assertIsNone(rows["ИОС"]["parent_code"])
+        self.assertEqual(rows["ИОС3"]["parent_code"], "ИОС")
+        self.assertIsNone(
+            rows["ИОС3"]["canonical_mark"],
+            "подраздел маркой ГОСТ не является",
+        )
+
+    def test_assigned_fields_are_reported_only_for_assigned_origin(self):
+        """``assigned_by_label`` / ``assigned_at`` — только у ``origin=assigned``."""
+        moment = timezone.now()
+        self._section(
+            "ЗАДАНО",
+            order=1,
+            origin=Section.ORIGIN_ASSIGNED,
+            assigned_by_label="ГИП Иванов",
+            assigned_at=moment,
+        )
+        self._section(
+            "ПРЕСЕТ",
+            order=2,
+            assigned_by_label="не должно утечь",
+            assigned_at=moment,
+        )
+
+        data = self._get(
+            SECTIONS_URL.format(code=self.project.code),
+            self.read_raw,
+        ).json()
+        rows = {row["code"]: row for row in data["sections"]}
+
+        self.assertEqual(rows["ЗАДАНО"]["assigned_by_label"], "ГИП Иванов")
+        self.assertRegex(rows["ЗАДАНО"]["assigned_at"], ZULU_RE)
+        self.assertIsNone(rows["ПРЕСЕТ"]["assigned_by_label"])
+        self.assertIsNone(rows["ПРЕСЕТ"]["assigned_at"])
 
     def test_payload_version_stable_until_section_changes(self):
         section = self._section("АР", order=1)

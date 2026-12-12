@@ -1,30 +1,36 @@
 """К0 спайна: снимки состава разделов (К0-a) и пресетов (К0-b).
 
-Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md`` ред. 2.1, §3.1–3.3.
+Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md`` ред. 2.5, §3.1–3.3.
 Домен не знает про Django views и DRF: модуль собирает словари фактов,
 а валидацию формы держат контрактные тесты (`external_api/tests`).
 
-Что отдаётся снимком, а не хранится:
+Снимок К0-a — **чтение модели**, без подстановок (пакет С3):
 
-* ``state`` раздела — сегодня у ``Section`` нет поля состояния (архивация
-  вместо удаления вводится шагом С3 контракта, §3.2). Пока механизма
-  архивации нет, любая существующая строка — ``active``.
-* ``origin`` раздела — выводится по факту: код есть в пресете пары
-  «стадия + тип объекта» → ``preset``, иначе ``manual``. Это производная
-  величина (диагностика, не права), а не поле модели.
-* ``updated_at`` строки — ``Section`` не хранит времени изменения
-  (появится вместе с С3); строка отдаёт момент наблюдения факта.
-* ``parent_code`` строки — иерархии разделов в ``Section`` нет: подразделы
-  пресета живут папками внутри папки раздела. Поэтому в К0-a значение
-  ``null`` (факт модели), а в К0-b подразделы ИОС идут отдельными строками с
-  ``parent_code='ИОС'`` — тем же кодом, каким их связывает развёртывание
-  (``subsection_code``), чтобы пресет и проект не расходились.
-* ``object_type`` / ``preset_key`` конверта — если у проекта тип объекта не
-  заполнен, оба поля приходят как ``null`` (ключи в конверте остаются).
-  Пустая строка запрещена: ``''`` не входит в ``OBJECT_TYPE_CHOICES`` и
-  отклонялась приёмником как «пустое значение» — весь снимок К0-a не
-  применялся, проект не синхронизировался вовсе. К0-b для такого проекта
-  недоступен (нет пары «стадия + тип»), и это нормально.
+* ``state`` — поле ``Section.state`` (``active``/``archived``, §3.5).
+  До С3 снимок отдавал ``active`` всем строкам, потому что поля не было.
+* ``origin`` — поле ``Section.origin`` (``preset``/``manual``/``assigned``).
+  До С3 значение выводилось из совпадения кода с пресетом: так «добавлен
+  вручную» становилось диагнозом по справочнику, а не фактом создания.
+* ``parent_code`` / ``canonical_mark`` — поля ``Section.parent_code`` и
+  ``Section.canonical_mark`` (у подраздела — код раздела-владельца; марка
+  по ``CANONICAL_MARKS``, ``None`` — соответствия нет). До С3 ``parent_code``
+  всегда был ``null``, а марка вычислялась из справочника на лету.
+* ``updated_at`` — поле ``Section.updated_at`` (момент изменения факта).
+  До С3 отдавался момент наблюдения (``timezone.now()``), то есть время
+  запроса, а не факт строки.
+* ``assigned_by_label`` / ``assigned_at`` (§3.2, с 2.3) — заполнены только
+  для ``origin="assigned"``; у остальных происхождений ``null``.
+
+Версия строки и снимка — по §7.1: ``<schema>.<sha256(canonical_json факта)[:12]>``.
+``updated_at`` / ``generated_at`` / сами ``payload_version`` в хеш не входят:
+это поля наблюдения (диагностика расхождений), а не содержание факта —
+иначе версия менялась бы от любого пересохранения строки или от времени
+запроса.
+
+Конверт по-прежнему отдаёт ``object_type`` / ``preset_key`` как ``null``,
+если у проекта тип объекта не задан (пустая строка запрещена, §3.1.1):
+``''`` не входит в ``OBJECT_TYPE_CHOICES`` и отклонялась приёмником как
+«пустое значение» — весь снимок К0-a не применялся.
 """
 
 import hashlib
@@ -52,10 +58,11 @@ SECTION_CODE_MAX_LENGTH = 20
 SECTION_NAME_MAX_LENGTH = 255
 CANONICAL_MARK_MAX_LENGTH = 10
 
-STATE_ACTIVE = 'active'
-STATE_ARCHIVED = 'archived'
-ORIGIN_PRESET = 'preset'
-ORIGIN_MANUAL = 'manual'
+STATE_ACTIVE = Section.STATE_ACTIVE
+STATE_ARCHIVED = Section.STATE_ARCHIVED
+ORIGIN_PRESET = Section.ORIGIN_PRESET
+ORIGIN_MANUAL = Section.ORIGIN_MANUAL
+ORIGIN_ASSIGNED = Section.ORIGIN_ASSIGNED
 
 # Какой шаблон состава отвечает стадии (§3.3): ПП и ПД — ПП № 87, РД — ГОСТ.
 # У стадии ПП собственных разделов нет: структура берётся из ПД в облегчённом
@@ -122,48 +129,49 @@ def preset_key(stage, object_type):
     return f'{stage}:{object_type}'
 
 
-def _preset_codes(stage, object_type) -> frozenset:
-    preset = PRESETS.get((normalize_stage(stage), object_type)) or ()
-    return frozenset(item['mark'] for item in preset)
-
-
 def section_state(section: Section) -> str:
-    """Состояние раздела на снимок (до появления поля ``state`` — active)."""
-    return STATE_ACTIVE
+    """Состояние раздела — факт модели ``Section.state`` (§3.5)."""
+    return section.state
 
 
-def section_origin(section: Section, codes: frozenset) -> str:
-    """Происхождение раздела: из предустановки или добавлен вручную."""
-    return ORIGIN_PRESET if section.code in codes else ORIGIN_MANUAL
+def section_origin(section: Section) -> str:
+    """Происхождение раздела — факт модели ``Section.origin`` (§3.2)."""
+    return section.origin
 
 
-def build_section_row(
-    section: Section,
-    *,
-    preset_codes: frozenset,
-    observed_at,
-) -> dict:
-    """Строка ``sections[]`` снимка К0-a (§3.2)."""
+def _assigned_fields(section: Section) -> dict:
+    """Пара «кто и когда задал» — только для ``origin="assigned"`` (§3.2)."""
+    if section.origin != ORIGIN_ASSIGNED:
+        return {'assigned_by_label': None, 'assigned_at': None}
+    return {
+        'assigned_by_label': section.assigned_by_label or None,
+        'assigned_at': (
+            iso_z(section.assigned_at) if section.assigned_at else None
+        ),
+    }
+
+
+def build_section_row(section: Section) -> dict:
+    """Строка ``sections[]`` снимка К0-a (§3.2) — чтение полей модели."""
     fact = {
         'code': section.code,
         'name': section.name,
         'order': int(section.order or 0),
         'full_code': section.full_code or None,
-        'parent_code': None,
-        'canonical_mark': canonical_mark(section.code),
+        'parent_code': section.parent_code or None,
+        'canonical_mark': section.canonical_mark or None,
         'state': section_state(section),
-        'origin': section_origin(section, preset_codes),
+        'origin': section_origin(section),
     }
+    fact.update(_assigned_fields(section))
     row = dict(fact)
     row['payload_version'] = _payload_version(SCHEMA_SECTIONS, fact)
-    row['updated_at'] = iso_z(observed_at)
+    row['updated_at'] = iso_z(section.updated_at)
     return row
 
 
 def build_sections_snapshot(project: Project) -> dict:
     """Снимок актуального состава разделов проекта — К0-a (§3.1)."""
-    observed_at = timezone.now()
-    preset_codes = _preset_codes(project.stage, project.object_type)
     sections = list(project.sections.order_by('order', 'code'))
     if len(sections) > MAX_SNAPSHOT_SECTIONS:
         raise SectionSnapshotOverflow(
@@ -171,14 +179,7 @@ def build_sections_snapshot(project: Project) -> dict:
             f'({MAX_SNAPSHOT_SECTIONS} строк)'
         )
 
-    rows = [
-        build_section_row(
-            section,
-            preset_codes=preset_codes,
-            observed_at=observed_at,
-        )
-        for section in sections
-    ]
+    rows = [build_section_row(section) for section in sections]
     fact = {
         'schema_version': SCHEMA_SECTIONS,
         'project_code': project.code,
@@ -195,8 +196,9 @@ def build_sections_snapshot(project: Project) -> dict:
         'preset_key': preset_key(project.stage, project.object_type),
         'sections': rows,
     }
-    # Версия считается по фактам строк, без момента наблюдения: у Section
-    # пока нет своего updated_at (С3), иначе версия менялась бы на каждый вызов.
+    # Версия считается по фактам строк, без полей наблюдения: ``updated_at``
+    # строки — время изменения факта, а не сам факт (§7.1); иначе версия
+    # снимка менялась бы от любого пересохранения раздела.
     stable_fact = dict(
         fact,
         sections=[
@@ -206,7 +208,7 @@ def build_sections_snapshot(project: Project) -> dict:
     )
     snapshot = dict(fact)
     snapshot['payload_version'] = _payload_version(SCHEMA_SECTIONS, stable_fact)
-    snapshot['generated_at'] = iso_z(observed_at)
+    snapshot['generated_at'] = iso_z(timezone.now())
     return snapshot
 
 

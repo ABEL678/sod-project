@@ -428,14 +428,28 @@ def create_section(
     user: User | None = None,
     full_code: str = '',
     force: bool = False,
+    origin: str = Section.ORIGIN_MANUAL,
 ) -> Section:
-    """Создаёт раздел проекта."""
+    """Создаёт раздел проекта.
+
+    ``origin`` — происхождение раздела для снимка К0-a (§3.2): раздел,
+    заведённый человеком в СОД, помечается ``manual``; развёртывание шаблона
+    и пресета передаёт ``preset``. Значение проверяется по ``ORIGIN_CHOICES``:
+    признак «заведён заданием ГИП» (``assigned``) ставится только маршрутом
+    задания (§3.7, пакет С14), а не созданием раздела.
+    """
     if user is not None and not force:
         _ensure_content_manager(user, project)
     code = (code or '').strip()
     name = (name or '').strip()
     if not code or not name:
         raise ValueError("Код и название раздела обязательны")
+    if origin not in dict(Section.ORIGIN_CHOICES):
+        raise ValueError(f"Неизвестное происхождение раздела: {origin!r}")
+    if origin == Section.ORIGIN_ASSIGNED:
+        raise ValueError(
+            "Происхождение «assigned» ставится только заданием ГИП (§3.7)"
+        )
     if Section.objects.filter(project=project, code=code).exists():
         raise ValueError("Раздел с таким кодом уже существует")
     section_full_code = (full_code or '').strip() or generate_gost_code(
@@ -448,4 +462,5 @@ def create_section(
         full_code=section_full_code,
         name=name,
         order=int(order or 0),
+        origin=origin,
     )

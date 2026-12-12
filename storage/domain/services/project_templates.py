@@ -36,6 +36,7 @@ from storage.domain.services.project_structure import (
     _populate_project_template,
 )
 from storage.domain.services.projects import create_project, create_section
+from storage.domain.services.section_lifecycle import mark_section_active
 from storage.domain.services.section_selection import (
     ALL_SECTIONS,
     PRESET_SCOPES,
@@ -240,11 +241,19 @@ def _populate_presets(
         sections: dict[str, Section] = {}
         for index, item in enumerate(preset, start=1):
             mark = item['mark']
-            section_obj, _ = Section.objects.get_or_create(
+            section_obj, created = Section.objects.get_or_create(
                 project=project,
                 code=mark,
-                defaults={'name': item['name'], 'order': index},
+                defaults={
+                    'name': item['name'],
+                    'order': index,
+                    'origin': Section.ORIGIN_PRESET,
+                },
             )
+            if not created:
+                # Раздел мог остаться в архиве: пресет разворачивается заново,
+                # значит раздел снова в работе (§3.5).
+                mark_section_active(section_obj)
             sections[mark] = section_obj
         # Заполняем full_code только у разделов без шифра: существующие не трогаем.
         for section in project.sections.filter(full_code=''):

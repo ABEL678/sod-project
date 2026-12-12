@@ -19,6 +19,11 @@ from storage.domain.project_templates import (
 from storage.domain.services.common import _code_prefix, generate_gost_code
 from storage.domain.services.access import can_edit_project
 from storage.domain.services.folders import create_folder
+from storage.domain.services.section_lifecycle import (
+    SECTION_ARCHIVED,
+    mark_section_active,
+    remove_section,
+)
 from storage.domain.services.section_selection import (
     ALL_SECTIONS,
     resolve_template_selection,
@@ -83,8 +88,13 @@ def _ensure_project_sections(
                 defaults={
                     'name': section_data['name'].replace('Раздел ', ''),
                     'order': len(result) + 1,
+                    'origin': Section.ORIGIN_PRESET,
                 },
             )
+            if not created:
+                # Раздел мог остаться в архиве от прежнего состава: состав
+                # развёртывается заново, значит раздел снова в работе.
+                mark_section_active(section_obj)
             if created:
                 result[mark] = section_obj
 
@@ -103,8 +113,11 @@ def _ensure_project_sections(
                 defaults={
                     'name': section_data['name'],
                     'order': len(result) + 1,
+                    'origin': Section.ORIGIN_PRESET,
                 },
             )
+            if not created:
+                mark_section_active(section_obj)
             if created:
                 result[mark] = section_obj
 
@@ -359,8 +372,17 @@ def reset_project_structure(actor: User, project: Project) -> dict:
         section=None,
     ).exclude(is_system_zone=True)
     removed_folders = roots.delete()[0]
-    # Удаляем и старые технические Section: активных документов уже нет.
-    removed_sections = Section.objects.filter(project=project).delete()[0]
+    # Старые технические Section убираем по правилу §3.5: раздел с документами
+    # (в том числе из корзины) или с назначениями уходит в архив, а не в
+    # удаление — иначе CASCADE унёс бы историю документов, а PROTECT на
+    # назначениях уронил бы пересоздание структуры.
+    archived_sections = 0
+    removed_sections = 0
+    for section in Section.objects.filter(project=project):
+        if remove_section(section) == SECTION_ARCHIVED:
+            archived_sections += 1
+        else:
+            removed_sections += 1
 
     _ensure_project_zones(project, actor)
     before_folders = Folder.objects.filter(project=project).count()
@@ -374,6 +396,7 @@ def reset_project_structure(actor: User, project: Project) -> dict:
     return {
         'removed_folders': removed_folders,
         'removed_sections': removed_sections,
+        'archived_sections': archived_sections,
         'created_folders': (
             Folder.objects.filter(project=project).count() - before_folders
         ),

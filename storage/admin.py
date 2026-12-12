@@ -18,6 +18,11 @@ from django.urls import reverse
 
 from waves.domain.models import Wave, WaveStatusLog
 
+from .domain.services.section_lifecycle import (
+    SECTION_ARCHIVED,
+    mark_section_archived,
+    remove_section,
+)
 from .domain.models import (
     ChangeSetEntry,
     ChangePermissionOriginal,
@@ -161,9 +166,54 @@ class CustomerAdmin(admin.ModelAdmin):
 
 @admin.register(Section)
 class SectionAdmin(admin.ModelAdmin):
-    list_display = ('code', 'name', 'project', 'order')
-    list_filter = ('project',)
+    """Раздел проекта: удаление из админки идёт по правилу §3.5.
+
+    Контракт спайна (`docs/SPINE_CONTRACTS_K1_K5.md` ред. 2.5, §3.5):
+    физическое удаление раздела запрещено при наличии документов и
+    назначений — такое «удаление» переводит раздел в ``state='archived'``.
+    Раздел без фактов по-прежнему удаляется физически (законное удаление).
+    """
+
+    list_display = ('code', 'name', 'project', 'order', 'state', 'origin')
+    list_filter = ('project', 'state', 'origin')
     search_fields = ('code', 'name')
+    actions = ('archive_sections',)
+
+    def _remove_with_contract(self, request, sections):
+        archived, removed = [], []
+        for section in sections:
+            if remove_section(section) == SECTION_ARCHIVED:
+                archived.append(section.code)
+            else:
+                removed.append(section.code)
+        if archived:
+            self.message_user(
+                request,
+                'Переведены в архив (есть документы или назначения): '
+                + ', '.join(archived),
+                level=messages.WARNING,
+            )
+        if removed:
+            self.message_user(
+                request,
+                'Удалены физически: ' + ', '.join(removed),
+                level=messages.INFO,
+            )
+
+    def delete_model(self, request, obj):
+        self._remove_with_contract(request, [obj])
+
+    def delete_queryset(self, request, queryset):
+        self._remove_with_contract(request, list(queryset))
+
+    @admin.action(description='Архивировать выбранные разделы')
+    def archive_sections(self, request, queryset):
+        count = 0
+        for section in queryset:
+            if section.state != Section.STATE_ARCHIVED:
+                mark_section_archived(section)
+                count += 1
+        self.message_user(request, f'В архив переведено разделов: {count}.')
 
 
 @admin.register(Document)
