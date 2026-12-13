@@ -33,6 +33,52 @@
     {% endif %}
 </div>
 
+{% comment %}
+Ф2.1, шаг 2: скорость цикла из оценок ПРИНЯТЫХ комплектов (К4) и пометка
+расхождений оценок со снимком ГИП. Скорость считает домен
+(storage.domain.services.cycle_speed): черновики и непринятые комплекты
+в неё не входят. Расхождение разрешает человек — кнопки решения стоят
+в строке задания на вкладке «Задания».
+{% endcomment %}
+<div class="alert alert-light border py-2 mb-3" data-role="cycle-speed-summary">
+    <div class="d-flex flex-wrap align-items-center gap-3">
+        <span class="fw-semibold">
+            <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Скорость цикла
+        </span>
+        <span class="small">
+            принято нормо-часов:
+            <span class="fw-semibold cde-tnum" data-role="cycle-speed-hours">{{ cycle_speed_summary.accepted_norm_hours|floatformat:"-2" }}</span>
+        </span>
+        <span class="small">
+            принятых комплектов:
+            <span class="fw-semibold cde-tnum" data-role="cycle-speed-increments">{{ cycle_speed_summary.accepted_increments_count }}</span>
+        </span>
+        <span class="small">
+            циклов с приёмкой:
+            <span class="fw-semibold cde-tnum">{{ cycle_speed_summary.cycles_accepted }}</span>
+            из {{ cycle_speed_summary.cycles_total }}
+        </span>
+        <span class="small">
+            н/ч на принятый цикл:
+            {% if cycle_speed_summary.norm_hours_per_accepted_cycle is not None %}
+                <span class="fw-semibold cde-tnum">{{ cycle_speed_summary.norm_hours_per_accepted_cycle|floatformat:"-2" }}</span>
+            {% else %}
+                <span class="text-muted" title="Принятых комплектов пока нет — ноль означал бы «работали мгновенно»">нет данных</span>
+            {% endif %}
+        </span>
+        {% if estimate_discrepancies.discrepancies_open %}
+            <span class="badge text-bg-danger" data-role="cycle-speed-discrepancies">
+                расхождений с ГИП без решения: {{ estimate_discrepancies.discrepancies_open }}
+            </span>
+        {% endif %}
+    </div>
+    <div class="small text-muted mt-1">
+        Считается по оценкам заданий циклов, в которых есть принятый комплект
+        («принят» / «принят с замечаниями»). Прогноз и отклонение от плана
+        (К4) в этот шаг не входят.
+    </div>
+</div>
+
 {% if waves %}
     <ul class="list-group shadow-sm" data-role="waves-list">
         {% for wave in waves %}
@@ -50,6 +96,23 @@
                     <span class="badge text-bg-light border" data-role="wave-tasks-count">
                         заданий: {{ wave.tasks_count }}
                     </span>
+                    {# Ф2.1, шаг 2: вклад цикла в скорость — только по принятым комплектам. #}
+                    <span class="badge {% if wave.speed.is_accepted %}text-bg-success{% else %}text-bg-light border{% endif %}"
+                          data-role="wave-speed"
+                          title="{% if wave.speed.is_accepted %}Принято комплектов: {{ wave.speed.accepted_increments_count }}{% else %}Принятых комплектов в цикле нет — в скорость не входит{% endif %}">
+                        {% if wave.speed.is_accepted %}
+                            {{ wave.speed.accepted_norm_hours|floatformat:"-2" }} н/ч принято
+                            (комплектов: {{ wave.speed.accepted_increments_count }})
+                        {% else %}
+                            не принято
+                        {% endif %}
+                    </span>
+                    {% if wave.discrepancies_open %}
+                        <span class="badge text-bg-danger" data-role="wave-discrepancies"
+                              title="Оценки заданий цикла расходятся со снимком ГИП — нужно решение человека">
+                            расхождений: {{ wave.discrepancies_open }}
+                        </span>
+                    {% endif %}
                 </div>
                 <div class="small" data-role="wave-goal-text">{{ wave.goal }}</div>
             </li>

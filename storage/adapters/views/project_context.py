@@ -653,6 +653,27 @@ class _ProjectContextMixin:
                 '' if estimate is None else estimate.backlog_external_id
             )
             task.can_edit_estimate = can_edit_estimates
+            # Ф2.1, шаг 2: ручное разрешение расхождения со снимком ГИП.
+            # Пометка видима всем, кто видит оценку; кнопки решения — только
+            # тем, кто вправе править оценки (права проверяет сервис).
+            task.estimate_has_open_discrepancy = bool(
+                estimate is not None and estimate.has_open_discrepancy
+            )
+            task.estimate_gip_decision = (
+                '' if estimate is None else estimate.gip_decision
+            )
+            task.estimate_gip_decision_label = (
+                '' if estimate is None else estimate.get_gip_decision_display()
+            )
+            task.estimate_gip_decision_by = (
+                None if estimate is None else estimate.gip_decision_by
+            )
+            task.estimate_gip_decision_at = (
+                None if estimate is None else estimate.gip_decision_at
+            )
+            task.estimate_gip_decision_comment = (
+                '' if estimate is None else estimate.gip_decision_comment
+            )
 
         # I-5 аудита Ф2.1: через интерфейс привязку к элементу состава работ
         # ГИП задать было нельзя (скрытое поле брало значение только из уже

@@ -66,7 +66,11 @@ from .tasks_matrix import (
 )
 
 # Ф2.1 (R4), шаг 1: оценки заданий в нормо-часах и фильтр «по циклам».
+# Шаг 2: скорость цикла из принятых комплектов (К4) и ручное разрешение
+# расхождения локальной оценки со снимком ГИП.
 from .task_estimates import (
+    CycleSpeedApiView,
+    TaskEstimateGipDecisionView,
     TaskEstimateHistoryApiView,
     TaskEstimateSetView,
     TaskEstimatesApiView,

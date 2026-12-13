@@ -801,6 +801,52 @@
                                                 {% else %}
                                                     <span class="text-muted">—</span>
                                                 {% endif %}
+                                                {% if task.estimate_has_open_discrepancy %}
+                                                    {# Ф2.1, шаг 2: видимая пометка неразрешённого расхождения #}
+                                                    {# «локальная оценка ↔ снимок ГИП» и понятный путь его #}
+                                                    {# разрешить — решение принимает человек, не автоматика. #}
+                                                    <div class="mt-1" data-role="estimate-discrepancy">
+                                                        <span class="badge text-bg-danger"
+                                                              title="Локальная оценка {{ task.estimate_norm_hours|floatformat:"-2" }} н/ч не совпадает со снимком ГИП {{ task.estimate_gip|default_if_none:'—' }} н/ч — нужно решение">
+                                                            <i class="bi bi-exclamation-octagon me-1" aria-hidden="true"></i>
+                                                            расхождение с ГИП {{ task.estimate_gip|default_if_none:'—' }}
+                                                        </span>
+                                                    </div>
+                                                {% elif task.estimate_gip_decision_label %}
+                                                    <div class="small text-muted mt-1" data-role="estimate-discrepancy">
+                                                        {{ task.estimate_gip_decision_label|lower }}
+                                                        {% if task.estimate_gip_decision_by %}· {{ task.estimate_gip_decision_by.get_full_name|default:task.estimate_gip_decision_by.username }}{% endif %}
+                                                        {% if task.estimate_gip_decision_at %}· {{ task.estimate_gip_decision_at|date:"d.m.Y H:i" }}{% endif %}
+                                                    </div>
+                                                {% endif %}
+                                                {% if task.can_edit_estimate and task.estimate_has_open_discrepancy %}
+                                                    <div class="d-flex flex-wrap gap-1 mt-1">
+                                                        <form method="post"
+                                                              action="{% url 'storage:task_estimate_gip_decision' project.pk task.pk %}"
+                                                              class="d-inline"
+                                                              data-role="estimate-accept-gip">
+                                                            {% csrf_token %}
+                                                            <input type="hidden" name="decision" value="accept_gip">
+                                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                            <button type="submit" class="btn btn-sm btn-outline-primary"
+                                                                    title="Заменить локальную оценку значением ГИП">
+                                                                Принять ГИП
+                                                            </button>
+                                                        </form>
+                                                        <form method="post"
+                                                              action="{% url 'storage:task_estimate_gip_decision' project.pk task.pk %}"
+                                                              class="d-inline"
+                                                              data-role="estimate-keep-local">
+                                                            {% csrf_token %}
+                                                            <input type="hidden" name="decision" value="keep_local">
+                                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                            <button type="submit" class="btn btn-sm btn-outline-secondary"
+                                                                    title="Оставить локальную оценку, отклонив снимок ГИП">
+                                                                Оставить своё
+                                                            </button>
+                                                        </form>
+                                                    </div>
+                                                {% endif %}
                                                 {% if task.can_edit_estimate %}
                                                     <details class="mt-1">
                                                         <summary class="small text-decoration-none">Изменить</summary>

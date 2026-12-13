@@ -7,8 +7,18 @@
 Пакет Ф0.2: на вкладке есть вход на страницу «Шаблоны контроля
 готовности» (ГИП/админ) — без него страница шаблонов недостижима из
 интерфейса («нет UI — нет фичи»).
+
+Ф2.1, шаг 2: на вкладке видна **скорость цикла** — нормо-часы оценок
+принятых комплектов (К4, ``storage.domain.services.cycle_speed``) — и
+расхождения оценок со снимком ГИП, ждущие решения человека. Числа
+готовит домен, адаптер только раскладывает их по строкам циклов.
 """
 
+from storage.domain.services import (
+    cycle_speed,
+    discrepancy_counts,
+    discrepancy_counts_by_cycle,
+)
 from waves.domain.dod import can_manage_dod_templates
 from waves.domain.services import (
     WAVE_STATUS_BADGES,
@@ -19,13 +29,24 @@ from waves.domain.services import (
 
 def cycles_tab_context(user, project) -> dict:
     waves = list(list_project_waves(project))
+    speed = cycle_speed(project)
+    speed_by_wave = {row['wave_id']: row for row in speed['cycles']}
+    discrepancies = discrepancy_counts_by_cycle(project)
     for wave in waves:
         wave.status_badge = WAVE_STATUS_BADGES.get(
             wave.status, 'text-bg-secondary',
         )
+        wave.speed = speed_by_wave.get(wave.pk)
+        wave.discrepancies_open = discrepancies.get(
+            wave.pk, {},
+        ).get('open', 0)
     return {
         'waves': waves,
         'waves_count': len(waves),
         'can_create_wave': can_manage_cycles(user, project),
         'can_manage_dod_templates': can_manage_dod_templates(user),
+        # Сводка скорости проекта: сумма принятых нормо-часов, число принятых
+        # комплектов и производная «нормо-часы на принятый цикл».
+        'cycle_speed_summary': speed['summary'],
+        'estimate_discrepancies': discrepancy_counts(project),
     }

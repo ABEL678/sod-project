@@ -38,8 +38,10 @@ from django.views import View
 
 from storage.domain.models import DesignTask
 from storage.domain.services import (
+    cycle_speed,
     get_accessible_projects,
     list_tasks,
+    speed_payload,
     task_estimates,
     task_cycle_filter,
 )
@@ -135,6 +137,9 @@ class TaskEstimatesApiView(LoginRequiredMixin, View):
             'totals_by_cycle_accepted': (
                 task_estimates.norm_hours_totals_by_cycle_accepted(project)
             ),
+            # Ф2.1, шаг 2: расхождения с ГИП — сколько всего и сколько ещё
+            # ждёт решения человека (пометка должна быть видимой).
+            'discrepancy_counts': task_estimates.discrepancy_counts(project),
         }
         return JsonResponse(payload)
 
@@ -257,6 +262,7 @@ class TaskEstimateHistoryApiView(LoginRequiredMixin, View):
 
 
 class TaskEstimateSetView(LoginRequiredMixin, View):
+
     """Форма вкладки «Задания»: задать или скорректировать оценку."""
 
     def post(self, request, project_id, task_id):
@@ -287,4 +293,87 @@ class TaskEstimateSetView(LoginRequiredMixin, View):
             request,
             f'Оценка задания #{task.pk}: {estimate.norm_hours} нормо-часов.',
         )
+        return redirect(_safe_next(request, project))
+
+
+class CycleSpeedApiView(LoginRequiredMixin, View):
+    """JSON-API скорости цикла из оценок принятых комплектов (К4, шаг 2).
+
+    Скорость — величина проектная, поэтому читают её все, у кого есть доступ
+    к проекту (как и оценки в списке заданий). Расхождений с ГИП это не
+    касается: там решения принимает человек, и права проверяет сервис.
+    """
+
+    def get(self, request, project_id):
+        project = _project_or_404(request, project_id)
+        payload = speed_payload(cycle_speed(project))
+        payload.update({
+            'project_id': project.pk,
+            'can_manage': task_estimates.can_manage_estimates(
+                request.user, project,
+            ),
+            'discrepancy_counts': task_estimates.discrepancy_counts(project),
+            # Термины контракта К4 в этот шаг не входят (прогноз, отклонение
+            # от плана — R8-часть 2 и R20); перечислено явно, чтобы
+            # «не реализовано» было отличимо от «всё хорошо».
+            'not_implemented': ['forecast', 'plan_deviation'],
+        })
+        return JsonResponse(payload)
+
+
+class TaskEstimateGipDecisionView(LoginRequiredMixin, View):
+    """Ручное разрешение расхождения оценки со снимком ГИП (шаг 2).
+
+    Два явных действия — ``accept_gip`` (заменить локальное значение
+    присланным ГИП) и ``keep_local`` (оставить своё, отклонив снимок).
+    Автоматики нет: снимок ГИП локальное значение не перетирает, решение
+    принимает человек — с записью в историю (кто/когда/что/почему).
+    """
+
+    DECISIONS = {'accept_gip', 'keep_local'}
+
+    def post(self, request, project_id, task_id):
+        project = _project_or_404(request, project_id)
+        task = get_object_or_404(DesignTask, project=project, pk=task_id)
+
+        decision = (request.POST.get('decision') or '').strip()
+        if decision not in self.DECISIONS:
+            # Неизвестное действие — ошибка вызывающего, а не пользователя:
+            # молча «ничего не делать» нельзя, иначе решение выглядело бы
+            # принятым.
+            return JsonResponse(
+                {'error': 'decision: ожидалось accept_gip или keep_local'},
+                status=400,
+            )
+
+        action = (
+            task_estimates.accept_gip_estimate
+            if decision == 'accept_gip'
+            else task_estimates.keep_local_estimate
+        )
+        try:
+            estimate = action(
+                actor=request.user,
+                project=project,
+                task=task,
+                comment=request.POST.get('comment', ''),
+            )
+        except task_estimates.EstimateAccessDenied as exc:
+            raise PermissionDenied(str(exc)) from exc
+        except task_estimates.EstimateInputInvalid as exc:
+            messages.error(request, str(exc))
+            return redirect(_safe_next(request, project))
+
+        if decision == 'accept_gip':
+            messages.success(
+                request,
+                f'Задание #{task.pk}: принято значение ГИП '
+                f'{estimate.norm_hours} нормо-часов.',
+            )
+        else:
+            messages.success(
+                request,
+                f'Задание #{task.pk}: оставлено локальное значение '
+                f'{estimate.norm_hours} нормо-часов.',
+            )
         return redirect(_safe_next(request, project))

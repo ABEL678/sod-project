@@ -129,6 +129,19 @@ urlpatterns = [
         views.TaskEstimateHistoryApiView.as_view(),
         name='task_estimate_history_api',
     ),
+    # Ф2.1, шаг 2: ручное разрешение расхождения «локальная оценка ↔ снимок
+    # ГИП» — два явных действия (принять ГИП / оставить локальное).
+    path(
+        'projects/<int:project_id>/tasks/<int:task_id>/estimate/gip/',
+        views.TaskEstimateGipDecisionView.as_view(),
+        name='task_estimate_gip_decision',
+    ),
+    # Ф2.1, шаг 2: скорость цикла из оценок принятых комплектов (К4).
+    path(
+        'projects/<int:project_id>/speed/api/',
+        views.CycleSpeedApiView.as_view(),
+        name='cycle_speed_api',
+    ),
     # Этап R2: RFI — запросы информации
     path(
         'projects/<int:project_id>/rfis/new/',
