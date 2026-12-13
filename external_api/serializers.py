@@ -249,6 +249,12 @@ class IssueSyncSerializer(serializers.Serializer):
     document_code = serializers.CharField(max_length=100)
     issue_text = serializers.CharField()
     status = serializers.ChoiceField(
+        # Схема принимает все статусы, включая закрывающие: закрытие из канала
+        # — отказ ПО ЭЛЕМЕНТУ (``rejected[]`` ответа 200), а не 422 на конверт.
+        # Решение владельца: «Внешний канал … может сам прислать замечанию
+        # статус "закрыто" или "аннулировано". закрытие через него запрещаем.»
+        # Правило живёт в домене (``sync_issues`` /
+        # ``external_channel_status_rejection``), не здесь.
         choices=[code for code, _ in Issue.STATUS_CHOICES],
         required=False,
         default="NEW",

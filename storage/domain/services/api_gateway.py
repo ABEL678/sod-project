@@ -25,8 +25,10 @@ from storage.domain.services.access import (
     _user_role,
 )
 from storage.domain.services.issues import (
+    EXTERNAL_CLOSE_FORBIDDEN_REASON,
     check_issue_permission,
     create_issue,
+    external_channel_status_rejection,
     update_issue_status,
 )
 
@@ -196,15 +198,45 @@ def create_vor_items(user: User, project: Project, items: list[dict]) -> list[Vo
         ]
 
 
-def sync_issues(user: User, project: Project, issues_data: list[dict]) -> list[Issue]:
+def sync_issues(
+    user: User,
+    project: Project,
+    issues_data: list[dict],
+    rejected: list[dict] | None = None,
+) -> list[Issue]:
     """Создаёт или обновляет замечания проекта по данным внешней системы.
 
     При наличии external_id сопоставление идёт по нему в рамках проекта.
     Без external_id используется прежний fallback: document + description.
     Статус обновляется через сервисный слой с проверкой ролей.
+
+    **Закрытие через внешний канал запрещено** — решение владельца (дословно):
+    «Внешний канал (интеграционный шлюз) может сам прислать замечанию статус
+    "закрыто" или "аннулировано". закрытие через него запрещаем.» Закрывающие
+    статусы ``CLOSED``/``CANCELLED`` не применяются: элемент отклоняется
+    целиком (замечание не создаётся и не меняется), причина уходит в
+    ``rejected`` — отказ по элементу, остальные элементы принимаются. Правило
+    доменное (``external_channel_status_rejection``), а не проверка во вьюхе;
+    вызов без списка ``rejected`` падает ``ValueError`` — иначе правило можно
+    было бы обойти, вызвав сервис напрямую.
     """
     synced = []
     for index, item in enumerate(issues_data):
+        status = item.get("status") or "NEW"
+        external_id = (item.get("external_id") or "").strip() or None
+        refusal = external_channel_status_rejection(status)
+        if refusal:
+            if rejected is None:
+                raise ValueError(refusal)
+            rejected.append({
+                "index": index,
+                "external_id": external_id or "",
+                "document_code": item.get("document_code") or "",
+                "reason": EXTERNAL_CLOSE_FORBIDDEN_REASON,
+                "detail": refusal,
+            })
+            continue
+
         document = Document.objects.filter(
             project=project,
             code=item["document_code"],
@@ -227,8 +259,6 @@ def sync_issues(user: User, project: Project, issues_data: list[dict]) -> list[I
                 f"issues[{index}].issue_text": "Текст замечания обязателен",
             })
 
-        status = item.get("status") or "NEW"
-        external_id = (item.get("external_id") or "").strip() or None
         if external_id:
             issue = (
                 Issue.objects.filter(

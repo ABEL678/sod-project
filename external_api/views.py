@@ -269,7 +269,17 @@ class VorCreateView(APIView):
 
 
 class IssueSyncView(APIView):
-    """POST /api/v1/projects/<code>/issues/sync/."""
+    """POST /api/v1/projects/<code>/issues/sync/.
+
+    Закрыть или аннулировать замечание каналом нельзя — решение владельца
+    (дословно): «Внешний канал (интеграционный шлюз) может сам прислать
+    замечанию статус "закрыто" или "аннулировано". закрытие через него
+    запрещаем.» Элемент со статусом ``CLOSED``/``CANCELLED`` не применяется:
+    замечание не создаётся и не меняется, элемент попадает в ``rejected[]``
+    ответа ``200`` (``reason="closing_forbidden_by_external_channel"``),
+    остальные принимаются (``status="partial"``). Правило — доменное
+    (``sync_issues``), вьюха раскладывает результат по конверту.
+    """
 
     authentication_classes = [ApiTokenAuthentication]
     permission_classes = [IsAuthenticated, HasScope]
@@ -281,11 +291,13 @@ class IssueSyncView(APIView):
         serializer = IssueSyncSerializer(data=request.data, many=True)
         serializer.is_valid(raise_exception=True)
 
+        rejected: list[dict] = []
         try:
             issues = sync_issues(
                 request.user,
                 project,
                 serializer.validated_data,
+                rejected=rejected,
             )
         except DjangoValidationError as exc:
             errors = (
@@ -309,8 +321,10 @@ class IssueSyncView(APIView):
 
         return Response(
             {
+                "status": "partial" if rejected else "ok",
                 "synced": len(issues),
                 "issues": IssuePendingSerializer(issues, many=True).data,
+                "rejected": rejected,
             },
             status=200,
         )
