@@ -349,6 +349,53 @@ class OutcomeWriterTests(PresentationTestBase):
             increment.refresh_from_db()
             self.assertEqual(increment.status, status)
 
+    def test_apply_outcomes_writes_batch_atomically(self):
+        """``apply_outcomes`` из спеки §7 — пачка исходов через того же писателя."""
+        first = self._ready_increment('Комплект Б')
+        second = self._ready_increment('Комплект В')
+        record = presentations.present_increments(
+            self.gip, self.wave, [first.pk, second.pk], TODAY, 'Стороны',
+        )
+
+        written = presentations.apply_outcomes(
+            self.gip, record, [
+                (first, PresentationOutcome.Outcome.ACCEPTED),
+                {'increment': second.pk, 'outcome': 'rejected',
+                 'comment': 'Брак крепления'},
+            ],
+        )
+
+        self.assertEqual(
+            [item.outcome for item in written], ['accepted', 'rejected'],
+        )
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(first.status, Increment.Status.ACCEPTED)
+        self.assertEqual(second.status, Increment.Status.REJECTED)
+        self.assertEqual(written[1].comment, 'Брак крепления')
+
+    def test_apply_outcomes_rolls_back_whole_batch(self):
+        """Частичного применения исходов не бывает."""
+        first = self._ready_increment('Комплект Б')
+        second = self._ready_increment('Комплект В')
+        record = presentations.present_increments(
+            self.gip, self.wave, [first.pk, second.pk], TODAY, 'Стороны',
+        )
+
+        with self.assertRaisesMessage(ValueError, 'Неизвестный исход'):
+            presentations.apply_outcomes(
+                self.gip, record, [
+                    (first, PresentationOutcome.Outcome.ACCEPTED),
+                    (second, 'nonsense'),
+                ],
+            )
+
+        self.assertFalse(
+            PresentationOutcome.objects.filter(record=record).exists(),
+        )
+        first.refresh_from_db()
+        self.assertEqual(first.status, Increment.Status.PRESENTED)
+
     def test_outcome_rejects_unknown_value(self):
         with self.assertRaisesMessage(ValueError, 'Неизвестный исход'):
             presentations.record_outcome(

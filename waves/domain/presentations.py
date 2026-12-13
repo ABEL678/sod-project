@@ -366,6 +366,74 @@ def record_outcome(
     return result
 
 
+def apply_outcomes(user: User, record: PresentationRecord, outcomes) -> list:
+    """Записать исходы протокола пачкой (спека §2.2, функция ``apply_outcomes``).
+
+    Обёртка над :func:`record_outcome`: имя и форма входа — из спеки §7
+    (``outcomes`` — последовательность пар «комплект → исход»), а единственным
+    писателем остаётся ``record_outcome``, чтобы правило «один исход на
+    комплект в протоколе» и запрет обхода жили в одном месте.
+
+    Одна транзакция на всю пачку: отказ любого элемента откатывает все исходы
+    и все смены статусов — частичного применения исходов не бывает.
+
+    Элемент ``outcomes`` — либо ``(increment, outcome)``, либо словарь с
+    ключами ``increment``/``increment_id``, ``outcome``, ``comment``.
+    """
+    if record is None:
+        raise ValueError('Протокол предъявления не найден')
+    _ensure_can_present(user, record.project)
+    items = list(outcomes or ())
+    if not items:
+        raise ValueError('Укажите хотя бы один исход')
+
+    increment_ids = []
+    prepared = []
+    for item in items:
+        if isinstance(item, dict):
+            target = item.get('increment') or item.get('increment_id')
+            outcome = item.get('outcome')
+            comment = item.get('comment', '')
+        else:
+            target, outcome = item[0], item[1]
+            comment = ''
+        increment_id = getattr(target, 'pk', target)
+        try:
+            increment_id = int(increment_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Некорректный комплект в исходах') from exc
+        if increment_id in increment_ids:
+            raise ValueError(
+                'Комплект указан в исходах дважды: один исход на комплект',
+            )
+        increment_ids.append(increment_id)
+        prepared.append((increment_id, outcome, comment))
+
+    increments_by_pk = {
+        increment.pk: increment
+        for increment in Increment.objects.filter(
+            pk__in=increment_ids, project=record.project,
+        )
+    }
+    if len(increments_by_pk) != len(increment_ids):
+        raise ValueError(RECORD_INCREMENT_MISMATCH_ERROR)
+
+    written = []
+    with transaction.atomic():
+        for increment_id, outcome, comment in prepared:
+            written.append(
+                record_outcome(
+                    user, record, increments_by_pk[increment_id], outcome,
+                    comment,
+                ),
+            )
+    logger.info(
+        'apply_outcomes: user=%s record=%s outcomes=%s',
+        user.pk, record.pk, len(written),
+    )
+    return written
+
+
 def assign_issue_to_presentation(
     user: User,
     issue: Issue,
