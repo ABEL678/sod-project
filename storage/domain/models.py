@@ -935,8 +935,14 @@ class ChangeSetEntry(models.Model):
     Одно поле — один источник.
 
     Поле ``affected_sheets`` — свободный текст («листы 3, 7–9»), только
-    для записей типа ``version_release``; строгая валидация номеров
-    появится в волне 2 (п. 4.2), когда листы станут сущностью.
+    для записей типа ``version_release``. Долг закрыт в Ф2.1 (R20): листы
+    стали сущностью — реестр ``DocumentSheet`` и изменения по версиям
+    ``VersionSheetChange`` (``storage/domain/sheet_models.py``), строгая
+    валидация номеров — в сервисе
+    ``storage/domain/services/document_sheets.py``. Свободный текст
+    остаётся источником для явного переноса
+    (``import_affected_sheets``), автоматически в сущность не
+    переписывается: форма 10 читает сущность.
 
     План расширения: записи п. 6 (переходы и итог согласования) и п. 7
     (одобрения) лягут в этот же журнал через ``entry_type``; текст
@@ -2486,4 +2492,11 @@ from storage.domain.spine_models import (  # noqa: E402,F401
 from storage.domain.estimate_models import (  # noqa: E402,F401
     TaskEstimate,
     TaskEstimateChange,
+)
+
+# Ф2.1 (R20): листы документа как сущность — тем же правилом «файл ≤ 800
+# строк»; импорт здесь, иначе ``makemigrations`` моделей не увидит.
+from storage.domain.sheet_models import (  # noqa: E402,F401
+    DocumentSheet,
+    VersionSheetChange,
 )

@@ -32,6 +32,8 @@ from .domain.models import (
     DocumentView, Specification, VorItem,
     DesignTask, DesignTaskStatusLog, DesignTaskAttachment, TaskTemplate,
     DesignTaskChecklistItem,
+    # Ф2.1 (R20): листы документа как сущность.
+    DocumentSheet, VersionSheetChange,
 )
 
 # Отказ при каскадном удалении: пользователь видит текст, а не 500.
@@ -425,3 +427,44 @@ class DesignTaskChecklistItemAdmin(admin.ModelAdmin):
     list_filter = ('is_done',)
     search_fields = ('text', 'task__title')
     list_select_related = ('task', 'done_by')
+
+
+@admin.register(DocumentSheet)
+class DocumentSheetAdmin(admin.ModelAdmin):
+    """Реестр листов документа (Ф2.1, R20) — чтение; правка на странице реестра."""
+
+    list_display = ('document', 'number', 'title', 'updated_at')
+    list_filter = ('document__project',)
+    search_fields = ('document__code', 'title')
+    list_select_related = ('document',)
+    ordering = ('document__code', 'number')
+    readonly_fields = (
+        'document', 'number', 'title', 'created_at', 'updated_at',
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(VersionSheetChange)
+class VersionSheetChangeAdmin(admin.ModelAdmin):
+    """Изменения листов по версиям (Ф2.1, R20) — чтение.
+
+    Писатель один — сервис ``set_version_sheet_changes`` / вьюха реестра
+    листов; в админке только просмотр, как у журнала ``ChangeSetEntry``.
+    """
+
+    list_display = ('version', 'sheet', 'kind', 'created_at')
+    list_filter = ('kind', 'version__document__project')
+    search_fields = ('version__document__code',)
+    list_select_related = ('version', 'sheet')
+    readonly_fields = ('version', 'sheet', 'kind', 'created_at')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

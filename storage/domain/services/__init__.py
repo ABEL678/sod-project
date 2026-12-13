@@ -277,6 +277,24 @@ from storage.domain.services.change_permissions import (
     update_change_permission_draft,
 )
 
+# Ф2.1 (R20): реестр листов документа и изменения листов по версиям.
+from storage.domain.services.document_sheets import (
+    SHEET_KINDS,
+    SHEET_KIND_FIELDS,
+    create_sheet,
+    delete_sheet,
+    document_sheets,
+    format_sheet_numbers,
+    get_sheet_or_error,
+    import_affected_sheets,
+    normalize_sheet_number,
+    parse_sheet_numbers,
+    set_version_sheet_changes,
+    total_sheets,
+    update_sheet,
+    version_sheet_numbers,
+)
+
 from storage.domain.services.workflow import (
     INTERNAL_ACTION_SPECS,
     STATUS_TRANSITIONS,
