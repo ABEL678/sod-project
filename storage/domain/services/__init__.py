@@ -572,6 +572,13 @@ from storage.domain.services.task_cycle_filter import (
     parse_cycle_filter,
 )
 
+# Ф2.1, шаг 2: скорость цикла из оценок принятых комплектов (К4).
+from storage.domain.services.cycle_speed import (
+    ACCEPTED_INCREMENT_STATUSES,
+    cycle_speed,
+    speed_payload,
+)
+
 from storage.domain.services.task_estimates import (
     BACKLOG_EXTERNAL_ID_MAX_LENGTH,
     COMMENT_MAX_LENGTH,
