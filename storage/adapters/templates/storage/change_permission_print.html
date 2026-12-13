@@ -483,9 +483,11 @@ W7, вторая приёмка владельца 29.11.2026 (задание 1)
   {% comment %}Решение владельца 16.12.2026: формы 9 и 10 не выпускаются для
     изменений версий «В разработке». Пустой бланк читался бы как ошибка
     данных, поэтому печатается лист с явной причиной (та же логика, что у
-    формы 10).{% endcomment %}
+    формы 10). Разметка листа-отказа — data-form="none": это не лист формы 9
+    (аудит 2026-12-15, B-4), потребитель, считающий листы по data-form, не
+    должен принять отказ за настоящую форму.{% endcomment %}
   <section class="rvi-page rvi-page--first"
-           data-role="rvi-print-page" data-form="9">
+           data-role="rvi-print-page" data-form="none">
     <div class="rvi-frame" style="padding:20mm;">
       <h1 class="h5 mb-3">Форма 9 (приложение К) не формируется</h1>
       <p class="mb-2"><strong>РВИ {{ permission.code|default:permission.pk }}</strong>

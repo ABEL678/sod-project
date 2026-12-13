@@ -11,6 +11,7 @@ from django.core.files.storage import FileSystemStorage
 from django.db.models import Max
 from django.db import transaction
 from django.utils import timezone
+from storage.adapters.change_table_print import build_form_not_applicable_pdf
 from storage.adapters.rvi_print import build_change_permission_pdf
 from storage.domain.models import (
     CHANGE_PERMISSION_REASON_CHOICES,
@@ -43,6 +44,9 @@ from storage.domain.services.change_registration import (  # noqa: F401
     SHEET_DATA_MISSING,
     SHEET_NONE_MARK,
     get_document_change_registration_rows,
+)
+from storage.domain.services.sheet_registry_policy import (
+    change_permission_print_blocked_reason,
 )
 
 
@@ -286,6 +290,45 @@ def _next_change_permission_original_number(organization: Company) -> str:
     return f'{registry.last_number}-{year_suffix:02d}'
 
 
+def _change_permission_original_pdf(
+    permission: ChangePermission,
+    reason: str,
+    annulment: bool = False,
+):
+    """PDF подлинника РВИ: бланк формы 9/9а либо лист «форма не формируется».
+
+    Запрет владельца от 16.12.2026 («документы (формы 9 и 10) не выпускаются
+    для изменений версий "В разработке"») действует на **все** пути выпуска
+    формы, включая архивный подлинник (аудит 2026-12-15, B-1). Поэтому гейт
+    здесь тот же, что у интерактивной печати: если
+    ``change_permission_print_blocked_reason()`` даёт причину, в архив
+    записывается тот же лист с причиной, что отдаёт печатный PDF
+    (``build_form_not_applicable_pdf``), а не бланк формы 9 по рабочим
+    версиям. Утверждение РВИ с документом «В разработке» при этом остаётся
+    допустимым: РВИ — разрешение на будущее изменение, и запрет владельца
+    касается выпуска формы, а не существования разрешения.
+
+    Возвращает объект с ``getvalue()`` (``BytesIO``). ``reason`` — причина
+    отказа из ``change_permission_print_blocked_reason()`` (пусто — форма
+    выпускается).
+    """
+    if reason:
+        subtitle = 'РВИ {code} — {project}'.format(
+            code=permission.code or permission.pk,
+            project=permission.project.name,
+        )
+        if annulment:
+            subtitle += ' · аннулирование РВИ'
+        return build_form_not_applicable_pdf(
+            permission,
+            reason,
+            title='Форма 9 (приложение К)',
+            subtitle=subtitle,
+        )
+    data = get_change_permission_print_rows(permission, annulment=annulment)
+    return build_change_permission_pdf(data)
+
+
 def _write_change_permission_original(
     permission: ChangePermission,
     record_type: str,
@@ -297,6 +340,10 @@ def _write_change_permission_original(
     (UniqueConstraint + явная проверка), файл и хэш после записи не
     меняются. Инвентарный номер, хэш и время записи дублируются в
     ``ChangePermissionStatusLog`` той же транзакции.
+
+    Для РВИ, по которому форма 9/9а не выпускается (в составе есть документ
+    «В разработке»), в архив записывается лист с причиной — см.
+    ``_change_permission_original_pdf``.
     """
     if not ChangePermission.objects.filter(pk=permission.pk).exists():
         raise ValidationError("РВИ не существует")
@@ -310,9 +357,10 @@ def _write_change_permission_original(
             "Подлинник РВИ этого типа уже записан и неизменяем"
         )
 
-    data = get_change_permission_print_rows(permission, annulment=annulment)
-    buffer = build_change_permission_pdf(data)
-    content = buffer.getvalue()
+    block_reason = change_permission_print_blocked_reason(permission)
+    content = _change_permission_original_pdf(
+        permission, block_reason, annulment=annulment,
+    ).getvalue()
 
     with transaction.atomic():
         inventory_number = _next_change_permission_original_number(
@@ -330,15 +378,21 @@ def _write_change_permission_original(
             recorded_at=timezone.now(),
             record_type=record_type,
         )
+        comment = (
+            f'Записан подлинник ({original.get_record_type_display()}), '
+            f'инв. {inventory_number}, sha256 {sha256[:12]}...'
+        )
+        if block_reason:
+            comment += (
+                ' Форма 9/9а не формировалась: в составе РВИ есть документ '
+                'в статусе «В разработке» — в архив записан лист с причиной.'
+            )
         ChangePermissionStatusLog.objects.create(
             permission=permission,
             old_status=permission.status,
             new_status=permission.status,
             changed_by=permission.approved_by or permission.author,
-            comment=(
-                f'Записан подлинник ({original.get_record_type_display()}), '
-                f'инв. {inventory_number}, sha256 {sha256[:12]}...'
-            ),
+            comment=comment,
         )
     return original
 

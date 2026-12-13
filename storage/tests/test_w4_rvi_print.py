@@ -22,6 +22,7 @@ from django.utils import timezone
 from storage.domain.models import (
     ChangePermission,
     ChangePermissionDocument,
+    ChangePermissionOriginal,
     Company,
     Document,
     Section,
@@ -32,6 +33,7 @@ from storage.adapters.rvi_print import (
     first_sheet_label,
 )
 from storage.domain.services import (
+    FORM_9_NOT_PRINTED_REASON,
     abbreviate_document_codes,
     add_change_permission_document,
     annul_change_permission,
@@ -867,3 +869,80 @@ class DevelopmentStatePrintBlockTests(RviPrintTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context['not_available_reason'], '')
         self.assertContains(response, 'Таблица регистрации изменений')
+
+    # --- Правки по вердикту аудита 2026-12-15 (B-1…B-4) -------------------
+
+    def _original_pdf_text(self, permission, record_type):
+        """Текст первой страницы подлинника РВИ из архива организации."""
+        import io
+
+        from pypdf import PdfReader
+
+        original = ChangePermissionOriginal.objects.get(
+            permission=permission, record_type=record_type,
+        )
+        return PdfReader(
+            io.BytesIO(original.file.read()),
+        ).pages[0].extract_text()
+
+    def test_archived_approval_original_is_not_form9_for_development(self):
+        """B-1: архивный подлинник под тем же гейтом, что интерактивная печать.
+
+        До правки в архив уходил бланк формы 9 по рабочей версии — ровно тот
+        документ, который по решению владельца не выпускается.
+        """
+        permission = self._approved(self._document('2345-12-АР'))
+
+        text = self._original_pdf_text(
+            permission, ChangePermissionOriginal.TYPE_APPROVAL,
+        )
+        self.assertIn('не формируется', text)
+        self.assertIn('В разработке', text)
+        self.assertNotIn('Обозначение', text)
+
+    def test_archived_annulment_original_is_not_form9_for_development(self):
+        """B-1: путь аннулирования РВИ — тоже выпуск формы, тоже гейт."""
+        permission = self._approved(self._document('2345-12-АР'))
+        annul_change_permission(self.manager, permission)
+
+        text = self._original_pdf_text(
+            permission, ChangePermissionOriginal.TYPE_ANNULMENT,
+        )
+        self.assertIn('не формируется', text)
+        self.assertNotIn('Обозначение', text)
+
+    def test_archived_original_keeps_form9_for_approved_document(self):
+        """Положительный контроль: гейт не ломает архивный подлинник нормы."""
+        permission = self._approved(self._changing_document('2345-12-АР'))
+
+        text = self._original_pdf_text(
+            permission, ChangePermissionOriginal.TYPE_APPROVAL,
+        )
+        self.assertIn('Обозначение', text)
+        self.assertNotIn('не формируется', text)
+
+    def test_blocked_sheet_markup_is_not_form9(self):
+        """B-4: лист-отказ не помечен как лист формы 9."""
+        permission = self._approved(self._document('2345-12-АР'))
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:change_permission_print', args=[permission.pk])
+        )
+
+        content = response.content.decode()
+        self.assertIn('data-form="none"', content)
+        self.assertNotIn('data-form="9"', content)
+
+    def test_reason_text_claims_only_what_system_does(self):
+        """B-3: причина не утверждает, что разрешение не выпускается."""
+        self.assertIn('не формируется', FORM_9_NOT_PRINTED_REASON)
+        self.assertIn('рабочие версии', FORM_9_NOT_PRINTED_REASON)
+        self.assertNotIn('не выпускается', FORM_9_NOT_PRINTED_REASON)
+
+    def test_mixed_package_behaviour_is_decided_not_open(self):
+        """B-2: докстринг правила не выдаёт решённое за открытый вопрос."""
+        doc = change_permission_print_blocked_reason.__doc__ or ''
+        self.assertNotIn('вынесен владельцу', doc)
+        self.assertIn('блокируется всё РВИ', doc)
+
