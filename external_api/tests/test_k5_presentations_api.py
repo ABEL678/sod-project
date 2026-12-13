@@ -29,6 +29,7 @@ from external_api.tests.test_k3_sets_api import (
     STAGE_ID_FOREIGN,
     K3TestBase,
 )
+from storage.domain.spine_models import SpineExternalId
 from waves.domain import presentations
 from waves.domain.k5_presentations import (
     NOT_IMPLEMENTED,
@@ -279,6 +280,38 @@ class K5HonestyTests(K5TestBase):
         self.assertNotEqual(before, after)
         self.assertEqual(self.row(self.get().json(), record)['set_status'], 'B')
 
+    def test_increments_with_outcome_counts_sets_not_outcomes(self):
+        """Один комплект в двух протоколах — один комплект с исходом (§4.2).
+
+        `increments_with_outcome` объявлен как «комплектов с записанным
+        исходом», а три поля «из них» обязаны складываться в него. Дрейф
+        «комплект предъявлен дважды» строится явно: сервис предъявления
+        требует статус «Готов», поэтому статус возвращается прямым UPDATE
+        мимо сервиса — так выглядят данные после ручной правки.
+        """
+        wave = self.stage_wave()
+        increment = self.ready(wave)
+        self.present(wave, [increment], [(increment, 'accepted')])
+        Increment.objects.filter(pk=increment.pk).update(
+            status=Increment.Status.READY,
+        )
+        increment.refresh_from_db()
+        self.present(wave, [increment], [(increment, 'rejected')])
+
+        summary = self.get().json()['summary']
+
+        self.assertEqual(summary['presentations_total'], 2)
+        self.assertEqual(summary['increments_with_outcome'], 1)
+        # Наихудший записанный исход комплекта (§4.4 п. 3): комплект один.
+        self.assertEqual(summary['increments_rejected'], 1)
+        self.assertEqual(summary['increments_accepted'], 0)
+        self.assertEqual(
+            summary['increments_accepted']
+            + summary['increments_accepted_with_remarks']
+            + summary['increments_rejected'],
+            summary['increments_with_outcome'],
+        )
+
     def test_other_stage_protocols_are_absent(self):
         """Снимок этапа не смешивается с протоколами другого этапа (§5.3)."""
         mine = self.stage_wave()
@@ -304,6 +337,97 @@ class K5HonestyTests(K5TestBase):
 
         self.assertEqual(payload['presentations'], [])
         self.assertEqual(payload['unassigned_presentations'], 1)
+
+
+class K5IncrementExternalIdRefusalTests(K5TestBase):
+    """Комплект строки без ``external_id`` — отказ снимка, а не ``null`` (§4.2).
+
+    Поле ``increments[].external_id`` объявлено **непустым**: ``null`` приёмник
+    отклоняет снимком целиком, молчаливое выбрасывание строки — ложь о
+    покрытии. Поэтому снимок в этом состоянии **не отдаётся** — ``409
+    state_conflict`` с перечнем, ровно как у К3 (дополнение 2.6, `К3-6`).
+
+    Состояние «комплект без идентификатора» через сервис недостижимо
+    (``Increment.save`` присваивает его при вставке), поэтому оно строится
+    явно — ``QuerySet.update()`` и снятие строк реестра: так выглядят
+    легаси-данные, ручная правка в админке и импорт мимо ORM.
+    """
+
+    def _break_external_id(self, increment):
+        SpineExternalId.objects.filter(
+            project=self.project,
+            object_type='increment',
+            object_id=str(increment.pk),
+        ).delete()
+        Increment.objects.filter(pk=increment.pk).update(external_id=None)
+
+    def test_snapshot_refused_with_offender_list(self):
+        wave = self.stage_wave()
+        increment = self.ready(wave)
+        self.present(wave, [increment], [(increment, 'accepted')])
+        self._break_external_id(increment)
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 409, response.content)
+        body = response.json()
+        self.assertEqual(body['status'], 'error')
+        self.assertEqual(body['code'], 'state_conflict')
+        self.assertEqual(
+            body['details']['reason'], 'increment_external_id_missing',
+        )
+        self.assertEqual(body['details']['count'], 1)
+        self.assertEqual(
+            body['details']['increments'],
+            [{
+                'increment_id': increment.pk,
+                'number': increment.number,
+                'project_code': self.project.code,
+            }],
+        )
+        # Никакой «частичной правды» вместо обязательного поля: снимка нет.
+        self.assertNotIn('presentations', body)
+        self.assertNotIn('summary', body)
+        self.assertNotIn('payload_version', body)
+
+    def test_refusal_does_not_depend_on_registry_row_being_closed(self):
+        """Закрытая строка реестра — тот же отказ: идентификатора больше нет."""
+        wave = self.stage_wave()
+        increment = self.ready(wave)
+        self.present(wave, [increment], [(increment, 'accepted')])
+        SpineExternalId.objects.filter(
+            project=self.project,
+            object_type='increment',
+            object_id=str(increment.pk),
+        ).update(is_active=False)
+        Increment.objects.filter(pk=increment.pk).update(external_id='')
+
+        response = self.get()
+
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(
+            response.json()['details']['reason'],
+            'increment_external_id_missing',
+        )
+
+    def test_registry_identifier_is_used_when_field_is_empty(self):
+        """Идентификатор берётся из реестра (§7.2), поле — резерв: отказа нет."""
+        wave = self.stage_wave()
+        increment = self.ready(wave)
+        self.present(wave, [increment], [(increment, 'accepted')])
+        registry_id = 'inc:REG-K5:777'
+        SpineExternalId.objects.filter(
+            project=self.project,
+            object_type='increment',
+            object_id=str(increment.pk),
+        ).update(external_id=registry_id)
+        Increment.objects.filter(pk=increment.pk).update(external_id='')
+
+        payload = self.get().json()
+
+        row = payload['presentations'][0]
+        self.assertEqual(row['increments'][0]['external_id'], registry_id)
+        self.assertEqual(row['increment_external_id'], registry_id)
 
 
 class K5StatusWireTests(K5TestBase):

@@ -41,19 +41,19 @@ REGISTRY_OBJECT_TYPE_INCREMENT = SpineExternalId.ObjectType.INCREMENT
 
 
 class IncrementExternalIdMissing(Exception):
-    """Снимок К3 невозможен: у комплектов этапа нет ``external_id`` (§4).
+    """Снимок К3 или К5 невозможен: у комплектов нет ``external_id`` (§4).
 
     ``increments`` — перечень комплектов (``increment_id``, ``number``,
     ``project_code``). Исключение доменное, без привязки к DRF: HTTP-конверт
     (`409 state_conflict` + ``details``) собирает вьюха
-    (``external_api/views_k3.py``), потому что конверт ошибок — часть
-    транспортного слоя (§2.2).
+    (``external_api/views_k3.py``, ``external_api/views_k5.py``), потому что
+    конверт ошибок — часть транспортного слоя (§2.2).
     """
 
     def __init__(self, increments):
         self.increments = list(increments)
         super().__init__(
-            'снимок К3 не отдан: у {} комплектов нет external_id (§4)'.format(
+            'снимок не отдан: у {} комплектов нет external_id (§4)'.format(
                 len(self.increments),
             ),
         )

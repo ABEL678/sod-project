@@ -289,6 +289,9 @@ class K4SnapshotStageIsolationTests(K4TestBase):
         self.assertEqual(
             body['summary']['norm_hours_cycles_with_acceptance'], '0.00',
         )
+        # Все циклы проекта привязаны к этапам — неотнесённых нет (значение,
+        # а не только ключ: счётчик «всегда 0» тест не должен проходить).
+        self.assertEqual(body['summary']['unassigned_cycles'], 0)
 
     def test_unassigned_cycle_absent(self):
         """Цикл без привязки к этапу в снимок этапа не попадает (§5.3)."""
@@ -303,6 +306,8 @@ class K4SnapshotStageIsolationTests(K4TestBase):
         wave_ids = [row['wave_id'] for row in body['cycles']]
         self.assertEqual(wave_ids, [bound.pk])
         self.assertNotIn(loose.pk, wave_ids)
+        # Неотнесённый цикл не исчезает молча: он виден знаменателем (§4.1).
+        self.assertEqual(body['summary']['unassigned_cycles'], 1)
 
     def test_hours_do_not_leak_between_stages(self):
         """Сумма по этапу считается только по его циклам."""
@@ -423,3 +428,33 @@ class K4SnapshotEmptyStageTests(K4TestBase):
         self.assertEqual(row['norm_hours'], '0.00')
         self.assertEqual(row['tasks_count'], 0)
         self.assertEqual(body['summary']['cycles_total'], 1)
+
+    def test_cycle_without_increments_and_estimates_is_a_row(self):
+        """Цикл этапа без комплектов и оценок — строка с нулями, а не пропуск.
+
+        §4.1: ``cycles_total`` — знаменатель, без которого «сколько всего»
+        непроверяемо; §4.5: ноль обязан быть отличим от «величины нет».
+        Пока такой цикл молча выпадал из ``cycles[]``, знаменатель был меньше
+        факта, и этого не было видно ни человеку, ни приёмнику.
+        """
+        filled = self._wave(sections=[self.section_ar], name='С данными')
+        empty = self._wave(name='Пустой')  # без комплектов и без оценок
+        self.bind(filled, STAGE_ID)
+        self.bind(empty, STAGE_ID)
+        self.task_with_estimate(filled, '8.00')
+
+        body = self.snapshot()
+
+        self.assertEqual(body['summary']['cycles_total'], 2)
+        self.assertEqual(
+            sorted(row['wave_id'] for row in body['cycles']),
+            sorted([filled.pk, empty.pk]),
+        )
+        row = self.cycle_row(body, empty)
+        self.assertEqual(row['wave_number'], empty.number)
+        self.assertEqual(row['increments_count'], 0)
+        self.assertEqual(row['accepted_increments_count'], 0)
+        self.assertEqual(row['tasks_count'], 0)
+        self.assertEqual(row['norm_hours'], '0.00')
+        self.assertEqual(row['norm_hours_cycles_with_acceptance'], '0.00')
+        self.assertFalse(row['is_accepted'])

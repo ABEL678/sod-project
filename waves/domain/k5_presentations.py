@@ -40,13 +40,24 @@
 исход был бы чужой правдой о факте. Протокол без единственного комплекта не
 получает ``increment_external_id``: ``null`` вместо подстановки первого.
 
+**Комплект без ``external_id`` — честный отказ, а не ``null``.** Поле
+``increments[].external_id`` объявлено §4.2 **непустым**; ``null`` в нём
+приёмник отклоняет снимок целиком. Поэтому состояние «у комплекта строки нет
+идентификатора ни в реестре, ни в поле» (легаси-данные, правка в админке,
+импорт мимо ``Increment.save``) останавливает снимок так же, как снимок К3
+(дополнение 2.6, `К3-6`): :class:`waves.domain.increment_id_gaps.
+IncrementExternalIdMissing` → ``409 state_conflict`` с перечнем в
+``details.increments[]``. Правило источника идентификатора — то же, что у К3
+(реестр §7.2, затем денормализация ``Increment.external_id``): второй копии
+этого правила нет.
+
 **Модуль доменный** — только модели и один явный вход
 :func:`build_presentations_snapshot`; ни вьюх, ни разбора query-параметров.
 """
 
 import hashlib
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from django.utils import timezone
 
@@ -61,6 +72,11 @@ from storage.domain.outcomes import (
     aggregate_status,
 )
 from storage.domain.services import canonical_json, iso_z
+from waves.domain.increment_id_gaps import (
+    IncrementExternalIdMissing,
+    registry_external_ids,
+    snapshot_gaps,
+)
 from waves.domain.models import Increment, Wave
 from waves.domain.presentation_models import (
     PresentationOutcome,
@@ -226,21 +242,32 @@ def _remark_row(issue) -> dict:
     }
 
 
-def _increment_row(increment, outcome: PresentationOutcome | None) -> dict:
-    """Комплект внутри строки протокола (§4.2, ``presentations[].increments[]``)."""
+def _increment_row(increment, outcome: PresentationOutcome | None,
+                   registry: dict) -> dict:
+    """Комплект внутри строки протокола (§4.2, ``presentations[].increments[]``).
+
+    ``external_id`` берётся из реестра (§7.2 — единственный источник истины о
+    соответствии), ``Increment.external_id`` — денормализация и резерв; то же
+    правило, что у снимка К3. Пустое значение сюда не доходит: снимок
+    отказывает раньше (:func:`_row_registry`), потому что ``null`` в
+    обязательном непустом поле отклоняется приёмником целиком.
+    """
     return {
-        'external_id': increment.external_id or None,
+        'external_id': (
+            registry.get(str(increment.pk)) or increment.external_id
+        ),
         'name': increment.name,
         'outcome': outcome.outcome if outcome is not None else None,
         'set_status': wire_set_status(increment_status(increment)),
     }
 
 
-def _record_row(record, increments, outcomes, remarks, counters) -> dict:
+def _record_row(record, increments, outcomes, remarks, registry,
+                worst_by_increment) -> dict:
     """Строка протокола (§4.2) плюс накопление счётчиков сводки."""
     by_increment = {outcome.increment_id: outcome for outcome in outcomes}
     increment_rows = [
-        _increment_row(increment, by_increment.get(increment.pk))
+        _increment_row(increment, by_increment.get(increment.pk), registry)
         for increment in increments
     ]
     # Наихудший записанный исход протокола — правило §4.4 п. 3. Пустой набор
@@ -248,9 +275,16 @@ def _record_row(record, increments, outcomes, remarks, counters) -> dict:
     worst = aggregate_status(
         outcome_status(outcome.outcome) for outcome in outcomes
     )
-    counters['increments_with_outcome'] += len(outcomes)
+    # Счётчики `summary` считают **комплекты**, а не записи исходов (§4.2):
+    # один комплект учитывается один раз — по наихудшему записанному исходу
+    # (§4.4 п. 3), даже если он предъявлялся дважды и исходы разные. Иначе
+    # `increments_with_outcome` был бы числом исходов, а три поля «из них»
+    # перестали бы складываться в него.
     for outcome in outcomes:
-        counters[f'outcomes_{outcome.outcome}'] += 1
+        worst_by_increment[outcome.increment_id] = aggregate_status((
+            worst_by_increment.get(outcome.increment_id, ''),
+            outcome_status(outcome.outcome),
+        ))
     return {
         'external_id': record.external_id,
         'number': record.number,
@@ -271,43 +305,80 @@ def _record_row(record, increments, outcomes, remarks, counters) -> dict:
     }
 
 
+def _row_registry(project, row_records, increments_by_record) -> dict:
+    """``external_id`` комплектов **строк снимка** из реестра §7.2 — или отказ.
+
+    Проверяются комплекты, которые действительно попадут в ``presentations[]``
+    (у их протоколов исход записан). Комплекты протоколов без исхода в ответе
+    не появляются, поэтому их идентификатор снимок не ломает: их видно
+    счётчиком ``presentations_without_outcome``, и отказ здесь скрыл бы этот
+    честный факт.
+
+    Состояние «идентификатора нет ни в реестре, ни в поле» — не повод для
+    ``null`` (§4.2 требует непустое значение) и не повод молча выкинуть
+    строку (это ложь о покрытии). Поэтому оно останавливает снимок так же, как
+    снимок К3: ``IncrementExternalIdMissing`` → ``409 state_conflict``.
+    """
+    emitted = [
+        increment
+        for record in row_records
+        for increment in increments_by_record.get(record.pk, [])
+    ]
+    registry = registry_external_ids(project, emitted)
+    gaps = snapshot_gaps(emitted, registry)
+    if gaps:
+        logger.warning(
+            'К5: снимок не отдан — у %s комплектов этапа нет external_id '
+            '(проект %s) — §4, дрейф данных',
+            len(gaps), project.code,
+        )
+        raise IncrementExternalIdMissing(gaps)
+    return registry
+
+
 def build_presentations_snapshot(project, stage) -> dict:
     """Снимок К5 для этапа ``stage`` проекта ``project`` (§4, §4.2).
 
     ``payload_version`` считается **на факт** (§7.1): в канонический JSON
-    входят сводка, строки ``presentations[]``, ``unassigned_presentations`` и
-    перечень ``not_implemented``, но не ``generated_at`` — два вызова подряд по
-    неизменному факту дают одну версию.
+    входит весь конверт, кроме ``generated_at`` и самого ``payload_version``
+    (``schema_version``, ``release_stage_external_id``, ``project_code``,
+    ``summary``, ``presentations[]``, ``unassigned_presentations``,
+    ``not_implemented[]``) — два вызова подряд по неизменному факту дают одну
+    версию.
 
     Честно пустой этап (протоколов нет) — ``200`` с ``presentations: []`` и
     нулевыми счётчиками (§4.5): ноль протоколов у этапа — **факт**, а не
     отсутствие источника, и он виден насквозь по знаменателю
     ``presentations_total``.
+
+    :raises IncrementExternalIdMissing: у комплекта строки нет ``external_id``
+        ни в реестре, ни в поле (§4.2 требует непустое значение) — снимок не
+        отдаётся, вьюха отвечает ``409 state_conflict`` с перечнем.
     """
     records = list(stage_presentation_records(project, stage.external_id))
     outcomes = _outcomes_by_record(records)
     increments = _increments_by_record(records)
     remarks = _remarks_by_record(records)
 
-    counters = defaultdict(int)
+    # Строки — только протоколы с записанным исходом: придуманный исход был бы
+    # чужой правдой о факте (§4.4 п. 4), остальные видны счётчиком.
+    row_records = [record for record in records if outcomes.get(record.pk)]
+    registry = _row_registry(project, row_records, increments)
+
+    worst_by_increment = {}
     rows = []
-    without_outcome = 0
-    for record in records:
-        record_outcomes = outcomes.get(record.pk, [])
-        if not record_outcomes:
-            # Промежуточное состояние «на согласовании» (§4.4 п. 4): исход не
-            # записан, и придумать его нельзя — протокол виден счётчиком.
-            without_outcome += 1
-            continue
+    for record in row_records:
         rows.append(
             _record_row(
                 record,
                 increments.get(record.pk, []),
-                record_outcomes,
+                outcomes[record.pk],
                 remarks.get(record.pk, []),
-                counters,
+                registry,
+                worst_by_increment,
             ),
         )
+    by_status = Counter(worst_by_increment.values())
 
     fact = {
         'schema_version': SCHEMA_PRESENTATIONS_WIRE,
@@ -316,19 +387,11 @@ def build_presentations_snapshot(project, stage) -> dict:
         'summary': {
             'presentations_total': len(records),
             'presentations_with_outcome': len(rows),
-            'presentations_without_outcome': without_outcome,
-            'increments_with_outcome': counters['increments_with_outcome'],
-            'increments_accepted': (
-                counters[f'outcomes_{PresentationOutcome.Outcome.ACCEPTED}']
-            ),
-            'increments_accepted_with_remarks': (
-                counters[
-                    f'outcomes_{PresentationOutcome.Outcome.ACCEPTED_WITH_REMARKS}'
-                ]
-            ),
-            'increments_rejected': (
-                counters[f'outcomes_{PresentationOutcome.Outcome.REJECTED}']
-            ),
+            'presentations_without_outcome': len(records) - len(rows),
+            'increments_with_outcome': len(worst_by_increment),
+            'increments_accepted': by_status[STATUS_A],
+            'increments_accepted_with_remarks': by_status[STATUS_B],
+            'increments_rejected': by_status[STATUS_C],
         },
         'presentations': rows,
         'unassigned_presentations': unassigned_presentations(project),

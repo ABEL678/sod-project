@@ -140,6 +140,10 @@ def cycle_speed(project, wave_ids=None) -> dict:
     (интерфейс СОД); пустой список — у этапа нет циклов, поэтому пустая
     сводка, а не «все циклы проекта».
 
+    **С заданным набором строки строятся по всем циклам набора**, включая
+    циклы без комплектов и без оценок (строка с нулями, ``cycles_total`` их
+    считает): выпадать из знаменателя цикл этапа не должен (§4.1, §4.5).
+
     Строка цикла: ``norm_hours`` (сумма оценок заданий цикла),
     ``tasks_count``, ``increments_count``, ``accepted_increments_count``,
     ``is_accepted`` («есть принятый комплект») и
@@ -163,11 +167,20 @@ def cycle_speed(project, wave_ids=None) -> dict:
     accepted, total = _increment_counters(project, wave_ids)
     totals = _estimate_totals(project, wave_ids)
 
-    ids = set(accepted) | set(total) | set(totals)
     if wave_ids is not None:
-        # Счётчики уже ограничены, но пересечение делаем явно: строка цикла
-        # появляется только изнутри разрешённого набора.
-        ids &= set(wave_ids)
+        # Ограничение задано — строки строятся по **всем** циклам этапа, а не
+        # только по тем, у которых есть комплект или оценка. Иначе вновь
+        # созданный цикл этапа молча выпадал бы из ``cycles[]`` и из
+        # ``cycles_total``, и знаменатель «сколько всего циклов» был бы меньше
+        # факта (§4.1: ``cycles_total`` — знаменатель; §4.5: ноль обязан быть
+        # отличим от «величины нет»). Строка такого цикла честно нулевая:
+        # ``increments_count: 0``, ``tasks_count: 0``, ``norm_hours: "0.00"`` —
+        # это и есть «оценок не заводили», а не отсутствие источника.
+        ids = set(wave_ids)
+    else:
+        # Без ограничения (интерфейс СОД) поведение прежнее: строка цикла
+        # появляется только там, где есть что показать.
+        ids = set(accepted) | set(total) | set(totals)
     rows = []
     for wave in (
         Wave.objects.filter(project=project, pk__in=ids).order_by('number')

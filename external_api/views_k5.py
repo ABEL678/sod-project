@@ -14,7 +14,13 @@
 * ``404 not_found`` — проекта нет либо он чужой компании токена; этапа с таким
   ``external_id`` в проекте нет (§5.1);
 * ``200`` — снимок; честно пустой этап (протоколов ещё нет) — ``200`` с
-  ``presentations: []`` и нулевыми счётчиками (§4.5), а не ``501``.
+  ``presentations: []`` и нулевыми счётчиками (§4.5), а не ``501``;
+* ``409 state_conflict`` — у комплекта строки нет ``external_id`` ни в реестре,
+  ни в поле, а §4.2 объявляет это поле **непустым**: ``null`` приёмник
+  отклоняет снимком целиком, молчаливое выбрасывание строки — ложь о покрытии.
+  Ответ тот же по форме, что у К3 (дополнение 2.6, `К3-6`):
+  ``details.reason="increment_external_id_missing"``, ``details.count``,
+  ``details.increments[]``.
 
 Вьюха тонкая: разбор параметра и поиск этапа — общий с К3/К4 модуль
 ``external_api.stage_param``; расчёт — доменный сервис
@@ -32,10 +38,15 @@ from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from external_api.authentication import ApiTokenAuthentication
+from external_api.exceptions import error_response
 from external_api.models import ApiToken
 from external_api.permissions import HasScope
 from external_api.stage_param import read_stage_external_id, stage_or_404
 from external_api.views import _api_project
+from waves.domain.increment_id_gaps import (
+    MISSING_EXTERNAL_ID_REASON,
+    IncrementExternalIdMissing,
+)
 from waves.domain.k5_presentations import build_presentations_snapshot
 
 
@@ -58,7 +69,22 @@ class ProjectPresentationsView(APIView):
         if error is not None:
             return error
         stage = stage_or_404(project, raw)
-        return Response(build_presentations_snapshot(project, stage))
+        try:
+            snapshot = build_presentations_snapshot(project, stage)
+        except IncrementExternalIdMissing as exc:
+            return error_response(
+                'state_conflict',
+                'снимок К5 не отдан: у {} комплектов этапа нет external_id '
+                '(§4.2, К3-6) — перечень в details.increments; исправьте '
+                'данные и повторите запрос'.format(len(exc.increments)),
+                status=409,
+                details={
+                    'reason': MISSING_EXTERNAL_ID_REASON,
+                    'count': len(exc.increments),
+                    'increments': exc.increments,
+                },
+            )
+        return Response(snapshot)
 
 
 __all__ = ['ProjectPresentationsView']
