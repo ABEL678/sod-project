@@ -97,8 +97,8 @@ class AggregateStatusTests(TestCase):
             aggregate_status(['X'])
 
 
-class DocumentVerdictTests(TestCase):
-    """Статус документа по фактическим замечаниям (границы формулировки)."""
+class DocumentFixture(TestCase):
+    """Общая фикстура: проект, раздел, пользователь, документы и замечания."""
 
     def setUp(self):
         self.company = Company.objects.create(name='ABC company')
@@ -139,6 +139,10 @@ class DocumentVerdictTests(TestCase):
             status=status,
             is_blocking=is_blocking,
         )
+
+
+class DocumentVerdictTests(DocumentFixture):
+    """Статус документа по фактическим замечаниям (границы формулировки)."""
 
     def test_all_issues_closed_or_cancelled_is_a(self):
         document = self._document()
@@ -184,3 +188,91 @@ class DocumentVerdictTests(TestCase):
             documents_status(Document.objects.filter(project=self.project)),
             STATUS_B,
         )
+
+
+class StatusTransitionTests(DocumentFixture):
+    """Переходы статуса при снятии и аннулировании замечаний.
+
+    Формулировка владельца: А — «все замечания к документу сняты или
+    аннулированы»; поэтому снятие (`DONE`/`CLOSED`) и аннулирование
+    (`CANCELLED`) — два разных пути к одному и тому же статусу, и оба обязаны
+    работать в обе стороны (С → В → А и обратно при новом замечании).
+    """
+
+    def test_closing_blocking_issue_moves_c_to_b(self):
+        """С ──(снято блокирующее)──→ В, если остались неблокирующие."""
+        document = self._document()
+        blocking = self._issue(document, status='NEW', is_blocking=True)
+        self._issue(document, status='NEW', is_blocking=False)
+        self.assertEqual(approval_outcome(document), STATUS_C)
+
+        blocking.status = 'DONE'
+        blocking.save(update_fields=['status'])
+
+        self.assertEqual(approval_outcome(document), STATUS_B)
+
+    def test_closing_last_non_blocking_issue_moves_b_to_a(self):
+        """В ──(снято последнее неблокирующее)──→ А."""
+        document = self._document()
+        only = self._issue(document, status='NEW', is_blocking=False)
+        self.assertEqual(approval_outcome(document), STATUS_B)
+
+        only.status = 'CLOSED'
+        only.save(update_fields=['status'])
+
+        self.assertEqual(approval_outcome(document), STATUS_A)
+
+    def test_cancelling_blocking_issue_moves_c_to_a(self):
+        """Аннулирование блокирующего — тот же путь к А, что и снятие."""
+        document = self._document()
+        blocking = self._issue(document, status='NEW', is_blocking=True)
+        self._issue(document, status='IN_PROGRESS', is_blocking=False)
+        self.assertEqual(approval_outcome(document), STATUS_C)
+
+        blocking.status = 'CANCELLED'
+        blocking.save(update_fields=['status'])
+
+        # осталось неблокирующее в работе — это В, а не А
+        self.assertEqual(approval_outcome(document), STATUS_B)
+
+    def test_cancelling_every_issue_moves_c_to_a(self):
+        """С ──(все замечания аннулированы)──→ А."""
+        document = self._document()
+        first = self._issue(document, status='NEW', is_blocking=True)
+        second = self._issue(document, status='NEW', is_blocking=False)
+        self.assertEqual(approval_outcome(document), STATUS_C)
+
+        for issue in (first, second):
+            issue.status = 'CANCELLED'
+            issue.save(update_fields=['status'])
+
+        self.assertEqual(approval_outcome(document), STATUS_A)
+
+    def test_new_blocking_issue_moves_a_back_to_c(self):
+        """Обратный переход: А → С новым блокирующим замечанием."""
+        document = self._document()
+        closed = self._issue(document, status='DONE', is_blocking=True)
+        self.assertEqual(approval_outcome(document), STATUS_A)
+
+        self._issue(document, status='NEW', is_blocking=True)
+
+        self.assertEqual(approval_outcome(document), STATUS_C)
+        self.assertEqual(closed.status, 'DONE')
+
+    def test_section_aggregate_follows_document_transitions(self):
+        """Агрегат раздела пересчитывается по переходам документа: С → В → А."""
+        first = self._document()
+        second = self._document()
+        self._issue(first, status='NEW', is_blocking=False)
+        blocking = self._issue(second, status='NEW', is_blocking=True)
+        self.assertEqual(section_status(self.section), STATUS_C)
+
+        blocking.status = 'DONE'
+        blocking.save(update_fields=['status'])
+        self.assertEqual(section_status(self.section), STATUS_B)
+
+        for issue in Issue.objects.filter(document__in=(first, second)):
+            issue.status = 'CANCELLED'
+            issue.save(update_fields=['status'])
+        self.assertEqual(section_status(self.section), STATUS_A)
+
