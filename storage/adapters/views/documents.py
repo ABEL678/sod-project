@@ -15,6 +15,10 @@ from django.views import View
 
 from storage.adapters.local_storage import LocalFileStorage
 from storage.domain.models import Document, Folder, Section
+from storage.domain.outcomes import (
+    OVERRIDE_JUSTIFICATION_REQUIRED,
+    outcome_override_info,
+)
 from storage.domain.services import (
     delete_document,
     delete_documents,
@@ -204,6 +208,12 @@ class DocumentWorkflowView(LoginRequiredMixin, View):
         # Обоснование передаётся только если поле есть в форме: пустая
         # строка — явная попытка переопределения без обоснования (ValueError).
         override_justification = request.POST.get('override_justification')
+        if override_justification is not None and not override_justification.strip():
+            # Отдельный явный случай (решение владельца 21.12.2026):
+            # переопределение без причины не применяется.
+            return _json_error(
+                OVERRIDE_JUSTIFICATION_REQUIRED, ERROR_CODE_VALIDATION, 400,
+            )
         change_permission_id = (
             request.POST.get('change_permission_id') or ''
         ).strip() or None
@@ -245,6 +255,7 @@ class DocumentWorkflowView(LoginRequiredMixin, View):
             'internal_status': document.internal_status,
             'internal_display': document.get_internal_status_display(),
             'open_issues': _open_issues_count(document),
+            'outcome_override': outcome_override_info(document),
             'message': '{} — {}'.format(document.code, zone_name),
             'actions': _workflow_actions_payload(request.user, document),
         })
@@ -261,6 +272,10 @@ class DocumentInternalStatusView(LoginRequiredMixin, View):
         )
         action = (request.POST.get('action') or '').strip()
         override_justification = request.POST.get('override_justification')
+        if override_justification is not None and not override_justification.strip():
+            return _json_error(
+                OVERRIDE_JUSTIFICATION_REQUIRED, ERROR_CODE_VALIDATION, 400,
+            )
         try:
             update_internal_status(
                 request.user,
@@ -289,6 +304,7 @@ class DocumentInternalStatusView(LoginRequiredMixin, View):
             'internal_status': document.internal_status,
             'internal_display': document.get_internal_status_display(),
             'open_issues': _open_issues_count(document),
+            'outcome_override': outcome_override_info(document),
             'message': '{} — {}'.format(document.code, zone_name),
             'actions': _workflow_actions_payload(request.user, document),
         })

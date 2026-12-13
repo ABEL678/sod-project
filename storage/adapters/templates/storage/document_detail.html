@@ -433,16 +433,21 @@
       {% if can_override_outcome and override_action_url %}
         <form method="post" action="{{ override_action_url }}"
               class="d-flex align-items-center gap-1 mb-0"
-              data-outcome-override-form>
+              data-outcome-override-form
+              data-justification-required="Обоснование переопределения обязательно: переопределение итога — отдельный явный случай C → B и без причины не применяется">
           {% csrf_token %}
           <input type="hidden" name="action" value="{{ override_action }}">
           <input type="text" name="override_justification"
                  class="form-control form-control-sm"
                  style="min-width: 16rem;"
+                 minlength="3" data-override-justification
+                 aria-describedby="overrideJustificationError"
                  placeholder="Обоснование (B вопреки блокирующим)" required>
           <button type="submit" class="btn btn-sm btn-warning">
             B вопреки блокирующим
           </button>
+          <span class="small text-danger d-none" id="overrideJustificationError"
+                role="alert" data-override-error></span>
         </form>
       {% else %}
         <span class="small text-muted">Действия скрыты до снятия блокирующих замечаний.</span>
@@ -767,6 +772,69 @@
 <script>
   // Этап 19: workflow-кнопки перенесены из хедера в тулбар (app.js на
   // этой странице не подключён — минимальный обработчик здесь).
+  // Решение владельца 21.12.2026: переопределение итога — отдельный явный
+  // случай. Форма не уходит пустой/пробельной и показывает отказ сервера
+  // человеческим текстом, а не сырым JSON.
+  function prepareOutcomeOverrideForm() {
+    const form = document.querySelector('[data-outcome-override-form]');
+    if (!form) {
+      return;
+    }
+    const input = form.querySelector('[data-override-justification]');
+    const errorBox = form.querySelector('[data-override-error]');
+    const message = form.dataset.justificationRequired
+      || 'Обоснование переопределения обязательно';
+    function showError(text) {
+      if (errorBox) {
+        errorBox.textContent = text;
+        errorBox.classList.remove('d-none');
+      }
+    }
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (errorBox) {
+        errorBox.classList.add('d-none');
+        errorBox.textContent = '';
+      }
+      if (!input || !input.value.trim() || input.value.trim().length < 3) {
+        showError(message);
+        if (input) {
+          input.focus();
+        }
+        return;
+      }
+      const body = new URLSearchParams(new FormData(form));
+      fetch(form.action, {
+        method: 'POST',
+        headers: {
+          'X-CSRFToken': form.querySelector('input[name=csrfmiddlewaretoken]').value,
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: body
+      })
+        .then(function (response) {
+          return response.json().then(function (data) {
+            return { ok: response.ok, data: data };
+          });
+        })
+        .then(function (result) {
+          if (!result.ok || result.data.status !== 'ok') {
+            showError((result.data && result.data.error) || message);
+            return;
+          }
+          window.location.reload();
+        })
+        .catch(function () {
+          showError('Сеть недоступна — попробуйте ещё раз');
+        });
+    });
+    if (input && !input.value.trim()) {
+      input.value = '';
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', prepareOutcomeOverrideForm);
+
   function runWorkflowAction(btn) {
     const action = btn.dataset.workflowAction;
     const url = btn.dataset.workflowUrl;

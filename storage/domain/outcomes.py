@@ -50,9 +50,54 @@ STATUS_LABELS = {
 }
 
 
+#: Переопределение итога — отдельный явный случай C → B (решение владельца
+#: 21.12.2026: «переопределение оставить, но считать его отдельным явным
+#: случаем с обязательным обоснованием и пометкой в карточке»).
+OVERRIDE_FROM_STATUS = STATUS_C
+OVERRIDE_TO_STATUS = STATUS_B
+
+#: Текст отказа при попытке переопределения без обоснования — единая
+#: формулировка для сервиса, API и формы.
+OVERRIDE_JUSTIFICATION_REQUIRED = (
+    "Обоснование переопределения обязательно: переопределение итога — "
+    "отдельный явный случай C → B и без причины не применяется"
+)
+
+
 def outcome_override_active(document) -> bool:
     """Активно ли ручное переопределение итога (B вопреки блокирующим)."""
     return bool(getattr(document, 'outcome_override', False))
+
+
+def outcome_override_info(document) -> dict | None:
+    """Пометка «итог переопределён» для карточки и реестра.
+
+    Возвращает ``None``, если переопределения нет. Иначе — кто, когда,
+    с какого статуса на какой и обоснование: этого достаточно, чтобы
+    человек в карточке увидел явный признак, а не строчку в журнале.
+    """
+    if not outcome_override_active(document):
+        return None
+    author = getattr(document, 'outcome_override_by', None)
+    if author is None:
+        author_name = ''
+        author_label = 'не указан'
+    else:
+        author_name = (
+            getattr(author, 'get_full_name', lambda: '')() or author.username
+        )
+        author_label = author_name
+    moment = getattr(document, 'outcome_override_at', None)
+    return {
+        'from_status': OVERRIDE_FROM_STATUS,
+        'to_status': OVERRIDE_TO_STATUS,
+        'from_label': STATUS_LABELS[OVERRIDE_FROM_STATUS],
+        'to_label': STATUS_LABELS[OVERRIDE_TO_STATUS],
+        'by': author_name,
+        'by_label': author_label,
+        'at': moment,
+        'justification': (getattr(document, 'outcome_override_text', '') or ''),
+    }
 
 
 def document_status(open_issues_count: int, blocking_issues_count: int) -> str:

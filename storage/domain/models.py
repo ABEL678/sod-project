@@ -620,6 +620,36 @@ class Document(models.Model):
         unique_together = ('project', 'section', 'code')
         verbose_name = "Документ"
         verbose_name_plural = "Документы"
+        constraints = [
+            # Решение владельца 21.12.2026: переопределение итога — отдельный
+            # явный случай, обоснование и автор обязательны. Инвариант держит
+            # БД, а не только сервис: иначе признак «переопределено» может
+            # появиться без причины (admin, shell, будущий код).
+            models.CheckConstraint(
+                condition=(
+                    models.Q(outcome_override=False)
+                    | (
+                        models.Q(outcome_override_text__gt='')
+                        & models.Q(outcome_override_by__isnull=False)
+                        & models.Q(outcome_override_at__isnull=False)
+                    )
+                ),
+                name='document_outcome_override_requires_reason',
+            ),
+        ]
+
+    def clean(self):
+        """Переопределение итога без обоснования недопустимо (инвариант)."""
+        super().clean()
+        if self.outcome_override and not (
+            self.outcome_override_text or ''
+        ).strip():
+            raise ValidationError({
+                'outcome_override_text': (
+                    'Переопределение итога требует обоснования: '
+                    'укажите причину C → B.'
+                ),
+            })
 
     @property
     def has_active_share_link(self) -> bool:

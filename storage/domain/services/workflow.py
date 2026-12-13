@@ -7,6 +7,7 @@
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
+from storage.domain.outcomes import OVERRIDE_JUSTIFICATION_REQUIRED
 from storage.domain.models import (
     ChangePermission,
     ChangePermissionDocument,
@@ -339,13 +340,16 @@ def _workflow_role_allowed(user: User, document: Document, action_code: str) -> 
 def apply_outcome_override(user: User, document: Document, justification: str) -> Document:
     """Переопределяет итог C на B (SPEC 2.0, волна 0, п. 6).
 
-    Только ГИП проекта, только при итоге C, с непустым обоснованием.
+    Отдельный явный случай (решение владельца 21.12.2026): только ГИП
+    проекта, только при итоге C, **только с непустым обоснованием** —
+    пустое или пробельное обоснование отклоняется, а не игнорируется.
     Каждое переопределение — запись ChangeSetEntry('result_override')
-    в журнал текущей версии документа.
+    в журнал текущей версии документа (автор и время записи сохраняются),
+    поэтому повторное переопределение прежнюю историю не теряет.
     """
     justification = (justification or '').strip()
     if not justification:
-        raise ValueError("Обоснование переопределения обязательно")
+        raise ValueError(OVERRIDE_JUSTIFICATION_REQUIRED)
     if not _is_project_gip(user, document.project):
         raise PermissionDenied(
             "Переопределить итог согласования может только ГИП проекта"
