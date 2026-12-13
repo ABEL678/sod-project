@@ -25,6 +25,22 @@
     раскладка версии пусты, форма 10 печатает «нет данных» вместо прочерка.
   </p>
 
+  {% comment %}
+  Р20-v2 (решение владельца 16.12.2026): три режима реестра. «На
+  согласовании» — общий реестр на документ; ранее утверждённый документ —
+  свой реестр у каждой версии-изменения; «В работе» — реестр не ведётся и
+  формы 9/10 не формируются (показывается причина, а не пустая таблица).
+  {% endcomment %}
+  <p class="small mb-3" data-role="sheet-registry-mode">
+    Режим реестра: <strong>{{ registry_mode_label }}</strong>
+  </p>
+
+  {% if not_available_reason %}
+    <div class="alert alert-secondary" data-role="sheet-registry-not-available">
+      {{ not_available_reason }}
+    </div>
+  {% endif %}
+
   {% if messages %}
     <div class="mb-3">
       {% for message in messages %}
@@ -87,6 +103,9 @@
         <form method="post" action="{% url 'storage:document_sheets' document.pk %}"
               class="row g-2 align-items-end">
           {% csrf_token %}
+          {% if scope_version %}
+            <input type="hidden" name="version_id" value="{{ scope_version.pk }}">
+          {% endif %}
           <div class="col-auto">
             <label class="form-label small mb-1" for="id_sheet_number">Номер листа</label>
             <input id="id_sheet_number" type="number" name="number" min="1" max="9999"
@@ -155,8 +174,17 @@
               </div>
               <button class="btn btn-sm btn-outline-secondary" name="action"
                       value="import">Перенести «затронутые листы» журнала</button>
+              {% if registry_mode == 'version' %}
+                <button class="btn btn-sm btn-outline-secondary" name="action"
+                        value="copy_from_document">Взять состав из реестра документа</button>
+              {% endif %}
             </div>
           </form>
+        {% endif %}
+        {% if registry_mode == 'version' %}
+          <p class="small text-muted mb-1" data-role="version-registry-total">
+            Листов в реестре этой версии: {{ item.registry_total }}
+          </p>
         {% endif %}
         <ul class="list-unstyled small mb-0 mt-2" data-role="version-sheets-summary">
           {% for form_field in item.fields %}

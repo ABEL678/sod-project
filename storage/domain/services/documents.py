@@ -38,6 +38,10 @@ from storage.domain.services.common import (
     logger,
 )
 from storage.domain.services.access import get_accessible_documents
+from storage.domain.services.document_sheets import (
+    register_version_sheets,
+    require_registry_filled_for_upload,
+)
 from storage.domain.services.permissions import (
     check_read_permission,
     check_write_permission,
@@ -211,6 +215,8 @@ def upload_document(
     reason_text: str = '',
     affected_sheets: str = '',
     change_permission: ChangePermission | int | None = None,
+    version_sheets: str = '',
+    require_sheet_registry: bool = False,
 ) -> DocumentVersion:
     """Единственная точка создания версий документа.
 
@@ -249,6 +255,17 @@ def upload_document(
       версия — всегда без РВИ, даже если карточка уже в охвате: версия №1
       не является изменением. Статусы А/В на этапе «В разработке» — допуск
       к подаче на согласование, а не основание изменения.
+    - R20-v2 (решение владельца 16.12.2026): заполнение реестра листов при
+      загрузке новой версии обязательно там, где реестр ведётся. Гейт
+      включается флагом ``require_sheet_registry`` (человеческий путь
+      загрузки — вьюха ``DocumentUploadAjaxView``): реестр не требуется для
+      «В работе» и для первой версии, требуется для ранее утверждённого
+      документа (свой реестр у версии) и для «На согласовании» с пустым общим
+      реестром. Названные человеком листы (``version_sheets``) заводятся в
+      реестр области версии; вид изменения листа не пишется — это решение
+      человека на странице реестра (аудит R20, M-3). Флаг по умолчанию
+      выключен: системные и почтовые пути (письмо К10, автосоздание) не
+      меняют поведение.
     """
     if not skip_section_write_check and not check_write_permission(user, section):
         raise PermissionDenied("Нет прав на запись в этот раздел")
@@ -463,6 +480,16 @@ def upload_document(
         max_number = DocumentVersion.objects.filter(document=doc).aggregate(Max('version_number'))['version_number__max']
         next_version = (max_number or 0) + 1
 
+        # R20-v2 (решение владельца 16.12.2026): реестр листов при загрузке
+        # новой версии заполняется обязательно — но только там, где он
+        # ведётся. Отказ приходит до создания версии: незаполненный реестр
+        # не оставляет после себя полу-версию.
+        sheets_text = ''
+        if require_sheet_registry:
+            sheets_text = require_registry_filled_for_upload(
+                doc, next_version, version_sheets,
+            )
+
         # Создаем DocumentVersion
         version = DocumentVersion.objects.create(
             document=doc,
@@ -487,6 +514,12 @@ def upload_document(
             ),
         )
         _create_changeset_release(version, user, affected_sheets)
+
+        # R20-v2: названные человеком листы новой версии попадают в реестр
+        # области версии. Вид изменения листа здесь не пишется — это решение
+        # человека на странице реестра (аудит R20, M-3).
+        if sheets_text:
+            register_version_sheets(version, sheets_text)
 
         # Обновляем документ: текущая версия и отметка времени
         doc.current_version = version

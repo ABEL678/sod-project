@@ -71,6 +71,58 @@ def change_table_needs_legend(rows) -> bool:
     return False
 
 
+def build_form_not_applicable_pdf(
+    document,
+    reason: str,
+    title: str = 'Форма 10 (приложение М)',
+    subtitle: str = '',
+) -> BytesIO:
+    """PDF-ответ «форма не формируется» с явной причиной (Р20-v2).
+
+    Решение владельца от 16.12.2026: для документа в статусе «В работе»
+    форма 10 не печатается. Пустой бланк с прочерками читался бы как ошибка
+    данных, поэтому печатается лист с причиной — человек получает документ,
+    из которого понятно, почему таблицы нет. Тот же лист служит отказом по
+    форме 9 (``title``/``subtitle`` задаёт вызывающий).
+    """
+    from storage.adapters.rvi_print import _escape, _pdf_fonts
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+    font, font_bold = _pdf_fonts()
+    title_style = ParagraphStyle(
+        'na-title', fontName=font_bold, fontSize=11, leading=14,
+    )
+    body_style = ParagraphStyle(
+        'na-body', fontName=font, fontSize=9, leading=12,
+    )
+    if not subtitle and getattr(document, 'project', None) is not None:
+        subtitle = (
+            f'{document.project.code} · {document.code} — {document.name}'
+        )
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=18 * mm,
+        rightMargin=18 * mm,
+        topMargin=18 * mm,
+        bottomMargin=18 * mm,
+        title=f'{title} — форма не формируется',
+        author='СОД',
+    )
+    story = [Paragraph(_escape(title), title_style)]
+    if subtitle:
+        story.append(Paragraph(_escape(subtitle), body_style))
+    story.extend([Spacer(1, 6 * mm), Paragraph(_escape(reason), body_style)])
+    doc.build(story)
+    buffer.seek(0)
+    return buffer
+
+
 def build_document_change_table_pdf(document, rows) -> BytesIO:
     """PDF формы 10 (таблица регистрации изменений, приложение М)."""
     from storage.adapters.rvi_print import _date_short, _escape, _pdf_fonts

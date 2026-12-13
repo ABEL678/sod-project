@@ -126,6 +126,11 @@ class DocumentUploadAjaxView(LoginRequiredMixin, View):
         reason_type = (request.POST.get('reason_type') or 'other').strip()
         reason_text = (request.POST.get('reason_text') or '').strip()
         affected_sheets = (request.POST.get('affected_sheets') or '').strip()
+        # Р20-v2 (решение владельца 16.12.2026): заполнять реестр листов при
+        # загрузке новой версии обязательно — там, где реестр ведётся. Состав
+        # листов версии передаётся полем «version_sheets»; отказ приходит из
+        # домена с причиной (для «В работе» и первой версии реестр не нужен).
+        version_sheets = (request.POST.get('version_sheets') or '').strip()
         change_permission = None
         raw_change_permission = (
             request.POST.get('change_permission_id') or ''
@@ -188,6 +193,8 @@ class DocumentUploadAjaxView(LoginRequiredMixin, View):
                 reason_text=reason_text,
                 affected_sheets=affected_sheets,
                 change_permission=change_permission,
+                version_sheets=version_sheets,
+                require_sheet_registry=True,
             )
         except ValidationError as exc:
             return JsonResponse(

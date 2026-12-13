@@ -27,16 +27,26 @@ from storage.domain.services import (
     get_accessible_documents,
 )
 from storage.domain.services.document_sheets import (
+    copy_document_registry_to_version,
     create_sheet,
     delete_sheet,
+    document_sheets,
     format_sheet_numbers,
     get_sheet_or_error,
     import_affected_sheets,
     set_version_sheet_changes,
+    total_sheets,
     update_sheet,
     version_sheet_numbers,
 )
-from storage.domain.sheet_models import VersionSheetChange
+from storage.domain.services.sheet_registry_policy import (
+    REGISTRY_NONE,
+    REGISTRY_VERSION,
+    registry_mode,
+    registry_mode_label,
+    rejected_state_reason,
+)
+from storage.domain.sheet_models import DocumentSheet, VersionSheetChange
 
 # Поля формы раскладки листов по версии: имя поля → вид изменения.
 # Значения совпадают с ``VersionSheetChange.Kind`` — тот же перечень служит
@@ -79,40 +89,75 @@ class DocumentSheetsView(DocumentSheetsBaseView):
 
     def get(self, request, document_id):
         document = self.get_document(request, document_id)
+        mode = registry_mode(document)
+        not_available_reason = rejected_state_reason(document)
+        scope_version = self._scope_version(document, request)
         versions = []
-        for version in (
-            document.versions
-            .filter(
-                change_permission__isnull=False,
-                change_number__isnull=False,
-            )
-            .select_related('change_permission')
-            .order_by('change_number', 'pk')
-        ):
-            numbers = version_sheet_numbers(version)
-            versions.append({
-                'version': version,
-                # Выбор вида для переноса из журнала (M-3): «изменённые» —
-                # первый и подписан явно, чтобы перенос не был догадкой.
-                'import_kinds': VERSION_SHEET_FIELDS,
-                # Для полей формы и для показа: подпись графы, номера
-                # «как в форме 10» и то же без диапазонов (для правки).
-                'fields': [
-                    {
-                        'field': field,
-                        'label': label,
-                        'printed': format_sheet_numbers(numbers[field]),
-                        'input': ', '.join(str(n) for n in numbers[field]),
-                    }
-                    for field, label in VERSION_SHEET_FIELDS
-                ],
-            })
+        if mode != REGISTRY_NONE:
+            for version in (
+                document.versions
+                .filter(
+                    change_permission__isnull=False,
+                    change_number__isnull=False,
+                )
+                .select_related('change_permission')
+                .order_by('change_number', 'pk')
+            ):
+                numbers = version_sheet_numbers(version)
+                versions.append({
+                    'version': version,
+                    # Выбор вида для переноса из журнала (M-3): «изменённые» —
+                    # первый и подписан явно, чтобы перенос не был догадкой.
+                    'import_kinds': VERSION_SHEET_FIELDS,
+                    # Для полей формы и для показа: подпись графы, номера
+                    # «как в форме 10» и то же без диапазонов (для правки).
+                    'fields': [
+                        {
+                            'field': field,
+                            'label': label,
+                            'printed': format_sheet_numbers(numbers[field]),
+                            'input': ', '.join(str(n) for n in numbers[field]),
+                        }
+                        for field, label in VERSION_SHEET_FIELDS
+                    ],
+                    # Р20-v2: свой реестр версии и число листов в нём.
+                    'registry_total': total_sheets(document, version=version),
+                })
         return render(request, self.template_name, {
             'document': document,
-            'sheets': document.sheets.all().order_by('number'),
+            'sheets': (
+                document_sheets(document, version=scope_version)
+                if mode != REGISTRY_NONE else []
+            ),
             'versions': versions,
-            'can_write': check_write_permission(request.user, document.section),
+            # Р20-v2: режим реестра (общий / у версии / не ведётся) и причина,
+            # по которой реестр не ведётся вовсе.
+            'registry_mode': mode,
+            'registry_mode_label': registry_mode_label(document),
+            'not_available_reason': not_available_reason,
+            'scope_version': scope_version,
+            'document_registry_total': total_sheets(document),
+            'can_write': (
+                mode != REGISTRY_NONE
+                and check_write_permission(request.user, document.section)
+            ),
         })
+
+    @staticmethod
+    def _scope_version(document, request):
+        """Версия, чей реестр показывается (режим «ранее утверждён»).
+
+        Версию выбирает человек (``?version=<id>``); по умолчанию — текущая
+        версия документа. В остальных режимах реестр общий и версии нет.
+        """
+        if registry_mode(document) != REGISTRY_VERSION:
+            return None
+        raw = (request.POST.get('version_id') or request.GET.get('version') or '')
+        if str(raw).isdigit():
+            picked = document.versions.filter(pk=int(raw)).first()
+            if picked is not None:
+                return picked
+        return document.current_version
 
     def post(self, request, document_id):
         document = self.get_document(request, document_id)
@@ -122,6 +167,7 @@ class DocumentSheetsView(DocumentSheetsBaseView):
                 document,
                 request.POST.get('number'),
                 request.POST.get('title', ''),
+                version=self._scope_version(document, request),
             )
         except ValidationError as error:
             messages.error(request, '; '.join(error.messages))
@@ -136,7 +182,12 @@ class DocumentSheetActionView(DocumentSheetsBaseView):
     def post(self, request, document_id, sheet_id):
         document = self.get_document(request, document_id)
         self.require_write(request, document)
-        sheet = get_sheet_or_error(document, sheet_id)
+        raw = DocumentSheet.objects.filter(
+            document=document, pk=sheet_id,
+        ).first()
+        if raw is None:
+            raise PermissionDenied('Лист не принадлежит документу')
+        sheet = get_sheet_or_error(document, sheet_id, version=raw.version)
         action = request.POST.get('action', 'update')
         try:
             if action == 'delete':
@@ -164,7 +215,16 @@ class DocumentVersionSheetsView(DocumentSheetsBaseView):
         if version is None:
             raise PermissionDenied('Версия не принадлежит документу')
         try:
-            if request.POST.get('action') == 'import':
+            if request.POST.get('action') == 'copy_from_document':
+                # Р20-v2: у версии ранее утверждённого документа свой реестр.
+                # Состав берётся из общего реестра документа явным действием
+                # человека — иначе его пришлось бы вводить заново.
+                added = copy_document_registry_to_version(version)
+                messages.success(
+                    request,
+                    f'Состав листов скопирован в реестр версии: +{added}',
+                )
+            elif request.POST.get('action') == 'import':
                 # Вид изменения выбирает человек (аудит R20, M-3): журнал
                 # называет затронутые листы, но не говорит, что с ними
                 # произошло. Без выбора — «изменённые», как раньше.

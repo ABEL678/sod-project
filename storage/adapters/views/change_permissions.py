@@ -12,6 +12,7 @@ from django.utils.text import get_valid_filename
 from django.views import View
 from django.views.generic import TemplateView
 
+from storage.adapters.change_table_print import build_form_not_applicable_pdf
 from storage.adapters.rvi_print import (
     build_change_permission_pages,
     build_change_permission_pdf,
@@ -35,6 +36,7 @@ from storage.domain.services import (
     can_annul_change_permission,
     can_approve_change_permission,
     can_create_change_permission,
+    change_table_unavailable_reason,
     get_change_permission_print_rows,
     get_document_change_registration_rows,
     get_visible_change_permissions,
@@ -427,10 +429,22 @@ class DocumentChangeTablePrintView(LoginRequiredMixin, View):
 
     def get(self, request, document_id):
         document = self._get_document(request, document_id)
+        reason = change_table_unavailable_reason(document)
+        if reason:
+            # Р20-v2: для «В работе» форма 10 не печатается — вместо пустой
+            # таблицы страница объясняет причину (решение владельца 16.12.2026).
+            return render(request, self.template_name, {
+                'document': document,
+                'rows': [],
+                'not_available_reason': reason,
+                'sheet_data_gaps': [],
+                'can_edit_sheets': False,
+            })
         rows = get_document_change_registration_rows(document)
         return render(request, self.template_name, {
             'document': document,
             'rows': rows,
+            'not_available_reason': '',
             # Оговорка при показе: прочерк/«нет данных» в графах листов —
             # не безмолвный (решение №5 закрывается сущностью листа).
             'sheet_data_gaps': self._sheet_data_gaps(rows),
@@ -445,8 +459,13 @@ class DocumentChangeTablePdfView(DocumentChangeTablePrintView):
 
     def get(self, request, document_id):
         document = self._get_document(request, document_id)
-        rows = get_document_change_registration_rows(document)
-        buffer = build_document_change_table_pdf(document, rows)
+        reason = change_table_unavailable_reason(document)
+        if reason:
+            # Р20-v2: PDF тоже не пустой бланк, а лист с причиной.
+            buffer = build_form_not_applicable_pdf(document, reason)
+        else:
+            rows = get_document_change_registration_rows(document)
+            buffer = build_document_change_table_pdf(document, rows)
         filename = 'izmeneniya_{code}.pdf'.format(
             code=get_valid_filename(document.code or document.pk),
         )

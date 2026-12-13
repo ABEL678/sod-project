@@ -114,6 +114,16 @@ VersionSheetChange), а не прочерком по умолчанию. Два 
     <p class="ct-subtitle">
       {{ document.project.code }} · {{ document.code }} — {{ document.name }}
     </p>
+    {% if not_available_reason %}
+      {% comment %}
+      Р20-v2 (решение владельца 16.12.2026): для документа в статусе
+      «В работе» форма 10 не формируется. Пустая таблица с прочерками
+      читалась бы как ошибка данных, поэтому показана причина.
+      {% endcomment %}
+      <p class="ct-subtitle" data-role="change-table-not-available">
+        {{ not_available_reason }}
+      </p>
+    {% else %}
     <table class="ct-table">
       <colgroup>
         <col style="width:11mm">
@@ -185,6 +195,7 @@ VersionSheetChange), а не прочерком по умолчанию. Два 
       «нет данных» — сведения о листах не введены; «—» — данные введены,
       листов этого вида в изменении нет.
     </p>
+    {% endif %}
   </section>
 </div>
 {% endblock %}

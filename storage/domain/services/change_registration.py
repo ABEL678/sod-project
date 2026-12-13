@@ -12,11 +12,29 @@ from storage.domain.services.document_sheets import (
     format_sheet_numbers,
     total_sheets,
 )
+from storage.domain.services.sheet_registry_policy import (
+    FORM_10_NOT_PRINTED_REASON,
+    REGISTRY_VERSION,
+    registry_is_maintained,
+    registry_mode,
+)
 from storage.domain.sheet_models import VersionSheetChange
 
 # Знаки пустоты в графах листов формы 10 (см. функцию ниже).
 SHEET_DATA_MISSING = 'нет данных'
 SHEET_NONE_MARK = '—'
+
+
+def change_table_unavailable_reason(document: Document) -> str:
+    """Причина, по которой форма 10 не формируется (или пустая строка).
+
+    Решение владельца от 16.12.2026: для этапа «В работе» реестр листов не
+    ведётся и форма 10 не печатается — вместо пустого документа читателю
+    показывается причина.
+    """
+    if registry_is_maintained(document):
+        return ''
+    return FORM_10_NOT_PRINTED_REASON
 
 
 def get_document_change_registration_rows(document: Document) -> list[dict]:
@@ -42,9 +60,15 @@ def get_document_change_registration_rows(document: Document) -> list[dict]:
     из текущего реестра: форма 10 — регистрационная таблица изменений, и
     перепечатка подписанной строки не должна менять её числа после того, как
     в реестр документа добавили листы. У версии без снимка (раскладка не
-    заводилась) читается текущий состав реестра — иначе самая первая строка
-    показывала бы «нет данных» при заполненном реестре.
+    заводилась) читается текущий состав реестра в **области этой версии**
+    (Р20-v2): для ранее утверждённого документа — реестр версии, для
+    документа «На согласовании» — общий реестр документа.
+
+    Для документа в статусе «В работе» строк нет по правилу: форма 10 не
+    формируется (``change_table_unavailable_reason``).
     """
+    if not registry_is_maintained(document):
+        return []
     versions = (
         document.versions
         .filter(
@@ -55,7 +79,6 @@ def get_document_change_registration_rows(document: Document) -> list[dict]:
         .prefetch_related('sheet_changes__sheet')
         .order_by('change_number', 'version_number', 'pk')
     )
-    registry_total = total_sheets(document)
     rows = []
     for version in versions:
         by_kind = {kind: [] for kind in SHEET_KINDS}
@@ -64,7 +87,14 @@ def get_document_change_registration_rows(document: Document) -> list[dict]:
         has_sheet_data = any(by_kind.values())
         total = version.sheets_total_snapshot
         if total is None:
-            total = registry_total
+            total = total_sheets(
+                document,
+                version=(
+                    version
+                    if registry_mode(document) == REGISTRY_VERSION
+                    else None
+                ),
+            )
         total_label = str(total) if total else SHEET_DATA_MISSING
 
         def _cell(kind, _by_kind=by_kind, _has=has_sheet_data):
