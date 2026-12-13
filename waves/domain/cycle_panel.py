@@ -21,18 +21,21 @@
    принятием). Принятый комплект без записи журнала (импорт, фикстура) в ряд
    не попадает: даты у него нет, а придуманная дата хуже отсутствия — он
    учтён в ``undated_accepted`` и в счётчиках, но не в графике.
-2. **Отклонение от плана.** Единственная честная база плана в СОД —
-   ``Wave.end_date``: плановая дата окончания цикла, которую ведёт лид
-   (``PLAN_BASIS = 'wave_end_date'``). Планового **объёма** (нормо-часов) в СОД
-   не хранится ни по циклу, ни по этапу — поэтому отклонение по объёму не
-   считается вовсе (``not_available``, строка ``planned_norm_hours_volume``), а
-   не подменяется суррогатом. У отклонения по датам два состояния, и они
-   различимы: ``fact`` — цикл принят полностью, дата приёмки известна;
+2. **Отклонение от плана.** Единственная честная база плана **по датам** в
+   СОД — ``Wave.end_date``: плановая дата окончания цикла, которую ведёт лид
+   (``PLAN_BASIS = 'wave_end_date'``). У отклонения по датам два состояния, и
+   они различимы: ``fact`` — цикл принят полностью, дата приёмки известна;
    ``forecast`` — цикл не принят, отклонение считается от прогнозной даты и
    помечено признаком ``approximation``. Плановую дату лид может перенести —
    отклонение считается от **текущего** плана, а не от замороженного базового;
    это сказано в докстринге и в подписи на панели.
-   Этап (``SpineReleaseStage.planned_end_date``) базой не выбран: панель
+   **Отклонение по объёму** (чел-часы) считается с шага «плановый объём по
+   разделам»: план вводят руководители разделов (решение владельца), факт —
+   оценки заданий (:mod:`storage.domain.services.plan_volume`). Панель берёт
+   готовый агрегат этого сервиса (``plan_deviation['volume']``) и снимает
+   строку ``planned_norm_hours_volume`` из ``not_available``, как только план
+   введён; пока плана нет — строка остаётся с причиной, а не с нулём.
+   Этап (``SpineReleaseStage.planned_end_date``) базой дат не выбран: панель
    показывает проект целиком (у проекта может быть несколько этапов), и
    сравнение с планом этапа — предмет К4-снимка, а не этой панели.
 3. **Прогноз даты приёмки.** Метод — линейная экстраполяция фактического темпа
@@ -95,9 +98,9 @@ NOT_AVAILABLE = (
     ),
     (
         'planned_norm_hours_volume',
-        'отклонения по объёму нет: плановый объём (нормо-часы «план») в СОД '
-        'не хранится ни по циклу, ни по этапу — сравнивать не с чем. '
-        'Отклонение считается по датам, база — Wave.end_date',
+        'отклонения по объёму нет: плановый объём (нормо-часы «план») не введён '
+        'ни одним руководителем раздела — сравнивать не с чем. Отклонение '
+        'считается по датам, база — Wave.end_date',
     ),
     (
         'stage_plan_deviation',
@@ -113,6 +116,32 @@ def not_available_rows() -> list:
     return [
         {'field': field, 'reason': reason}
         for field, reason in NOT_AVAILABLE
+    ]
+
+
+def _with_plan_volume_rows(rows, volume_report) -> list:
+    """Строка ``planned_norm_hours_volume`` — только пока плана действительно нет.
+
+    Плановый объём в чел-часах вводят руководители разделов (решение
+    владельца), и с этого шага отклонение по объёму **считается**
+    (:mod:`storage.domain.services.plan_volume`). Держать запись
+    «не считается» при введённом плане было бы враньём, поэтому строка
+    снимается, как только план есть хотя бы по одному разделу. Пока плана
+    нет — строка остаётся, но с причиной, которая называет это состояние
+    (а не прежнюю формулировку «в СОД не хранится»).
+    """
+    from storage.domain.services import plan_volume
+
+    reason = plan_volume.plan_volume_not_available_reason(volume_report)
+    if reason is None:
+        return [
+            row for row in rows
+            if row['field'] != 'planned_norm_hours_volume'
+        ]
+    return [
+        row | {'reason': reason} if row['field'] == 'planned_norm_hours_volume'
+        else row
+        for row in rows
     ]
 
 
@@ -493,6 +522,14 @@ def cycle_panel(project, wave_ids=None) -> dict:
         total=len(increments),
     )
 
+    # Плановый объём в чел-часах по разделам (ввод — руководитель раздела) и
+    # отклонение факт↔план там, где оно сравнимо (раздел, проект). Источник —
+    # один сервис, второй копии расчёта здесь нет.
+    from storage.domain.services import plan_volume
+
+    volume_report = plan_volume.plan_volume_report(project, wave_ids=wave_ids)
+    rows = _with_plan_volume_rows(not_available_rows(), volume_report)
+
     return {
         'speed': status,
         'burn_up': burn_up(
@@ -506,9 +543,13 @@ def cycle_panel(project, wave_ids=None) -> dict:
                 waves, increments_by_wave, statuses, accepted_dates,
                 undated_by_wave,
             ),
-            'not_available': not_available_rows(),
+            # Отклонение по объёму: план вводится по разделу проекта, факт —
+            # из оценок заданий; маркеры достоверности внутри (state/reason/
+            # approximation), «нет плана» — не ноль.
+            'volume': volume_report,
+            'not_available': rows,
         },
-        'not_available': not_available_rows(),
+        'not_available': rows,
     }
 
 
@@ -569,6 +610,10 @@ def panel_payload(panel: dict) -> dict:
                 for row in deviation['cycles']
             ],
             'not_available': deviation['not_available'],
+            # Отклонение по объёму (чел-часы): план вводят руководители
+            # разделов, факт — оценки заданий. Все величины здесь уже строки и
+            # ISO-даты, дополнительная сериализация не нужна.
+            'volume': deviation['volume'],
         },
         'not_available': panel['not_available'],
     }

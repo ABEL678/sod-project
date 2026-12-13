@@ -628,6 +628,12 @@
                                 <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Сводка
                             </a>
                         {% endif %}
+                        {# Плановый объём в чел-часах по разделам: ввод — руководитель #}
+                        {# своего раздела (решение владельца), просмотр — все участники. #}
+                        <a class="btn btn-sm btn-outline-secondary" href="{% url 'storage:section_plan_volumes' project.pk %}"
+                           data-role="plan-volume-link">
+                            <i class="bi bi-hourglass-split me-1" aria-hidden="true"></i>План, ч-ч
+                        </a>
                     </div>
                     <div class="ai-tabpane__scroll">
                         {# Сегмент-контрол направления (спека 4.1): ГИП/админ — «Все», #}

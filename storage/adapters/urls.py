@@ -142,6 +142,25 @@ urlpatterns = [
         views.CycleSpeedApiView.as_view(),
         name='cycle_speed_api',
     ),
+    # Плановый объём работ в чел-часах по разделам (решение владельца:
+    # «объем работ в чел-часах вводят Руководители разделов по результату
+    # своей оценки»): страница с планом, фактом и отклонением, форма ввода и
+    # JSON-API. Правила прав и значений — в сервисе plan_volume.
+    path(
+        'projects/<int:project_id>/plan-volumes/',
+        views.SectionPlanVolumesView.as_view(),
+        name='section_plan_volumes',
+    ),
+    path(
+        'projects/<int:project_id>/plan-volumes/set/',
+        views.SectionPlanVolumeSetView.as_view(),
+        name='section_plan_volume_set',
+    ),
+    path(
+        'projects/<int:project_id>/plan-volumes/api/',
+        views.SectionPlanVolumesApiView.as_view(),
+        name='section_plan_volumes_api',
+    ),
     # Этап R2: RFI — запросы информации
     path(
         'projects/<int:project_id>/rfis/new/',

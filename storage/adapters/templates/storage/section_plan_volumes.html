@@ -1,0 +1,233 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Плановый объём работ в чел-часах по разделам (решение владельца дословно:
+«объем работ в чел-часах вводят Руководители разделов по результату своей
+оценки»).
+
+Страница показывает по каждому разделу проекта: плановый объём (кто и когда
+ввёл), факт из оценок заданий (Ф2.1), отклонение и маркер достоверности.
+Пустой план — не ноль: строка прямо говорит «план не введён», а отклонение в
+этом случае не считается.
+{% endcomment %}
+{% block title %}Плановый объём — {{ project.code }} — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" data-role="plan-volume-page">
+  <div class="mb-3">
+    <div class="text-secondary small">
+      <a href="{% url 'storage:project_detail' project.pk %}?tab=tasks">{{ project.code }}</a>
+      / плановый объём по разделам
+    </div>
+    <h1 class="h5 mb-1">Плановый объём работ в чел-часах</h1>
+    <div class="text-secondary small">
+      План вводит руководитель своего раздела (или админ компании) по
+      результату своей оценки. Факт — оценки заданий в нормо-часах (Ф2.1) по
+      разделу-цели задания.
+    </div>
+  </div>
+
+  {% if messages %}
+    {% for message in messages %}
+      <div class="alert alert-{{ message.tags|default:'info' }} py-2 small" role="alert">
+        {{ message }}
+      </div>
+    {% endfor %}
+  {% endif %}
+
+  {% comment %}
+  Сводка по проекту: сравниваются только разделы с введённым планом, и это
+  сказано явно (маркер «приблизительно»), а не спрятано.
+  {% endcomment %}
+  <div class="card mb-3" data-role="plan-volume-project">
+    <div class="card-body">
+      <div class="d-flex flex-wrap gap-3 align-items-baseline">
+        <div>
+          <div class="text-secondary small">План по проекту</div>
+          <div class="h5 mb-0" data-role="plan-volume-project-plan">
+            {% if project_block.plan_hours %}{{ project_block.plan_hours }} ч-ч{% else %}—{% endif %}
+          </div>
+        </div>
+        <div>
+          <div class="text-secondary small">Факт (разделы с планом)</div>
+          <div class="h5 mb-0" data-role="plan-volume-project-fact">
+            {% if project_block.fact_hours %}{{ project_block.fact_hours }} ч-ч{% else %}—{% endif %}
+          </div>
+        </div>
+        <div>
+          <div class="text-secondary small">Отклонение факт − план</div>
+          <div class="h5 mb-0" data-role="plan-volume-project-deviation">
+            {% if project_block.deviation_hours %}{{ project_block.deviation_hours }} ч-ч{% else %}не считается{% endif %}
+          </div>
+        </div>
+        <div class="ms-auto small text-secondary" data-role="plan-volume-project-state">
+          Разделы с планом: {{ project_block.sections_with_plan }} из
+          {{ project_block.sections_total }}.
+          {% if project_block.approximation %}
+            <span class="badge text-bg-warning">приблизительно</span>
+          {% endif %}
+          {% if project_block.reason %}<div>{{ project_block.reason }}</div>{% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0" data-role="plan-volume-table">
+        <thead>
+          <tr>
+            <th scope="col">Раздел</th>
+            <th scope="col" class="text-end">План, ч-ч</th>
+            <th scope="col" class="text-end">Факт, ч-ч</th>
+            <th scope="col" class="text-end">Отклонение</th>
+            <th scope="col">Состояние</th>
+            <th scope="col">Кто и когда ввёл</th>
+            <th scope="col">Ввод</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for row in rows %}
+          <tr data-role="plan-volume-row" data-section="{{ row.section_code }}">
+            <td>
+              <span class="fw-semibold">{{ row.section_code }}</span>
+              <div class="text-secondary small">{{ row.section_name }}</div>
+            </td>
+            <td class="text-end" data-role="plan-volume-plan">
+              {{ row.plan_hours|default:"—" }}
+            </td>
+            <td class="text-end" data-role="plan-volume-fact">
+              {{ row.fact_hours }}
+              <div class="text-secondary small">
+                оценено {{ row.tasks_with_estimate }} из {{ row.tasks_count }} заданий
+              </div>
+            </td>
+            <td class="text-end" data-role="plan-volume-deviation">
+              {% if row.deviation_hours %}
+                {{ row.deviation_hours }}
+                {% if row.deviation_ratio %}
+                  <div class="text-secondary small">{{ row.deviation_ratio }}</div>
+                {% endif %}
+              {% else %}
+                <span class="text-secondary">не считается</span>
+              {% endif %}
+            </td>
+            <td data-role="plan-volume-state">
+              {% if row.state == 'ok' %}
+                <span class="badge text-bg-success">считается</span>
+              {% elif row.state == 'partial_fact' %}
+                <span class="badge text-bg-warning">приблизительно</span>
+              {% elif row.state == 'no_fact' %}
+                <span class="badge text-bg-secondary">факт неизвестен</span>
+              {% else %}
+                <span class="badge text-bg-secondary">план не введён</span>
+              {% endif %}
+              {% if row.reason %}<div class="text-secondary small">{{ row.reason }}</div>{% endif %}
+            </td>
+            <td class="small" data-role="plan-volume-author">
+              {% if row.plan_author_name %}
+                {{ row.plan_author_name }}
+                <div class="text-secondary">{{ row.plan_updated_at }}</div>
+              {% else %}
+                <span class="text-secondary">—</span>
+              {% endif %}
+              {% if row.history %}
+                <div class="text-secondary mt-1">
+                  история: {{ row.history|length }} запис(ей)
+                </div>
+              {% endif %}
+            </td>
+            <td>
+              {% if row.can_manage %}
+                <form method="post" action="{% url 'storage:section_plan_volume_set' project.pk %}"
+                      class="d-flex gap-1" data-role="plan-volume-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="section_id" value="{{ row.section_id }}">
+                  <input type="number" step="0.01" min="0.01" class="form-control form-control-sm"
+                         style="max-width: 7rem;" name="plan_hours"
+                         value="{{ row.plan_hours|default:'' }}" aria-label="План, ч-ч"
+                         data-role="plan-volume-input" required>
+                  <button class="btn btn-sm btn-primary" type="submit">Сохранить</button>
+                </form>
+              {% else %}
+                <span class="text-secondary small">вводит руководитель раздела</span>
+              {% endif %}
+            </td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="7" class="text-secondary">В проекте нет разделов.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% comment %}
+  Циклы и этапы: суммы плана по разделам и факт. Отклонение здесь не
+  считается — план раздела относится к объёму по проекту целиком, а факт
+  цикла/этапа только его часть (маркер «несравнимо» назван прямо).
+  {% endcomment %}
+  <div class="row g-3">
+    <div class="col-lg-6">
+      <div class="card h-100" data-role="plan-volume-cycles">
+        <div class="card-body">
+          <h2 class="h6">По циклам</h2>
+          <table class="table table-sm mb-0">
+            <thead>
+              <tr><th scope="col">Цикл</th><th scope="col" class="text-end">План</th>
+                  <th scope="col" class="text-end">Факт</th><th scope="col">Отклонение</th></tr>
+            </thead>
+            <tbody>
+            {% for cycle in cycles %}
+              <tr>
+                <td>{{ cycle.wave_number }}</td>
+                <td class="text-end">{{ cycle.plan_hours|default:"—" }}</td>
+                <td class="text-end">{{ cycle.fact_hours }}</td>
+                <td class="small text-secondary">
+                  {% if cycle.deviation_hours %}{{ cycle.deviation_hours }}{% else %}несравнимо{% endif %}
+                </td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="4" class="text-secondary">Циклов нет.</td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="col-lg-6">
+      <div class="card h-100" data-role="plan-volume-stages">
+        <div class="card-body">
+          <h2 class="h6">По этапам</h2>
+          <table class="table table-sm mb-0">
+            <thead>
+              <tr><th scope="col">Этап</th><th scope="col" class="text-end">План</th>
+                  <th scope="col" class="text-end">Факт</th><th scope="col">Отклонение</th></tr>
+            </thead>
+            <tbody>
+            {% for stage in stages %}
+              <tr>
+                <td>{{ stage.name }}</td>
+                <td class="text-end">{{ stage.plan_hours|default:"—" }}</td>
+                <td class="text-end">{{ stage.fact_hours }}</td>
+                <td class="small text-secondary">
+                  {% if stage.deviation_hours %}{{ stage.deviation_hours }}{% else %}несравнимо{% endif %}
+                </td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="4" class="text-secondary">Принятых этапов нет.</td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  {% if not can_manage_any %}
+    <div class="alert alert-secondary mt-3 small" role="status" data-role="plan-volume-readonly">
+      Ввод планового объёма доступен руководителю своего раздела
+      (назначение на раздел проекта) и админу компании. Здесь показан только
+      просмотр.
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

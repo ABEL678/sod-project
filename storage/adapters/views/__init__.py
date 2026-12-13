@@ -77,6 +77,15 @@ from .task_estimates import (
     TaskListApiView,
 )
 
+# Плановый объём работ в чел-часах по разделам (решение владельца: «объем
+# работ в чел-часах вводят Руководители разделов по результату своей
+# оценки») — страница, форма и JSON-API. Правила — в сервисе plan_volume.
+from .section_plan_volumes import (
+    SectionPlanVolumeSetView,
+    SectionPlanVolumesApiView,
+    SectionPlanVolumesView,
+)
+
 from .rfi import (
     RFI_STATUS_BADGES,
     RFI_ATTENTION_BADGES,
