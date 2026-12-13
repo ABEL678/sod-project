@@ -12,7 +12,6 @@ from rest_framework.views import APIView
 
 from external_api.authentication import ApiTokenAuthentication
 from external_api.exceptions import (
-    NotSupportedError,
     SnapshotLimitExceeded,
     error_response,
     flatten_serializer_errors as _flatten_serializer_errors,
@@ -561,36 +560,4 @@ class ProjectAssignmentSyncView(APIView):
             status=200,
         )
 
-
-class ProjectPresentationsView(APIView):
-    """GET /api/v1/projects/<code>/presentations/ — К5: источника данных нет.
-
-    П3 контракта (§2.3, С10 :798): ``501`` ``not_implemented``; пустой ``200``
-    запрещён. Источник К5 по §1.1 — модели ``PresentationRecord`` и ``Issue``, и
-    обеих в пригодном виде в СОД нет (разведка 13.12.2026): ``PresentationRecord``
-    не существует (пакет Ф0.3, ``MASTER_SPEC_4.0.md`` §7), у ``Issue`` нет связи
-    с ``Wave``/``Increment``/этапом, а статусы исходов заведены перечнем без
-    сервиса-писателя и UI (пакет Ф0.3). ``Increment.save()`` отвергает смену
-    статуса, но это защита **только** этого пути: ``QuerySet.update()`` и
-    ``IncrementStatusLog.objects.create()`` технически доступны, поэтому блокер
-    держится не на модели, а на отсутствии Ф0.3 (сторож фиксирует это явно).
-    Поэтому «источника нет» — ``501``, а не ``200`` с пустым ``presentations``.
-
-    Порядок проверок тот же, что у К4 (:class:`external_api.views_k4.ProjectSpeedView`):
-    проект из токена (чужой → ``404``), затем явный ``501``; обязательный
-    ``release_stage_external_id`` (:518) на заглушке не читается — §798 требует
-    ``501`` на **весь** роут. Разведка с числами, отвергнутые варианты и открытые
-    вопросы ревизии 2.7 — отчёт аудита
-    ``docs/audit/2026-12-15-k5-presentations.md`` (§1, §5); сторож блокеров —
-    ``external_api/tests/test_k5_presentations_blocked.py``.
-    """
-
-    authentication_classes = [ApiTokenAuthentication]
-    permission_classes = [IsAuthenticated, HasScope]
-    throttle_classes = [UserRateThrottle]
-    required_scope = ApiToken.Scope.TASKS_READ
-
-    def get(self, request, code):
-        _api_project(request, code)
-        raise NotSupportedError()
 

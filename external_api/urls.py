@@ -7,7 +7,6 @@ from external_api.views import (
     IssueSyncView,
     ProjectAssignmentSyncView,
     ProjectCreateView,
-    ProjectPresentationsView,
     ProjectSectionsView,
     SectionPresetView,
     SpecificationListView,
@@ -15,6 +14,7 @@ from external_api.views import (
 )
 from external_api.views_k3 import ProjectIncrementsView
 from external_api.views_k4 import ProjectSpeedView
+from external_api.views_k5 import ProjectPresentationsView
 from external_api.views_backlog import ProjectBacklogSyncView
 from external_api.views_release_stage import ProjectReleaseStageSyncView
 
@@ -99,10 +99,10 @@ urlpatterns = [
         ApiRfiListView.as_view(),
         name="api_project_rfis",
     ),
-    # К4 и К5: источника данных в СОД нет — явный 501 not_implemented (П3,
-    # С10). Частичный 200 от К4 обманывает приёмник ГИП (parse_k4 примет его
-    # как ok), поэтому снятие 501 — после ревизии контракта 2.7 и шага
-    # приёмника; см. views_k4.
+    # К4 и К5: с ревизии 2.7 оба маршрута отдают частичный `200` по своим
+    # схемам (`k4-speed-v1` — §4.1, `k5-presentations-v1` — §4.2) с
+    # обязательным `not_implemented[]`; прежнее требование «501 на весь роут»
+    # (С10) снято решением владельца «включить оба сразу» (§4.3).
     path(
         "projects/<str:code>/speed/",
         ProjectSpeedView.as_view(),

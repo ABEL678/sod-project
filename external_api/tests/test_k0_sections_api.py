@@ -892,41 +892,37 @@ class ErrorEnvelopeTests(K0ApiTestCase):
         self.assertEqual(response.json()["code"], "validation_error")
 
 
-class NotImplementedContractsTests(K0ApiTestCase):
-    """П3: К4 и К5 отвечают 501, а не пустым 200 (§2.3, С10).
+class EnabledPullContractsTests(K0ApiTestCase):
+    """Ревизия 2.7: К4 и К5 отдают частичный 200, а не 501 (§4.1–§4.3).
 
-    К4 возвращён сюда по вердикту аудита
-    (``docs/audit/2026-12-15-k4-speed.md``, B-1/B-3): частичный ``200``
-    приёмник ГИП разбирает как успех, поэтому до ревизии контракта 2.7 и шага
-    приёмника действует ``501``. Внутренний расчёт К4 сохранён отдельно —
-    ``test_k4_speed_api.py`` (классы ``K4Snapshot*``).
+    Требование С10 («501 на весь роут») снято решением владельца «включить оба
+    сразу»; вместо него действует правило перехода §4.3. Здесь проверяется
+    **общая** для обоих маршрутов часть — обязательный параметр этапа
+    (``400``, а не пустой успех) и изоляция компании (``404``); полнота схем
+    проверяется в ``test_k4_speed_api.py`` и ``test_k5_presentations_api.py``.
     """
 
     def setUp(self):
         super().setUp()
         _token, self.tasks_raw = self._make_token(ApiToken.Scope.TASKS_READ)
 
-    def test_speed_returns_501(self):
-        response = self._get(
+    def test_pull_contracts_require_stage_param(self):
+        """§4: без обязательного параметра — ``400``, а не пустой ``200``."""
+        for url in (
             SPEED_URL.format(code=self.project.code),
-            self.tasks_raw,
-        )
-
-        self.assertEqual(response.status_code, 501)
-        payload = response.json()
-        self.assertEqual(payload["code"], "not_implemented")
-        self.assertEqual(payload["status"], "error")
-
-    def test_presentations_returns_501(self):
-        response = self._get(
             PRESENTATIONS_URL.format(code=self.project.code),
-            self.tasks_raw,
-        )
+        ):
+            with self.subTest(url=url):
+                response = self._get(url, self.tasks_raw)
+                self.assertEqual(response.status_code, 400)
+                payload = response.json()
+                self.assertEqual(payload["code"], "validation_error")
+                self.assertEqual(payload["status"], "error")
+                # Снимка в теле нет ни под каким именем (§2.2).
+                self.assertNotIn("schema_version", payload)
 
-        self.assertEqual(response.status_code, 501)
-        self.assertEqual(response.json()["code"], "not_implemented")
-
-    def test_not_implemented_contracts_keep_project_isolation(self):
+    def test_pull_contracts_keep_project_isolation(self):
+        """Чужой проект неотличим от несуществующего (``404``, §2)."""
         for url in (
             SPEED_URL.format(code=self.foreign_project.code),
             PRESENTATIONS_URL.format(code=self.foreign_project.code),
