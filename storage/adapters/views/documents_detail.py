@@ -32,6 +32,7 @@ from storage.domain.models import (
     Folder,
     User,
 )
+from storage.domain.outcomes import outcome_override_info
 from storage.domain.services import (
     approval_outcome,
     approval_override_action,
@@ -333,6 +334,9 @@ class DocumentDetailView(LoginRequiredMixin, DetailView):
         outcome = approval_outcome(self.object)
         override_action = approval_override_action(self.object)
         context['approval_outcome'] = outcome
+        # Отдельный явный случай (решение владельца 21.12.2026): пометка
+        # в карточке — кто, когда, C → B, обоснование.
+        context['outcome_override_info'] = outcome_override_info(self.object)
         context['open_blocking_issues_count'] = open_blocking_issues_count(
             self.object,
         )

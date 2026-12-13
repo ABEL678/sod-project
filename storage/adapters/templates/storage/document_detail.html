@@ -126,8 +126,9 @@
     {% else %}
       <span class="badge text-bg-danger">C — не согласовано</span>
     {% endif %}
-    {% if document.outcome_override and document.state != 'approved' %}
-      <span class="badge text-bg-info text-dark" title="{{ document.outcome_override_text }}">переопределено ГИПом</span>
+    {% if outcome_override_info %}
+      <span class="badge text-bg-info text-dark" data-role="outcome-override-chip"
+            title="Итог переопределён ГИПом: C → B. Обоснование: {{ outcome_override_info.justification }}">C → B · итог переопределён</span>
     {% endif %}
   </div>
   {% if zone_label %}
@@ -151,6 +152,18 @@
     <span class="text-danger small">Шифр не может быть длиннее 100 символов.</span>
   {% endif %}
 </div>
+{% if outcome_override_info %}
+{# Решение владельца 21.12.2026: переопределение итога — отдельный явный
+   случай; в карточке видно кто, когда, C → B и обоснование. #}
+<div class="alert alert-info d-flex flex-wrap align-items-center gap-2 py-2 px-3 mb-0 rounded-0 border-start-0 border-end-0"
+     role="status" data-role="outcome-override-banner">
+  <i class="bi bi-exclamation-triangle-fill text-warning" aria-hidden="true"></i>
+  <span class="fw-semibold">Итог переопределён ГИПом: C → B</span>
+  <span class="small">Кто: <strong>{{ outcome_override_info.by_label|default:"не указан" }}</strong></span>
+  <span class="small">Когда: {% if outcome_override_info.at %}{{ outcome_override_info.at|date:"d.m.Y H:i" }}{% else %}не указано{% endif %}</span>
+  <span class="small" data-role="outcome-override-justification">Обоснование: «{{ outcome_override_info.justification }}»</span>
+</div>
+{% endif %}
 <script>
   function toggleCodeEdit() {
     var form = document.getElementById('docCodeForm');

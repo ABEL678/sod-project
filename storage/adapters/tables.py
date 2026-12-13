@@ -8,6 +8,7 @@ import django_tables2 as tables
 from django_tables2.utils import AttributeDict
 
 from storage.domain.models import Document, Folder
+from storage.domain.outcomes import outcome_override_info
 from storage.domain.services import (
     ACTIVE_ISSUE_STATUSES,
     _effective_zone,
@@ -244,10 +245,27 @@ class DocumentTable(tables.Table):
             record.suitability_code,
             record.get_suitability_code_display(),
         )
-        return format_html(
+        label = format_html(
             '<span class="doc-suitability" title="{}">{}</span>',
             hint,
             record.get_suitability_code_display(),
+        )
+        info = outcome_override_info(record)
+        if info is None:
+            return label
+        # Решение владельца 21.12.2026: переопределение итога — отдельный
+        # явный случай, признак виден в реестре (кто, когда, C → B, причина).
+        moment = info['at']
+        detail = 'Переопределено ГИПом: C → B. Кто: {}. Когда: {}. Обоснование: {}'.format(
+            info['by_label'] or 'не указан',
+            moment.strftime('%d.%m.%Y %H:%M') if moment else 'не указано',
+            info['justification'] or '—',
+        )
+        return format_html(
+            '{} <span class="badge text-bg-info text-dark" '
+            'data-role="outcome-override-mark" title="{}">C → B · переопределён</span>',
+            label,
+            detail,
         )
 
     def render_internal_status(self, record):

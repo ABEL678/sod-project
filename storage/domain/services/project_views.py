@@ -356,6 +356,7 @@ def get_project_documents_queryset(
         'current_version',
         'current_version__uploaded_by',
         'created_by',
+        'outcome_override_by',
     ).prefetch_related(
         # Права строки реестра (ГИП) проверяются по составу проекта:
         # _is_project_gip читает project.memberships. Без префетча это
