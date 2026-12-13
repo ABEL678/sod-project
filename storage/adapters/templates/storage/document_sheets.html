@@ -1,0 +1,166 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Ф2.1 (R20): листы документа как сущность.
+Реестр листов документа + раскладка изменённых/заменённых/новых/
+аннулированных листов по версиям, выпущенным по РВИ. Отсюда форма 10
+(таблица регистрации изменений, прил. М) берёт свои графы листов.
+{% endcomment %}
+{% block title %}Листы документа — {{ document.code }}{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <a href="{% url 'storage:document_detail' document.pk %}"
+       class="btn btn-sm btn-outline-secondary">← К документу</a>
+    <a href="{% url 'storage:document_changes_table' document.pk %}"
+       class="btn btn-sm btn-outline-primary">Форма 10</a>
+    <span class="text-muted small">
+      {{ document.project.code }} · {{ document.code }} — {{ document.name }}
+    </span>
+  </div>
+
+  <h1 class="h4 mb-1">Листы документа</h1>
+  <p class="text-muted small mb-3">
+    Реестр листов — источник граф «Листы изменённые / заменённые / новые /
+    аннулированные» и «Всего листов в док.» формы 10. Пока реестр и
+    раскладка версии пусты, форма 10 печатает «нет данных» вместо прочерка.
+  </p>
+
+  {% if messages %}
+    <div class="mb-3">
+      {% for message in messages %}
+        <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %}">{{ message }}</div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="card mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+      <span>Реестр листов</span>
+      <span class="badge bg-secondary">{{ sheets|length }} лист(ов)</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0" data-role="sheet-registry">
+        <thead>
+          <tr>
+            <th style="width:6rem">Лист</th>
+            <th>Наименование</th>
+            {% if can_write %}<th style="width:14rem">Действия</th>{% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for sheet in sheets %}
+            <tr data-role="sheet-row">
+              <td>{{ sheet.number }}</td>
+              <td>{{ sheet.title|default:"—" }}</td>
+              {% if can_write %}
+                <td>
+                  <form method="post"
+                        action="{% url 'storage:document_sheet_action' document.pk sheet.pk %}"
+                        class="d-flex gap-1">
+                    {% csrf_token %}
+                    <input type="number" name="number" value="{{ sheet.number }}"
+                           min="1" max="9999" class="form-control form-control-sm"
+                           style="width:5rem" aria-label="Номер листа">
+                    <input type="text" name="title" value="{{ sheet.title }}"
+                           class="form-control form-control-sm"
+                           aria-label="Наименование листа">
+                    <button class="btn btn-sm btn-outline-primary" name="action"
+                            value="update">Сохранить</button>
+                    <button class="btn btn-sm btn-outline-danger" name="action"
+                            value="delete">Удалить</button>
+                  </form>
+                </td>
+              {% endif %}
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="3" class="text-muted" data-role="sheet-registry-empty">
+                Листов нет — форма 10 напечатает «нет данных».
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if can_write %}
+      <div class="card-body border-top">
+        <form method="post" action="{% url 'storage:document_sheets' document.pk %}"
+              class="row g-2 align-items-end">
+          {% csrf_token %}
+          <div class="col-auto">
+            <label class="form-label small mb-1" for="id_sheet_number">Номер листа</label>
+            <input id="id_sheet_number" type="number" name="number" min="1" max="9999"
+                   class="form-control form-control-sm" required>
+          </div>
+          <div class="col-6">
+            <label class="form-label small mb-1" for="id_sheet_title">Наименование</label>
+            <input id="id_sheet_title" type="text" name="title" maxlength="255"
+                   class="form-control form-control-sm"
+                   placeholder="необязательно">
+          </div>
+          <div class="col-auto">
+            <button class="btn btn-sm btn-primary">Добавить лист</button>
+          </div>
+        </form>
+      </div>
+    {% endif %}
+  </div>
+
+  <h2 class="h5 mb-2">Изменения листов по версиям</h2>
+  <p class="text-muted small mb-3">
+    Номера перечисляются как в графах формы 10: «3, 5–7». Диапазон через
+    дефис, повторы и листы вне реестра отклоняются. Один лист — один вид
+    изменения в версии.
+  </p>
+
+  {% for item in versions %}
+    <div class="card mb-3" data-role="version-sheets">
+      <div class="card-header">
+        Изменение №{{ item.version.change_number }}
+        {% if item.version.change_permission %}
+          · {{ item.version.change_permission.code }}
+        {% endif %}
+        <span class="text-muted small">
+          · версия {{ item.version.version_number }}
+          · {{ item.version.uploaded_at|date:"d.m.Y" }}
+        </span>
+      </div>
+      <div class="card-body">
+        {% if can_write %}
+          <form method="post"
+                action="{% url 'storage:document_version_sheets' document.pk item.version.pk %}"
+                class="row g-2 align-items-end">
+            {% csrf_token %}
+            {% for form_field in item.fields %}
+              <div class="col-md-3 col-6">
+                <label class="form-label small mb-1"
+                       for="id_{{ form_field.field }}_{{ item.version.pk }}">{{ form_field.label }}</label>
+                <input id="id_{{ form_field.field }}_{{ item.version.pk }}" type="text"
+                       name="{{ form_field.field }}" class="form-control form-control-sm"
+                       value="{{ form_field.input }}"
+                       placeholder="например: 3, 5–7">
+              </div>
+            {% endfor %}
+            <div class="col-12 d-flex gap-2">
+              <button class="btn btn-sm btn-primary">Сохранить раскладку</button>
+              <button class="btn btn-sm btn-outline-secondary" name="action"
+                      value="import">Перенести «затронутые листы» журнала</button>
+            </div>
+          </form>
+        {% endif %}
+        <ul class="list-unstyled small mb-0 mt-2" data-role="version-sheets-summary">
+          {% for form_field in item.fields %}
+            <li>{{ form_field.label }}:
+              {% if form_field.printed %}{{ form_field.printed }}{% else %}<span class="text-muted">нет данных</span>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  {% empty %}
+    <p class="text-muted" data-role="version-sheets-empty">
+      Версий, выпущенных по РВИ, нет — раскладывать нечего.
+    </p>
+  {% endfor %}
+</div>
+{% endblock %}

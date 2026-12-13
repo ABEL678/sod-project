@@ -28,6 +28,7 @@ from storage.domain.models import (
 from storage.domain.services import (
     add_change_permission_document,
     check_read_permission,
+    check_write_permission,
     create_change_permission_draft,
     approve_change_permission,
     annul_change_permission,
@@ -417,12 +418,25 @@ class DocumentChangeTablePrintView(LoginRequiredMixin, View):
             raise PermissionDenied('Нет прав на просмотр документа')
         return document
 
+    @staticmethod
+    def _sheet_data_gaps(rows):
+        """Номера изменений, у которых данных о листах ещё нет (Ф2.1, R20)."""
+        return [
+            row['change_number'] for row in rows if not row['has_sheet_data']
+        ]
+
     def get(self, request, document_id):
         document = self._get_document(request, document_id)
         rows = get_document_change_registration_rows(document)
         return render(request, self.template_name, {
             'document': document,
             'rows': rows,
+            # Оговорка при показе: прочерк/«нет данных» в графах листов —
+            # не безмолвный (решение №5 закрывается сущностью листа).
+            'sheet_data_gaps': self._sheet_data_gaps(rows),
+            'can_edit_sheets': check_write_permission(
+                request.user, document.section,
+            ),
         })
 
 

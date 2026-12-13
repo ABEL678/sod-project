@@ -37,6 +37,13 @@ from storage.domain.services.change_permission_rules import (
     can_view_change_permission,
     get_visible_change_permissions,
 )
+# Ф2.1 (R20): строки формы 10 — в отдельном модуле (предел «файл ≤ 800
+# строк»); имя реэкспортируется, чтобы прежний импорт не менялся.
+from storage.domain.services.change_registration import (  # noqa: F401
+    SHEET_DATA_MISSING,
+    SHEET_NONE_MARK,
+    get_document_change_registration_rows,
+)
 
 
 def change_permission_requires_manager(permission: ChangePermission) -> bool:
@@ -552,43 +559,6 @@ def get_change_permission_print_rows(permission: ChangePermission, annulment: bo
         'approved_at': permission.approved_at,
         'created_at': permission.created_at,
     }
-
-
-def get_document_change_registration_rows(document: Document) -> list[dict]:
-    """Строки таблицы регистрации изменений (форма 10, приложение М).
-
-    Одна строка — версия, выпущенная по РВИ (``change_permission``
-    заполнен). Графы листов в модели версии отдельно не хранятся:
-    доступен только свободный текст ``ChangeSetEntry.affected_sheets``,
-    поэтому листы изменённые/заменённые/новые/аннулированные и «Всего
-    листов в док.» печатаются прочерком до появления данных.
-    """
-    versions = (
-        document.versions
-        .filter(
-            change_permission__isnull=False,
-            change_number__isnull=False,
-        )
-        .select_related('change_permission')
-        .order_by('change_number', 'version_number', 'pk')
-    )
-    return [
-        {
-            'change_number': version.change_number,
-            'permission_code': (
-                version.change_permission.code
-                if version.change_permission_id
-                else '—'
-            ) or '—',
-            'date': version.uploaded_at,
-            'changed_sheets': '—',
-            'replaced_sheets': '—',
-            'new_sheets': '—',
-            'annulled_sheets': '—',
-            'total_sheets': '—',
-        }
-        for version in versions
-    ]
 
 
 def can_annul_change_permission(

@@ -181,6 +181,13 @@ from .uploads import (
     ExportVedomostView,
 )
 
+# Ф2.1 (R20): листы документа как сущность.
+from .document_sheets import (
+    DocumentSheetActionView,
+    DocumentSheetsView,
+    DocumentVersionSheetsView,
+)
+
 from .mail import (
     SimulateMailImportView,
 )

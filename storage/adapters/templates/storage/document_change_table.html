@@ -3,7 +3,12 @@
 SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма 10 (приложение М
 ГОСТ Р 21.101-2026) — таблица регистрации изменений документа.
 Строки — версии, выпущенные по РВИ (change_number + обозначение РВИ).
-Графы листов в модели версии отдельно не хранятся — прочерки.
+
+Ф2.1 (R20): графы листов берутся из СУЩНОСТИ ЛИСТА (DocumentSheet /
+VersionSheetChange), а не прочерком по умолчанию. Два знака пустоты:
+«нет данных» — сведения о листах не введены (форма объясняет это
+оговоркой под таблицей), прочерк — данные введены, листов этого вида в
+изменении нет.
 {% endcomment %}
 {% block title %}Таблица регистрации изменений — {{ document.code }}{% endblock %}
 {% block topbar %}{% endblock %}
@@ -96,6 +101,10 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма 10 (при�
             onclick="window.print()">Печать</button>
     <a href="{% url 'storage:document_changes_table_pdf' document.pk %}"
        class="btn btn-sm btn-outline-danger">Скачать PDF</a>
+    {% if can_edit_sheets %}
+      <a href="{% url 'storage:document_sheets' document.pk %}"
+         class="btn btn-sm btn-outline-secondary">Листы документа</a>
+    {% endif %}
     <span class="text-muted small">Форма 10 (приложение М)</span>
   </div>
 
@@ -142,12 +151,30 @@ SPEC 2.0, волна 4, шаг 3 (W4-3): печатная форма 10 (при�
           </tr>
         {% empty %}
           <tr>
-            <td>—</td><td>—</td><td>—</td><td>—</td>
-            <td>—</td><td>—</td><td>—</td><td>—</td>
+            <td>нет данных</td><td>нет данных</td><td>нет данных</td>
+            <td>нет данных</td><td>нет данных</td><td>нет данных</td>
+            <td>нет данных</td><td>нет данных</td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
+    {% if not rows %}
+      <p class="ct-subtitle mt-2" data-role="change-table-note">
+        Версий, выпущенных по разрешению на внесение изменений, нет — строки
+        таблицы не заполняются.
+      </p>
+    {% endif %}
+    {% if sheet_data_gaps %}
+      <p class="ct-subtitle" data-role="change-table-sheets-note">
+        Изменения №{{ sheet_data_gaps|join:", №" }}: сведения о листах не
+        введены — в графах стоит «нет данных». Прочерк в графах листов
+        означает, что данные введены и листов этого вида в изменении нет.
+        {% if can_edit_sheets %}
+          Ввести листы:
+          <a href="{% url 'storage:document_sheets' document.pk %}">реестр листов документа</a>.
+        {% endif %}
+      </p>
+    {% endif %}
   </section>
 </div>
 {% endblock %}

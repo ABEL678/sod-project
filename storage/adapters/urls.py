@@ -246,6 +246,22 @@ urlpatterns = [
         views.DocumentChangeTablePdfView.as_view(),
         name='document_changes_table_pdf',
     ),
+    # Ф2.1 (R20): реестр листов документа и раскладка изменений по версиям.
+    path(
+        'documents/<int:document_id>/sheets/',
+        views.DocumentSheetsView.as_view(),
+        name='document_sheets',
+    ),
+    path(
+        'documents/<int:document_id>/sheets/<int:sheet_id>/',
+        views.DocumentSheetActionView.as_view(),
+        name='document_sheet_action',
+    ),
+    path(
+        'documents/<int:document_id>/sheets/version/<int:version_id>/',
+        views.DocumentVersionSheetsView.as_view(),
+        name='document_version_sheets',
+    ),
     path('download/<int:version_id>/', views.DocumentDownloadView.as_view(), name='document_download'),
     path(
         'documents/<int:document_id>/pdf-with-issues/',
