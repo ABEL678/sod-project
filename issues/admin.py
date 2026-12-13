@@ -22,6 +22,16 @@ class IssueAdmin(admin.ModelAdmin):
     стирает след», который M-4 объявляет недопустимым. Образец — ``WaveAdmin``
     и ``IssueClosureLogAdmin``: ``has_delete_permission → False`` (Django сам
     скрывает и карточку удаления, и массовое действие).
+
+    Категория — тоже только чтение (аудит ``docs/audit/2026-12-15-remark-categories.md``,
+    I-1). Правка ``category`` прямо в админке шла бы мимо
+    ``issues.services.set_issue_category()``: блокирующий флаг не
+    пересчитался бы, ``IssueFlagLog`` не появился бы — получилась бы
+    категория «формальное» при ``is_blocking=True``. Пересчёт в
+    ``save``/сигнале отвергнут: он либо теряет автора и обоснование
+    (в админке нечем их взять), либо фальсифицирует журнал, а сигнал
+    срабатывал бы и на служебных записях. Поэтому в админке — просмотр,
+    смена — штатным путём в интерфейсе замечания (автор или ГИП проекта).
     """
 
     list_display = (
@@ -31,8 +41,8 @@ class IssueAdmin(admin.ModelAdmin):
     list_filter = ('status', 'category', 'is_blocking')
     search_fields = ('description', 'document__code', 'document__name')
     readonly_fields = (
-        'status', 'is_blocking', 'created_at', 'updated_at', 'closed_at',
-        'closed_by',
+        'status', 'category', 'is_blocking', 'created_at', 'updated_at',
+        'closed_at', 'closed_by',
     )
 
     def has_delete_permission(self, request, obj=None):

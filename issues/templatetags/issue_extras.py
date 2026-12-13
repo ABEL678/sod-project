@@ -103,3 +103,18 @@ def category_badge_class(value):
         'EXTRA_REQUIREMENT': 'text-bg-warning',
     }.get(value, 'text-bg-light')
 
+
+@register.simple_tag
+def blocking_agreement_text():
+    """Подпись соглашения «категория → блокирует» — из единственного источника.
+
+    Текст собирает ``issues.remark_categories.blocking_agreement_text()``
+    по таблице ``CATEGORY_BLOCKING``; шаблоны (карточка замечания и форма
+    создания) своей копии правила не держат (аудит 2026-12-15, I-3).
+    Импорт внутри функции — чтобы ``patch.dict`` таблицы в тестах и правка
+    соглашения в одном месте были видны без перезагрузки модуля.
+    """
+    from issues.remark_categories import blocking_agreement_text as _text
+
+    return _text()
+

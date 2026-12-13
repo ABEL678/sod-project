@@ -11,7 +11,11 @@ from django.utils import timezone
 
 from .models import Issue, IssueFlagLog, RemarkCategory
 from .notify import notify_issue_blocking_changed
-from .remark_categories import category_label, is_blocking_by_category
+from .remark_categories import (
+    blocking_conflict_message,
+    category_label,
+    is_blocking_by_category,
+)
 
 # Реэкспорт единой вердиктной системы W7 (Спека 3.1) для обратной совместимости.
 from storage.domain.outcomes import (  # noqa: F401
@@ -335,6 +339,13 @@ def set_issue_blocking(user, issue, is_blocking: bool, justification: str):
     Переключение и запись в IssueFlagLog атомарны. Установка флага
     блокирующим сбрасывает активное переопределение итога документа —
     новое блокирующее замечание отменяет прежнее «B вопреки блокирующим».
+
+    Соглашение о категориях (``is_blocking_by_category``) — инвариант
+    (аудит 2026-12-15, I-2): если категория задана и её блокирующий признак
+    не совпадает с ``is_blocking``, — ``ValueError`` с текстом
+    ``blocking_conflict_message``. Штатный путь смены категории
+    (``set_issue_category``) сам передаёт согласованное значение и
+    отказа не получает.
     """
     if not can_change_issue_blocking(user, issue):
         raise PermissionDenied(
@@ -348,6 +359,17 @@ def set_issue_blocking(user, issue, is_blocking: bool, justification: str):
     old_value = bool(issue.is_blocking)
     if old_value == new_value:
         return issue
+
+    # I-2 (аудит 2026-12-15): ручная смена флага не обходит соглашение о
+    # категориях. У «формального» флаг не поднимается, у блокирующих
+    # категорий не снимается — иначе категория и флаг противоречат друг
+    # другу, а итог А/В/С считается по флагу. Сначала меняется категория:
+    # ``set_issue_category`` сам приведёт флаг к соглашению.
+    agreement = is_blocking_by_category(issue.category)
+    if agreement is not None and agreement != new_value:
+        raise ValueError(
+            blocking_conflict_message(issue.category, new_value),
+        )
 
     from storage.domain.services import (
         _clear_outcome_override,

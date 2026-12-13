@@ -12,6 +12,7 @@
 """
 
 import tempfile
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -21,10 +22,11 @@ from django.urls import reverse
 from issues.models import Issue, RemarkCategory
 from issues.remark_categories import (
     CATEGORY_BLOCKING,
+    blocking_agreement_text,
     category_label,
     is_blocking_by_category,
 )
-from issues.services import set_issue_category
+from issues.services import set_issue_blocking, set_issue_category
 from storage.domain.models import (
     Company,
     Project,
@@ -265,3 +267,149 @@ class RemarkCategoryChangeTests(RemarkCategoryBase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Формальное')
         self.assertNotContains(response, 'Корректное')
+
+
+class RemarkCategoryFlagGuardTests(RemarkCategoryBase):
+    """I-2: соглашение нельзя обойти ручной сменой блокирующего флага."""
+
+    def test_formal_category_flag_cannot_be_raised(self):
+        """«Формальное» + ручной флаг — отказ, флаг и итог прежние."""
+        issue = self._issue(category=RemarkCategory.FORMAL)
+        with self.assertRaisesMessage(
+            ValueError, '«формальное» не блокирует',
+        ):
+            set_issue_blocking(self.gip, issue, True, 'Хочу блокировать')
+        issue.refresh_from_db()
+        self.assertFalse(issue.is_blocking)
+        self.assertEqual(issue.flag_logs.count(), 0)
+        self.assertEqual(approval_outcome(self.document), 'B')
+
+    def test_blocking_category_flag_cannot_be_lowered(self):
+        """«Корректное» + попытка снять флаг — отказ, итог остаётся C."""
+        issue = self._issue(category=RemarkCategory.CORRECT)
+        self.assertTrue(issue.is_blocking)
+        with self.assertRaisesMessage(
+            ValueError, 'блокирует: снять блокирующий флаг',
+        ):
+            set_issue_blocking(self.gip, issue, False, 'Снимаю флаг')
+        issue.refresh_from_db()
+        self.assertTrue(issue.is_blocking)
+        self.assertEqual(issue.flag_logs.count(), 0)
+        self.assertEqual(approval_outcome(self.document), 'C')
+
+    def test_extra_requirement_flag_cannot_be_lowered(self):
+        issue = self._issue(category=RemarkCategory.EXTRA_REQUIREMENT)
+        with self.assertRaises(ValueError):
+            set_issue_blocking(self.gip, issue, False, 'Снимаю флаг')
+        issue.refresh_from_db()
+        self.assertTrue(issue.is_blocking)
+
+    def test_flag_view_shows_conflict_instead_of_changing(self):
+        """HTTP-путь тоже не обходит соглашение: сообщение, флаг прежний."""
+        issue = self._issue(category=RemarkCategory.FORMAL)
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            reverse('issues:issue_flag', args=[issue.pk]),
+            {'is_blocking': '1', 'justification': 'Хочу блокировать'},
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'не блокирует')
+        issue.refresh_from_db()
+        self.assertFalse(issue.is_blocking)
+
+    def test_issue_without_category_keeps_manual_flag(self):
+        """Соглашение молчит (категории нет) — ручной флаг работает как раньше."""
+        issue = self._issue()
+        set_issue_blocking(self.gip, issue, True, 'Критично для выпуска')
+        issue.refresh_from_db()
+        self.assertTrue(issue.is_blocking)
+        self.assertEqual(issue.flag_logs.count(), 1)
+
+
+class RemarkCategoryAdminGuardTests(RemarkCategoryBase):
+    """I-1: админка не правит категорию мимо set_issue_category()."""
+
+    def setUp(self):
+        super().setUp()
+        self.admin_user = User.objects.create_superuser(
+            'admin', 'admin@example.com', 'pass',
+        )
+        self.client.force_login(self.admin_user)
+
+    def test_category_is_not_editable_in_admin_form(self):
+        from issues.admin import IssueAdmin
+
+        self.assertIn('category', IssueAdmin.readonly_fields)
+        issue = self._issue(category=RemarkCategory.FORMAL)
+        response = self.client.get(
+            reverse('admin:issues_issue_change', args=[issue.pk]),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('name="category"', response.content.decode())
+        self.assertContains(response, 'Категория замечания')
+
+    def test_admin_post_cannot_smuggle_category(self):
+        """Даже если категорию прислать в POST, флаг и категория не разойдутся."""
+        issue = self._issue(category=RemarkCategory.FORMAL)
+        self.client.post(
+            reverse('admin:issues_issue_change', args=[issue.pk]),
+            {
+                'document': self.document.pk,
+                'version': self.version.pk,
+                'author': self.gip.pk,
+                'description': issue.description,
+                'category': RemarkCategory.CORRECT,
+                'is_blocking': 'on',
+            },
+        )
+        issue.refresh_from_db()
+        self.assertEqual(issue.category, RemarkCategory.FORMAL)
+        self.assertFalse(issue.is_blocking)
+        self.assertEqual(
+            is_blocking_by_category(issue.category), issue.is_blocking,
+        )
+
+
+class RemarkCategoryAgreementTextTests(RemarkCategoryBase):
+    """I-3: проза о правиле — из одного источника, в обоих шаблонах."""
+
+    def test_text_built_from_agreement_table(self):
+        text = blocking_agreement_text()
+        for fragment in (
+            'формальное — не блокирует',
+            'корректное — блокирует',
+            'доп. требование — блокирует до согласования объёма',
+            'ждёт подтверждения владельца',
+        ):
+            self.assertIn(fragment, text)
+
+    def test_issue_card_uses_single_source(self):
+        issue = self._issue(category=RemarkCategory.FORMAL)
+        self.client.force_login(self.gip)
+        url = reverse('issues:issue_detail_htmx', args=[issue.pk])
+        self.assertContains(self.client.get(url), blocking_agreement_text())
+
+        with patch.dict(
+            'issues.remark_categories.CATEGORY_BLOCKING',
+            {RemarkCategory.FORMAL: True},
+        ):
+            patched = self.client.get(url)
+        # Правка одной таблицы меняет то, что читает человек.
+        self.assertContains(patched, 'формальное — блокирует')
+        self.assertNotContains(patched, 'формальное — не блокирует')
+
+    def test_document_detail_uses_single_source(self):
+        self._issue(category=RemarkCategory.FORMAL)
+        self.client.force_login(self.gip)
+        url = reverse('storage:document_detail', args=[self.document.pk])
+        self.assertContains(self.client.get(url), blocking_agreement_text())
+
+        with patch.dict(
+            'issues.remark_categories.CATEGORY_BLOCKING',
+            {RemarkCategory.FORMAL: True},
+        ):
+            patched = self.client.get(url)
+        self.assertContains(patched, 'формальное — блокирует')
+        self.assertNotContains(patched, 'формальное — не блокирует')
+

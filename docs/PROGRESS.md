@@ -2009,3 +2009,13 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 4. **§2.4 — остаточная граница append-only описана** (`docs/ISSUE_LIFECYCLE.md` §2.4): `_base_manager`, сырой SQL, `flush`/`TRUNCATE` не покрыты; триггера БД у журнала нет.
 5. **§4.1 — `external_api/views.py` разгружен:** страницы управления API-токенами вынесены в `external_api/views_tokens.py` (799 → 596 строк), маршруты `ui_urls` не менялись (реэкспорт).
 6. **Прогон:** `manage.py test issues waves external_api storage --parallel 4 --verbosity=1 --settings=accept_settings` (`PYTHONPATH` → `%TEMP%\sod_accept`) — **2418 тестов, OK** (было 2401); `makemigrations --check --dry-run` — `No changes detected`; все затронутые файлы ≤ 800 строк. Записка — `_analysis/sod_remarks_closure.md` §6.
+
+## 15.12.2026 — правки по аудиту категорий замечаний (I-1, I-2, I-3) и долги S-3, S-4
+
+**Ветка `feat/remark-categories-fixes` от `main` `02cfad7`. Пуш не выполнялся, `main` не тронут, миграций нет, контракт спайна не правился, отчёт аудита `docs/audit/2026-12-15-remark-categories.md` не изменялся.**
+
+1. **I-1 — админка не правит категорию.** `IssueAdmin.readonly_fields` += `'category'` (`issues/admin.py`): правка шла мимо `set_issue_category()`, флаг не пересчитывался, `IssueFlagLog` не появлялся. Пересчёт в `save`/сигнале отвергнут: в админке нет ни автора, ни обоснования для журнала. Тесты — `RemarkCategoryAdminGuardTests` (2).
+2. **I-2 — флаг не спорит с категорией.** `set_issue_blocking()` отклоняет подъём флага у неблокирующей категории и снятие у блокирующей (`ValueError`, текст — `remark_categories.blocking_conflict_message()`); пустая категория по-прежнему свободна. Штатный путь `set_issue_category()` отказа не получает. Тесты — `RemarkCategoryFlagGuardTests` (5).
+3. **I-3 — проза о правиле в одном месте.** `remark_categories.blocking_agreement_text()` собирает подпись из `CATEGORY_BLOCKING` + `CATEGORY_BLOCKING_NOTE`; тег `{% blocking_agreement_text %}` (`issues/templatetags/issue_extras.py`) выводит её в `_card.html` и `document_detail.html` — копий правила в шаблонах нет. Тесты — `RemarkCategoryAgreementTextTests` (3), правка одной таблицы меняет обе страницы.
+4. **S-3 / S-4 — числа и версия в `docs/ARCHITECTURE.md`:** «2453 теста» → 2489 (на момент записи) + 2499 после правок; §3.2 «Категории замечаний (1.74…)» → 1.76; в §3.2 добавлен абзац «соглашение — инвариант».
+5. **Прогон:** `manage.py test issues waves external_api storage --parallel 4 --verbosity=1 --settings=accept_settings` (`PYTHONPATH` → `%TEMP%\sod_accept`) — **2499 тестов, OK** (было 2489); без правки потребителей падают 8 из 10 новых тестов (`FAILED (failures=8)`); `makemigrations --check` — `No changes detected`. Записка — `_analysis/sod_remark_categories.md` §8.

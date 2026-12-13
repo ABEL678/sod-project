@@ -21,6 +21,17 @@
 Менять соглашение — только здесь, в ``CATEGORY_BLOCKING``. Все остальные
 модули (создание и правка замечания, сервисы, тесты) спрашивают мнение
 одной функцией ``is_blocking_by_category`` и своей таблицы не держат.
+Проза о правиле для интерфейса тоже собирается здесь —
+``blocking_agreement_text()``; шаблоны своей копии правила не держат
+(аудит 2026-12-15, I-3).
+
+Соглашение — **инвариант, а не совет** (аудит 2026-12-15, I-1 и I-2):
+обойти его нельзя ни админкой (поле ``category`` в ``IssueAdmin`` — только
+чтение: у админки нет ни обоснования, ни автора для ``IssueFlagLog``,
+поэтому правка идёт штатным путём ``set_issue_category``), ни ручной
+сменой флага (``set_issue_blocking`` отклоняет установку флага у
+неблокирующей категории и снятие у блокирующей — см.
+``blocking_conflict_message``).
 """
 
 from issues.models import RemarkCategory
@@ -33,6 +44,13 @@ CATEGORY_BLOCKING = {
     RemarkCategory.FORMAL.value: False,
     RemarkCategory.CORRECT.value: True,
     RemarkCategory.EXTRA_REQUIREMENT.value: True,
+}
+
+#: Уточнение к «блокирует» для категорий, где блокирование условное.
+#: Здесь же, а не в шаблонах: подпись правила для человека собирается из
+#: этой таблицы функцией ``blocking_agreement_text()``.
+CATEGORY_BLOCKING_NOTE = {
+    RemarkCategory.EXTRA_REQUIREMENT.value: 'до согласования объёма',
 }
 
 #: Пояснения для интерфейса — дословно по решению владельца.
@@ -75,3 +93,50 @@ def category_label(category):
 def category_choices():
     """Пары (код, имя) для select'ов: дословные имена владельца."""
     return list(RemarkCategory.choices)
+
+
+def blocking_agreement_text():
+    """Человеческая подпись соглашения о блокировании — из ``CATEGORY_BLOCKING``.
+
+    Единственный источник прозы о правиле (аудит 2026-12-15, I-3): шаблоны
+    карточки замечания и формы создания замечания выводят этот текст
+    тегом ``{% blocking_agreement_text %}``, своей прозы о блокировании
+    не держат. Меняется соглашение — меняется только таблица.
+    """
+    parts = []
+    for category, blocks in CATEGORY_BLOCKING.items():
+        if blocks:
+            note = CATEGORY_BLOCKING_NOTE.get(str(category))
+            verdict = 'блокирует'
+            if note:
+                verdict = '{verdict} {note}'.format(verdict=verdict, note=note)
+        else:
+            verdict = 'не блокирует'
+        parts.append(
+            '{label} — {verdict}'.format(
+                label=category_label(str(category)), verdict=verdict,
+            )
+        )
+    return (
+        'Предварительное соглашение о блокировании (ждёт подтверждения '
+        'владельца): ' + '; '.join(parts) + '.'
+    )
+
+
+def blocking_conflict_message(category, target_blocking):
+    """Отказ ``set_issue_blocking`` при попытке пойти против категории (I-2).
+
+    Ручная смена флага не должна обходить соглашение: у категории, которая
+    блокирует, флаг не снимается, у «формального» — не поднимается. Сначала
+    меняется категория (``set_issue_category``), она и пересчитывает флаг.
+    """
+    label = category_label(category)
+    if target_blocking:
+        return (
+            'Категория замечания «{label}» не блокирует: поднять блокирующий '
+            'флаг нельзя. Сначала смените категорию.'.format(label=label)
+        )
+    return (
+        'Категория замечания «{label}» блокирует: снять блокирующий флаг '
+        'нельзя. Сначала смените категорию.'.format(label=label)
+    )
