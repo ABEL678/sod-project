@@ -281,6 +281,7 @@ from storage.domain.services.change_permissions import (
 from storage.domain.services.document_sheets import (
     SHEET_KINDS,
     SHEET_KIND_FIELDS,
+    copy_document_registry_to_version,
     create_sheet,
     delete_sheet,
     document_sheets,
@@ -290,10 +291,32 @@ from storage.domain.services.document_sheets import (
     normalize_sheet_kind,
     normalize_sheet_number,
     parse_sheet_numbers,
+    register_version_sheets,
+    require_registry,
+    require_registry_filled_for_upload,
     set_version_sheet_changes,
     total_sheets,
     update_sheet,
     version_sheet_numbers,
+)
+
+# Р20-v2 (решение владельца 16.12.2026): режимы реестра листов.
+from storage.domain.services.sheet_registry_policy import (
+    FORM_9_NOT_PRINTED_REASON,
+    FORM_10_NOT_PRINTED_REASON,
+    REGISTRY_DOCUMENT,
+    REGISTRY_MODE_LABELS,
+    REGISTRY_NONE,
+    REGISTRY_NOT_MAINTAINED_REASON,
+    REGISTRY_VERSION,
+    WIP_STATES,
+    registry_is_maintained,
+    registry_mode,
+    registry_mode_label,
+)
+
+from storage.domain.services.change_registration import (
+    change_table_unavailable_reason,
 )
 
 from storage.domain.services.workflow import (

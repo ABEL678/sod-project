@@ -17,10 +17,20 @@
    которые раньше печатались прочерком; «Всего листов в док.» считается по
    реестру.
 
-Чего эти модели сознательно не делают (вынесено в записку
-``_analysis/sod_r20_sheets.md`` §5 как вопросы к владельцу): версионности
-самого реестра листов, привязки листа к комплекту, автоматического разбора
-PDF и обязательного заполнения реестра при загрузке версии.
+Режим реестра (Р20-v2, решение владельца 16.12.2026). Пакет R20 вёл реестр
+листов «общим на документ всегда» — это оказалось неверно. Правила:
+
+- документ **«На согласовании»** — реестр **общий на документ**
+  (``DocumentSheet.version = NULL``);
+- документ **ранее утверждён** (``approved``/``archived``) и в него вносятся
+  изменения — реестр **свой у каждой такой версии** (``version`` задан);
+- документ **«В работе»** (рабочие версии) — реестр **не ведётся**, формы
+  9 и 10 не формируются.
+
+Режим вычисляет ``storage/domain/services/sheet_registry_policy.py``;
+модель хранит только область строки. Чего эти модели сознательно не делают:
+привязки листа к комплекту и автоматического разбора PDF (вопросы к
+владельцу — ``_analysis/sod_r20_sheets_v2.md``).
 """
 
 from django.db import models
@@ -41,6 +51,26 @@ class DocumentSheet(models.Model):
         on_delete=models.CASCADE,
         related_name='sheets',
         verbose_name='Документ',
+    )
+    # Р20-v2 (решение владельца 16.12.2026): реестр листов ведётся в двух
+    # режимах, и это решает ОБЛАСТЬ строки, а не отдельная таблица:
+    #
+    # - ``version IS NULL`` — **общий реестр документа**: документ в статусе
+    #   «На согласовании» (``Document.STATE_SHARED``), реестр один на документ;
+    # - ``version`` задан — **свой реестр версии**: документ ранее утверждён
+    #   (``approved``/``archived``) и в него вносится изменение, у каждой
+    #   такой версии свой состав листов.
+    #
+    # Режим вычисляет домен (``services/sheet_registry_policy.py``), модель
+    # хранит только область. Для документов «В работе» реестр не ведётся
+    # вовсе — строк не создаётся.
+    version = models.ForeignKey(
+        'storage.DocumentVersion',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='sheets',
+        verbose_name='Версия документа (реестр версии)',
     )
     number = models.PositiveIntegerField(verbose_name='Номер листа')
     title = models.CharField(
@@ -63,9 +93,19 @@ class DocumentSheet(models.Model):
         verbose_name_plural = 'Листы документа'
         ordering = ('document_id', 'number')
         constraints = [
+            # Два частичных уникальных ключа вместо одного: номер уникален
+            # внутри своей области — в общем реестре документа и, отдельно,
+            # в реестре каждой версии. Один общий ключ запрещал бы версии
+            # иметь лист №3, если он уже есть в общем реестре документа.
             models.UniqueConstraint(
                 fields=('document', 'number'),
+                condition=models.Q(version__isnull=True),
                 name='uniq_document_sheet_number',
+            ),
+            models.UniqueConstraint(
+                fields=('version', 'number'),
+                condition=models.Q(version__isnull=False),
+                name='uniq_version_sheet_number',
             ),
             models.CheckConstraint(
                 condition=models.Q(

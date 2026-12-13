@@ -31,6 +31,12 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
 from storage.domain.models import Document, DocumentVersion
+from storage.domain.services.sheet_registry_policy import (
+    REGISTRY_NONE,
+    REGISTRY_VERSION,
+    REGISTRY_NOT_MAINTAINED_REASON,
+    registry_mode,
+)
 from storage.domain.sheet_models import (
     SHEET_NUMBER_MAX,
     SHEET_NUMBER_MIN,
@@ -143,21 +149,57 @@ def _sheet_run_label(start: int, end: int) -> str:
     return str(start)
 
 
-def document_sheets(document: Document):
-    """Реестр листов документа (упорядочен по номеру)."""
-    return DocumentSheet.objects.filter(document=document).order_by('number')
+def require_registry(document: Document) -> str:
+    """Режим реестра либо отказ «реестр не ведётся» (Р20-v2).
+
+    Для документа в статусе «В работе» реестр листов не заводится: это
+    рабочие версии, формы 9 и 10 по ним не формируются. Отказ один и тот
+    же на всех точках — человек читает одну причину в реестре и в печати.
+    """
+    mode = registry_mode(document)
+    if mode == REGISTRY_NONE:
+        raise ValidationError(REGISTRY_NOT_MAINTAINED_REASON)
+    return mode
 
 
-def get_sheet_or_error(document: Document, sheet_id) -> DocumentSheet:
-    """Лист документа или ``ValidationError`` (чужой лист — отказ)."""
-    sheet = DocumentSheet.objects.filter(document=document, pk=sheet_id).first()
+def registry_scope(document: Document, version: DocumentVersion | None = None):
+    """Область реестра: ``None`` — общий реестр документа, версия — свой.
+
+    В режиме «ранее утверждён» (``REGISTRY_VERSION``) реестр принадлежит
+    версии-изменению; версия берётся явно, а без неё — текущая версия
+    документа (страница реестра всегда работает с конкретной версией).
+    """
+    if registry_mode(document) != REGISTRY_VERSION:
+        return None
+    return version if version is not None else document.current_version
+
+
+def _scope_queryset(document: Document, version: DocumentVersion | None = None):
+    query = DocumentSheet.objects.filter(document=document)
+    if version is None:
+        return query.filter(version__isnull=True)
+    return query.filter(version=version)
+
+
+def document_sheets(document: Document, version: DocumentVersion | None = None):
+    """Реестр документа (общий) или реестр версии — упорядочен по номеру."""
+    return _scope_queryset(document, version).order_by('number')
+
+
+def get_sheet_or_error(
+    document: Document,
+    sheet_id,
+    version: DocumentVersion | None = None,
+) -> DocumentSheet:
+    """Лист реестра документа или ``ValidationError`` (чужой лист — отказ)."""
+    sheet = _scope_queryset(document, version).filter(pk=sheet_id).first()
     if sheet is None:
         raise ValidationError('Лист не найден в реестре этого документа')
     return sheet
 
 
 def duplicate_number_error(number: int) -> ValidationError:
-    """Единый текст отказа на повтор номера листа в документе."""
+    """Единый текст отказа на повтор номера листа в реестре."""
     return ValidationError(f'Лист №{number} уже есть в реестре документа')
 
 
@@ -165,29 +207,42 @@ def create_sheet(
     document: Document,
     number,
     title: str = '',
+    version: DocumentVersion | None = None,
 ) -> DocumentSheet:
-    """Заводит лист в реестре документа. Повтор номера — отказ.
+    """Заводит лист в реестре. Повтор номера в реестре — отказ.
+
+    Область реестра — по режиму (``sheet_registry_policy``): общий реестр
+    документа («На согласовании») либо реестр версии (ранее утверждённый
+    документ с изменениями). Для «В работе» — отказ с причиной.
 
     Проверка ``exists()`` — для понятного сообщения, но она не защищает от
-    гонки двух человек, вводящих один номер: ограничение
-    ``uniq_document_sheet_number`` сработает уже на ``INSERT``. Такое
-    ``IntegrityError`` переводится в тот же ``ValidationError``, иначе
-    вьюха отдала бы 500 (аудит R20, M-5).
+    гонки двух человек, вводящих один номер: частичное ограничение
+    ``uniq_document_sheet_number``/``uniq_version_sheet_number`` сработает
+    уже на ``INSERT``. Такое ``IntegrityError`` переводится в тот же
+    ``ValidationError``, иначе вьюха отдала бы 500 (аудит R20, M-5).
     """
+    require_registry(document)
+    scope_version = registry_scope(document, version)
+    if registry_mode(document) == REGISTRY_VERSION and scope_version is None:
+        raise ValidationError(
+            'У документа нет версии — реестр листов заводится для версии '
+            'ранее утверждённого документа',
+        )
     clean_number = normalize_sheet_number(number)
     clean_title = (title or '').strip()
     if len(clean_title) > TITLE_MAX_LENGTH:
         raise ValidationError(
             f'Наименование листа длиннее {TITLE_MAX_LENGTH} символов',
         )
-    if DocumentSheet.objects.filter(
-        document=document, number=clean_number,
+    if _scope_queryset(document, scope_version).filter(
+        number=clean_number,
     ).exists():
         raise duplicate_number_error(clean_number)
     try:
         with transaction.atomic():
             return DocumentSheet.objects.create(
                 document=document,
+                version=scope_version,
                 number=clean_number,
                 title=clean_title,
             )
@@ -209,7 +264,11 @@ def update_sheet(sheet: DocumentSheet, number=None, title=None) -> DocumentSheet
         )
     clash = (
         DocumentSheet.objects
-        .filter(document_id=sheet.document_id, number=new_number)
+        .filter(
+            document_id=sheet.document_id,
+            version_id=sheet.version_id,
+            number=new_number,
+        )
         .exclude(pk=sheet.pk)
         .exists()
     )
@@ -259,11 +318,20 @@ def _write_total_snapshot(version: DocumentVersion) -> None:
     реестр добавили листы в декабре. Снимок пишется здесь и только здесь —
     единственным писателем раскладки; читатель формы 10 берёт его, а не
     текущий состав реестра.
+
+    Считается листов той области, к которой относится версия (Р20-v2): для
+    ранее утверждённого документа — реестр этой версии, для документа «На
+    согласовании» — общий реестр документа.
     """
-    version.sheets_total_snapshot = DocumentSheet.objects.filter(
-        document_id=version.document_id,
-    ).count()
+    version.sheets_total_snapshot = total_sheets(
+        version.document, version=registry_scope(version.document, version),
+    )
     version.save(update_fields=['sheets_total_snapshot'])
+
+
+def _version_registry(document: Document, version: DocumentVersion):
+    """Реестр, в котором раскладываются листы версии (область по режиму)."""
+    return registry_scope(document, version)
 
 
 def set_version_sheet_changes(
@@ -276,13 +344,16 @@ def set_version_sheet_changes(
     """Заменяет набор изменений листов версии (единственный писатель).
 
     Вход — номера листов текстом (как в форме): «3, 5–7». Листы должны уже
-    быть в реестре документа версии — пакет R20 не угадывает состав
-    документа; незаведённый номер отказывает с подсказкой. Один номер в двух
-    графах — отказ. Запись атомарна: старая раскладка версии удаляется и
-    создаётся новая.
+    быть в реестре **той области, к которой относится версия** (Р20-v2):
+    общий реестр документа («На согласовании») или реестр этой версии
+    (ранее утверждённый документ). Незаведённый номер отказывает с
+    подсказкой. Один номер в двух графах — отказ. Запись атомарна: старая
+    раскладка версии удаляется и создаётся новая.
     """
     if version is None:
         raise ValidationError('Версия не указана')
+    document = version.document
+    require_registry(document)
     raw = {
         VersionSheetChange.Kind.CHANGED: changed,
         VersionSheetChange.Kind.REPLACED: replaced,
@@ -305,9 +376,9 @@ def set_version_sheet_changes(
     document = version.document
     registry = {
         sheet.number: sheet
-        for sheet in DocumentSheet.objects.filter(
-            document=document, number__in=sorted(seen),
-        )
+        for sheet in _scope_queryset(
+            document, _version_registry(document, version),
+        ).filter(number__in=sorted(seen))
     }
     missing = sorted(set(seen) - set(registry))
     if missing:
@@ -358,14 +429,19 @@ def import_affected_sheets(
     этой версии («листы 3, 7–9»). Номера, которых нет в реестре, при этом
     **заводятся** в реестре: выпускающий их назвал, значит листы в документе
     есть. Уже известная раскладка версии дополняется, а не затирается.
-    Пустой текст — отказ с понятным сообщением (переносить нечего).
+    чистое решение человека, реестр пополняется явно. Пустой текст — отказ с
+    понятным сообщением (переносить нечего).
 
     **Вид изменения — не догадка сервиса.** Раньше перенос всегда писал
     «изменённые» и в форму 10 попадал факт, которого выпускающий не
     утверждал (аудит R20, M-3). Теперь вид передаёт человек (страница реестра
     листов: четыре кнопки), сервис принимает только четыре значения формы 10
     и отвергает остальное.
+
+    Заводимые листы попадают в область версии (Р20-v2): в реестр этой
+    версии для ранее утверждённого документа, иначе — в общий реестр.
     """
+    require_registry(version.document)
     clean_kind = normalize_sheet_kind(kind)
     entry = (
         version.changeset_entries
@@ -380,20 +456,23 @@ def import_affected_sheets(
             'В журнале версии нет затронутых листов — переносить нечего',
         )
     document = version.document
+    scope_version = _version_registry(document, version)
     existing = {
-        sheet.number for sheet in DocumentSheet.objects.filter(
-            document=document, number__in=numbers,
-        )
+        sheet.number for sheet in _scope_queryset(
+            document, scope_version,
+        ).filter(number__in=numbers)
     }
     with transaction.atomic():
         for number in numbers:
             if number not in existing:
-                DocumentSheet.objects.create(document=document, number=number)
+                DocumentSheet.objects.create(
+                    document=document, version=scope_version, number=number,
+                )
         sheets = {
             sheet.number: sheet
-            for sheet in DocumentSheet.objects.filter(
-                document=document, number__in=numbers,
-            )
+            for sheet in _scope_queryset(
+                document, scope_version,
+            ).filter(number__in=numbers)
         }
         current = set(
             VersionSheetChange.objects
@@ -411,6 +490,132 @@ def import_affected_sheets(
     return version_sheet_numbers(version)
 
 
-def total_sheets(document: Document) -> int:
-    """«Всего листов в док.» — число листов реестра (0, если реестр пуст)."""
-    return DocumentSheet.objects.filter(document=document).count()
+def total_sheets(
+    document: Document,
+    version: DocumentVersion | None = None,
+) -> int:
+    """«Всего листов в док.» в области реестра (0, если реестр пуст).
+
+    ``version=None`` — общий реестр документа; версия — реестр этой версии.
+    """
+    return _scope_queryset(document, version).count()
+
+
+def copy_document_registry_to_version(version: DocumentVersion) -> int:
+    """Копирует состав листов общего реестра в реестр версии (явное действие).
+
+    Ранее утверждённый документ ведёт свой реестр у каждой версии-изменения.
+    Заводить состав заново вручную не нужно: человек на странице реестра
+    берёт состав из общего реестра документа, дальше правит его в области
+    версии. Повторные номера пропускаются — действие идемпотентно.
+
+    Возвращает число добавленных листов.
+    """
+    document = version.document
+    require_registry(document)
+    if registry_mode(document) != REGISTRY_VERSION:
+        raise ValidationError(
+            'Состав листов копируется в реестр версии только для ранее '
+            'утверждённого документа: у документа «На согласовании» реестр '
+            'общий.',
+        )
+    existing = set(
+        _scope_queryset(document, version).values_list('number', flat=True),
+    )
+    source = [
+        (sheet.number, sheet.title)
+        for sheet in _scope_queryset(document, None).order_by('number')
+    ]
+    created = 0
+    with transaction.atomic():
+        for number, title in source:
+            if number in existing:
+                continue
+            DocumentSheet.objects.create(
+                document=document,
+                version=version,
+                number=number,
+                title=title,
+            )
+            created += 1
+    return created
+
+
+def register_version_sheets(
+    version: DocumentVersion,
+    sheets_text: str = '',
+) -> list[int]:
+    """Заводит названные человеком листы новой версии в реестр (Р20-v2).
+
+    Обязательность заполнения при загрузке версии: там, где реестр ведётся,
+    выпускающий называет листы новой версии, и они попадают в реестр той
+    области, к которой относится версия. Вид изменения листа здесь **не**
+    пишется — это решение человека на странице реестра (аудит R20, M-3);
+    сервис только заводит листы.
+    """
+    numbers = parse_sheet_numbers(sheets_text)
+    if not numbers:
+        return []
+    document = version.document
+    require_registry(document)
+    scope_version = _version_registry(document, version)
+    existing = set(
+        _scope_queryset(document, scope_version).values_list(
+            'number', flat=True,
+        ),
+    )
+    with transaction.atomic():
+        for number in numbers:
+            if number not in existing:
+                DocumentSheet.objects.create(
+                    document=document,
+                    version=scope_version,
+                    number=number,
+                )
+    return numbers
+
+
+def require_registry_filled_for_upload(
+    document: Document,
+    version_number: int,
+    sheets_text: str = '',
+) -> str:
+    """Проверка обязательности реестра при загрузке версии (Р20-v2).
+
+    Правило владельца: заполнять реестр при загрузке новой версии человек
+    обязан — но **с учётом режима**:
+
+    - «В работе» (:data:`REGISTRY_NONE`) — реестр не ведётся, версия
+      загружается без него; отказа нет;
+    - первая версия документа (``version_number == 1``) — реестра ещё нет
+      и он не требуется: изменение вносится не в утверждённый документ;
+    - «На согласовании» (:data:`REGISTRY_DOCUMENT`) — реестр общий на
+      документ: если он уже заведён, от человека ничего не требуется; если
+      пуст — версия без листов не принимается (иначе форма 10 останется
+      без данных);
+    - ранее утверждённый документ (:data:`REGISTRY_VERSION`) — у версии свой
+      реестр: новая версия обязана прийти с составом листов.
+
+    Возвращает текст листов (может быть пустым, когда реестр не требуется).
+    Отказ — ``ValidationError`` с причиной, понятной человеку.
+    """
+    if registry_mode(document) == REGISTRY_NONE:
+        return ''
+    if version_number <= 1:
+        return ''
+    text = (sheets_text or '').strip()
+    if text:
+        return text
+    if registry_mode(document) == REGISTRY_VERSION:
+        raise ValidationError(
+            'Документ ранее утверждён — у каждой версии-изменения свой '
+            'реестр листов. Укажите листы, которые изменяет эта версия '
+            '(например: 3, 5–7), иначе форма 10 останется без данных.',
+        )
+    if total_sheets(document) == 0:
+        raise ValidationError(
+            'Для документа «На согласовании» реестр листов обязателен: '
+            'заведите листы документа или укажите их при загрузке версии — '
+            'без реестра форма 10 не заполняется.',
+        )
+    return ''
