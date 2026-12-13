@@ -1,23 +1,23 @@
-"""Контрактные тесты К4 «скорость и прогноз» (§4, §2.3, С10).
+"""Контрактные тесты К4 «скорость и прогноз» (§4, §4.1, §4.3, §4.5, §2.3).
 
-Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md``: §2.3 и С10 (:798) —
-«К4/К5 — явный ``501`` на весь роут **+ тест** на отсутствие пустого
-успеха»; §5.6 (:656), критерий готовности (:887), Э7 (:871) — ``501`` до
-Ф2.1/Ф2.2, снятие отдельным этапом после ревизии контракта.
+Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md``: §4 (путь, схема
+``k4-speed-v1``, обязательный параметр этапа), §4.1 (полевая схема),
+§4.3 (правило перехода ``501`` ↔ частичный ``200``), §4.5 (запрет выдавать
+нули и пустоту за факт), §5.1 (неизвестный этап → ``404``), §7.1 (версия на
+факт).
 
-Почему маршрут снова ``501`` — вердикт аудита
-``docs/audit/2026-12-15-k4-speed.md`` (§2.2, B-1): приёмник ГИП уже вызывает
-``/speed/`` и разбирает ``k4-speed-v1`` своим ``parse_k4``; частичный конверт
-он принимает как ``status=ok`` (``burnup=[]``, ``norm_hours_*=None``), а
-``not_implemented[]`` не читает — панель этапа молча пустая.
+Маршрут с ревизии 2.7 отдаёт **частичный ``200``** (решение владельца
+«включить оба сразу»), поэтому прежние тесты «``501`` на весь роут» заменены
+проверками ответа: ``200`` с данными, ``400`` без обязательного параметра,
+``404`` на неизвестный и чужой этап, отсутствие фейковых нулей, честно пустой
+этап, версия на факт.
 
 Две группы тестов:
 
-* ``K4Route*`` — контракт маршрута: доступ, изоляция компании и ``501``;
-* ``K4Snapshot*`` — внутренний сервис :func:`waves.domain.k4_speed.
-  build_speed_snapshot` напрямую (без HTTP). Расчёт сохранён под ревизию 2.7:
-  «работа не теряется, контракт не ломается». Тесты вызывают сервис, а не
-  маршрут, поэтому включение снимка в маршрут их не сломает.
+* ``K4Route*`` — контракт маршрута: доступ, изоляция компании, ответы;
+* ``K4Snapshot*`` — доменный сервис :func:`waves.domain.k4_speed.
+  build_speed_snapshot` напрямую (без HTTP): конверт, изоляция этапов,
+  маркеры честности, пустой этап и «оценок нет».
 
 Окружение (компании, проект, разделы, этапы, токены) и фабрики циклов /
 комплектов берутся из базового класса К3 — второй фикстуры не заводится.
@@ -54,16 +54,6 @@ EXPECTED_NOT_IMPLEMENTED = {
 # Ключи, которых в снимке не должно быть **вообще**: ноль или `null` под ними
 # читались бы как факт («прогноз — сегодня», «работали мгновенно»).
 FORBIDDEN_FACT_KEYS = ('burn_up', 'forecast', 'plan_deviation', 'acceptance_date')
-
-# Ключи снимка: маршрут, отдающий `501`, не должен отдавать ни одного из них —
-# иначе «не реализовано» снова станет неотличимо от «всё хорошо» (:287).
-SNAPSHOT_KEYS = (
-    'schema_version',
-    'summary',
-    'cycles',
-    'not_implemented',
-    'payload_version',
-)
 
 _ANONYMOUS = object()
 
@@ -110,7 +100,7 @@ class K4TestBase(K3TestBase):
         Increment.objects.filter(pk=increment.pk).update(status='accepted')
 
     def snapshot(self, stage=None):
-        """Снимок сервиса напрямую — маршрут в этом шаге отдаёт ``501``."""
+        """Снимок сервиса напрямую — сверка с ответом маршрута (без второй логики)."""
         return build_speed_snapshot(self.project, stage or self.stage)
 
     def cycle_row(self, body, wave):
@@ -142,49 +132,105 @@ class K4RouteAccessTests(K4TestBase):
         self.assertEqual(response.json()['code'], 'not_found')
 
 
-class K4RouteNotImplementedTests(K4TestBase):
-    """С10 (:798): К4 — явный ``501`` на весь роут, а не пустой ``200``."""
+class K4RouteResponseTests(K4TestBase):
+    """Маршрут с ревизии 2.7: частичный ``200`` по схеме §4.1, не ``501``."""
 
-    def assert_not_implemented(self, response):
-        self.assertEqual(response.status_code, 501)
-        payload = response.json()
-        self.assertEqual(payload['code'], 'not_implemented')
-        self.assertEqual(payload['status'], 'error')
-        for key in SNAPSHOT_KEYS:
-            with self.subTest(key=key):
-                self.assertNotIn(key, payload)
-
-    def test_speed_returns_501(self):
-        self.assert_not_implemented(self.get())
-
-    def test_501_is_whole_route_not_parameter_refusal(self):
-        """``501`` и без параметра: отказ не «по параметру» (С10, :798)."""
-        self.assert_not_implemented(self.get(external_id=None))
-
-    def test_501_for_unknown_stage(self):
-        """Неизвестный этап не даёт ``404``: маршрут объявлен, реализации нет."""
-        self.assert_not_implemented(self.get(external_id='gip-stage-unknown'))
-
-    def test_501_for_too_long_parameter(self):
-        self.assert_not_implemented(
-            self.get(external_id='gip-stage-' + 'x' * 100),
-        )
-
-    def test_501_is_not_affected_by_data(self):
-        """Даже при наличии данных и приёмки маршрут отдаёт ``501``."""
+    def test_route_returns_200_snapshot(self):
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
         self.task_with_estimate(wave, '8.00')
         self.accept(Increment.objects.get(wave=wave))
 
-        self.assert_not_implemented(self.get())
+        response = self.get()
 
-    def test_501_for_foreign_stage_id(self):
-        """Чужой этап при живом проекте — тоже ``501``, а не ``404``."""
-        self.assert_not_implemented(self.get(external_id=STAGE_ID_FOREIGN))
+        self.assertEqual(response.status_code, 200, response.content)
+        payload = response.json()
+        self.assertEqual(payload['schema_version'], SCHEMA_SPEED)
+        self.assertEqual(payload['release_stage_external_id'], STAGE_ID)
+        self.assertEqual(payload['project_code'], self.project.code)
+        self.assertEqual(payload['summary']['cycles_total'], 1)
+        self.assertEqual(payload['summary']['accepted_increments_count'], 1)
+        # Пустой ``not_implemented`` запрещён: остаток Ф2.2 объявлен (§4.3 п. 2).
+        self.assertTrue(payload['not_implemented'])
+        # Приближение помечено рядом с числом (§4.1, §4.5).
+        self.assertTrue(payload['summary']['approximation'])
+        self.assertEqual(
+            payload['summary']['basis'], 'cycles_with_acceptance',
+        )
+        # Знаменатель есть всегда: ноль без него непроверяем (§4.5).
+        self.assertIn('unassigned_cycles', payload['summary'])
 
-    def test_empty_stage_is_501_not_empty_success(self):
-        self.assert_not_implemented(self.get(external_id=STAGE_ID_2))
+    def test_route_answer_matches_service_snapshot(self):
+        """Маршрут отдаёт ровно то, что считает доменный сервис (без второй логики)."""
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        self.task_with_estimate(wave, '12.00')
+
+        payload = self.get().json()
+        snapshot = self.snapshot()
+
+        self.assertEqual(payload['payload_version'], snapshot['payload_version'])
+        self.assertEqual(payload['summary'], snapshot['summary'])
+        self.assertEqual(payload['cycles'], snapshot['cycles'])
+
+    def test_missing_param_is_400(self):
+        """§4: обязательный параметр — ``400``, а не ``200`` без фильтра."""
+        response = self.get(external_id=None)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()['code'], 'validation_error')
+
+    def test_too_long_param_is_400(self):
+        response = self.get(external_id='gip-stage-' + 'x' * 100)
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()['code'], 'validation_error')
+
+    def test_unknown_stage_is_404(self):
+        """§5.1: неизвестный этап — не «ещё не реализовано», его просто нет."""
+        response = self.get(external_id='gip-stage-unknown')
+
+        self.assertEqual(response.status_code, 404, response.content)
+        self.assertEqual(response.json()['code'], 'not_found')
+
+    def test_foreign_stage_id_is_404(self):
+        """Этап чужого проекта — тот же ``404``: изоляция компании (§5.1)."""
+        response = self.get(external_id=STAGE_ID_FOREIGN)
+
+        self.assertEqual(response.status_code, 404, response.content)
+
+    def test_empty_stage_is_honest_200_not_empty_success(self):
+        """Пустой этап — ``200`` с нулями и ``null`` производной, не пустой успех."""
+        payload = self.get(external_id=STAGE_ID_2).json()
+
+        self.assertEqual(payload['cycles'], [])
+        self.assertEqual(payload['summary']['cycles_total'], 0)
+        self.assertEqual(payload['summary']['increments_count'], 0)
+        self.assertEqual(payload['summary']['norm_hours_cycles_with_acceptance'], '0.00')
+        self.assertIsNone(payload['summary']['norm_hours_per_accepted_cycle'])
+        self.assertTrue(payload['not_implemented'])
+
+    def test_no_fake_zeros_for_missing_terms(self):
+        """Отсутствующие величины не отдаются ни нулём, ни ``null`` (§4.5)."""
+        payload = self.get().json()
+
+        for key in FORBIDDEN_FACT_KEYS:
+            with self.subTest(key=key):
+                self.assertNotIn(key, payload)
+                self.assertNotIn(key, payload['summary'])
+
+    def test_route_payload_version_is_of_fact(self):
+        """§7.1 на маршруте: два вызова по неизменному факту — одна версия."""
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        self.task_with_estimate(wave, '5.00')
+
+        first = self.get().json()['payload_version']
+        second = self.get().json()['payload_version']
+
+        self.assertEqual(first, second)
+        self.assertRegex(first, PAYLOAD_VERSION_RE)
+
 
 
 class K4SnapshotEnvelopeTests(K4TestBase):
