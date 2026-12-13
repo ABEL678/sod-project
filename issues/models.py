@@ -5,6 +5,26 @@ from django.db.models import CheckConstraint, Q
 from storage.domain.models import Document, DocumentVersion, Project
 
 
+class RemarkCategory(models.TextChoices):
+    """Категория замечания (решение владельца, дословно).
+
+    «Категории замечаний: корректное (требует внесения изменений в проектные
+    решения); формальное (требует поправить оформление или дополнить
+    информацию); доп. требование (отсутствует в ТЗ, необходимо выделение
+    часов и согласования объема)».
+
+    Категория — самостоятельный признак: она **дополняет** блокирующий флаг
+    (``Issue.is_blocking``), а не заменяет его. Соответствие «категория →
+    блокирует» задано одной функцией ``issues.remark_categories
+    .is_blocking_by_category`` и является **предварительным соглашением**,
+    не подтверждённым владельцем.
+    """
+
+    CORRECT = 'CORRECT', 'корректное'
+    FORMAL = 'FORMAL', 'формальное'
+    EXTRA_REQUIREMENT = 'EXTRA_REQUIREMENT', 'доп. требование'
+
+
 class Issue(models.Model):
     STATUS_CHOICES = [
         ('NEW', 'Новое'),
@@ -40,6 +60,19 @@ class Issue(models.Model):
     is_blocking = models.BooleanField(
         default=False,
         verbose_name="Блокирующее замечание",
+    )
+    # Категория замечания (решение владельца, см. ``RemarkCategory``).
+    # Пустое значение = «категория не указана»: так остаются все замечания,
+    # созданные до появления поля, — их блокирующий признак не меняется.
+    # Значения по умолчанию для новых замечаний нет намеренно: категорию
+    # выбирает человек, догадка о категории исказила бы соглашение о
+    # блокировании.
+    category = models.CharField(
+        max_length=20,
+        choices=RemarkCategory.choices,
+        blank=True,
+        default='',
+        verbose_name="Категория замечания",
     )
     external_id = models.CharField(
         max_length=100,

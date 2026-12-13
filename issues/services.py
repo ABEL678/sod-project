@@ -9,8 +9,9 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
-from .models import Issue, IssueFlagLog
+from .models import Issue, IssueFlagLog, RemarkCategory
 from .notify import notify_issue_blocking_changed
+from .remark_categories import category_label, is_blocking_by_category
 
 # Реэкспорт единой вердиктной системы W7 (Спека 3.1) для обратной совместимости.
 from storage.domain.outcomes import (  # noqa: F401
@@ -93,11 +94,12 @@ def _single(params, key):
 
 
 def apply_issue_filters(queryset, params):
-    """GET-фильтры реестра (status/flag/assignee/author/document/q).
+    """GET-фильтры реестра (status/flag/category/assignee/author/document/q).
 
     Параметры:
       status   — одиночный статус
       flag     — active/open/closed/overdue/progress/review/blocking
+      category — код категории замечания (RemarkCategory) или 'none'
       assignee — pk или 'none'
       author   — pk или 'me'
       document — pk
@@ -133,6 +135,12 @@ def apply_issue_filters(queryset, params):
             | Q(blocked_design_tasks__isnull=False)
             | Q(blocked_rfi_tasks__isnull=False)
         ).distinct()
+
+    category = _single(params, 'category')
+    if category == 'none':
+        queryset = queryset.filter(category='')
+    elif category in dict(RemarkCategory.choices):
+        queryset = queryset.filter(category=category)
 
     assignee = _single(params, 'assignee')
     if assignee == 'none':
@@ -365,6 +373,66 @@ def set_issue_blocking(user, issue, is_blocking: bool, justification: str):
             sync_outcome_override(issue.document)
     if issue.status == 'DISCUSSION':
         notify_issue_blocking_changed(issue, user, old_value, new_value)
+    return issue
+
+
+def can_change_issue_category(user, issue) -> bool:
+    """Право смены категории замечания.
+
+    Категория меняет блокирующий признак (по предварительному соглашению),
+    поэтому право то же, что у флага: автор замечания или ГИП проекта
+    (``can_change_issue_blocking``). Отдельной роли «редактор категорий» нет.
+    """
+    return can_change_issue_blocking(user, issue)
+
+
+def set_issue_category(user, issue, category, justification: str = ''):
+    """Меняет категорию замечания и пересчитывает блокирующий признак.
+
+    Решение владельца: категория — самостоятельный признак замечания
+    (``RemarkCategory``), который **дополняет** блокирующий флаг. Связь
+    «категория → блокирует» берётся только из
+    ``issues.remark_categories.is_blocking_by_category`` —
+    предварительное соглашение, ждёт подтверждения владельца; менять его
+    нужно там, а не здесь.
+
+    Поведение:
+      * код не из ``RemarkCategory`` → ``ValueError`` (валидация входа);
+      * пустая категория («не указана») → сохраняется как есть,
+        блокирующий флаг не трогаем;
+      * категория задана → флаг приводится к соглашению; если флаг реально
+        меняется, пишется ``IssueFlagLog`` (обоснование по умолчанию —
+        «Категория замечания: <имя>»), сбрасывается/сверяется переопределение
+        итога — ровно теми же путями, что и ``set_issue_blocking``.
+
+    Право: автор замечания или ГИП проекта (``can_change_issue_category``).
+    """
+    if not can_change_issue_category(user, issue):
+        raise PermissionDenied(
+            "Менять категорию замечания может автор замечания или ГИП проекта"
+        )
+
+    category = (category or '').strip()
+    if category and category not in dict(RemarkCategory.choices):
+        raise ValueError("Неизвестная категория замечания")
+
+    target_blocking = is_blocking_by_category(category)
+    with transaction.atomic():
+        if issue.category != category:
+            issue.category = category
+            issue.save(update_fields=['category', 'updated_at'])
+        if target_blocking is not None and target_blocking != bool(
+            issue.is_blocking
+        ):
+            set_issue_blocking(
+                user,
+                issue,
+                target_blocking,
+                justification
+                or 'Категория замечания: {label}'.format(
+                    label=category_label(category),
+                ),
+            )
     return issue
 
 

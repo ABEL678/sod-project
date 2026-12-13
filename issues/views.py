@@ -42,7 +42,12 @@ from storage.domain.services import (
 )
 
 from issues.models import Issue, Notification
-from issues.services import can_change_issue_blocking, set_issue_blocking
+from issues.remark_categories import category_choices
+from issues.services import (
+    can_change_issue_blocking,
+    can_change_issue_category,
+    set_issue_blocking,
+)
 
 
 STATUS_CODE_RE = re.compile(
@@ -164,6 +169,7 @@ class IssueCreateView(LoginRequiredMixin, CreateView):
                 is_blocking=self.request.POST.get('is_blocking') in (
                     '1', 'true', 'on',
                 ),
+                category=self.request.POST.get('category', ''),
             )
         except PermissionDenied as exc:
             if self._is_ajax():
@@ -351,6 +357,10 @@ def issue_detail_htmx(request, issue_id):
             'can_change_flag': can_change_issue_blocking(
                 request.user, issue,
             ),
+            'can_change_category': can_change_issue_category(
+                request.user, issue,
+            ),
+            'category_choices': category_choices(),
             'flag_logs': list(issue.flag_logs.select_related('changed_by')),
         },
     )
@@ -487,11 +497,13 @@ class IssueRegistryView(LoginRequiredMixin, ListView):
         context.update({
             'project': project,
             'status_choices': Issue.STATUS_CHOICES,
+            'category_choices': category_choices(),
             'assignee_choices': assignee_choices,
             'counts': _registry_context_counts(user, project),
             'filters': {
                 'status': (self.request.GET.get('status') or '').strip(),
                 'flag': (self.request.GET.get('flag') or '').strip(),
+                'category': (self.request.GET.get('category') or '').strip(),
                 'assignee': (self.request.GET.get('assignee') or '').strip(),
                 'q': (self.request.GET.get('q') or '').strip(),
             },

@@ -619,6 +619,12 @@
               {% if issue.is_closed_issue %}
                 <span class="text-muted" data-issue-closure="{{ issue.pk }}">{{ issue.closure_label }}</span>
               {% endif %}
+              {# Категория замечания (решение владельца) — рядом с замечанием. #}
+              {% if issue.category %}
+                <span class="badge {{ issue.category|category_badge_class }}"
+                      data-issue-category="{{ issue.pk }}"
+                      title="{{ issue.category|category_hint }}">{{ issue.get_category_display }}</span>
+              {% endif %}
               <span class="badge"
                     style="margin-left:auto; --sfg: var(--status-{{ issue.status|lower }}-on); --sbg: var(--status-{{ issue.status|lower }}-bg);">
                 {{ issue.get_status_display }}
@@ -708,6 +714,23 @@
           <div class="mb-3">
             <label for="issueDescription" class="form-label">Текст замечания</label>
             <textarea id="issueDescription" name="description" class="form-control" rows="4" required></textarea>
+          </div>
+          {# Категория замечания (решение владельца): первоклассный признак, #}
+          {# дополняет блокирующий флаг. Значения — дословные имена категорий. #}
+          <div class="mb-3">
+            <label for="issueCategory" class="form-label">Категория замечания</label>
+            <select id="issueCategory" name="category" class="form-select">
+              <option value="">— не указана —</option>
+              {% for value, label in category_choices %}
+                <option value="{{ value }}"
+                        title="{{ value|category_hint }}">{{ label }}</option>
+              {% endfor %}
+            </select>
+            <div class="form-text">
+              Категория задаёт блокирование по предварительному соглашению:
+              формальное — не блокирует, корректное и доп. требование — блокируют
+              (соглашение ждёт подтверждения владельца).
+            </div>
           </div>
           <div class="form-check mb-3">
             <input class="form-check-input" type="checkbox" name="is_blocking" id="issueIsBlocking" value="1">

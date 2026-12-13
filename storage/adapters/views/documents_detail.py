@@ -56,6 +56,7 @@ from storage.domain.services import (
 )
 
 from issues.models import Issue
+from issues.remark_categories import category_choices
 
 from .common import TASK_STATUS_BADGES, _document_breadcrumbs, _remember_document
 from .documents import _workflow_actions_payload
@@ -77,6 +78,10 @@ def _issue_payload(issue):
         'status': issue.status,
         'status_label': issue.get_status_display(),
         'is_blocking': bool(issue.is_blocking),
+        'category': issue.category,
+        'category_label': (
+            issue.get_category_display() if issue.category else ''
+        ),
         'description': issue.description,
         'author': issue.author.get_full_name() or issue.author.username,
         'assignee': (
@@ -335,6 +340,8 @@ class DocumentDetailView(LoginRequiredMixin, DetailView):
         context['can_create_issue'] = check_issue_permission(
             self.request.user, self.object
         )
+        # Категория замечания (решение владельца): выбор в форме создания.
+        context['category_choices'] = category_choices()
         # SPEC 2.0 w0 п. 6: итог согласования A/B/C — вычисляемый.
         outcome = approval_outcome(self.object)
         override_action = approval_override_action(self.object)

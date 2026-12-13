@@ -13,7 +13,7 @@ from django.db import transaction
 from django.db.models import Prefetch
 from django.utils import timezone
 from storage.domain.models import Document, DocumentVersion, User
-from issues.models import Issue, IssueClosureLog, IssueComment
+from issues.models import Issue, IssueClosureLog, IssueComment, RemarkCategory
 from issues.notify import (
     notify_issue_assigned,
     notify_issue_commented,
@@ -433,14 +433,30 @@ def create_issue(
     due_date=None,
     revision: str = '',
     is_blocking: bool = False,
+    category: str = '',
 ) -> Issue:
     """Создаёт замечание к документу с проверкой прав и валидацией координат.
 
     ``is_blocking`` — блокирующий флаг (SPEC 2.0 w0 п. 6). Новое
     блокирующее замечание сбрасывает активное переопределение итога.
+
+    ``category`` — категория замечания (решение владельца, ``RemarkCategory``).
+    Если категория задана, блокирующий признак приводится к предварительному
+    соглашению ``issues.remark_categories.is_blocking_by_category``: явный
+    ``is_blocking`` расширяет, но не отменяет соглашение — категория сильнее.
+    Пустая категория («не указана») оставляет ``is_blocking`` как передали.
     """
+    from issues.remark_categories import is_blocking_by_category
+
     if not check_issue_permission(user, document):
         raise PermissionDenied("Нет прав на добавление замечания к документу")
+
+    category = (category or '').strip()
+    if category and category not in dict(RemarkCategory.choices):
+        raise ValueError("Неизвестная категория замечания")
+    blocking_by_category = is_blocking_by_category(category)
+    if blocking_by_category is not None:
+        is_blocking = blocking_by_category
 
     markup = (x1_ratio, y1_ratio, x2_ratio, y2_ratio)
     has_markup = any(value is not None for value in markup)
@@ -507,6 +523,7 @@ def create_issue(
             answer_text=answer_text,
             due_date=due_date,
             revision=revision,
+            category=category,
         )
         if issue.is_blocking:
             _clear_outcome_override(document)

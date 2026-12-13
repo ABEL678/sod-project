@@ -1,6 +1,6 @@
 from django.urls import path
 
-from issues import views
+from issues import category_views, views
 
 app_name = 'issues'
 
@@ -20,4 +20,5 @@ urlpatterns = [
     path('issues/<int:issue_id>/comment/', views.add_comment, name='add_comment'),
     path('issues/<int:issue_id>/blocking/', views.IssueBlockingUpdateView.as_view(), name='issue_blocking'),
     path('issues/<int:issue_id>/flag/', views.IssueFlagUpdateView.as_view(), name='issue_flag'),
+    path('issues/<int:issue_id>/category/', category_views.IssueCategoryUpdateView.as_view(), name='issue_category'),
 ]

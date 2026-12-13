@@ -67,6 +67,8 @@ ISSUE_PAYLOAD_KEYS = {
     'status',
     'status_label',
     'is_blocking',
+    'category',
+    'category_label',
     'description',
     'author',
     'assignee',

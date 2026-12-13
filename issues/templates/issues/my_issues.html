@@ -119,6 +119,12 @@
                             <td><span class="{{ issue|status_badge_class }}">{{ issue.get_status_display }}</span></td>
                             <td>
                                 <span title="{{ issue.description }}">{{ issue.description|truncatechars:100 }}</span>
+                                {% if issue.category %}
+                                    <div class="mt-1">
+                                        <span class="badge {{ issue.category|category_badge_class }}"
+                                              title="{{ issue.category|category_hint }}">{{ issue.get_category_display }}</span>
+                                    </div>
+                                {% endif %}
                             </td>
                             <td>
                                 {% if issue.assignee_id == user.pk and issue.author_id == user.pk %}

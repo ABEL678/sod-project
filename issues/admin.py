@@ -25,9 +25,10 @@ class IssueAdmin(admin.ModelAdmin):
     """
 
     list_display = (
-        'id', 'document', 'status', 'is_blocking', 'author', 'created_at',
+        'id', 'document', 'status', 'category', 'is_blocking', 'author',
+        'created_at',
     )
-    list_filter = ('status', 'is_blocking')
+    list_filter = ('status', 'category', 'is_blocking')
     search_fields = ('description', 'document__code', 'document__name')
     readonly_fields = (
         'status', 'is_blocking', 'created_at', 'updated_at', 'closed_at',

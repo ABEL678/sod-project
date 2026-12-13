@@ -84,3 +84,22 @@ def status_badge_class(issue):
 def get_item(dictionary, key):
     """Template filter для доступа к dict[key] (blocking_links[issue.pk])."""
     return dictionary.get(key)
+
+
+@register.filter
+def category_hint(value):
+    """Пояснение категории замечания — дословно по решению владельца."""
+    from issues.remark_categories import CATEGORY_HINTS
+
+    return CATEGORY_HINTS.get(value, '')
+
+
+@register.filter
+def category_badge_class(value):
+    """CSS-класс бейджа категории (формальное — нейтрально, блокирующие — алый)."""
+    return {
+        'FORMAL': 'text-bg-secondary',
+        'CORRECT': 'text-bg-danger',
+        'EXTRA_REQUIREMENT': 'text-bg-warning',
+    }.get(value, 'text-bg-light')
+

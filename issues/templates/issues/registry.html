@@ -105,6 +105,17 @@
                             {% endfor %}
                         </select>
                     </div>
+                    {# Категория замечания (решение владельца): фильтр реестра. #}
+                    <div class="filter-field">
+                        <label class="form-label" for="registryCategory">Категория</label>
+                        <select class="form-select form-select-sm" id="registryCategory" name="category">
+                            <option value="">Все категории</option>
+                            <option value="none" {% if filters.category == 'none' %}selected{% endif %}>— не указана —</option>
+                            {% for value, label in category_choices %}
+                                <option value="{{ value }}" {% if filters.category == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
                     <div class="filter-field">
                         <label class="form-label" for="registryAssignee">Ответственный</label>
                         <select class="form-select form-select-sm" id="registryAssignee" name="assignee">
@@ -143,6 +154,7 @@
                             <th>№</th>
                             <th>Документ</th>
                             <th>Статус</th>
+                            <th>Категория</th>
                             <th style="min-width: 280px;">Текст замечания</th>
                             <th>Автор</th>
                             <th>Ответственный</th>
@@ -169,6 +181,14 @@
                                 </span>
                             </td>
                             <td>
+                                {% if issue.category %}
+                                    <span class="badge {{ issue.category|category_badge_class }}"
+                                          title="{{ issue.category|category_hint }}">{{ issue.get_category_display }}</span>
+                                {% else %}
+                                    <span class="text-muted small">—</span>
+                                {% endif %}
+                            </td>
+                            <td>
                                 <span title="{{ issue.description }}">{{ issue.description|truncatechars:80 }}</span>
                             </td>
                             <td class="small">
@@ -193,8 +213,8 @@
                         </tr>
                     {% empty %}
                         <tr>
-                            <td colspan="8" class="text-center text-muted py-4">
-                                {% if filters.q or filters.status or filters.flag or filters.assignee %}
+                            <td colspan="9" class="text-center text-muted py-4">
+                                {% if filters.q or filters.status or filters.flag or filters.category or filters.assignee %}
                                     Ничего не найдено — измените фильтры.
                                 {% else %}
                                     <div>По проекту пока нет замечаний.</div>
@@ -220,12 +240,12 @@
                     <div class="btn-group btn-group-sm">
                         {% if page_obj.has_previous %}
                             <a class="btn btn-outline-secondary"
-                               href="?{% if filters.q %}q={{ filters.q|urlencode }}&{% endif %}{% if filters.status %}status={{ filters.status|urlencode }}&{% endif %}{% if filters.flag %}flag={{ filters.flag|urlencode }}&{% endif %}{% if filters.assignee %}assignee={{ filters.assignee|urlencode }}&{% endif %}page={{ page_obj.previous_page_number }}">← Назад</a>
+                               href="?{% if filters.q %}q={{ filters.q|urlencode }}&{% endif %}{% if filters.status %}status={{ filters.status|urlencode }}&{% endif %}{% if filters.flag %}flag={{ filters.flag|urlencode }}&{% endif %}{% if filters.category %}category={{ filters.category|urlencode }}&{% endif %}{% if filters.assignee %}assignee={{ filters.assignee|urlencode }}&{% endif %}page={{ page_obj.previous_page_number }}">← Назад</a>
                         {% endif %}
                         <span class="btn btn-secondary disabled cde-tnum">{{ page_obj.number }} / {{ paginator.num_pages }}</span>
                         {% if page_obj.has_next %}
                             <a class="btn btn-outline-secondary"
-                               href="?{% if filters.q %}q={{ filters.q|urlencode }}&{% endif %}{% if filters.status %}status={{ filters.status|urlencode }}&{% endif %}{% if filters.flag %}flag={{ filters.flag|urlencode }}&{% endif %}{% if filters.assignee %}assignee={{ filters.assignee|urlencode }}&{% endif %}page={{ page_obj.next_page_number }}">Вперёд →</a>
+                               href="?{% if filters.q %}q={{ filters.q|urlencode }}&{% endif %}{% if filters.status %}status={{ filters.status|urlencode }}&{% endif %}{% if filters.flag %}flag={{ filters.flag|urlencode }}&{% endif %}{% if filters.category %}category={{ filters.category|urlencode }}&{% endif %}{% if filters.assignee %}assignee={{ filters.assignee|urlencode }}&{% endif %}page={{ page_obj.next_page_number }}">Вперёд →</a>
                         {% endif %}
                     </div>
                 </div>

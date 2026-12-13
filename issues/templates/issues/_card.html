@@ -3,6 +3,10 @@
     <div class="d-flex justify-content-between align-items-center mb-2">
         <div class="fw-semibold small">ИД: {{ issue.pk }}</div>
         <div class="d-flex align-items-center gap-1">
+            {% if issue.category %}
+                <span class="badge {{ issue.category|category_badge_class }}"
+                      title="{{ issue.category|category_hint }}">{{ issue.get_category_display }}</span>
+            {% endif %}
             {% if issue.is_blocking %}
                 <span class="badge text-bg-danger" title="Блокирующее замечание">блокирующее</span>
             {% endif %}
@@ -190,6 +194,45 @@
                             </ul>
                         </div>
                     {% endif %}
+                </div>
+            </details>
+
+            {# Категория замечания (решение владельца): дополняет блокирующий #}
+            {# флаг. Соглашение «категория → блокирует» — предварительное. #}
+            <details class="issue-card-section" {% if issue.category %}open{% endif %}>
+                <summary>
+                    Категория замечания
+                    <span class="issue-section-count">{{ issue.get_category_display|default:"не указана" }}</span>
+                </summary>
+                <div class="pb-2 small">
+                    <div class="mb-1">
+                        {% if issue.category %}
+                            <span class="badge {{ issue.category|category_badge_class }}">{{ issue.get_category_display }}</span>
+                            <span class="text-muted">{{ issue.category|category_hint }}</span>
+                        {% else %}
+                            <span class="badge text-bg-light">категория не указана</span>
+                        {% endif %}
+                    </div>
+                    {% if can_change_category %}
+                        <form method="post" action="{% url 'issues:issue_category' issue.pk %}" class="mt-2">
+                            {% csrf_token %}
+                            <select name="category" class="form-select form-select-sm mb-1" aria-label="Категория замечания">
+                                <option value="" {% if not issue.category %}selected{% endif %}>— категория не указана —</option>
+                                {% for value, label in category_choices %}
+                                    <option value="{{ value }}" title="{{ value|category_hint }}"
+                                            {% if issue.category == value %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-outline-primary">
+                                Изменить категорию
+                            </button>
+                        </form>
+                    {% endif %}
+                    <div class="text-muted mt-2">
+                        Предварительное соглашение о блокировании: формальное — не блокирует;
+                        корректное — блокирует; доп. требование — блокирует до согласования
+                        объёма. Соглашение ждёт подтверждения владельца.
+                    </div>
                 </div>
             </details>
 
