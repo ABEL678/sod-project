@@ -164,6 +164,10 @@
   Циклы и этапы: суммы плана по разделам и факт. Отклонение здесь не
   считается — план раздела относится к объёму по проекту целиком, а факт
   цикла/этапа только его часть (маркер «несравнимо» назван прямо).
+  План по циклам/этапам **не аддитивен**: раздел учтён целиком в каждом
+  цикле/этапе, где он есть, поэтому сумма столбца больше плана проекта.
+  Признак (plan_additivity='not_additive') выводится подписью в шапке, чтобы
+  читатель не сложил столбец и не получил числа больше плана проекта.
   {% endcomment %}
   <div class="row g-3">
     <div class="col-lg-6">
@@ -172,7 +176,9 @@
           <h2 class="h6">По циклам</h2>
           <table class="table table-sm mb-0">
             <thead>
-              <tr><th scope="col">Цикл</th><th scope="col" class="text-end">План</th>
+              <tr><th scope="col">Цикл</th>
+                  <th scope="col" class="text-end" title="Раздел учтён в каждом цикле целиком — столбец не суммируется">
+                    План, ч-ч<br><span class="fw-normal small">по разделам цикла, не суммируется</span></th>
                   <th scope="col" class="text-end">Факт</th><th scope="col">Отклонение</th></tr>
             </thead>
             <tbody>
@@ -190,6 +196,11 @@
             {% endfor %}
             </tbody>
           </table>
+          <p class="small text-secondary mt-2 mb-0" data-role="plan-volume-cycles-additivity">
+            План раздела показан в каждом цикле, где есть его задания, поэтому
+            сумма по циклам <strong>больше</strong> плана проекта — это
+            приближение, а не разбивка плана по циклам.
+          </p>
         </div>
       </div>
     </div>
@@ -199,7 +210,9 @@
           <h2 class="h6">По этапам</h2>
           <table class="table table-sm mb-0">
             <thead>
-              <tr><th scope="col">Этап</th><th scope="col" class="text-end">План</th>
+              <tr><th scope="col">Этап</th>
+                  <th scope="col" class="text-end" title="Раздел входит в каждый этап своей области целиком — столбец не суммируется">
+                    План, ч-ч<br><span class="fw-normal small">по разделам этапа, не суммируется</span></th>
                   <th scope="col" class="text-end">Факт</th><th scope="col">Отклонение</th></tr>
             </thead>
             <tbody>
@@ -217,6 +230,11 @@
             {% endfor %}
             </tbody>
           </table>
+          <p class="small text-secondary mt-2 mb-0" data-role="plan-volume-stages-additivity">
+            Раздел входит в каждый этап своей области целиком, поэтому сумма по
+            этапам тоже <strong>больше</strong> плана проекта — приближение,
+            а не разбивка.
+          </p>
         </div>
       </div>
     </div>

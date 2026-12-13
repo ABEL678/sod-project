@@ -236,6 +236,97 @@ class PlanVolumeServiceTests(PlanVolumeTestBase):
         self.assertEqual(volume.plan_hours, Decimal('55.00'))
         self.assertEqual(volume.author, self.admin)
 
+    def test_developer_with_assignment_is_denied(self):
+        # Назначение `SectionAssignment` само по себе прав не даёт: по
+        # решению владельца план вводит руководитель раздела, поэтому
+        # разработчик с назначением получает отказ (аудит 2026-12-15, I-1).
+        # Раздел без руководителя — назначение на него не конфликтует с
+        # ограничением «один руководитель на раздел».
+        section = Section.objects.create(
+            project=self.project, code='ВК', name='Водоснабжение', order=3,
+        )
+        SectionAssignment.objects.create(
+            project=self.project, section=section,
+            user=self.dev, created_by=self.gip,
+        )
+        self.assertEqual(
+            managed_section_ids(self.dev, self.project), frozenset(),
+        )
+        self.assertFalse(
+            can_manage_section_plan(self.dev, self.project, section)
+        )
+        with self.assertRaises(PlanVolumeAccessDenied):
+            set_section_plan_volume(
+                actor=self.dev, project=self.project,
+                section=section, plan_hours='10',
+            )
+        self.assertFalse(
+            SectionPlanVolume.objects.filter(
+                project=self.project, section=section,
+            ).exists()
+        )
+
+    def test_gip_with_assignment_is_denied(self):
+        # Тот же случай для ГИПа: назначение не заменяет роль `group_leader`
+        # («ГИП плана не вводит» — запись в docs/PROGRESS.md).
+        section = Section.objects.create(
+            project=self.project, code='ВК', name='Водоснабжение', order=3,
+        )
+        SectionAssignment.objects.create(
+            project=self.project, section=section,
+            user=self.gip, created_by=self.gip,
+        )
+        self.assertEqual(
+            managed_section_ids(self.gip, self.project), frozenset(),
+        )
+        with self.assertRaises(PlanVolumeAccessDenied):
+            set_section_plan_volume(
+                actor=self.gip, project=self.project,
+                section=section, plan_hours='10',
+            )
+        # Настоящий руководитель своего раздела план поставить может.
+        volume = set_section_plan_volume(
+            actor=self.leader_a, project=self.project,
+            section=self.section_a, plan_hours='10',
+        )
+        self.assertEqual(volume.plan_hours, Decimal('10.00'))
+        self.assertEqual(volume.author, self.leader_a)
+
+    def test_admin_role_without_superuser_sets_plan_for_any_section(self):
+        # Ветка `role == 'admin'` (не суперпользователь) — отдельный путь
+        # прав: админ компании вводит план любого раздела своего проекта.
+        admin = User.objects.create_user('company_admin_pv', password='pass')
+        self._profile(admin, 'admin')
+
+        self.assertEqual(
+            managed_section_ids(admin, self.project),
+            frozenset({self.section_a.pk, self.section_b.pk}),
+        )
+        volume = set_section_plan_volume(
+            actor=admin, project=self.project,
+            section=self.section_b, plan_hours='70',
+        )
+        self.assertEqual(volume.plan_hours, Decimal('70.00'))
+        self.assertEqual(volume.author, admin)
+
+    def test_admin_of_other_company_is_denied(self):
+        # Админ чужой компании — не админ этого проекта: компания админа
+        # сверяется с компанией проекта.
+        foreign_admin = User.objects.create_user('foreign_admin_pv', password='pass')
+        self._profile(foreign_admin, 'admin', company=self.other_company)
+
+        self.assertEqual(
+            managed_section_ids(foreign_admin, self.project), frozenset(),
+        )
+        with self.assertRaises(PlanVolumeAccessDenied):
+            set_section_plan_volume(
+                actor=foreign_admin, project=self.project,
+                section=self.section_a, plan_hours='10',
+            )
+        self.assertFalse(
+            SectionPlanVolume.objects.filter(project=self.project).exists()
+        )
+
     def test_leader_of_other_company_is_denied(self):
         with self.assertRaises(PlanVolumeAccessDenied):
             set_section_plan_volume(
@@ -430,6 +521,55 @@ class PlanVolumeAggregationTests(PlanVolumeTestBase):
         self.assertEqual(stage['fact_hours'], '140.00')
         self.assertIsNone(stage['deviation_hours'])
         self.assertEqual(stage['section_codes'], ['АР'])
+        # План этапа помечен как неаддитивный (раздел входит в этап целиком).
+        self.assertEqual(stage['plan_additivity'], 'not_additive')
+        self.assertEqual(cycle['plan_additivity'], 'not_additive')
+
+    def test_cycles_plan_is_not_additive_and_marked(self):
+        # Раздел учтён в каждом цикле целиком: сумма плана по циклам больше
+        # плана проекта. Это приближение, и оно помечено в API и в UI
+        # (аудит 2026-12-15, I-2).
+        wave_2 = Wave.objects.create(
+            project=self.project, number=2, goal='Второй комплект',
+            start_date=date(2027, 1, 11), end_date=date(2027, 1, 25),
+            created_by=self.gip,
+        )
+        self._task('Задание АР во втором цикле', self.section_a, wave_2)
+        set_section_plan_volume(
+            actor=self.leader_a, project=self.project,
+            section=self.section_a, plan_hours='80',
+        )
+        set_section_plan_volume(
+            actor=self.leader_b, project=self.project,
+            section=self.section_b, plan_hours='50',
+        )
+
+        report = plan_volume_report(self.project)
+        project_plan = Decimal(report['project']['plan_hours'])
+        cycle_plan_sum = sum(
+            (Decimal(row['plan_hours']) for row in report['cycles']
+             if row['plan_hours'] is not None),
+            start=Decimal('0'),
+        )
+        # Неаддитивность — факт: раздел АР попал в оба цикла (80 + 80 + 50).
+        self.assertEqual(project_plan, Decimal('130.00'))
+        self.assertEqual(cycle_plan_sum, Decimal('210.00'))
+        self.assertGreater(cycle_plan_sum, project_plan)
+
+        self.assertEqual(
+            report['plan_additivity'],
+            {
+                'sections': 'additive',
+                'project': 'additive',
+                'cycles': 'not_additive',
+                'stages': 'not_additive',
+            },
+        )
+        for row in report['cycles']:
+            self.assertEqual(row['plan_additivity'], 'not_additive')
+            self.assertIn('не суммируется', row['reason'])
+        for row in report['sections']:
+            self.assertEqual(row['plan_additivity'], 'additive')
 
     def test_plan_is_project_scoped(self):
         set_section_plan_volume(
@@ -534,6 +674,33 @@ class PlanVolumeViewTests(PlanVolumeTestBase):
             {'section_id': self.section_a.pk, 'plan_hours': '120'},
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_form_post_by_developer_with_assignment_is_forbidden(self):
+        # Назначение на раздел не заменяет роль руководителя (I-1).
+        section = Section.objects.create(
+            project=self.project, code='ВК', name='Водоснабжение', order=3,
+        )
+        SectionAssignment.objects.create(
+            project=self.project, section=section,
+            user=self.dev, created_by=self.gip,
+        )
+        self.client.force_login(self.dev)
+        response = self.client.post(
+            self._url('section_plan_volume_set'),
+            {'section_id': section.pk, 'plan_hours': '120'},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(plan_volume_for_section(self.project, section))
+
+    def test_page_marks_cycle_plan_as_not_additive(self):
+        # UI обязан назвать приближение, а не показывать столбец «План» без
+        # оговорки: иначе читатель сложит циклы и получит больше плана.
+        self.client.force_login(self.leader_a)
+        response = self.client.get(self._url('section_plan_volumes'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-role="plan-volume-cycles-additivity"')
+        self.assertContains(response, 'data-role="plan-volume-stages-additivity"')
+        self.assertContains(response, 'не суммируется')
 
     def test_api_returns_sections_with_rights(self):
         self._estimate(self.task_a, '95')

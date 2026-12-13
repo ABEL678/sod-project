@@ -66,6 +66,16 @@ PLAN_BASIS = 'section_plan_volume'
 FACT_BASIS = 'task_target_section'
 UNIT = 'norm_hours'
 
+# Аддитивность плана по разрезам (правило «одно имя = одно число/смысл», I-7):
+# по разделам и по проекту план складывается честно (``PLAN_ADDITIVE``);
+# по циклам и этапам план раздела учитывается целиком в каждом цикле/этапе,
+# где раздел присутствует, поэтому сумма по строкам **больше** плана проекта
+# при двух и более циклах/этапах с одним разделом (``PLAN_NOT_ADDITIVE``).
+# Делить план разделов по циклам нечем (решения о таком делении нет), поэтому
+# величина названа приближением явно, а не выдана за разбивку.
+PLAN_ADDITIVE = 'additive'
+PLAN_NOT_ADDITIVE = 'not_additive'
+
 COMMENT_MAX_LENGTH = 255
 
 # Роли, которым ввод плана не разрешён, описаны в докстроке модуля:
@@ -115,7 +125,10 @@ def managed_section_ids(user: User | None, project: Project) -> frozenset[int]:
     """Разделы проекта, плановый объём которых пользователь вправе вводить.
 
     Руководитель раздела — только свои разделы (``SectionAssignment``,
-    пара «проект × раздел»); админ компании — все разделы проекта. Набор
+    пара «проект × раздел») и **только при** ``profile.role ==
+    'group_leader'``: назначение без нужной роли прав не даёт (проверка роли
+    стоит до выборки назначений). Админ компании — все разделы проекта, но
+    лишь своей компании. Набор
     считается одним запросом на вызов; кэш на инстансе пользователя — тот же
     приём, что у ``_assigned_section_ids`` в ``permissions``.
     """
@@ -135,6 +148,14 @@ def managed_section_ids(user: User | None, project: Project) -> frozenset[int]:
         return frozenset(
             Section.objects.filter(project=project).values_list('pk', flat=True)
         )
+    # Назначение на раздел само по себе прав не даёт: право ввода — у роли
+    # ``group_leader`` плюс назначение (то же правило, что
+    # ``permissions.check_write_permission`` и докстрока
+    # ``waves.domain.services.assign_section_leader``). Без этой проверки
+    # разработчик или ГИП с назначением сохранял бы план, хотя по решению
+    # владельца план — оценка руководителя раздела.
+    if role != _ROLE_GROUP_LEADER:
+        return frozenset()
     # Локальный импорт: набор назначений — отдельная модель, и домену оценок
     # она нужна только при проверке прав (порядок загрузки приложений).
     from storage.domain.models import SectionAssignment
@@ -418,6 +439,7 @@ def _section_row(section, volume, facts) -> dict:
         'state': 'no_plan',
         'reason': None,
         'approximation': False,
+        'plan_additivity': PLAN_ADDITIVE,
     }
 
     if plan is None:
@@ -471,6 +493,7 @@ def _project_block(rows) -> dict:
         'state': 'no_plan',
         'reason': None,
         'approximation': False,
+        'plan_additivity': PLAN_ADDITIVE,
     }
     if not planned:
         block['reason'] = (
@@ -539,6 +562,9 @@ def _cycle_rows(project: Project, facts, volumes, wave_ids=None) -> list:
             'deviation_hours': None,
             'deviation_ratio': None,
             'comparable': False,
+            # План раздела учтён здесь **целиком**, поэтому сумма плана по
+            # циклам не равна плану проекта: это приближение, а не разбивка.
+            'plan_additivity': PLAN_NOT_ADDITIVE,
             'state': 'no_plan',
             'reason': None,
         }
@@ -550,8 +576,11 @@ def _cycle_rows(project: Project, facts, volumes, wave_ids=None) -> list:
             continue
         row['state'] = 'plan_not_comparable'
         row['reason'] = (
-            'план раздела — объём по проекту целиком, факт цикла — его часть: '
-            'вычитать нельзя, отклонение считается по разделу и проекту'
+            'план раздела — объём по проекту целиком и учтён в каждом цикле, '
+            'где есть задания раздела, поэтому план по циклам не суммируется '
+            'в план проекта (приближение); факт цикла — только часть объёма '
+            'раздела, вычитать нельзя: отклонение считается по разделу и '
+            'проекту'
         )
         rows.append(row)
     return rows
@@ -614,10 +643,15 @@ def _stage_rows(project: Project, facts, volumes, wave_ids=None) -> list:
             'deviation_hours': None,
             'deviation_ratio': None,
             'comparable': False,
+            # Та же оговорка, что у циклов: план области этапа — сумма планов
+            # разделов целиком, а не доля этапа.
+            'plan_additivity': PLAN_NOT_ADDITIVE,
             'state': 'plan_not_comparable' if planned else 'no_plan',
             'reason': (
-                'план раздела — объём по проекту целиком, факт этапа — его '
-                'часть: отклонение считается по разделу и проекту'
+                'план раздела — объём по проекту целиком, и раздел входит в '
+                'каждый этап своей области, поэтому план по этапам не '
+                'суммируется в план проекта (приближение); факт этапа — часть '
+                'объёма: отклонение считается по разделу и проекту'
                 if planned else
                 'ни у одного раздела области этапа плановый объём не введён'
             ),
@@ -648,6 +682,15 @@ def plan_volume_report(project: Project, wave_ids=None) -> dict:
         'unit': UNIT,
         'sections': rows,
         'project': _project_block(rows),
+        # Аддитивность названа рядом с числами: сумма плана по циклам/этапам
+        # **не равна** плану проекта (раздел учтён целиком в каждом из них) —
+        # это приближение, и оно помечено, а не выдано за разбивку.
+        'plan_additivity': {
+            'sections': PLAN_ADDITIVE,
+            'project': PLAN_ADDITIVE,
+            'cycles': PLAN_NOT_ADDITIVE,
+            'stages': PLAN_NOT_ADDITIVE,
+        },
         'cycles': _cycle_rows(project, facts, volumes, wave_ids=wave_ids),
         'stages': _stage_rows(project, facts, volumes, wave_ids=wave_ids),
     }
@@ -674,7 +717,9 @@ def plan_volume_not_available_reason(report: dict) -> str | None:
 
 __all__ = [
     'FACT_BASIS',
+    'PLAN_ADDITIVE',
     'PLAN_BASIS',
+    'PLAN_NOT_ADDITIVE',
     'UNIT',
     'PlanVolumeAccessDenied',
     'PlanVolumeInputInvalid',
