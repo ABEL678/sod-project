@@ -220,55 +220,71 @@ class K5RouteTests(K5TestBase):
         self.assertNotIn('presentations', response.json())
 
 
-class K5BlockerFactsTests(K5TestBase):
-    """Сторож блокеров: исполнимое обоснование ``501`` и сигнал, что он устарел.
+class K5SourceFactsTests(K5TestBase):
+    """Источник К5 в СОД: модели и связи есть, снимок ещё не собирается.
 
-    Проверки намеренно фиксируют **отсутствие** — это не «анти-тест на фичу»,
-    а снимок состояния разведки. Каждая несёт текст «что делать, когда
-    покраснела», поэтому появление источника К5 не останется незамеченным:
-    маршрут перестал бы быть честной заглушкой.
+    До пакета Ф0.3 здесь стоял сторож отсутствия (``PresentationRecord`` нет,
+    у ``Issue`` нет связи с протоколом). Пакет Ф0.3 эти факты закрыл, поэтому
+    сторож стал проверкой готовности: модели на месте, у замечаний есть
+    протокол, а исход нельзя записать мимо доменного сервиса. Маршрут при этом
+    по-прежнему обязан отдавать ``501``: полевой схемы К5 в контракте нет
+    (ревизия 2.7), а строку снимка собирать пока не из чего — это решение
+    владельца, а не недоделка пакета.
     """
 
-    def test_presentation_source_models_absent(self):
-        """§1.1: ``PresentationRecord``/``PresentationOutcome`` — модели нет."""
+    def test_presentation_source_models_exist(self):
+        """§1.1: ``PresentationRecord``/``PresentationOutcome`` заведены Ф0.3."""
         known = {model.__name__ for model in apps.get_models()}
-        present = sorted(name for name in K5_SOURCE_MODELS if name in known)
+        missing = sorted(name for name in K5_SOURCE_MODELS if name not in known)
 
         self.assertEqual(
-            present, [],
-            'Пакет Ф0.3 приземлил модели источника К5 {}. Теперь маршрут '
-            'обязан отдавать снимок k5-presentations-v1 вместо 501: '
-            'перепишите K5RouteTests и '
-            'external_api.views.ProjectPresentationsView, шаг — '
-            'MASTER_SPEC Ф3.3.'.format(present),
+            missing, [],
+            'Модели источника К5 {} исчезли. Снимок К5 без них собрать '
+            'нельзя: см. пакет Ф0.3 и docs/MASTER_SPEC_4.0.md §7.'.format(
+                missing,
+            ),
         )
 
-    def test_issue_has_no_stage_binding(self):
-        """У ``Issue`` нет связи с циклом/комплектом/этапом — замечания вне этапа.
+    def test_issue_is_linked_to_presentation(self):
+        """Замечание предъявления относится к протоколу, а не «висит» отдельно.
 
-        Область стража — **прямые** FK/M2M на ``Wave``/``Increment``/
-        ``SpineReleaseStage`` (``STAGE_BINDING_TARGETS``). Связь ``Issue`` с
-        протоколом (``PresentationRecord``) сюда не входит намеренно: это
-        штатный путь А плана Ф0.3, а появление самой модели ловит
-        ``test_presentation_source_models_absent`` (правка К5-S1 — страж не
-        обещает больше, чем проверяет).
+        Через ``Issue.presentation → PresentationRecord.wave`` замечание
+        получает цикл и этап выпуска (``release_stage_external_id``) — это и
+        есть условие включения ``remarks[]`` в снимок К5 (вопрос К5-3).
         """
-        bound = sorted(
-            field.name
-            for field in Issue._meta.get_fields()
-            if (
-                field.is_relation
-                and field.related_model is not None
-                and field.related_model.__name__ in STAGE_BINDING_TARGETS
-            )
+        relation = [
+            field for field in Issue._meta.get_fields()
+            if field.is_relation and getattr(field, 'name', '') == 'presentation'
+        ]
+
+        self.assertEqual(len(relation), 1)
+        self.assertEqual(relation[0].related_model.__name__, 'PresentationRecord')
+        self.assertTrue(relation[0].null)
+
+    def test_outcome_cannot_be_written_outside_service(self):
+        """§7.2/К5-A1: исход не создаётся и не правится в обход сервиса.
+
+        Проверка на уровне QuerySet (``update``) и на уровне БД (триггер
+        ``waves/0008``) — в ``waves.tests.test_presentation_protocol``;
+        здесь фиксируется, что маршрут не может наполнить К5 «своими руками»
+        и что перечень исходов не расширяется молча.
+        """
+        from waves.domain.presentation_models import (
+            PresentationOutcome,
+            presentation_external_id,
         )
 
         self.assertEqual(
-            bound, [],
-            'У Issue появилась связь с этапом {}. Это снимает блокер '
-            '«замечания не относятся к этапу»: включайте remarks[] в снимок '
-            'К5 и переписывайте тесты заглушки.'.format(bound),
+            {value for value in PresentationOutcome.Outcome.values},
+            {'accepted', 'accepted_with_remarks', 'rejected'},
         )
+        self.assertEqual(presentation_external_id('P1', 3), 'pres:P1:3')
+        with self.assertRaises(ValueError):
+            PresentationOutcome.objects.all().update(outcome='accepted')
+        increment_fields = {
+            field.name for field in Increment._meta.get_fields()
+        }
+        self.assertIn('presentation_record', increment_fields)
 
     def test_presentation_outcome_guard_covers_save_only(self):
         """Сторож смены статуса закрывает ``save()`` и **не** закрывает ORM-обходы.
