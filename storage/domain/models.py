@@ -2479,3 +2479,11 @@ from storage.domain.spine_models import (  # noqa: E402,F401
     SpineReleaseStage,
     SpineReleaseStageMilestone,
 )
+
+# Ф2.1 (R4), шаг 1: оценки заданий в нормо-часах — отдельный модуль по тому же
+# правилу «файл ≤ 800 строк»; импорт здесь, иначе ``makemigrations`` моделей не
+# увидит.
+from storage.domain.estimate_models import (  # noqa: E402,F401
+    TaskEstimate,
+    TaskEstimateChange,
+)

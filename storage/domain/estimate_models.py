@@ -1,0 +1,258 @@
+"""Оценки заданий в нормо-часах — Ф2.1, R4 (шаг 1).
+
+Источник истины по составу работ и оценкам — ГИП: ``BacklogItem`` приходит в
+СОД потоком К1 вниз и сохраняется как
+:class:`storage.domain.spine_models.SpineBacklogItem`; ключ обмена —
+``external_id`` ГИП (контракт ``docs/SPINE_CONTRACTS_K1_K5.md`` §1.1 — оценки
+нормо-часов правда ГИП).
+
+Требование R4: «оценки заданий в нормо-часах (источник — ``BacklogItem`` по
+``external_id``; **локальная корректировка с автором**)». Отсюда три решения
+этой модели:
+
+1. Оценка живёт **на задании СОД** (``DesignTask``), потому что скорость цикла
+   считается по заданиям принятых комплектов, а сам расчёт — следующий шаг
+   Ф2.1/Ф2.2; здесь важно, чтобы данные для него уже были.
+2. Связь с ГИП — **через ``external_id`` элемента состава работ**, а не через
+   FK на ``spine_backlog_item``: состав работ К1 — миррор присланного ГИП
+   (пакет К1 принят, контракт спайна этот шаг не трогает), а элемент может
+   быть переслан повторно с новой версией факта. Ключ обмена — ``external_id``,
+   и он же хранится рядом с оценкой.
+3. Локальная корректировка **с автором и прежним значением**: на строке
+   текущей оценки видны автор и ``previous_norm_hours`` (что было до
+   последнего изменения) — без джойна истории, чтобы список заданий читался
+   одним запросом; полная история изменений — в
+   :class:`TaskEstimateChange` (append-only).
+"""
+
+from django.conf import settings
+from django.db import models
+
+
+class TaskEstimate(models.Model):
+    """Текущая оценка задания в нормо-часах (локальная корректировка с автором).
+
+    Одна строка на задание (``uniq_task_estimate_task``): скорость цикла и
+    форма 10 читают оценку задания, а не набор частичных оценок. Если у
+    задания несколько элементов состава работ, ``backlog_external_id``
+    указывает на тот, оценку которого СОД корректирует (на шаге 1 Ф2.1 —
+    один элемент на задание; расширение до нескольких строк потребует
+    отдельного решения владельца и смены уникальности).
+    """
+
+    class Source(models.TextChoices):
+        # Значение равно оценке ГИП, принятой по К1.
+        GIP = 'gip', 'Из ГИП'
+        # Значение отличается от оценки ГИП — локальная корректировка СОД.
+        LOCAL = 'local', 'Локальная корректировка'
+
+    project = models.ForeignKey(
+        'storage.Project',
+        on_delete=models.CASCADE,
+        related_name='task_estimates',
+        verbose_name='Проект',
+    )
+    task = models.ForeignKey(
+        'storage.DesignTask',
+        on_delete=models.CASCADE,
+        related_name='estimates',
+        verbose_name='Задание',
+    )
+    # Ключ обмена К1: ``external_id`` элемента состава работ ГИП. Пустая
+    # строка — задание без элемента состава работ (локальное задание СОД).
+    backlog_external_id = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='Внешний ID элемента состава работ (ГИП)',
+    )
+    norm_hours = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        verbose_name='Оценка, нормо-часы',
+    )
+    # Значение до последнего изменения: требование R4 «видно, какое значение
+    # было до этого» без чтения истории. None — оценка ещё не менялась.
+    previous_norm_hours = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Прежняя оценка, нормо-часы',
+    )
+    # Оценка ГИП на момент привязки/изменения — чтобы расхождение
+    # «ГИП прислал X, СОД поставил Y» было видно без чтения реестра К1.
+    gip_norm_hours = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Оценка ГИП, нормо-часы',
+    )
+    source = models.CharField(
+        max_length=10,
+        choices=Source.choices,
+        default=Source.LOCAL,
+        verbose_name='Источник значения',
+    )
+    # Автор изменения. SET_NULL, а не PROTECT: увольнение сотрудника не
+    # должно блокировать задания, но история изменений хранит автора
+    # отдельной строкой (TaskEstimateChange.author — PROTECT).
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='authored_task_estimates',
+        verbose_name='Кто изменил',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата создания')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Дата изменения')
+
+    class Meta:
+        db_table = 'storage_task_estimate'
+        ordering = ['task_id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['project', 'task'],
+                name='uniq_task_estimate_task',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(norm_hours__gt=0),
+                name='task_estimate_norm_hours_positive',
+            ),
+        ]
+        indexes = [
+            # Чтение оценок проекта по циклу: фильтр «по циклам» и будущая
+            # скорость цикла (К4) идут через проектные/цикловые выборки.
+            models.Index(
+                fields=['project', 'backlog_external_id'],
+                name='task_estimate_backlog_idx',
+            ),
+        ]
+        verbose_name = 'Оценка задания (нормо-часы)'
+        verbose_name_plural = 'Оценки заданий (нормо-часы)'
+
+    def __str__(self):
+        return f'{self.task_id}: {self.norm_hours} н/ч'
+
+    @property
+    def is_local_adjustment(self) -> bool:
+        """Отличается ли локальная оценка от присланной ГИП."""
+        return (
+            self.source == self.Source.LOCAL
+            and self.gip_norm_hours is not None
+            and self.norm_hours != self.gip_norm_hours
+        )
+
+    @property
+    def has_author_history(self) -> bool:
+        """Было ли уже изменение оценки (есть прежнее значение)."""
+        return self.previous_norm_hours is not None
+
+    def as_dict(self) -> dict:
+        """Представление для JSON-API: числа строками, даты ISO 8601."""
+        return {
+            'id': self.pk,
+            'task_id': self.task_id,
+            'backlog_external_id': self.backlog_external_id,
+            'norm_hours': str(self.norm_hours),
+            'previous_norm_hours': (
+                None if self.previous_norm_hours is None
+                else str(self.previous_norm_hours)
+            ),
+            'gip_norm_hours': (
+                None if self.gip_norm_hours is None else str(self.gip_norm_hours)
+            ),
+            'source': self.source,
+            'source_label': self.get_source_display(),
+            'is_local_adjustment': self.is_local_adjustment,
+            'author_id': self.author_id,
+            'author_name': (
+                None if self.author is None
+                else (self.author.get_full_name() or self.author.username)
+            ),
+            'updated_at': self.updated_at.isoformat(),
+        }
+
+
+class TaskEstimateChange(models.Model):
+    """История изменений оценки задания — append-only (R4, «с автором»).
+
+    Одна строка на фактическое изменение значения. Повторное сохранение того
+    же значения не пишет строку (см.
+    :func:`storage.domain.services.task_estimates.set_estimate`): иначе
+    история перестала бы отвечать на вопрос «что и когда реально менялось».
+    """
+
+    estimate = models.ForeignKey(
+        TaskEstimate,
+        on_delete=models.CASCADE,
+        related_name='changes',
+        verbose_name='Оценка',
+    )
+    # None — первая запись оценки (прежнего значения не было).
+    norm_hours_old = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Было, нормо-часы',
+    )
+    norm_hours_new = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        verbose_name='Стало, нормо-часы',
+    )
+    # PROTECT, как в журналах статусов (WaveStatusLog.changed_by): автора
+    # изменения истории «терять» нельзя, поэтому удаление пользователя
+    # требует сначала разобраться с журналом.
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='task_estimate_changes',
+        verbose_name='Кто изменил',
+    )
+    comment = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Комментарий',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата изменения')
+
+    class Meta:
+        db_table = 'storage_task_estimate_change'
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(
+                fields=['estimate', 'created_at'],
+                name='task_estimate_change_idx',
+            ),
+        ]
+        verbose_name = 'Изменение оценки задания'
+        verbose_name_plural = 'Изменения оценок заданий'
+
+    def __str__(self):
+        return f'{self.estimate_id}: {self.norm_hours_old} → {self.norm_hours_new}'
+
+    def as_dict(self) -> dict:
+        """Представление для JSON-API: числа строками, даты ISO 8601."""
+        return {
+            'id': self.pk,
+            'estimate_id': self.estimate_id,
+            'norm_hours_old': (
+                None if self.norm_hours_old is None else str(self.norm_hours_old)
+            ),
+            'norm_hours_new': str(self.norm_hours_new),
+            'author_id': self.author_id,
+            'author_name': (
+                self.author.get_full_name() or self.author.username
+                if self.author is not None else None
+            ),
+            'comment': self.comment,
+            'created_at': self.created_at.isoformat(),
+        }
