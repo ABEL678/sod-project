@@ -30,7 +30,7 @@ from storage.domain.services import (
     estimates_by_task,
     estimates_for_project,
     filter_tasks_by_cycle,
-    norm_hours_totals_by_cycle,
+    norm_hours_totals_by_cycle_all,
     parse_cycle_filter,
     parse_norm_hours,
     set_estimate,
@@ -310,7 +310,7 @@ class EstimateServiceTests(EstimateTestBase):
             norm_hours='1',
         )
 
-        totals = {row['wave_id']: row for row in norm_hours_totals_by_cycle(self.project)}
+        totals = {row['wave_id']: row for row in norm_hours_totals_by_cycle_all(self.project)}
         self.assertEqual(totals[self.wave_1.pk]['total_norm_hours'], '8.00')
         self.assertEqual(totals[self.wave_2.pk]['total_norm_hours'], '2.50')
         self.assertEqual(totals[self.wave_2.pk]['tasks_count'], 1)
@@ -428,11 +428,11 @@ class TaskEstimateApiTests(EstimateTestBase):
 
         everything = self.client.get(self.api_url).json()
         self.assertEqual(len(everything['estimates']), 2)
-        self.assertEqual(everything['total_norm_hours'], '9.50')
+        self.assertEqual(everything['total_norm_hours_project'], '9.50')
 
         only_first = self.client.get(self.api_url, {'cycle': self.wave_1.pk}).json()
         self.assertEqual([row['task_id'] for row in only_first['estimates']], [self.task_in_wave.pk])
-        self.assertEqual(only_first['total_norm_hours'], '8.00')
+        self.assertEqual(only_first['total_norm_hours_project'], '8.00')
         self.assertEqual(only_first['cycle_filter'], str(self.wave_1.pk))
 
         unassigned = self.client.get(self.api_url, {'cycle': CYCLE_FILTER_UNASSIGNED}).json()

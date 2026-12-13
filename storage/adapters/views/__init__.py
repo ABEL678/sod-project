@@ -67,6 +67,7 @@ from .tasks_matrix import (
 
 # Ф2.1 (R4), шаг 1: оценки заданий в нормо-часах и фильтр «по циклам».
 from .task_estimates import (
+    TaskEstimateHistoryApiView,
     TaskEstimateSetView,
     TaskEstimatesApiView,
     TaskListApiView,

@@ -123,6 +123,12 @@ urlpatterns = [
         views.TaskEstimateSetView.as_view(),
         name='task_estimate_set',
     ),
+    # Читаемый путь к полной истории оценок задания (R4, S-1 аудита Ф2.1).
+    path(
+        'projects/<int:project_id>/tasks/<int:task_id>/estimate/history/',
+        views.TaskEstimateHistoryApiView.as_view(),
+        name='task_estimate_history_api',
+    ),
     # Этап R2: RFI — запросы информации
     path(
         'projects/<int:project_id>/rfis/new/',

@@ -35,6 +35,7 @@ from storage.domain.services import (
     check_zone_permission,
     cycle_choices,
     estimates_by_task,
+    backlog_choices as estimate_backlog_choices,
     get_accessible_documents,
     get_flat_folders,
     get_folder_mark_id,
@@ -653,6 +654,12 @@ class _ProjectContextMixin:
             )
             task.can_edit_estimate = can_edit_estimates
 
+        # I-5 аудита Ф2.1: через интерфейс привязку к элементу состава работ
+        # ГИП задать было нельзя (скрытое поле брало значение только из уже
+        # существующей оценки, у нового задания оно пустое). Даём выбор
+        # элемента принятого состава работ проекта (К1) в форме оценки.
+        backlog_choices = estimate_backlog_choices(project)
+
         return {
             'tasks': tasks,
             'task_segments': segments,
@@ -677,6 +684,8 @@ class _ProjectContextMixin:
             'task_cycle_filter_value': cycle_filter_value(task_cycle),
             'cycle_choices': project_cycle_choices,
             'can_manage_estimates': can_edit_estimates,
+            # Выбор элемента состава работ ГИП для привязки оценки (I-5).
+            'backlog_choices': backlog_choices,
         }
 
     def _get_issues_context(self, user, project):

@@ -633,6 +633,9 @@ def apply_backlog(*, project, payload_version, release_stage_external_id,
     facts = []
     accepted = 0
     duplicates = 0
+    # Ключи элементов, которые в этом пакете дошли до хранилища: по ним
+    # обновляется снимок оценки ГИП у оценок СОД (хук I-4, см. ниже).
+    stored_external_ids = []
 
     with transaction.atomic():
         # Строка проекта сериализует приём состава в его пределах: две
@@ -670,6 +673,17 @@ def apply_backlog(*, project, payload_version, release_stage_external_id,
                 duplicates += 1
             else:
                 accepted += 1
+            stored_external_ids.append(item['external_id'])
+
+        # Ф2.1 (R4): переприём К1 обновляет снимок оценки ГИП у оценок СОД,
+        # привязанных к этим элементам (``gip_norm_hours``), но не трогает
+        # локальное значение — расхождение «ГИП прислал X, СОД поставил Y»
+        # остаётся видимым. Шаг только пишет строку истории, контракт К1
+        # (ответ, состав, статусы) не меняется. Локальный импорт — чтобы
+        # сервис приёма не тянул модель оценок при обычном приёме.
+        from storage.domain.services import task_estimates
+
+        task_estimates.sync_gip_snapshots(project, stored_external_ids)
 
     if rejected and (accepted or duplicates):
         status = STATUS_PARTIAL

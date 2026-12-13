@@ -25,8 +25,22 @@
    :class:`TaskEstimateChange` (append-only).
 """
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
+
+# Границы оценки — единственный источник для сервиса, модели и миграции.
+# Нижняя — шаг квантования поля (``decimal_places=2``), верхняя — предел
+# ``DecimalField(max_digits=10, decimal_places=2)``: больше в поле физически
+# не влезет, поэтому «принять и обрезать» хуже, чем отказать.
+NORM_HOURS_MIN = Decimal('0.01')
+NORM_HOURS_MAX = Decimal('99999.99')
+NORM_HOURS_QUANTUM = Decimal('0.01')
+
+
+class EstimateHistoryImmutable(ValueError):
+    """Попытка изменить/удалить строку истории оценок (append-only)."""
 
 
 class TaskEstimate(models.Model):
@@ -119,9 +133,35 @@ class TaskEstimate(models.Model):
                 fields=['project', 'task'],
                 name='uniq_task_estimate_task',
             ),
+            # Границы держатся в БД, а не только в сервисе: мусор нельзя
+            # вставить мимо API (скрипт/ORM/админка) — иначе он попадёт в
+            # агрегаты К4 и в форму 10.
             models.CheckConstraint(
-                condition=models.Q(norm_hours__gt=0),
-                name='task_estimate_norm_hours_positive',
+                condition=(
+                    models.Q(norm_hours__gte=NORM_HOURS_MIN)
+                    & models.Q(norm_hours__lte=NORM_HOURS_MAX)
+                ),
+                name='task_estimate_norm_hours_range',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(previous_norm_hours__isnull=True)
+                    | (
+                        models.Q(previous_norm_hours__gte=NORM_HOURS_MIN)
+                        & models.Q(previous_norm_hours__lte=NORM_HOURS_MAX)
+                    )
+                ),
+                name='task_estimate_previous_range',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(gip_norm_hours__isnull=True)
+                    | (
+                        models.Q(gip_norm_hours__gte=Decimal('0'))
+                        & models.Q(gip_norm_hours__lte=NORM_HOURS_MAX)
+                    )
+                ),
+                name='task_estimate_gip_range',
             ),
         ]
         indexes = [
@@ -178,20 +218,72 @@ class TaskEstimate(models.Model):
         }
 
 
+class TaskEstimateChangeQuerySet(models.QuerySet):
+    """История оценок — append-only: правка и удаление строк запрещены.
+
+    Запрет стоит на уровне модели/QuerySet, потому что «append-only по
+    соглашению» не защищает: один ``queryset.update(...)`` переписал бы
+    историю молча. Дополнительно в БД стоит триггер (миграция ``0068``),
+    который отбивает ``UPDATE``/``DELETE`` в обход ORM.
+    """
+
+    def update(self, **kwargs):
+        raise EstimateHistoryImmutable(
+            'история оценок append-only: изменение строк запрещено'
+        )
+
+    def delete(self):
+        raise EstimateHistoryImmutable(
+            'история оценок append-only: удаление строк запрещено'
+        )
+
+
 class TaskEstimateChange(models.Model):
     """История изменений оценки задания — append-only (R4, «с автором»).
 
-    Одна строка на фактическое изменение значения. Повторное сохранение того
-    же значения не пишет строку (см.
-    :func:`storage.domain.services.task_estimates.set_estimate`): иначе
-    история перестала бы отвечать на вопрос «что и когда реально менялось».
+    Одна строка на **фактическое** изменение. Записываются три вида событий
+    (``kind``):
+
+    * ``value`` — изменилось само значение нормо-часов;
+    * ``binding`` — изменилась привязка к элементу состава работ ГИП
+      (в том числе явное открепление) — это отдельный факт, а не «правка
+      числа», поэтому он не смешивается со сменой значения;
+    * ``gip_snapshot`` — обновился снимок оценки ГИП (переприём К1) без
+      изменения локального значения.
+
+    Строка не переписывается и не удаляется: ``save()`` на существующей
+    строке и ``delete()`` поднимают :class:`EstimateHistoryImmutable`,
+    ``QuerySet.update()/delete()`` — тоже. ``estimate`` — ``PROTECT``:
+    история не должна уезжать каскадом от удаления задания/проекта;
+    удаление оценки с историей требует явного решения, а не тихого CASCADE.
     """
+
+    class Kind(models.TextChoices):
+        VALUE = 'value', 'Значение'
+        BINDING = 'binding', 'Привязка к элементу состава работ'
+        GIP_SNAPSHOT = 'gip_snapshot', 'Снимок оценки ГИП'
+
+    class ActorKind(models.TextChoices):
+        USER = 'user', 'Пользователь'
+        SYSTEM_K1 = 'system_k1', 'Приём К1 (автоматически)'
 
     estimate = models.ForeignKey(
         TaskEstimate,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name='changes',
         verbose_name='Оценка',
+    )
+    kind = models.CharField(
+        max_length=20,
+        choices=Kind.choices,
+        default=Kind.VALUE,
+        verbose_name='Вид изменения',
+    )
+    actor_kind = models.CharField(
+        max_length=20,
+        choices=ActorKind.choices,
+        default=ActorKind.USER,
+        verbose_name='Кто инициировал',
     )
     # None — первая запись оценки (прежнего значения не было).
     norm_hours_old = models.DecimalField(
@@ -207,12 +299,45 @@ class TaskEstimateChange(models.Model):
         decimal_places=2,
         verbose_name='Стало, нормо-часы',
     )
+    # Что было и что стало по привязке к К1 — для записей ``binding``.
+    backlog_external_id_old = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='Была привязка (external_id)',
+    )
+    backlog_external_id_new = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='Стала привязка (external_id)',
+    )
+    # Снимок оценки ГИП до/после — для записей ``gip_snapshot``.
+    gip_norm_hours_old = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Была оценка ГИП, нормо-часы',
+    )
+    gip_norm_hours_new = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Стала оценка ГИП, нормо-часы',
+    )
     # PROTECT, как в журналах статусов (WaveStatusLog.changed_by): автора
     # изменения истории «терять» нельзя, поэтому удаление пользователя
-    # требует сначала разобраться с журналом.
+    # требует сначала разобраться с журналом. ``null`` — изменение
+    # инициировано приёмом К1 (``actor_kind=system_k1``), автора-человека нет.
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name='task_estimate_changes',
         verbose_name='Кто изменил',
     )
@@ -223,6 +348,8 @@ class TaskEstimateChange(models.Model):
         verbose_name='Комментарий',
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='Дата изменения')
+
+    objects = TaskEstimateChangeQuerySet.as_manager()
 
     class Meta:
         db_table = 'storage_task_estimate_change'
@@ -237,21 +364,63 @@ class TaskEstimateChange(models.Model):
         verbose_name_plural = 'Изменения оценок заданий'
 
     def __str__(self):
-        return f'{self.estimate_id}: {self.norm_hours_old} → {self.norm_hours_new}'
+        return f'{self.estimate_id}: {self.description}'
+
+    def save(self, *args, **kwargs):
+        """Запрет перезаписи строки истории (append-only)."""
+        if not self._state.adding or self.pk is not None:
+            raise EstimateHistoryImmutable(
+                'история оценок append-only: изменение строк запрещено'
+            )
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        """Запрет удаления строки истории (append-only)."""
+        raise EstimateHistoryImmutable(
+            'история оценок append-only: удаление строк запрещено'
+        )
+
+    @property
+    def description(self) -> str:
+        """Человекочитаемая суть записи (для API и будущего UI истории)."""
+        if self.kind == self.Kind.BINDING:
+            old = self.backlog_external_id_old or '—'
+            new = self.backlog_external_id_new or '—'
+            return f'привязка к составу работ ГИП: {old} → {new}'
+        if self.kind == self.Kind.GIP_SNAPSHOT:
+            old = '—' if self.gip_norm_hours_old is None else self.gip_norm_hours_old
+            return f'оценка ГИП: {old} → {self.gip_norm_hours_new}'
+        old = '—' if self.norm_hours_old is None else self.norm_hours_old
+        return f'оценка: {old} → {self.norm_hours_new}'
 
     def as_dict(self) -> dict:
         """Представление для JSON-API: числа строками, даты ISO 8601."""
         return {
             'id': self.pk,
             'estimate_id': self.estimate_id,
+            'kind': self.kind,
+            'kind_label': self.get_kind_display(),
+            'actor_kind': self.actor_kind,
+            'actor_kind_label': self.get_actor_kind_display(),
             'norm_hours_old': (
                 None if self.norm_hours_old is None else str(self.norm_hours_old)
             ),
             'norm_hours_new': str(self.norm_hours_new),
+            'backlog_external_id_old': self.backlog_external_id_old,
+            'backlog_external_id_new': self.backlog_external_id_new,
+            'gip_norm_hours_old': (
+                None if self.gip_norm_hours_old is None
+                else str(self.gip_norm_hours_old)
+            ),
+            'gip_norm_hours_new': (
+                None if self.gip_norm_hours_new is None
+                else str(self.gip_norm_hours_new)
+            ),
+            'description': self.description,
             'author_id': self.author_id,
             'author_name': (
-                self.author.get_full_name() or self.author.username
-                if self.author is not None else None
+                None if self.author is None
+                else (self.author.get_full_name() or self.author.username)
             ),
             'comment': self.comment,
             'created_at': self.created_at.isoformat(),

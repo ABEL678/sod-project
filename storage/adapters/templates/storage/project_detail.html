@@ -806,16 +806,32 @@
                                                         <summary class="small text-decoration-none">Изменить</summary>
                                                         <form method="post"
                                                               action="{% url 'storage:task_estimate_set' project.pk task.pk %}"
-                                                              class="d-flex gap-1 mt-1 align-items-center"
+                                                              class="d-flex flex-column gap-1 mt-1"
                                                               data-role="task-estimate-form">
                                                             {% csrf_token %}
                                                             <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                                                            <input type="hidden" name="backlog_external_id" value="{{ task.estimate_backlog_external_id }}">
-                                                            <input type="number" name="norm_hours" step="0.01" min="0.01" max="99999.99"
-                                                                   value="{{ task.estimate_norm_hours|default_if_none:'' }}"
-                                                                   class="form-control form-control-sm" style="width: 6rem;"
-                                                                   aria-label="Нормо-часы" required>
-                                                            <button type="submit" class="btn btn-sm btn-outline-secondary">ОК</button>
+                                                            <div class="d-flex gap-1 align-items-center">
+                                                                <input type="number" name="norm_hours" step="0.01" min="0.01" max="99999.99"
+                                                                       value="{{ task.estimate_norm_hours|default_if_none:'' }}"
+                                                                       class="form-control form-control-sm" style="width: 6rem;"
+                                                                       aria-label="Нормо-часы" required>
+                                                                <button type="submit" class="btn btn-sm btn-outline-secondary">ОК</button>
+                                                            </div>
+                                                            {# Ф2.1 (I-5): выбор элемента состава работ ГИП — привязка к К1 #}
+                                                            {# задаётся явно. Пустой выбор — осознанное открепление (пишется #}
+                                                            {# в историю оценок). #}
+                                                            <select name="backlog_external_id"
+                                                                    class="form-select form-select-sm"
+                                                                    data-role="task-estimate-backlog"
+                                                                    aria-label="Элемент состава работ ГИП">
+                                                                <option value="">— без привязки к составу работ —</option>
+                                                                {% for item in backlog_choices %}
+                                                                    <option value="{{ item.external_id }}"
+                                                                            {% if item.external_id == task.estimate_backlog_external_id %}selected{% endif %}>
+                                                                        {{ item.external_id }} · {{ item.formulation|truncatechars:60 }}{% if item.gip_norm_hours %} (ГИП: {{ item.gip_norm_hours|floatformat:"-2" }}){% endif %}
+                                                                    </option>
+                                                                {% endfor %}
+                                                            </select>
                                                         </form>
                                                     </details>
                                                 {% endif %}

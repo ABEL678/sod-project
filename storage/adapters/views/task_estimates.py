@@ -9,7 +9,19 @@
 * ``GET  /projects/<id>/estimates/api/`` — оценки проекта, фильтр ``?cycle=``;
 * ``POST /projects/<id>/estimates/api/`` — задать/скорректировать оценку;
 * ``GET  /projects/<id>/tasks/api/`` — список заданий с фильтром ``?cycle=``;
-* ``POST /projects/<id>/tasks/<task_id>/estimate/`` — форма вкладки заданий.
+* ``POST /projects/<id>/tasks/<task_id>/estimate/`` — форма вкладки заданий;
+* ``GET  /projects/<id>/tasks/<task_id>/estimate/history/`` — история оценок
+  задания (R4: читаемый путь к полной истории).
+
+Суммы в API названы по разным понятиям (I-7), чтобы «одно имя» не означало
+два разных числа:
+
+* ``total_norm_hours_project`` — сумма оценок проекта с фильтром по циклу;
+* ``total_norm_hours_filtered`` — сумма по списку заданий после
+  ``role_filter`` и фильтра цикла (может отличаться от проектной);
+* ``totals_by_cycle_all`` — «сырая» сумма по всем оценкам цикла;
+* ``totals_by_cycle_accepted`` — сумма по циклам в статусе «завершён»
+  (вход в скорость цикла К4).
 """
 
 import json
@@ -21,6 +33,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 
 from storage.domain.models import DesignTask
@@ -48,7 +61,11 @@ def _estimates_tab_url(project) -> str:
 def _safe_next(request, project) -> str:
     """Куда вернуться после формы: только локальный путь проекта."""
     candidate = (request.POST.get('next') or '').strip()
-    if candidate.startswith('/') and not candidate.startswith('//'):
+    if candidate and url_has_allowed_host_and_scheme(
+        candidate,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
         return candidate
     return _estimates_tab_url(project)
 
@@ -98,7 +115,10 @@ class TaskEstimatesApiView(LoginRequiredMixin, View):
             ),
             'cycle_choices': choices,
             'can_manage': task_estimates.can_manage_estimates(request.user, project),
-            'total_norm_hours': str(total),
+            # Проектная сумма: все оценки проекта после фильтра по циклу
+            # (без role_filter и статусов) — I-7: имя не должно совпадать с
+            # суммой отфильтрованного списка заданий.
+            'total_norm_hours_project': str(total),
             'estimates': [
                 {
                     **row.as_dict(),
@@ -107,7 +127,14 @@ class TaskEstimatesApiView(LoginRequiredMixin, View):
                 }
                 for row in rows
             ],
-            'totals_by_cycle': task_estimates.norm_hours_totals_by_cycle(project),
+            # Два разных понятия — два разных имени (I-6): «все оценки цикла»
+            # и «оценки принятых циклов» (вход в скорость К4).
+            'totals_by_cycle_all': task_estimates.norm_hours_totals_by_cycle_all(
+                project,
+            ),
+            'totals_by_cycle_accepted': (
+                task_estimates.norm_hours_totals_by_cycle_accepted(project)
+            ),
         }
         return JsonResponse(payload)
 
@@ -135,7 +162,12 @@ class TaskEstimatesApiView(LoginRequiredMixin, View):
                 project=project,
                 task=task,
                 norm_hours=payload.get('norm_hours'),
-                backlog_external_id=payload.get('backlog_external_id', ''),
+                # B-1: ключа нет в запросе — привязку и снимок ГИП не меняем;
+                # явное `""` в теле — осознанное открепление с записью в
+                # историю.
+                backlog_external_id=payload.get(
+                    'backlog_external_id', task_estimates.UNSET_BINDING,
+                ),
                 comment=payload.get('comment', ''),
             )
         except task_estimates.EstimateAccessDenied:
@@ -185,7 +217,9 @@ class TaskListApiView(LoginRequiredMixin, View):
             ),
             'cycle_choices': choices,
             'tasks_count': len(tasks),
-            'total_norm_hours': str(sum(
+            # Сумма по отфильтрованному списку заданий (role_filter + цикл);
+            # проектная сумма — `total_norm_hours_project` в estimates api (I-7).
+            'total_norm_hours_filtered': str(sum(
                 (estimates[task.pk].norm_hours
                  for task in tasks if task.pk in estimates),
                 start=0,
@@ -193,6 +227,32 @@ class TaskListApiView(LoginRequiredMixin, View):
             'tasks': [
                 _task_payload(task, estimates.get(task.pk)) for task in tasks
             ],
+        })
+
+
+class TaskEstimateHistoryApiView(LoginRequiredMixin, View):
+    """История оценок задания (R4: путь к полной истории, S-1).
+
+    Читают все, у кого есть доступ к проекту (как и оценки в списке
+    заданий); запись идёт только через POST оценки и приём К1.
+    """
+
+    def get(self, request, project_id, task_id):
+        project = _project_or_404(request, project_id)
+        task = get_object_or_404(DesignTask, project=project, pk=task_id)
+        estimate = task_estimates.estimate_for_task(task)
+        return JsonResponse({
+            'project_id': project.pk,
+            'task_id': task.pk,
+            'task_title': task.title,
+            'can_manage': task_estimates.can_manage_estimates(request.user, project),
+            'estimate': None if estimate is None else estimate.as_dict(),
+            'history': (
+                [] if estimate is None else [
+                    change.as_dict()
+                    for change in task_estimates.history_for_estimate(estimate)
+                ]
+            ),
         })
 
 
@@ -209,7 +269,12 @@ class TaskEstimateSetView(LoginRequiredMixin, View):
                 project=project,
                 task=task,
                 norm_hours=request.POST.get('norm_hours'),
-                backlog_external_id=request.POST.get('backlog_external_id', ''),
+                # Форма всегда отправляет поле выбора: пустое значение —
+                # осознанное открепление от элемента состава работ, а
+                # отсутствие ключа — «привязку не менять» (B-1).
+                backlog_external_id=request.POST.get(
+                    'backlog_external_id', task_estimates.UNSET_BINDING,
+                ),
                 comment=request.POST.get('comment', ''),
             )
         except task_estimates.EstimateAccessDenied as exc:
