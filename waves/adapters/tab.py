@@ -45,8 +45,9 @@ def cycles_tab_context(user, project) -> dict:
         'waves_count': len(waves),
         'can_create_wave': can_manage_cycles(user, project),
         'can_manage_dod_templates': can_manage_dod_templates(user),
-        # Сводка скорости проекта: сумма принятых нормо-часов, число принятых
-        # комплектов и производная «нормо-часы на принятый цикл».
+        # Сводка скорости проекта: н/ч циклов с приёмкой (приближение — см.
+        # cycle_speed), число принятых комплектов и производная «н/ч на
+        # принятый цикл».
         'cycle_speed_summary': speed['summary'],
         'estimate_discrepancies': discrepancy_counts(project),
     }

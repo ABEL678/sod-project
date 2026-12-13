@@ -45,13 +45,15 @@
         <span class="fw-semibold">
             <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Скорость цикла
         </span>
-        <span class="small">
-            принято нормо-часов:
-            <span class="fw-semibold cde-tnum" data-role="cycle-speed-hours">{{ cycle_speed_summary.accepted_norm_hours|floatformat:"-2" }}</span>
+        <span class="small"
+              title="Приближение: связи «задание ↔ комплект» нет, поэтому в сумму входят нормо-часы всех заданий циклов, где есть приёмка">
+            н/ч циклов с приёмкой (приближение):
+            <span class="fw-semibold cde-tnum" data-role="cycle-speed-hours">{{ cycle_speed_summary.norm_hours_cycles_with_acceptance|floatformat:"-2" }}</span>
         </span>
         <span class="small">
-            принятых комплектов:
+            принято комплектов:
             <span class="fw-semibold cde-tnum" data-role="cycle-speed-increments">{{ cycle_speed_summary.accepted_increments_count }}</span>
+            из {{ cycle_speed_summary.increments_count }}
         </span>
         <span class="small">
             циклов с приёмкой:
@@ -72,9 +74,17 @@
             </span>
         {% endif %}
     </div>
-    <div class="small text-muted mt-1">
+    <div class="small text-muted mt-1" data-role="cycle-speed-note">
         Считается по оценкам заданий циклов, в которых есть принятый комплект
-        («принят» / «принят с замечаниями»). Прогноз и отклонение от плана
+        («принят» / «принят с замечаниями»). Связи «задание ↔ комплект» в СОД
+        пока нет, поэтому сумма — <strong>приближение</strong>: в неё входят
+        нормо-часы всех заданий цикла, а не только принятого объёма, и она
+        может быть завышена (только вверх). Это объём, а не темп: цифра растёт
+        скачком при приёмке первого комплекта цикла. Комплектов принято
+        {{ cycle_speed_summary.accepted_increments_count }} из
+        {{ cycle_speed_summary.increments_count }}, циклов с приёмкой
+        {{ cycle_speed_summary.cycles_accepted }} из
+        {{ cycle_speed_summary.cycles_total }}. Прогноз и отклонение от плана
         (К4) в этот шаг не входят.
     </div>
 </div>
@@ -97,12 +107,14 @@
                         заданий: {{ wave.tasks_count }}
                     </span>
                     {# Ф2.1, шаг 2: вклад цикла в скорость — только по принятым комплектам. #}
+                    {# Имя метрики говорит правду: н/ч ЦИКЛА, в котором есть приёмка, — #}
+                    {# приближение, а не «принятые нормо-часы». #}
                     <span class="badge {% if wave.speed.is_accepted %}text-bg-success{% else %}text-bg-light border{% endif %}"
                           data-role="wave-speed"
-                          title="{% if wave.speed.is_accepted %}Принято комплектов: {{ wave.speed.accepted_increments_count }}{% else %}Принятых комплектов в цикле нет — в скорость не входит{% endif %}">
+                          title="{% if wave.speed.is_accepted %}Приближение: в сумму входят н/ч всех заданий цикла, а не только принятого объёма. Принято комплектов: {{ wave.speed.accepted_increments_count }} из {{ wave.speed.increments_count }}{% else %}Принятых комплектов в цикле нет — в скорость не входит{% endif %}">
                         {% if wave.speed.is_accepted %}
-                            {{ wave.speed.accepted_norm_hours|floatformat:"-2" }} н/ч принято
-                            (комплектов: {{ wave.speed.accepted_increments_count }})
+                            {{ wave.speed.norm_hours_cycles_with_acceptance|floatformat:"-2" }} н/ч цикла
+                            (комплектов принято: {{ wave.speed.accepted_increments_count }} из {{ wave.speed.increments_count }})
                         {% else %}
                             не принято
                         {% endif %}

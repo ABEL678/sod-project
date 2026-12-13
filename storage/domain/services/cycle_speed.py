@@ -17,12 +17,20 @@
   на уровне задания в СОД пока невыразима: связи «задание ↔ комплект»
   (``DesignTask`` ↔ ``Increment``) нет, задание привязано к **циклу**
   (``DesignTask.wave``). Поэтому при наличии в цикле хотя бы одного принятого
-  комплекта в скорость цикла идут оценки всех его заданий — это ближайшее
-  выразимое приближение, и оно названо честно, а не выдано за точное
-  отнесение. Когда связь «задание ↔ комплект» появится, уточняется здесь
-  (одна точка), а не у потребителей;
-* **проверяемость**: рядом с суммой отдаётся число принятых комплектов и
-  число заданий — по ним значение можно пересчитать вручную.
+  комплекта в поле попадают нормо-часы **всех** заданий цикла.
+* **имя говорит правду о приближении.** Поле называется
+  ``norm_hours_cycles_with_acceptance`` — «н/ч циклов, в которых есть
+  приёмка», а не «принятые нормо-часы»: это объём, а не темп, и он
+  систематически завышен (только вверх; при ``K`` комплектах в цикле и одном
+  принятом — до ``(K−1)/K`` лишнего). Рядом в ``summary`` стоят явные признаки
+  — ``approximation: True`` и ``basis: 'cycles_with_acceptance'``, — чтобы
+  потребитель API (ГИП, К4, панель Ф2.2) не смог прочитать приближение как
+  точное значение. Плюс ``not_implemented`` в JSON-API перечисляет
+  ``task_level_acceptance``: «принятость» на уровне задания не реализована.
+  Когда связь «задание ↔ комплект» появится, уточняется здесь (одна точка),
+  а не у потребителей;
+* **проверяемость**: рядом с суммой отдаётся число принятых комплектов, всех
+  комплектов, циклов и заданий — по ним значение можно пересчитать вручную.
 
 Остаток требования К4 (прогноз, отклонение от плана) в этот шаг не входит —
 в ``docs/MASTER_SPEC_4.0.md`` это отмечено как R8-часть 2 и R20.
@@ -102,13 +110,21 @@ def cycle_speed(project) -> dict:
 
     Строка цикла: ``norm_hours`` (сумма оценок заданий цикла),
     ``tasks_count``, ``increments_count``, ``accepted_increments_count``,
-    ``is_accepted`` («есть принятый комплект») и ``accepted_norm_hours`` —
-    вклад цикла в скорость (ноль, если принятых комплектов нет).
+    ``is_accepted`` («есть принятый комплект») и
+    ``norm_hours_cycles_with_acceptance`` — вклад цикла в скорость: нормо-часы
+    этого цикла, если в нём есть приёмка, иначе ноль. **Это приближение**
+    (задание ↔ комплект невыразимо): в значение входят оценки всех заданий
+    цикла, а не только тех, что вошли в принятый комплект.
 
-    Сводка ``summary``: число циклов с принятыми комплектами, суммарные
-    принятые нормо-часы, число принятых комплектов и производная скорость
-    «нормо-часы на принятый цикл» (``None``, если принятых циклов нет —
-    ноль здесь означал бы «работали мгновенно», а не «данных нет»).
+    Сводка ``summary``: ``approximation`` (всегда ``True``) и
+    ``basis='cycles_with_acceptance'`` — признаки базы расчёта для
+    потребителя API; ``cycles_total`` / ``cycles_accepted``,
+    ``increments_count`` / ``accepted_increments_count`` — счётчики, по
+    которым цифру видно насквозь; ``norm_hours_cycles_with_acceptance`` —
+    сумма по циклам с приёмкой; ``norm_hours_per_accepted_cycle`` —
+    производная «нормо-часы на принятый цикл» (``None``, если принятых
+    циклов нет — ноль здесь означал бы «работали мгновенно», а не «данных
+    нет»).
     """
     from waves.domain.models import Wave
 
@@ -132,12 +148,18 @@ def cycle_speed(project) -> dict:
             'tasks_count': row.get('tasks') or 0,
             'norm_hours': hours,
             'is_accepted': accepted_count > 0,
-            'accepted_norm_hours': hours if accepted_count else Decimal('0'),
+            'norm_hours_cycles_with_acceptance': (
+                hours if accepted_count else Decimal('0')
+            ),
         })
 
     accepted_rows = [row for row in rows if row['is_accepted']]
     accepted_hours = sum(
-        (row['accepted_norm_hours'] for row in accepted_rows), Decimal('0'),
+        (
+            row['norm_hours_cycles_with_acceptance']
+            for row in accepted_rows
+        ),
+        Decimal('0'),
     )
     per_cycle = None
     if accepted_rows:
@@ -148,12 +170,17 @@ def cycle_speed(project) -> dict:
     return {
         'cycles': rows,
         'summary': {
+            # Признаки приближения рядом с числом, а не только в докстринге:
+            # иначе потребитель читает сумму как «принятые нормо-часы».
+            'approximation': True,
+            'basis': 'cycles_with_acceptance',
             'cycles_total': len(rows),
             'cycles_accepted': len(accepted_rows),
+            'increments_count': sum(total.values()),
             'accepted_increments_count': sum(
                 row['accepted_increments_count'] for row in accepted_rows
             ),
-            'accepted_norm_hours': accepted_hours,
+            'norm_hours_cycles_with_acceptance': accepted_hours,
             'norm_hours_per_accepted_cycle': per_cycle,
         },
     }
@@ -166,11 +193,18 @@ def _decimal_str(value) -> str | None:
 
 
 def speed_payload(data: dict) -> dict:
-    """Представление для JSON-API: числа строками, без потери точности."""
+    """Представление для JSON-API: числа строками, без потери точности.
+
+    Признаки приближения (``approximation`` / ``basis``) и счётчики сводки
+    проходят через это представление без изменений — потребитель видит базу
+    расчёта рядом с числом.
+    """
     summary = data['summary']
     return {
         'summary': summary | {
-            'accepted_norm_hours': _decimal_str(summary['accepted_norm_hours']),
+            'norm_hours_cycles_with_acceptance': _decimal_str(
+                summary['norm_hours_cycles_with_acceptance'],
+            ),
             'norm_hours_per_accepted_cycle': _decimal_str(
                 summary['norm_hours_per_accepted_cycle'],
             ),
@@ -178,7 +212,9 @@ def speed_payload(data: dict) -> dict:
         'cycles': [
             row | {
                 'norm_hours': _decimal_str(row['norm_hours']),
-                'accepted_norm_hours': _decimal_str(row['accepted_norm_hours']),
+                'norm_hours_cycles_with_acceptance': _decimal_str(
+                    row['norm_hours_cycles_with_acceptance'],
+                ),
             }
             for row in data['cycles']
         ],

@@ -41,7 +41,7 @@ class CycleSpeedApiTests(GipDecisionTestBase):
 
         payload = self._speed_api()
 
-        self.assertEqual(payload['summary']['accepted_norm_hours'], '8.00')
+        self.assertEqual(payload['summary']['norm_hours_cycles_with_acceptance'], '8.00')
         self.assertEqual(payload['summary']['accepted_increments_count'], 1)
         self.assertEqual(payload['summary']['cycles_accepted'], 1)
         self.assertEqual(payload['cycles'][0]['wave_id'], self.wave_1.pk)
@@ -49,7 +49,24 @@ class CycleSpeedApiTests(GipDecisionTestBase):
         self.assertEqual(payload['discrepancy_counts']['discrepancies_open'], 1)
         self.assertTrue(payload['can_manage'])
         # Остаток требования К4 назван явно: «не реализовано» ≠ «всё хорошо».
-        self.assertEqual(payload['not_implemented'], ['forecast', 'plan_deviation'])
+        # ``task_level_acceptance`` — признак приближения (MAJOR-1 аудита).
+        self.assertEqual(
+            payload['not_implemented'],
+            ['forecast', 'plan_deviation', 'task_level_acceptance'],
+        )
+
+    def test_speed_api_marks_approximation_and_basis(self):
+        """Сводка несёт базу расчёта: без неё число читается как точное."""
+        self._accept_increment(self.wave_1, 1)
+        self.client.force_login(self.gip)
+
+        summary = self._speed_api()['summary']
+
+        self.assertIs(summary['approximation'], True)
+        self.assertEqual(summary['basis'], 'cycles_with_acceptance')
+        self.assertEqual(summary['increments_count'], 1)
+        self.assertEqual(summary['accepted_increments_count'], 1)
+        self.assertNotIn('accepted_norm_hours', summary)
 
     def test_speed_api_ignores_unaccepted_increments(self):
         Increment.objects.create(
@@ -61,7 +78,7 @@ class CycleSpeedApiTests(GipDecisionTestBase):
 
         payload = self._speed_api()
 
-        self.assertEqual(payload['summary']['accepted_norm_hours'], '0.00')
+        self.assertEqual(payload['summary']['norm_hours_cycles_with_acceptance'], '0.00')
         self.assertIsNone(payload['summary']['norm_hours_per_accepted_cycle'])
         self.assertEqual(payload['cycles'][0]['accepted_increments_count'], 0)
 
@@ -183,9 +200,45 @@ class DiscrepancyUiTests(GipDecisionTestBase):
         self.assertContains(response, 'data-role="wave-speed"')
         self.assertContains(response, 'data-role="cycle-speed-discrepancies"')
         self.assertEqual(
-            response.context['cycle_speed_summary']['accepted_norm_hours'],
+            response.context['cycle_speed_summary']['norm_hours_cycles_with_acceptance'],
             Decimal('8.00'),
         )
         self.assertEqual(
             response.context['estimate_discrepancies']['discrepancies_open'], 1,
         )
+        # MAJOR-2 аудита: подпись говорит правду — это н/ч циклов с приёмкой
+        # (приближение), а не «принято нормо-часов».
+        self.assertContains(response, 'н/ч циклов с приёмкой (приближение)')
+        self.assertContains(response, 'data-role="cycle-speed-note"')
+        self.assertContains(response, 'н/ч цикла')
+        self.assertNotContains(response, 'принято нормо-часов')
+        self.assertNotContains(response, 'н/ч принято')
+
+    def test_tasks_tab_decision_form_lets_you_explain_why(self):
+        """MAJOR-3 аудита: причину решения можно ввести из интерфейса."""
+        self.client.force_login(self.gip)
+        response = self.client.get(self._tab_url('tasks', cycle=self.wave_1.pk))
+
+        self.assertContains(response, 'data-role="estimate-decision-form"')
+        self.assertContains(response, 'name="comment"')
+        self.assertContains(response, 'почему так решили', html=False)
+        # Оба действия — кнопки одной формы с общим полем причины.
+        self.assertContains(response, 'value="accept_gip"')
+        self.assertContains(response, 'value="keep_local"')
+
+    def test_saved_decision_comment_is_visible_in_history(self):
+        """MAJOR-3 аудита: сохранённое «почему» выводится в интерфейсе."""
+        self.client.force_login(self.gip)
+        self.client.post(
+            reverse(
+                'storage:task_estimate_gip_decision',
+                args=[self.project.pk, self.task_in_wave.pk],
+            ),
+            {'decision': 'keep_local', 'comment': 'объём вырос по факту'},
+            follow=True,
+        )
+        response = self.client.get(self._tab_url('tasks', cycle=self.wave_1.pk))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-role="estimate-decision-comment"')
+        self.assertContains(response, 'объём вырос по факту')

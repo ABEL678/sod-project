@@ -817,35 +817,43 @@
                                                         {{ task.estimate_gip_decision_label|lower }}
                                                         {% if task.estimate_gip_decision_by %}· {{ task.estimate_gip_decision_by.get_full_name|default:task.estimate_gip_decision_by.username }}{% endif %}
                                                         {% if task.estimate_gip_decision_at %}· {{ task.estimate_gip_decision_at|date:"d.m.Y H:i" }}{% endif %}
+                                                        {# Ф2.1 (MAJOR-3): сохранённое «почему» видно в интерфейсе, а не только в БД. #}
+                                                        {% if task.estimate_gip_decision_comment %}
+                                                            <div data-role="estimate-decision-comment">почему: {{ task.estimate_gip_decision_comment }}</div>
+                                                        {% endif %}
                                                     </div>
                                                 {% endif %}
                                                 {% if task.can_edit_estimate and task.estimate_has_open_discrepancy %}
-                                                    <div class="d-flex flex-wrap gap-1 mt-1">
-                                                        <form method="post"
-                                                              action="{% url 'storage:task_estimate_gip_decision' project.pk task.pk %}"
-                                                              class="d-inline"
-                                                              data-role="estimate-accept-gip">
-                                                            {% csrf_token %}
-                                                            <input type="hidden" name="decision" value="accept_gip">
-                                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                                                            <button type="submit" class="btn btn-sm btn-outline-primary"
+                                                    {# Ф2.1 (MAJOR-3): решение фиксируется в истории как #}
+                                                    {# «кто/когда/что/почему». Поле причины одно на оба действия: #}
+                                                    {# сначала «почему», затем явный выбор действия (необязательное, #}
+                                                    {# ≤255 символов — как поле в модели). #}
+                                                    <form method="post"
+                                                          action="{% url 'storage:task_estimate_gip_decision' project.pk task.pk %}"
+                                                          class="mt-1"
+                                                          data-role="estimate-decision-form">
+                                                        {% csrf_token %}
+                                                        <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                        <textarea name="comment" rows="1" maxlength="255"
+                                                                  class="form-control form-control-sm mb-1"
+                                                                  style="max-width: 22rem;"
+                                                                  placeholder="почему так решили (необязательно)"
+                                                                  aria-label="Причина решения по расхождению с ГИП"></textarea>
+                                                        <div class="d-flex flex-wrap gap-1">
+                                                            <button type="submit" name="decision" value="accept_gip"
+                                                                    class="btn btn-sm btn-outline-primary"
+                                                                    data-role="estimate-accept-gip"
                                                                     title="Заменить локальную оценку значением ГИП">
                                                                 Принять ГИП
                                                             </button>
-                                                        </form>
-                                                        <form method="post"
-                                                              action="{% url 'storage:task_estimate_gip_decision' project.pk task.pk %}"
-                                                              class="d-inline"
-                                                              data-role="estimate-keep-local">
-                                                            {% csrf_token %}
-                                                            <input type="hidden" name="decision" value="keep_local">
-                                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
-                                                            <button type="submit" class="btn btn-sm btn-outline-secondary"
+                                                            <button type="submit" name="decision" value="keep_local"
+                                                                    class="btn btn-sm btn-outline-secondary"
+                                                                    data-role="estimate-keep-local"
                                                                     title="Оставить локальную оценку, отклонив снимок ГИП">
                                                                 Оставить своё
                                                             </button>
-                                                        </form>
-                                                    </div>
+                                                        </div>
+                                                    </form>
                                                 {% endif %}
                                                 {% if task.can_edit_estimate %}
                                                     <details class="mt-1">
