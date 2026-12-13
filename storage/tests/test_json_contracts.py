@@ -35,6 +35,8 @@ from storage.domain.services import create_folder
 User = get_user_model()
 
 #: Ключи успешного ответа workflow-действий (зоны и внутренний статус).
+#: ``outcome_override`` — пометка переопределения итога (решение владельца
+#: 21.12.2026: отдельный явный случай; в API — кто/когда/C → B/обоснование).
 WORKFLOW_KEYS = {
     'status',
     'document_id',
@@ -47,6 +49,7 @@ WORKFLOW_KEYS = {
     'internal_status',
     'internal_display',
     'open_issues',
+    'outcome_override',
     'message',
     'actions',
 }

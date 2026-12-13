@@ -153,8 +153,10 @@
   {% endif %}
 </div>
 {% if outcome_override_info %}
-{# Решение владельца 21.12.2026: переопределение итога — отдельный явный
-   случай; в карточке видно кто, когда, C → B и обоснование. #}
+{% comment %}
+  Решение владельца 21.12.2026: переопределение итога — отдельный явный
+  случай; в карточке видно кто, когда, C → B и обоснование.
+{% endcomment %}
 <div class="alert alert-info d-flex flex-wrap align-items-center gap-2 py-2 px-3 mb-0 rounded-0 border-start-0 border-end-0"
      role="status" data-role="outcome-override-banner">
   <i class="bi bi-exclamation-triangle-fill text-warning" aria-hidden="true"></i>

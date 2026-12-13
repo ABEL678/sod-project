@@ -7,6 +7,7 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
+from django.utils import timezone
 
 from issues.models import Issue
 from issues.services import (
@@ -124,7 +125,16 @@ class W7SuitabilityTests(TestCase):
 
     # 5. Переопределение ГИПа C→B → код B.
     def test_case_05_gip_override_to_b(self):
-        doc = self.make_doc(state=Document.STATE_SHARED, outcome_override=True)
+        # Решение владельца 21.12.2026: переопределение — отдельный явный
+        # случай, обоснование/автор/время обязательны (инвариант БД
+        # document_outcome_override_requires_reason).
+        doc = self.make_doc(
+            state=Document.STATE_SHARED,
+            outcome_override=True,
+            outcome_override_by=self.gip,
+            outcome_override_at=timezone.now(),
+            outcome_override_text='Согласовано ГИПом вопреки блокирующему',
+        )
         self._add_issue(doc, is_blocking=True)
         self.assertEqual(suitability_code(doc), 'B')
 
