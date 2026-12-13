@@ -101,11 +101,16 @@ class VersionSheetChange(models.Model):
         related_name='sheet_changes',
         verbose_name='Версия документа',
     )
-    # PROTECT: лист, попавший в изменения версии, — часть истории формы 10,
-    # удалить его из реестра без разбора нельзя (сервис отказывает раньше).
+    # RESTRICT (а не PROTECT): лист, попавший в изменения версии, — часть
+    # истории формы 10, в одиночку он не удаляется (сервис ``delete_sheet``
+    # отказывает раньше и с понятным текстом). Но при удалении документа
+    # (очистка корзины, удаление раздела/проекта, админка) лист и эта строка
+    # уходят одним каскадом: PROTECT бросал бы ``ProtectedError`` даже там,
+    # где ограничение соблюдено, — RESTRICT разрешает удаление, если
+    # ссылающаяся строка удаляется в той же операции (аудит R20, B-1).
     sheet = models.ForeignKey(
         'storage.DocumentSheet',
-        on_delete=models.PROTECT,
+        on_delete=models.RESTRICT,
         related_name='version_changes',
         verbose_name='Лист',
     )

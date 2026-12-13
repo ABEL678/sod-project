@@ -28,7 +28,7 @@
 """
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from storage.domain.models import Document, DocumentVersion
 from storage.domain.sheet_models import (
@@ -156,12 +156,24 @@ def get_sheet_or_error(document: Document, sheet_id) -> DocumentSheet:
     return sheet
 
 
+def duplicate_number_error(number: int) -> ValidationError:
+    """Единый текст отказа на повтор номера листа в документе."""
+    return ValidationError(f'Лист №{number} уже есть в реестре документа')
+
+
 def create_sheet(
     document: Document,
     number,
     title: str = '',
 ) -> DocumentSheet:
-    """Заводит лист в реестре документа. Повтор номера — отказ."""
+    """Заводит лист в реестре документа. Повтор номера — отказ.
+
+    Проверка ``exists()`` — для понятного сообщения, но она не защищает от
+    гонки двух человек, вводящих один номер: ограничение
+    ``uniq_document_sheet_number`` сработает уже на ``INSERT``. Такое
+    ``IntegrityError`` переводится в тот же ``ValidationError``, иначе
+    вьюха отдала бы 500 (аудит R20, M-5).
+    """
     clean_number = normalize_sheet_number(number)
     clean_title = (title or '').strip()
     if len(clean_title) > TITLE_MAX_LENGTH:
@@ -171,18 +183,24 @@ def create_sheet(
     if DocumentSheet.objects.filter(
         document=document, number=clean_number,
     ).exists():
-        raise ValidationError(
-            f'Лист №{clean_number} уже есть в реестре документа',
-        )
-    return DocumentSheet.objects.create(
-        document=document,
-        number=clean_number,
-        title=clean_title,
-    )
+        raise duplicate_number_error(clean_number)
+    try:
+        with transaction.atomic():
+            return DocumentSheet.objects.create(
+                document=document,
+                number=clean_number,
+                title=clean_title,
+            )
+    except IntegrityError:
+        raise duplicate_number_error(clean_number)
 
 
 def update_sheet(sheet: DocumentSheet, number=None, title=None) -> DocumentSheet:
-    """Правит номер/наименование листа (номер остаётся уникальным)."""
+    """Правит номер/наименование листа (номер остаётся уникальным).
+
+    Гонка одновременной правки двух листов на один номер ловится так же,
+    как в :func:`create_sheet`: ``IntegrityError`` → ``ValidationError``.
+    """
     new_number = sheet.number if number is None else normalize_sheet_number(number)
     new_title = sheet.title if title is None else (title or '').strip()
     if len(new_title) > TITLE_MAX_LENGTH:
@@ -196,12 +214,14 @@ def update_sheet(sheet: DocumentSheet, number=None, title=None) -> DocumentSheet
         .exists()
     )
     if clash:
-        raise ValidationError(
-            f'Лист №{new_number} уже есть в реестре документа',
-        )
+        raise duplicate_number_error(new_number)
     sheet.number = new_number
     sheet.title = new_title
-    sheet.save(update_fields=['number', 'title', 'updated_at'])
+    try:
+        with transaction.atomic():
+            sheet.save(update_fields=['number', 'title', 'updated_at'])
+    except IntegrityError:
+        raise duplicate_number_error(new_number)
     return sheet
 
 
@@ -229,6 +249,21 @@ def version_sheet_numbers(version: DocumentVersion) -> dict[str, list[int]]:
         if field is not None:
             result[field].append(row.sheet.number)
     return result
+
+
+def _write_total_snapshot(version: DocumentVersion) -> None:
+    """Фиксирует «Всего листов в док.» на момент записи раскладки (M-4).
+
+    Форма 10 — регистрационная таблица изменений: строка версии, подписанная
+    в январе, не должна менять графу «Всего листов в док.» после того, как в
+    реестр добавили листы в декабре. Снимок пишется здесь и только здесь —
+    единственным писателем раскладки; читатель формы 10 берёт его, а не
+    текущий состав реестра.
+    """
+    version.sheets_total_snapshot = DocumentSheet.objects.filter(
+        document_id=version.document_id,
+    ).count()
+    version.save(update_fields=['sheets_total_snapshot'])
 
 
 def set_version_sheet_changes(
@@ -293,7 +328,24 @@ def set_version_sheet_changes(
             for kind, numbers in parsed.items()
             for number in numbers
         ])
+        _write_total_snapshot(version)
     return version_sheet_numbers(version)
+
+
+def normalize_sheet_kind(kind) -> str:
+    """Вид изменения листа или отказ с перечнем допустимых.
+
+    «Затронутые листы» из журнала не говорят, что именно произошло с листом:
+    изменён, заменён, новый или аннулирован. Вид выбирает человек, и сервис
+    принимает только четыре значения формы 10 (аудит R20, M-3).
+    """
+    value = str(kind or '').strip() or VersionSheetChange.Kind.CHANGED
+    if value not in SHEET_KINDS:
+        raise ValidationError(
+            'Неизвестный вид изменения листа: '
+            f'{value!r} (допустимо: {", ".join(SHEET_KINDS)})',
+        )
+    return value
 
 
 def import_affected_sheets(
@@ -307,7 +359,14 @@ def import_affected_sheets(
     **заводятся** в реестре: выпускающий их назвал, значит листы в документе
     есть. Уже известная раскладка версии дополняется, а не затирается.
     Пустой текст — отказ с понятным сообщением (переносить нечего).
+
+    **Вид изменения — не догадка сервиса.** Раньше перенос всегда писал
+    «изменённые» и в форму 10 попадал факт, которого выпускающий не
+    утверждал (аудит R20, M-3). Теперь вид передаёт человек (страница реестра
+    листов: четыре кнопки), сервис принимает только четыре значения формы 10
+    и отвергает остальное.
     """
+    clean_kind = normalize_sheet_kind(kind)
     entry = (
         version.changeset_entries
         .filter(entry_type='version_release')
@@ -343,11 +402,12 @@ def import_affected_sheets(
         )
         VersionSheetChange.objects.bulk_create([
             VersionSheetChange(
-                version=version, sheet=sheets[number], kind=kind,
+                version=version, sheet=sheets[number], kind=clean_kind,
             )
             for number in numbers
             if number not in current
         ])
+        _write_total_snapshot(version)
     return version_sheet_numbers(version)
 
 

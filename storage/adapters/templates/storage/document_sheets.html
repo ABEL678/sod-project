@@ -141,8 +141,18 @@
                        placeholder="например: 3, 5–7">
               </div>
             {% endfor %}
-            <div class="col-12 d-flex gap-2">
+            <div class="col-12 d-flex gap-2 align-items-end">
               <button class="btn btn-sm btn-primary">Сохранить раскладку</button>
+              <div>
+                <label class="form-label small mb-1"
+                       for="id_import_kind_{{ item.version.pk }}">Вид при переносе</label>
+                <select id="id_import_kind_{{ item.version.pk }}" name="kind"
+                        class="form-select form-select-sm">
+                  {% for value, label in item.import_kinds %}
+                    <option value="{{ value }}">{{ label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
               <button class="btn btn-sm btn-outline-secondary" name="action"
                       value="import">Перенести «затронутые листы» журнала</button>
             </div>

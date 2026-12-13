@@ -287,6 +287,7 @@ from storage.domain.services.document_sheets import (
     format_sheet_numbers,
     get_sheet_or_error,
     import_affected_sheets,
+    normalize_sheet_kind,
     normalize_sheet_number,
     parse_sheet_numbers,
     set_version_sheet_changes,

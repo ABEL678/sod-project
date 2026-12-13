@@ -448,6 +448,13 @@ class DocumentSheetAdmin(admin.ModelAdmin):
     def has_change_permission(self, request, obj=None):
         return False
 
+    def has_delete_permission(self, request, obj=None):
+        # Удаление в админке обходило бы единственного писателя: у листа —
+        # ``delete_sheet()`` (лист истории формы 10), у строки раскладки —
+        # ``set_version_sheet_changes()`` (единственный источник граф 1–4).
+        # Аудит R20, M-2 — та же защита, что у журнала ``ChangeSetEntry``.
+        return False
+
 
 @admin.register(VersionSheetChange)
 class VersionSheetChangeAdmin(admin.ModelAdmin):
@@ -467,4 +474,9 @@ class VersionSheetChangeAdmin(admin.ModelAdmin):
         return False
 
     def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        # См. ``DocumentSheetAdmin``: удаление строки раскладки молча стирало
+        # бы историю формы 10 (аудит R20, M-2).
         return False

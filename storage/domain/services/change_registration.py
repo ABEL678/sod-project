@@ -36,6 +36,14 @@ def get_document_change_registration_rows(document: Document) -> list[dict]:
       документа»; форма 10 объясняет это оговоркой;
     - **прочерк** (``SHEET_NONE_MARK``) — данные введены, но листов этого
       вида в изменении нет: это факт, а не отсутствие сведений.
+
+    «Всего листов в док.» берётся из **снимка на момент записи раскладки**
+    версии (``DocumentVersion.sheets_total_snapshot``, аудит R20 M-4), а не
+    из текущего реестра: форма 10 — регистрационная таблица изменений, и
+    перепечатка подписанной строки не должна менять её числа после того, как
+    в реестр документа добавили листы. У версии без снимка (раскладка не
+    заводилась) читается текущий состав реестра — иначе самая первая строка
+    показывала бы «нет данных» при заполненном реестре.
     """
     versions = (
         document.versions
@@ -48,15 +56,16 @@ def get_document_change_registration_rows(document: Document) -> list[dict]:
         .order_by('change_number', 'version_number', 'pk')
     )
     registry_total = total_sheets(document)
-    total_label = (
-        str(registry_total) if registry_total else SHEET_DATA_MISSING
-    )
     rows = []
     for version in versions:
         by_kind = {kind: [] for kind in SHEET_KINDS}
         for change in version.sheet_changes.all():
             by_kind.setdefault(change.kind, []).append(change.sheet.number)
         has_sheet_data = any(by_kind.values())
+        total = version.sheets_total_snapshot
+        if total is None:
+            total = registry_total
+        total_label = str(total) if total else SHEET_DATA_MISSING
 
         def _cell(kind, _by_kind=by_kind, _has=has_sheet_data):
             if not _has:

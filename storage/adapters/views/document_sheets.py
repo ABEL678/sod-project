@@ -36,8 +36,11 @@ from storage.domain.services.document_sheets import (
     update_sheet,
     version_sheet_numbers,
 )
+from storage.domain.sheet_models import VersionSheetChange
 
 # Поля формы раскладки листов по версии: имя поля → вид изменения.
+# Значения совпадают с ``VersionSheetChange.Kind`` — тот же перечень служит
+# выбором вида при переносе «затронутых листов» из журнала (M-3).
 VERSION_SHEET_FIELDS = (
     ('changed', 'Листы изменённые'),
     ('replaced', 'Листы заменённые'),
@@ -89,6 +92,9 @@ class DocumentSheetsView(DocumentSheetsBaseView):
             numbers = version_sheet_numbers(version)
             versions.append({
                 'version': version,
+                # Выбор вида для переноса из журнала (M-3): «изменённые» —
+                # первый и подписан явно, чтобы перенос не был догадкой.
+                'import_kinds': VERSION_SHEET_FIELDS,
                 # Для полей формы и для показа: подпись графы, номера
                 # «как в форме 10» и то же без диапазонов (для правки).
                 'fields': [
@@ -159,10 +165,17 @@ class DocumentVersionSheetsView(DocumentSheetsBaseView):
             raise PermissionDenied('Версия не принадлежит документу')
         try:
             if request.POST.get('action') == 'import':
-                import_affected_sheets(version)
+                # Вид изменения выбирает человек (аудит R20, M-3): журнал
+                # называет затронутые листы, но не говорит, что с ними
+                # произошло. Без выбора — «изменённые», как раньше.
+                kind = request.POST.get('kind') or None
+                result = import_affected_sheets(version, kind=kind)
+                clean_kind = kind or VersionSheetChange.Kind.CHANGED
+                label = dict(VERSION_SHEET_FIELDS)[clean_kind]
                 messages.success(
                     request,
-                    'Листы перенесены из журнала версии в реестр',
+                    f'Листы перенесены из журнала версии как «{label}»: '
+                    f'{format_sheet_numbers(result[clean_kind])}',
                 )
             else:
                 set_version_sheet_changes(

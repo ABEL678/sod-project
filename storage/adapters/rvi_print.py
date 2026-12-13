@@ -741,94 +741,9 @@ def build_change_permission_pdf(data: dict) -> BytesIO:
     return buffer
 
 
-def build_document_change_table_pdf(document, rows) -> BytesIO:
-    """PDF формы 10 (таблица регистрации изменений, приложение М)."""
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import mm
-    from reportlab.platypus import (
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        Table,
-        TableStyle,
-    )
 
-    font, font_bold = _pdf_fonts()
-    styles = {
-        'title': ParagraphStyle(
-            'ct-title', fontName=font_bold, fontSize=11, leading=13,
-        ),
-        'subtitle': ParagraphStyle(
-            'ct-subtitle', fontName=font, fontSize=8, leading=10,
-        ),
-        'head': ParagraphStyle(
-            'ct-head', fontName=font_bold, fontSize=6.5, leading=7.5,
-        ),
-        'cell': ParagraphStyle(
-            'ct-cell', fontName=font, fontSize=7, leading=8.4,
-        ),
-    }
-    headers = [
-        'Изм.',
-        'Номер док.',
-        'Дата',
-        'Листы изменённые',
-        'Листы заменённые',
-        'Листы новые',
-        'Листы аннулированные',
-        'Всего листов в док.',
-    ]
-    table_data = [[Paragraph(header, styles['head']) for header in headers]]
-    for row in rows:
-        table_data.append([
-            Paragraph(str(row['change_number']), styles['cell']),
-            Paragraph(_escape(row['permission_code']), styles['cell']),
-            Paragraph(_date_short(row['date']), styles['cell']),
-            Paragraph(row['changed_sheets'], styles['cell']),
-            Paragraph(row['replaced_sheets'], styles['cell']),
-            Paragraph(row['new_sheets'], styles['cell']),
-            Paragraph(row['annulled_sheets'], styles['cell']),
-            Paragraph(row['total_sheets'], styles['cell']),
-        ])
-    if not rows:
-        table_data.append([
-            Paragraph('—', styles['cell']) for _ in headers
-        ])
-
-    widths = [
-        11 * mm, 24 * mm, 16 * mm, 25 * mm, 25 * mm, 21 * mm, 31 * mm, 24 * mm,
-    ]
-    table = Table(table_data, colWidths=widths, repeatRows=1)
-    table.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ('LEFTPADDING', (0, 0), (-1, -1), 1.2 * mm),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 1.2 * mm),
-        ('TOPPADDING', (0, 0), (-1, -1), 0.8 * mm),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 0.8 * mm),
-    ]))
-
-    buffer = BytesIO()
-    doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        leftMargin=12 * mm,
-        rightMargin=12 * mm,
-        topMargin=10 * mm,
-        bottomMargin=10 * mm,
-        title=f'Таблица регистрации изменений {document.code}',
-        author='СОД',
-    )
-    doc.build([
-        Paragraph('Таблица регистрации изменений', styles['title']),
-        Paragraph(
-            f'{document.project.code} · {document.code} — {document.name}',
-            styles['subtitle'],
-        ),
-        Spacer(1, 3 * mm),
-        table,
-    ])
-    buffer.seek(0)
-    return buffer
+# Публичное имя прежнего адреса (``rvi_print.build_document_change_table_pdf``):
+# вьюха формы 10 и тесты импортируют функцию отсюда же, как до выноса.
+from storage.adapters.change_table_print import (  # noqa: F401  (реэкспорт)
+    build_document_change_table_pdf,
+)
