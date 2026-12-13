@@ -768,3 +768,10 @@ from waves.domain.presentation_models import (  # noqa: E402,F401
     PresentationRecord,
     presentation_external_id,
 )
+
+# Пакет Ф2.1 «Состав работ и оценки», шаг 3 (R8-часть 2): журнал возврата
+# замечаний предъявления. Импорт-регистрация по той же причине, что и выше:
+# модуль журнала импортирует модели протокола и цикла.
+from waves.domain.presentation_return_models import (  # noqa: E402,F401
+    PresentationRemarkReturn,
+)
