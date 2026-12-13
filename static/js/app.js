@@ -492,6 +492,12 @@
                 if (extra.affected_sheets) {
                     formData.append('affected_sheets', extra.affected_sheets);
                 }
+                // Р20-v2 (аудит B-1): состав листов новой версии — поле
+                // реестра листов. Без передачи этого поля домен отклонял
+                // загрузку версии ранее утверждённого документа всегда.
+                if (extra.version_sheets) {
+                    formData.append('version_sheets', extra.version_sheets);
+                }
                 if (extra.change_permission_id) {
                     formData.append('change_permission_id', extra.change_permission_id);
                 }
@@ -653,6 +659,13 @@
                 }
                 if (affectedSheetsField && affectedSheetsField.value.trim()) {
                     extra.affected_sheets = affectedSheetsField.value.trim();
+                }
+                // Р20-v2 (аудит B-1): «Листы этой версии» — состав реестра
+                // листов новой версии, его требует домен для ранее
+                // утверждённого документа. Пустое поле не отправляется.
+                var versionSheetsField = document.getElementById('uploadModalVersionSheets');
+                if (versionSheetsField && versionSheetsField.value.trim()) {
+                    extra.version_sheets = versionSheetsField.value.trim();
                 }
                 var changePermissionField = document.getElementById('uploadModalChangePermission');
                 if (changePermissionField && changePermissionField.value) {

@@ -34,6 +34,8 @@ from storage.domain.services.document_sheets import (
     format_sheet_numbers,
     get_sheet_or_error,
     import_affected_sheets,
+    registry_scope,
+    require_registry,
     set_version_sheet_changes,
     total_sheets,
     update_sheet,
@@ -92,6 +94,13 @@ class DocumentSheetsView(DocumentSheetsBaseView):
         mode = registry_mode(document)
         not_available_reason = rejected_state_reason(document)
         scope_version = self._scope_version(document, request)
+        # Всего листов в общем реестре документа — считается один раз: это и
+        # «Всего листов в док.» для версии, у которой своего реестра нет, и
+        # значение для истории согласования (M-5: раньше счётчик версии
+        # запрашивался в области версии даже там, где область — документ).
+        document_registry_total = (
+            total_sheets(document) if mode != REGISTRY_NONE else 0
+        )
         versions = []
         if mode != REGISTRY_NONE:
             for version in (
@@ -104,6 +113,7 @@ class DocumentSheetsView(DocumentSheetsBaseView):
                 .order_by('change_number', 'pk')
             ):
                 numbers = version_sheet_numbers(version)
+                scope_for_version = registry_scope(document, version)
                 versions.append({
                     'version': version,
                     # Выбор вида для переноса из журнала (M-3): «изменённые» —
@@ -120,9 +130,24 @@ class DocumentSheetsView(DocumentSheetsBaseView):
                         }
                         for field, label in VERSION_SHEET_FIELDS
                     ],
-                    # Р20-v2: свой реестр версии и число листов в нём.
-                    'registry_total': total_sheets(document, version=version),
+                    # Р20-v2: свой реестр версии-изменения и число листов в
+                    # нём; у версии без своего реестра — общий реестр (M-5).
+                    'registry_total': (
+                        total_sheets(document, version=scope_for_version)
+                        if scope_for_version is not None
+                        else document_registry_total
+                    ),
+                    'has_own_registry': scope_for_version is not None,
                 })
+        # История согласования: строки общего реестра (version IS NULL).
+        # Раньше она пропадала из вида, как только страница переходила в
+        # область версии; теперь показывается отдельным блоком только для
+        # чтения (аудит R20-v2, M-3).
+        history_sheets = (
+            list(document_sheets(document))
+            if mode == REGISTRY_VERSION and scope_version is not None
+            else []
+        )
         return render(request, self.template_name, {
             'document': document,
             'sheets': (
@@ -136,7 +161,8 @@ class DocumentSheetsView(DocumentSheetsBaseView):
             'registry_mode_label': registry_mode_label(document),
             'not_available_reason': not_available_reason,
             'scope_version': scope_version,
-            'document_registry_total': total_sheets(document),
+            'history_sheets': history_sheets,
+            'document_registry_total': document_registry_total,
             'can_write': (
                 mode != REGISTRY_NONE
                 and check_write_permission(request.user, document.section)
@@ -148,16 +174,18 @@ class DocumentSheetsView(DocumentSheetsBaseView):
         """Версия, чей реестр показывается (режим «ранее утверждён»).
 
         Версию выбирает человек (``?version=<id>``); по умолчанию — текущая
-        версия документа. В остальных режимах реестр общий и версии нет.
+        версия документа. Свой реестр есть только у версии-изменения: для
+        первой (утверждённой) версии область — общий реестр документа, он же
+        история согласования (``registry_scope``, аудит R20-v2 M-3).
+        В остальных режимах реестр общий и версии нет.
         """
         if registry_mode(document) != REGISTRY_VERSION:
             return None
         raw = (request.POST.get('version_id') or request.GET.get('version') or '')
+        picked = None
         if str(raw).isdigit():
             picked = document.versions.filter(pk=int(raw)).first()
-            if picked is not None:
-                return picked
-        return document.current_version
+        return registry_scope(document, picked)
 
     def post(self, request, document_id):
         document = self.get_document(request, document_id)
@@ -187,7 +215,28 @@ class DocumentSheetActionView(DocumentSheetsBaseView):
         ).first()
         if raw is None:
             raise PermissionDenied('Лист не принадлежит документу')
-        sheet = get_sheet_or_error(document, sheet_id, version=raw.version)
+        # Р20-v2 (аудит M-6): прямой POST не должен обходить правило режима.
+        # Сначала — «реестр ведётся вообще» (для «В работе» реестра нет), затем
+        # — соответствие области строки области реестра документа: строка
+        # общего реестра правится только там, где область — документ, строка
+        # версии — только в области этой версии.
+        try:
+            require_registry(document)
+        except ValidationError as error:
+            messages.error(request, '; '.join(error.messages))
+            return self._redirect(document)
+        expected_scope = registry_scope(document, raw.version)
+        expected_version_id = (
+            expected_scope.pk if expected_scope is not None else None
+        )
+        if raw.version_id != expected_version_id:
+            messages.error(
+                request,
+                'Реестр этого листа в текущем режиме не ведётся: строка '
+                'относится к другой области реестра',
+            )
+            return self._redirect(document)
+        sheet = get_sheet_or_error(document, sheet_id, version=expected_scope)
         action = request.POST.get('action', 'update')
         try:
             if action == 'delete':

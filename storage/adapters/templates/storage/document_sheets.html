@@ -125,6 +125,34 @@
     {% endif %}
   </div>
 
+  {% comment %}
+  Р20-v2 (аудит M-3): история согласования — строки общего реестра документа.
+  Она остаётся видимой и тогда, когда страница работает в области реестра
+  версии-изменения; правится только в режиме «На согласовании» (или для
+  первой, утверждённой версии), поэтому здесь — только чтение.
+  {% endcomment %}
+  {% if history_sheets %}
+    <div class="card mb-4" data-role="sheet-registry-history">
+      <div class="card-header">
+        История согласования — общий реестр документа (только чтение)
+        <span class="badge bg-secondary">{{ history_sheets|length }}</span>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">
+          Состав листов, заведённый до утверждения. Он не переписывается и не
+          удаляется: реестр версии-изменения ведётся отдельно.
+        </p>
+        <ul class="list-unstyled small mb-0">
+          {% for sheet in history_sheets %}
+            <li data-role="sheet-history-row">
+              Лист {{ sheet.number }}{% if sheet.title %} — {{ sheet.title }}{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  {% endif %}
+
   <h2 class="h5 mb-2">Изменения листов по версиям</h2>
   <p class="text-muted small mb-3">
     Номера перечисляются как в графах формы 10: «3, 5–7». Диапазон через
@@ -174,16 +202,21 @@
               </div>
               <button class="btn btn-sm btn-outline-secondary" name="action"
                       value="import">Перенести «затронутые листы» журнала</button>
-              {% if registry_mode == 'version' %}
+              {% if item.has_own_registry %}
                 <button class="btn btn-sm btn-outline-secondary" name="action"
                         value="copy_from_document">Взять состав из реестра документа</button>
               {% endif %}
             </div>
           </form>
         {% endif %}
-        {% if registry_mode == 'version' %}
+        {% if item.has_own_registry %}
           <p class="small text-muted mb-1" data-role="version-registry-total">
             Листов в реестре этой версии: {{ item.registry_total }}
+          </p>
+        {% else %}
+          <p class="small text-muted mb-1" data-role="version-registry-shared-total">
+            Своего реестра у этой версии нет — листы берутся из общего реестра
+            документа: {{ item.registry_total }}
           </p>
         {% endif %}
         <ul class="list-unstyled small mb-0 mt-2" data-role="version-sheets-summary">

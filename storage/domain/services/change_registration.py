@@ -87,14 +87,20 @@ def get_document_change_registration_rows(document: Document) -> list[dict]:
         has_sheet_data = any(by_kind.values())
         total = version.sheets_total_snapshot
         if total is None:
-            total = total_sheets(
-                document,
-                version=(
-                    version
-                    if registry_mode(document) == REGISTRY_VERSION
-                    else None
-                ),
+            scope = (
+                version
+                if registry_mode(document) == REGISTRY_VERSION
+                else None
             )
+            total = total_sheets(document, version=scope)
+            if not total and scope is not None:
+                # Реестр версии ещё пуст, а состав листов документа есть —
+                # это история согласования. Показать её число честнее, чем
+                # «нет данных»: иначе после утверждения документа графа
+                # «Всего листов в док.» теряла бы сведения (аудит R20-v2,
+                # M-3). Снимок (``sheets_total_snapshot``) по-прежнему
+                # приоритетнее — правило «подписанная строка не меняется».
+                total = total_sheets(document)
         total_label = str(total) if total else SHEET_DATA_MISSING
 
         def _cell(kind, _by_kind=by_kind, _has=has_sheet_data):

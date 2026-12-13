@@ -36,6 +36,7 @@ from storage.domain.services.sheet_registry_policy import (
     REGISTRY_VERSION,
     REGISTRY_NOT_MAINTAINED_REASON,
     registry_mode,
+    version_registry_applies,
 )
 from storage.domain.sheet_models import (
     SHEET_NUMBER_MAX,
@@ -165,13 +166,20 @@ def require_registry(document: Document) -> str:
 def registry_scope(document: Document, version: DocumentVersion | None = None):
     """Область реестра: ``None`` — общий реестр документа, версия — свой.
 
-    В режиме «ранее утверждён» (``REGISTRY_VERSION``) реестр принадлежит
-    версии-изменению; версия берётся явно, а без неё — текущая версия
-    документа (страница реестра всегда работает с конкретной версией).
+    В режиме «ранее утверждён» (``REGISTRY_VERSION``) свой реестр есть **только
+    у версии-изменения** (``version_registry_applies``): требование владельца
+    звучит как «свой у каждой версии …, **в который вносятся изменения**», а
+    первая (утверждённая) версия изменением не является — её состав остаётся
+    в общем реестре документа и читается как история согласования (аудит
+    R20-v2, M-3). Версия берётся явно, а без неё — текущая версия документа
+    (страница реестра всегда работает с конкретной версией).
     """
     if registry_mode(document) != REGISTRY_VERSION:
         return None
-    return version if version is not None else document.current_version
+    target = version if version is not None else document.current_version
+    if not version_registry_applies(target):
+        return None
+    return target
 
 
 def _scope_queryset(document: Document, version: DocumentVersion | None = None):
@@ -223,7 +231,11 @@ def create_sheet(
     """
     require_registry(document)
     scope_version = registry_scope(document, version)
-    if registry_mode(document) == REGISTRY_VERSION and scope_version is None:
+    if (
+        registry_mode(document) == REGISTRY_VERSION
+        and scope_version is None
+        and document.current_version is None
+    ):
         raise ValidationError(
             'У документа нет версии — реестр листов заводится для версии '
             'ранее утверждённого документа',

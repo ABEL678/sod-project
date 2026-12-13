@@ -337,6 +337,7 @@ class UploadRegistryRequiredTests(RegistryModeBase):
                 change_permission=permission, require_sheet_registry=True,
             )
         self.assertEqual(document.versions.count(), 1)
+
     def test_upload_with_sheet_list_fills_version_registry(self):
         document = self._document(
             '3456-78-АР-35', state=Document.STATE_APPROVED,

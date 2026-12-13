@@ -302,7 +302,6 @@ from storage.domain.services.document_sheets import (
 
 # Р20-v2 (решение владельца 16.12.2026): режимы реестра листов.
 from storage.domain.services.sheet_registry_policy import (
-    FORM_9_NOT_PRINTED_REASON,
     FORM_10_NOT_PRINTED_REASON,
     REGISTRY_DOCUMENT,
     REGISTRY_MODE_LABELS,
@@ -313,6 +312,7 @@ from storage.domain.services.sheet_registry_policy import (
     registry_is_maintained,
     registry_mode,
     registry_mode_label,
+    version_registry_applies,
 )
 
 from storage.domain.services.change_registration import (

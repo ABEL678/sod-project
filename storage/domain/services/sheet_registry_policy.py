@@ -63,12 +63,11 @@ REGISTRY_NOT_MAINTAINED_REASON = (
     'будет подан на согласование.'
 )
 
-FORM_9_NOT_PRINTED_REASON = (
-    'Форма 9 не формируется: разрешение на внесение изменений не относится '
-    'к документам в статусе «В работе» — это рабочие версии, изменений по '
-    'ним не вносят.'
-)
-
+# Форма 9 намеренно **не** гейтится (решение исполнителя, коммит dc43e5a):
+# печатная форма 9/9а идёт по самому РВИ, и отказ ломал бы принятый контракт
+# (`storage/tests/test_w4_rvi_print.py`). Здесь нет ни константы отказа, ни
+# пояснения — поведение формы 9 не менялось (см. вопрос владельцу, записка
+# `_analysis/sod_r20_sheets_v2.md` §5 п.3).
 FORM_10_NOT_PRINTED_REASON = (
     'Форма 10 не формируется: документ в статусе «В работе» — это рабочие '
     'версии, таблица регистрации изменений по ним не ведётся.'
@@ -97,15 +96,27 @@ def registry_mode_label(document: Document) -> str:
     return REGISTRY_MODE_LABELS[registry_mode(document)]
 
 
-def version_registry_scope(document: Document):
-    """Область реестра: ``None`` — общий реестр документа, версия — свой.
+def version_registry_applies(version) -> bool:
+    """Является ли версия **изменением** — тогда у неё свой реестр листов.
 
-    Возвращает не версию, а признак области для ``DocumentSheet.version``:
-    ``None`` (общий реестр документа) или экземпляр ``DocumentVersion``.
+    Требование владельца: свой реестр — «у каждой версии ранее утверждённого
+    документа, **в который вносятся изменения**». Признак изменения читается
+    по самой версии (а не по состоянию документа): версия-изменение — это
+    версия с номером больше первого, либо версия, выпущенная по основанию
+    изменения (РВИ / номер изменения). Первая (утверждённая) версия изменением
+    не является: её состав листов — общий реестр документа, он же история
+    согласования. Без этого сужения режим ``REGISTRY_VERSION`` выдавался бы
+    всем утверждённым документам и прятал бы реестр согласования (аудит
+    R20-v2, M-3).
     """
-    if registry_mode(document) == REGISTRY_VERSION:
-        return document.current_version
-    return None
+    if version is None:
+        return False
+    if getattr(version, 'version_number', 0) and version.version_number > 1:
+        return True
+    return bool(
+        getattr(version, 'change_permission_id', None)
+        or getattr(version, 'change_number', None) is not None
+    )
 
 
 def rejected_state_reason(document: Document) -> str:
@@ -113,18 +124,3 @@ def rejected_state_reason(document: Document) -> str:
     if registry_is_maintained(document):
         return ''
     return REGISTRY_NOT_MAINTAINED_REASON
-
-
-def form9_note() -> str:
-    """Пояснение «почему формы 9 нет» для «В работе» (не гейт печати).
-
-    Решение владельца 16.12.2026: для этапа «В работе» разрешение на внесение
-    изменений не заводится — изменений в рабочих версиях не вносят. Печать
-    формы 9 при этом **не блокируется**: разрешение печатается по самому РВИ
-    (прил. К), а отказ ломал бы уже принятый контракт печатной формы 9/9а
-    (`storage/tests/test_w4_rvi_print.py`) и реальный сценарий, где в РВИ
-    попадают и рабочие документы. Поэтому здесь — только пояснение, а
-    исключение WIP-документов из печати вынесено вопросом владельцу
-    (``_analysis/sod_r20_sheets_v2.md`` §5).
-    """
-    return FORM_9_NOT_PRINTED_REASON
