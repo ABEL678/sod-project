@@ -16,8 +16,15 @@
 миграции storage; обратная связь — ``design_tasks``).
 
 ``presentation_record`` (FK на протокол предъявления) из спецификации
-§2.2 в этой миграции отсутствует: модель ``PresentationRecord``
-появляется пакетом Ф0.3, и поле будет добавлено её миграцией.
+§2.2 заведён пакетом Ф0.3 (миграция ``waves.0007``): поле заполняет
+сервис ``waves.domain.presentations.present_increments`` в той же
+транзакции, что протокол и статусы ``presented``.
+
+Модели самого протокола (``PresentationRecord``, ``PresentationOutcome``)
+лежат в ``waves.domain.presentation_models`` и импортируются в конце
+этого модуля: у приложения ``waves`` нет отдельного ``models.py``, модели
+регистрирует импорт ``waves.domain.models`` — так же, как модели Ф0.1/Ф0.2
+выше.
 """
 
 from django.core.exceptions import ValidationError
@@ -489,6 +496,18 @@ class Increment(models.Model):
         db_index=True,
         verbose_name="Внешний ID",
     )
+    # Протокол, которым комплект предъявлен (пакет Ф0.3, спека §2.2).
+    # SET_NULL, а не CASCADE: удаление протокола не должно уносить комплект —
+    # факт предъявления исчезает, а сам комплект остаётся в цикле. Поле
+    # заполняет единственный сервис ``present_increments``.
+    presentation_record = models.ForeignKey(
+        'waves.PresentationRecord',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='presented_increments',
+        verbose_name="Протокол предъявления",
+    )
     note = models.TextField(blank=True, default='', verbose_name="Примечание")
     created_by = models.ForeignKey(
         User,
@@ -734,3 +753,18 @@ class DoDItem(models.Model):
 
     def __str__(self):
         return f'{self.order}. {self.label}'
+
+# =====================================================================
+# Пакет Ф0.3 «Предъявление» (спека 4.0, §2.2, §7)
+# =====================================================================
+# Регистрация моделей протокола предъявления. Импорт в конце модуля, а не
+# выше: ``presentation_models`` импортирует ``Increment``/``Wave`` отсюда, и
+# обратный импорт на уровне модуля был бы циклическим. У приложения ``waves``
+# нет отдельного ``models.py``, поэтому Django узнаёт о моделях только через
+# этот модуль — импорт является регистрацией, а не «подключением для
+# удобства».
+from waves.domain.presentation_models import (  # noqa: E402,F401
+    PresentationOutcome,
+    PresentationRecord,
+    presentation_external_id,
+)

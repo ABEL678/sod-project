@@ -77,6 +77,20 @@ class Issue(models.Model):
     revision = models.CharField(max_length=100, blank=True)
     answer_text = models.TextField(blank=True)
 
+    # Протокол предъявления, к которому отнесено замечание (пакет Ф0.3).
+    # Замечание предъявления — замечание протокола, а не документа состава
+    # (spec 4.0 §2.2; разведка К5 §2, п. 4). Через ``presentation.wave``
+    # замечание получает цикл и этап выпуска (``release_stage_external_id``) —
+    # отдельного поля этапа у ``Issue`` нет: вторая правда об отнесении
+    # разошлась бы с первой.
+    presentation = models.ForeignKey(
+        'waves.PresentationRecord',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='issues',
+        verbose_name="Протокол предъявления",
+    )
     # Этап C (ISSUES_TAB_PLAN, раздел 3.4): M2M-связи блокировки.
     blocked_design_tasks = models.ManyToManyField(
         'storage.DesignTask', blank=True, related_name='blocking_issues',
