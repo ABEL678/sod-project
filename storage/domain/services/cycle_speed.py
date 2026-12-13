@@ -56,13 +56,18 @@ from storage.domain.estimate_models import NORM_HOURS_QUANTUM, TaskEstimate
 ACCEPTED_INCREMENT_STATUSES = frozenset({'accepted', 'accepted_with_remarks'})
 
 
-def _current_increment_statuses(increments) -> dict:
+def current_increment_statuses(increments) -> dict:
     """Текущий статус комплектов: последняя запись журнала, иначе поле.
 
     Правило §5.8.1 п. 9 (``К3-1``): «журнал → резерв на поле». Комплект,
     заведённый в обход сервиса смены статуса (импорт, фикстура, скрипт), не
     имеет записей ``IncrementStatusLog`` — без резерва он молча выпал бы из
     скорости, хотя факт приёмки у него есть.
+
+    Функция **публичная** с шага Ф2.2 (R5-часть 2): правило «журнал → резерв на
+    поле» нужно и панели цикла (``waves.domain.cycle_panel``) — второй копии
+    этого правила в репозитории быть не должно, иначе понятие «принят»
+    разъедется между скоростью и burn-up.
     """
     from waves.domain.models import IncrementStatusLog
 
@@ -96,7 +101,7 @@ def _increment_counters(project, wave_ids=None) -> tuple:
     if wave_ids is not None:
         queryset = queryset.filter(wave_id__in=wave_ids)
     increments = list(queryset.only('pk', 'wave_id', 'status'))
-    statuses = _current_increment_statuses(increments)
+    statuses = current_increment_statuses(increments)
     accepted = Counter()
     total = Counter()
     for increment in increments:

@@ -575,6 +575,7 @@ from storage.domain.services.task_cycle_filter import (
 # Ф2.1, шаг 2: скорость цикла из оценок принятых комплектов (К4).
 from storage.domain.services.cycle_speed import (
     ACCEPTED_INCREMENT_STATUSES,
+    current_increment_statuses,
     cycle_speed,
     speed_payload,
 )
