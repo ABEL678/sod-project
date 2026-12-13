@@ -1,16 +1,23 @@
-"""Контрактные тесты К4 «скорость и прогноз» (§4, §5.1, §5.6, §2.3).
+"""Контрактные тесты К4 «скорость и прогноз» (§4, §2.3, С10).
 
-Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md``: §4 (путь
-``/api/v1/projects/{code}/speed/``, схема ``k4-speed-v1``, конверт pull-ответов,
-обязательный ``release_stage_external_id``), §5.1 (неизвестный этап → ``404``),
-§5.6 («сколько всего и сколько готово»), §7.1 (версия на факт), §2.1 (scope
-``tasks:read``) и §2.3 (единый конверт, правило различения «источника нет» /
-«данных нет»).
+Источник истины — ``docs/SPINE_CONTRACTS_K1_K5.md``: §2.3 и С10 (:798) —
+«К4/К5 — явный ``501`` на весь роут **+ тест** на отсутствие пустого
+успеха»; §5.6 (:656), критерий готовности (:887), Э7 (:871) — ``501`` до
+Ф2.1/Ф2.2, снятие отдельным этапом после ревизии контракта.
 
-Отдельный фокус этого модуля — **честность ответа**, а не только его форма:
-маркеры приближения и неготовности обязаны присутствовать и не выглядеть
-фактом. Отсутствующие величины (burn-up, прогноз, отклонение от плана) не
-отдаются ни нулём, ни ``null`` — они перечислены в ``not_implemented[]``.
+Почему маршрут снова ``501`` — вердикт аудита
+``docs/audit/2026-12-15-k4-speed.md`` (§2.2, B-1): приёмник ГИП уже вызывает
+``/speed/`` и разбирает ``k4-speed-v1`` своим ``parse_k4``; частичный конверт
+он принимает как ``status=ok`` (``burnup=[]``, ``norm_hours_*=None``), а
+``not_implemented[]`` не читает — панель этапа молча пустая.
+
+Две группы тестов:
+
+* ``K4Route*`` — контракт маршрута: доступ, изоляция компании и ``501``;
+* ``K4Snapshot*`` — внутренний сервис :func:`waves.domain.k4_speed.
+  build_speed_snapshot` напрямую (без HTTP). Расчёт сохранён под ревизию 2.7:
+  «работа не теряется, контракт не ломается». Тесты вызывают сервис, а не
+  маршрут, поэтому включение снимка в маршрут их не сломает.
 
 Окружение (компании, проект, разделы, этапы, токены) и фабрики циклов /
 комплектов берутся из базового класса К3 — второй фикстуры не заводится.
@@ -27,7 +34,7 @@ from external_api.tests.test_k3_sets_api import (
 )
 from storage.domain.estimate_models import TaskEstimate
 from storage.domain.models import DesignTask
-from waves.domain.k4_speed import SCHEMA_SPEED
+from waves.domain.k4_speed import SCHEMA_SPEED, build_speed_snapshot
 from waves.domain.models import Increment
 
 SPEED_URL = '/api/v1/projects/{code}/speed/'
@@ -47,6 +54,16 @@ EXPECTED_NOT_IMPLEMENTED = {
 # Ключи, которых в снимке не должно быть **вообще**: ноль или `null` под ними
 # читались бы как факт («прогноз — сегодня», «работали мгновенно»).
 FORBIDDEN_FACT_KEYS = ('burn_up', 'forecast', 'plan_deviation', 'acceptance_date')
+
+# Ключи снимка: маршрут, отдающий `501`, не должен отдавать ни одного из них —
+# иначе «не реализовано» снова станет неотличимо от «всё хорошо» (:287).
+SNAPSHOT_KEYS = (
+    'schema_version',
+    'summary',
+    'cycles',
+    'not_implemented',
+    'payload_version',
+)
 
 _ANONYMOUS = object()
 
@@ -92,6 +109,10 @@ class K4TestBase(K3TestBase):
         """Приёмка комплекта полем статуса (журнала нет — резерв §5.8.1 п. 9)."""
         Increment.objects.filter(pk=increment.pk).update(status='accepted')
 
+    def snapshot(self, stage=None):
+        """Снимок сервиса напрямую — маршрут в этом шаге отдаёт ``501``."""
+        return build_speed_snapshot(self.project, stage or self.stage)
+
     def cycle_row(self, body, wave):
         for row in body['cycles']:
             if row['wave_id'] == wave.pk:
@@ -99,8 +120,8 @@ class K4TestBase(K3TestBase):
         self.fail(f'в снимке нет строки цикла {wave.pk}')
 
 
-class K4AccessTests(K4TestBase):
-    """Шаг доступа: токен, scope, изоляция компании (§2, §2.1)."""
+class K4RouteAccessTests(K4TestBase):
+    """Шаг доступа маршрута: токен, scope, изоляция компании (§2, §2.1)."""
 
     def test_without_token_unauthorized(self):
         response = self.get(raw=None)
@@ -120,60 +141,61 @@ class K4AccessTests(K4TestBase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()['code'], 'not_found')
 
-    def test_foreign_stage_of_foreign_project_not_found(self):
-        """Этап другой компании неотличим от несуществующего (§5.1)."""
-        response = self.get(external_id=STAGE_ID_FOREIGN)
 
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()['code'], 'not_found')
+class K4RouteNotImplementedTests(K4TestBase):
+    """С10 (:798): К4 — явный ``501`` на весь роут, а не пустой ``200``."""
+
+    def assert_not_implemented(self, response):
+        self.assertEqual(response.status_code, 501)
+        payload = response.json()
+        self.assertEqual(payload['code'], 'not_implemented')
+        self.assertEqual(payload['status'], 'error')
+        for key in SNAPSHOT_KEYS:
+            with self.subTest(key=key):
+                self.assertNotIn(key, payload)
+
+    def test_speed_returns_501(self):
+        self.assert_not_implemented(self.get())
+
+    def test_501_is_whole_route_not_parameter_refusal(self):
+        """``501`` и без параметра: отказ не «по параметру» (С10, :798)."""
+        self.assert_not_implemented(self.get(external_id=None))
+
+    def test_501_for_unknown_stage(self):
+        """Неизвестный этап не даёт ``404``: маршрут объявлен, реализации нет."""
+        self.assert_not_implemented(self.get(external_id='gip-stage-unknown'))
+
+    def test_501_for_too_long_parameter(self):
+        self.assert_not_implemented(
+            self.get(external_id='gip-stage-' + 'x' * 100),
+        )
+
+    def test_501_is_not_affected_by_data(self):
+        """Даже при наличии данных и приёмки маршрут отдаёт ``501``."""
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
+        self.task_with_estimate(wave, '8.00')
+        self.accept(Increment.objects.get(wave=wave))
+
+        self.assert_not_implemented(self.get())
+
+    def test_501_for_foreign_stage_id(self):
+        """Чужой этап при живом проекте — тоже ``501``, а не ``404``."""
+        self.assert_not_implemented(self.get(external_id=STAGE_ID_FOREIGN))
+
+    def test_empty_stage_is_501_not_empty_success(self):
+        self.assert_not_implemented(self.get(external_id=STAGE_ID_2))
 
 
-class K4ParameterTests(K4TestBase):
-    """Обязательный query-параметр (§4) и неизвестный этап (§5.1)."""
-
-    def test_missing_parameter_validation_error(self):
-        response = self.get(external_id=None)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()['code'], 'validation_error')
-        self.assertIn('release_stage_external_id', response.json()['error'])
-
-    def test_blank_parameter_validation_error(self):
-        response = self.get(external_id='   ')
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()['code'], 'validation_error')
-
-    def test_too_long_parameter_validation_error(self):
-        response = self.get(external_id='gip-stage-' + 'x' * 100)
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()['code'], 'validation_error')
-
-    def test_unknown_stage_not_found(self):
-        response = self.get(external_id='gip-stage-unknown')
-
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()['code'], 'not_found')
-
-    def test_refusal_is_not_empty_success(self):
-        """Отказ не притворяется пустым снимком (§2.3, правило различения)."""
-        body = self.get(external_id='gip-stage-unknown').json()
-
-        self.assertEqual(body['status'], 'error')
-        self.assertNotIn('cycles', body)
-        self.assertNotIn('summary', body)
-
-
-class K4EnvelopeTests(K4TestBase):
-    """Конверт pull-ответа (§4) и версия факта (§7.1)."""
+class K4SnapshotEnvelopeTests(K4TestBase):
+    """Внутренний снимок: конверт pull-ответа (§4) и версия факта (§7.1)."""
 
     def test_envelope_fields(self):
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
         self.task_with_estimate(wave, '8.00')
 
-        body = self.get().json()
+        body = self.snapshot()
 
         self.assertEqual(body['schema_version'], SCHEMA_SPEED)
         self.assertEqual(body['release_stage_external_id'], STAGE_ID)
@@ -188,8 +210,8 @@ class K4EnvelopeTests(K4TestBase):
         self.bind(wave)
         self.task_with_estimate(wave, '8.00')
 
-        first = self.get().json()['payload_version']
-        second = self.get().json()['payload_version']
+        first = self.snapshot()['payload_version']
+        second = self.snapshot()['payload_version']
 
         self.assertEqual(first, second)
 
@@ -197,14 +219,14 @@ class K4EnvelopeTests(K4TestBase):
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
         self.task_with_estimate(wave, '8.00')
-        before = self.get().json()['payload_version']
+        before = self.snapshot()['payload_version']
 
         self.task_with_estimate(wave, '2.00')
 
-        self.assertNotEqual(before, self.get().json()['payload_version'])
+        self.assertNotEqual(before, self.snapshot()['payload_version'])
 
 
-class K4StageIsolationTests(K4TestBase):
+class K4SnapshotStageIsolationTests(K4TestBase):
     """Данные этапа не смешиваются с другими и с неотнесёнными циклами."""
 
     def test_other_stage_cycles_absent(self):
@@ -215,7 +237,7 @@ class K4StageIsolationTests(K4TestBase):
         self.task_with_estimate(own, '8.00')
         self.task_with_estimate(foreign, '99.00')
 
-        body = self.get().json()
+        body = self.snapshot()
 
         self.assertEqual([row['wave_id'] for row in body['cycles']], [own.pk])
         self.assertEqual(
@@ -230,7 +252,7 @@ class K4StageIsolationTests(K4TestBase):
         self.task_with_estimate(bound, '8.00')
         self.task_with_estimate(loose, '40.00')
 
-        body = self.get().json()
+        body = self.snapshot()
 
         wave_ids = [row['wave_id'] for row in body['cycles']]
         self.assertEqual(wave_ids, [bound.pk])
@@ -247,7 +269,7 @@ class K4StageIsolationTests(K4TestBase):
         self.task_with_estimate(foreign, '100.00')
         self.accept(Increment.objects.get(wave=own))
 
-        body = self.get().json()
+        body = self.snapshot()
 
         self.assertEqual(
             body['summary']['norm_hours_cycles_with_acceptance'], '10.50',
@@ -262,13 +284,15 @@ class K4StageIsolationTests(K4TestBase):
         self.bind(foreign, STAGE_ID_2)
         self.task_with_estimate(foreign, '99.00')
 
-        body = self.get().json()
+        body = self.snapshot()
 
         self.assertEqual(body['cycles'], [])
-        self.assertEqual(body['summary']['norm_hours_cycles_with_acceptance'], '0.00')
+        self.assertEqual(
+            body['summary']['norm_hours_cycles_with_acceptance'], '0.00',
+        )
 
 
-class K4HonestyMarkerTests(K4TestBase):
+class K4SnapshotHonestyMarkerTests(K4TestBase):
     """Маркеры приближения и неготовности: «не реализовано» ≠ «всё хорошо»."""
 
     def test_approximation_is_marked_next_to_number(self):
@@ -277,7 +301,7 @@ class K4HonestyMarkerTests(K4TestBase):
         self.task_with_estimate(wave, '8.00')
         self.accept(Increment.objects.get(wave=wave))
 
-        summary = self.get().json()['summary']
+        summary = self.snapshot()['summary']
 
         self.assertIs(summary['approximation'], True)
         self.assertEqual(summary['basis'], 'cycles_with_acceptance')
@@ -287,7 +311,7 @@ class K4HonestyMarkerTests(K4TestBase):
         wave = self._wave(sections=[self.section_ar])
         self.bind(wave)
 
-        rows = self.get().json()['not_implemented']
+        rows = self.snapshot()['not_implemented']
 
         self.assertEqual({row['field'] for row in rows}, EXPECTED_NOT_IMPLEMENTED)
         for row in rows:
@@ -301,7 +325,7 @@ class K4HonestyMarkerTests(K4TestBase):
         self.bind(wave)
         self.task_with_estimate(wave, '8.00')
 
-        body = self.get().json()
+        body = self.snapshot()
 
         for key in FORBIDDEN_FACT_KEYS:
             with self.subTest(key=key):
@@ -319,27 +343,18 @@ class K4HonestyMarkerTests(K4TestBase):
         self.bind(wave)
         self.task_with_estimate(wave, '8.00')
 
-        summary = self.get().json()['summary']
+        summary = self.snapshot()['summary']
 
         self.assertIsNone(summary['norm_hours_per_accepted_cycle'])
         self.assertEqual(summary['cycles_accepted'], 0)
         self.assertEqual(summary['norm_hours_cycles_with_acceptance'], '0.00')
 
-    def test_status_501_is_gone(self):
-        """§2.3: `501` — «источника нет»; источник Ф2.1 есть, значит не 501."""
-        wave = self._wave(sections=[self.section_ar])
-        self.bind(wave)
 
-        response = self.get()
-
-        self.assertEqual(response.status_code, 200)
-
-
-class K4EmptyStageTests(K4TestBase):
-    """Честно пустой этап — ``200`` с пустым списком, а не ``501`` (§2.3)."""
+class K4SnapshotEmptyStageTests(K4TestBase):
+    """Честно пустой этап в снимке: пустой список и нулевые счётчики (§2.3)."""
 
     def test_stage_without_cycles_is_empty_snapshot(self):
-        body = self.get(external_id=STAGE_ID_2).json()
+        body = self.snapshot(self.other_stage)
 
         self.assertEqual(body['cycles'], [])
         self.assertEqual(body['summary']['cycles_total'], 0)
@@ -351,8 +366,14 @@ class K4EmptyStageTests(K4TestBase):
         # Даже пустой снимок не выглядит как «всё хорошо»: остаток К4 назван.
         self.assertTrue(body['not_implemented'])
 
-    def test_empty_stage_is_not_501(self):
-        response = self.get(external_id=STAGE_ID_2)
+    def test_cycle_without_estimates_is_zero_hours_zero_tasks(self):
+        """«Оценок не заводили» — факт ``0`` в строке, а не ``null`` (§2.3)."""
+        wave = self._wave(sections=[self.section_ar])
+        self.bind(wave)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertNotEqual(response.json().get('code'), 'not_implemented')
+        body = self.snapshot()
+
+        row = self.cycle_row(body, wave)
+        self.assertEqual(row['norm_hours'], '0.00')
+        self.assertEqual(row['tasks_count'], 0)
+        self.assertEqual(body['summary']['cycles_total'], 1)

@@ -99,9 +99,10 @@ urlpatterns = [
         ApiRfiListView.as_view(),
         name="api_project_rfis",
     ),
-    # К4: источник есть частично (Ф2.1 шаг 2) — снимок с явным перечнем
-    # того, чего ещё нет (`not_implemented`); 501 снят, см. views_k4.
-    # К5: источника данных в СОД нет — явный 501 not_implemented (П3).
+    # К4 и К5: источника данных в СОД нет — явный 501 not_implemented (П3,
+    # С10). Частичный 200 от К4 обманывает приёмник ГИП (parse_k4 примет его
+    # как ok), поэтому снятие 501 — после ревизии контракта 2.7 и шага
+    # приёмника; см. views_k4.
     path(
         "projects/<str:code>/speed/",
         ProjectSpeedView.as_view(),
