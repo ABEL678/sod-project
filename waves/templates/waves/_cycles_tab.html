@@ -89,6 +89,14 @@
     </div>
 </div>
 
+{% comment %}
+Ф2.2 (R5-часть 2): аналитическая панель цикла — burn-up по разделам, прогноз
+даты приёмки, база отклонения от плана. Числа считает домен
+(waves.domain.cycle_panel), шаблон рисует их с маркерами достоверности.
+Календарь событий цикла (R7) — отдельный следующий шаг.
+{% endcomment %}
+{% include 'waves/_cycle_panel.html' %}
+
 {% if waves %}
     <ul class="list-group shadow-sm" data-role="waves-list">
         {% for wave in waves %}
@@ -119,6 +127,18 @@
                             не принято
                         {% endif %}
                     </span>
+                    {% if wave.plan_deviation and wave.plan_deviation.deviation_days is not None %}
+                        <span class="badge {% if wave.plan_deviation.approximation %}text-bg-warning{% elif wave.plan_deviation.deviation_days > 0 %}text-bg-danger{% else %}text-bg-success{% endif %} border"
+                              data-role="wave-plan-deviation"
+                              title="База — плановая дата окончания цикла ({{ wave.plan_deviation.plan_date|date:'d.m.Y' }}). {% if wave.plan_deviation.approximation %}Отклонение от ПРОГНОЗНОЙ даты приёмки — приближение, при сохранении текущего темпа{% else %}Цикл принят полностью — отклонение фактическое ({{ wave.plan_deviation.actual_date|date:'d.m.Y' }}){% endif %}">
+                            {% if wave.plan_deviation.approximation %}прогноз{% else %}факт{% endif %}
+                            {% if wave.plan_deviation.deviation_days > 0 %}+{% endif %}{{ wave.plan_deviation.deviation_days }} дн. к плану
+                        </span>
+                    {% elif wave.plan_deviation and wave.plan_deviation.state == 'insufficient_data' %}
+                        <span class="badge text-bg-light border"
+                              data-role="wave-plan-deviation-unknown"
+                              title="{{ wave.plan_deviation.reason }}">отклонение: нет данных</span>
+                    {% endif %}
                     {% if wave.discrepancies_open %}
                         <span class="badge text-bg-danger" data-role="wave-discrepancies"
                               title="Оценки заданий цикла расходятся со снимком ГИП — нужно решение человека">

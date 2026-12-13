@@ -12,6 +12,12 @@
 принятых комплектов (К4, ``storage.domain.services.cycle_speed``) — и
 расхождения оценок со снимком ГИП, ждущие решения человека. Числа
 готовит домен, адаптер только раскладывает их по строкам циклов.
+
+Ф2.2 (R5-часть 2): тот же приём — аналитическая панель цикла (burn-up по
+разделам, отклонение от плана, прогноз даты приёмки) считается доменом
+(``waves.domain.cycle_panel``) и попадает в контекст как есть. Адаптер не
+считает ничего: шаблон только рисует числа и их маркеры достоверности.
+Календарь событий цикла (R7) — отдельный следующий шаг, здесь его нет.
 """
 
 from storage.domain.services import (
@@ -19,6 +25,7 @@ from storage.domain.services import (
     discrepancy_counts,
     discrepancy_counts_by_cycle,
 )
+from waves.domain.cycle_panel import cycle_panel
 from waves.domain.dod import can_manage_dod_templates
 from waves.domain.services import (
     WAVE_STATUS_BADGES,
@@ -30,14 +37,19 @@ from waves.domain.services import (
 def cycles_tab_context(user, project) -> dict:
     waves = list(list_project_waves(project))
     speed = cycle_speed(project)
+    panel = cycle_panel(project)
     speed_by_wave = {row['wave_id']: row for row in speed['cycles']}
-    discrepancies = discrepancy_counts_by_cycle(project)
+    discrepancy_rows = discrepancy_counts_by_cycle(project)
+    deviation_by_wave = {
+        row['wave_id']: row for row in panel['plan_deviation']['cycles']
+    }
     for wave in waves:
         wave.status_badge = WAVE_STATUS_BADGES.get(
             wave.status, 'text-bg-secondary',
         )
         wave.speed = speed_by_wave.get(wave.pk)
-        wave.discrepancies_open = discrepancies.get(
+        wave.plan_deviation = deviation_by_wave.get(wave.pk)
+        wave.discrepancies_open = discrepancy_rows.get(
             wave.pk, {},
         ).get('open', 0)
     return {
@@ -49,5 +61,7 @@ def cycles_tab_context(user, project) -> dict:
         # cycle_speed), число принятых комплектов и производная «н/ч на
         # принятый цикл».
         'cycle_speed_summary': speed['summary'],
+        # Ф2.2: burn-up по разделам, прогноз даты приёмки, отклонение от плана.
+        'cycle_panel': panel,
         'estimate_discrepancies': discrepancy_counts(project),
     }

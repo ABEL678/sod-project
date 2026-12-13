@@ -50,6 +50,7 @@ from storage.domain.services import (
     task_estimates,
     task_cycle_filter,
 )
+from waves.domain.cycle_panel import cycle_panel, panel_payload
 
 logger = logging.getLogger(__name__)
 
@@ -312,24 +313,25 @@ class CycleSpeedApiView(LoginRequiredMixin, View):
     def get(self, request, project_id):
         project = _project_or_404(request, project_id)
         payload = speed_payload(cycle_speed(project))
+        panel = panel_payload(cycle_panel(project))
         payload.update({
             'project_id': project.pk,
             'can_manage': task_estimates.can_manage_estimates(
                 request.user, project,
             ),
             'discrepancy_counts': task_estimates.discrepancy_counts(project),
-            # Термины контракта К4 в этот шаг не входят (прогноз, отклонение
-            # от плана — R8-часть 2 и R20); перечислено явно, чтобы
+            # Ф2.2 (R5-часть 2): burn-up по разделам, отклонение от плана и
+            # прогноз даты приёмки — со своими маркерами достоверности
+            # (``approximation`` / ``insufficient_data`` / ``basis``).
+            'burn_up': panel['burn_up'],
+            'forecast': panel['forecast'],
+            'plan_deviation': panel['plan_deviation'],
+            'not_available': panel['not_available'],
+            # Что по-прежнему не выразимо — перечислено явно, чтобы
             # «не реализовано» было отличимо от «всё хорошо».
-            # ``task_level_acceptance`` — признак приближения: связи
-            # «задание ↔ комплект» нет, поэтому нормо-часы считаются по
-            # циклу с приёмкой (см. ``cycle_speed``), а не по принятому
-            # объёму задания.
-            'not_implemented': [
-                'forecast',
-                'plan_deviation',
-                'task_level_acceptance',
-            ],
+            # ``task_level_acceptance`` — признак приближения скорости: связи
+            # «задание ↔ комплект» нет (см. ``cycle_speed``).
+            'not_implemented': ['task_level_acceptance'],
         })
         return JsonResponse(payload)
 

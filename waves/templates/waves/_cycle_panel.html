@@ -1,0 +1,150 @@
+{% comment %}
+Аналитическая панель цикла — Ф2.2, R5-часть 2 (К4: burn-up, прогноз даты
+приёмки, отклонение от плана). Считает домен (waves.domain.cycle_panel),
+шаблон только рисует числа и их маркеры достоверности: никаких вычислений и
+никаких «точных» подписей у приближённых величин.
+
+Календарь событий цикла (R7: планёрка, предъявление, разбор) — отдельный
+следующий шаг, в этой панели его нет.
+{% endcomment %}
+<div class="card mb-3 shadow-sm" data-role="cycle-panel">
+    <div class="card-header py-2 d-flex flex-wrap align-items-center gap-2">
+        <span class="fw-semibold">
+            <i class="bi bi-graph-up-arrow me-1" aria-hidden="true"></i>Панель цикла
+        </span>
+        <span class="small text-muted">
+            burn-up по разделам ПП № 87 · прогноз даты приёмки · отклонение от плана
+        </span>
+    </div>
+    <div class="card-body py-2">
+
+        {% comment %}
+        Burn-up: накопительная динамика приёмки по датам в разрезе разделов.
+        Единица — принятые комплекты: нормо-часов по разделам в СОД нет.
+        {% endcomment %}
+        <div class="mb-3" data-role="cycle-burnup">
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                <span class="fw-semibold small">Burn-up по разделам</span>
+                <span class="badge text-bg-warning border"
+                      data-role="cycle-burnup-unit"
+                      title="Нормо-часы по разделам не считаются: оценка привязана к заданию цикла, а связи «задание ↔ комплект» в СОД нет">
+                    единица: принятые комплекты
+                </span>
+                <span class="small text-muted">
+                    принято {{ cycle_panel.burn_up.total.accepted_count }}
+                    из {{ cycle_panel.burn_up.total.increments_count }}
+                </span>
+                {% if cycle_panel.burn_up.total.undated_accepted %}
+                    <span class="badge text-bg-light border"
+                          data-role="cycle-burnup-undated"
+                          title="У этих комплектов нет записи журнала с датой приёмки — они учтены в счётчиках, но в график не попали: придуманная дата хуже отсутствия">
+                        без даты приёмки: {{ cycle_panel.burn_up.total.undated_accepted }}
+                    </span>
+                {% endif %}
+            </div>
+            {% if cycle_panel.burn_up.sections %}
+                <table class="table table-sm align-middle mb-1">
+                    <thead>
+                        <tr class="small text-muted">
+                            <th scope="col">Раздел</th>
+                            <th scope="col">Принято</th>
+                            <th scope="col">Динамика по датам</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in cycle_panel.burn_up.sections %}
+                            <tr data-role="cycle-burnup-row">
+                                <td class="small">
+                                    {% if row.code %}<span class="fw-semibold">{{ row.code }}</span>{% else %}<span class="text-muted">{{ row.name }}</span>{% endif %}
+                                    <span class="text-muted">{{ row.name }}</span>
+                                </td>
+                                <td class="small cde-tnum text-nowrap"
+                                    data-role="cycle-burnup-count">
+                                    {{ row.accepted_count }} из {{ row.increments_count }}
+                                    <div class="progress" style="height: 5px; width: 80px;">
+                                        <div class="progress-bar"
+                                             role="progressbar"
+                                             style="width: {% widthratio row.accepted_count row.increments_count 100 %}%"
+                                             aria-valuenow="{{ row.accepted_count }}"
+                                             aria-valuemin="0"
+                                             aria-valuemax="{{ row.increments_count }}"></div>
+                                    </div>
+                                </td>
+                                <td class="small text-muted cde-tnum" data-role="cycle-burnup-series">
+                                    {% if row.series %}
+                                        {% for point in row.series %}{{ point.date|date:"d.m" }} → {{ point.accepted }}{% if not forloop.last %}, {% endif %}{% endfor %}
+                                    {% else %}
+                                        <span title="Принятых комплектов с датой приёмки в разделе нет">нет приёмок с датой</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+                <div class="small text-muted" data-role="cycle-burnup-note">
+                    Дата — первый переход комплекта в статус «принят» / «принят с
+                    замечаниями» по журналу статусов. Комплект, затронувший
+                    несколько разделов, учтён в каждом из них{% if cycle_panel.burn_up.sections_sum_exceeds_total %},
+                    поэтому сумма по строкам больше общего числа принятых комплектов{% endif %}.
+                    Нормо-часы по разделам не считаются: оценка привязана к заданию
+                    цикла, а связи «раздел ↔ нормо-часы» в СОД нет.
+                </div>
+            {% else %}
+                <div class="small text-muted" data-role="cycle-burnup-empty">
+                    Комплектов пока нет — ряд burn-up пуст.
+                </div>
+            {% endif %}
+        </div>
+
+        {% comment %}
+        Прогноз даты приёмки: экстраполяция фактического темпа. При малом числе
+        приёмок — «недостаточно данных», а не цифра из воздуха.
+        {% endcomment %}
+        <div class="mb-2" data-role="cycle-forecast">
+            <span class="fw-semibold small">Прогноз даты приёмки</span>
+            {% if cycle_panel.forecast.status == 'ok' %}
+                <span class="badge text-bg-info border" data-role="cycle-forecast-date">
+                    {{ cycle_panel.forecast.forecast_date|date:"d.m.Y" }}
+                </span>
+                <span class="badge text-bg-warning border" data-role="cycle-forecast-approximation"
+                      title="{{ cycle_panel.forecast.note }}">приближение</span>
+                <span class="small text-muted">
+                    осталось комплектов: {{ cycle_panel.forecast.remaining }};
+                    темп — {{ cycle_panel.forecast.pace_per_day }} комплект(ов) в день
+                    по окну {{ cycle_panel.forecast.window_days }} дн.
+                    При сохранении темпа; время с последнего принятия в темп не входит.
+                </span>
+            {% elif cycle_panel.forecast.status == 'complete' %}
+                <span class="badge text-bg-success border" data-role="cycle-forecast-complete">
+                    приёмка завершена{% if cycle_panel.forecast.forecast_date %}: {{ cycle_panel.forecast.forecast_date|date:"d.m.Y" }}{% endif %}
+                </span>
+            {% elif cycle_panel.forecast.status == 'no_increments' %}
+                <span class="badge text-bg-light border" data-role="cycle-forecast-empty">
+                    комплектов нет — прогнозировать нечего
+                </span>
+            {% else %}
+                <span class="badge text-bg-secondary border"
+                      data-role="cycle-forecast-insufficient"
+                      title="{{ cycle_panel.forecast.reason }}">недостаточно данных</span>
+                <span class="small text-muted">{{ cycle_panel.forecast.reason }}</span>
+            {% endif %}
+        </div>
+
+        {% comment %}
+        База отклонения от плана и явный отказ по объёму: выдуманная база хуже
+        отсутствия, поэтому «планового объёма нет» сказано прямо.
+        {% endcomment %}
+        <div class="small text-muted" data-role="cycle-plan-basis">
+            Отклонение от плана считается по датам: база —
+            {{ cycle_panel.plan_deviation.plan_label }}. Планового объёма
+            (нормо-часов) в СОД не хранится{% if cycle_panel.plan_deviation.not_available %},
+            поэтому отклонения по объёму нет — причина ниже{% endif %}.
+            {% for row in cycle_panel.plan_deviation.not_available %}
+                <div class="mt-1" data-role="cycle-not-available">
+                    <span class="badge text-bg-light border">{{ row.field }}</span>
+                    {{ row.reason }}
+                </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
