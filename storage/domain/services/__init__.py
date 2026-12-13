@@ -665,7 +665,7 @@ from storage.domain.services.plan_volume import (
     PlanVolumeAccessDenied,
     PlanVolumeInputInvalid,
     can_manage_section_plan,
-    delete_section_plan_volume,
+
     history_for_volume,
     managed_section_ids,
     parse_plan_hours,

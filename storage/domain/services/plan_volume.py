@@ -341,30 +341,6 @@ def set_section_plan_volume(
         return volume
 
 
-def delete_section_plan_volume(*, actor: User | None, project: Project, section):
-    """Убрать план раздела: плана снова нет (это не «план = 0»).
-
-    Права те же, что на ввод. Возвращает ``True``, если строка была.
-    """
-    _ensure_can_manage(actor, project, section)
-    volume = (
-        SectionPlanVolume.objects.select_related('changes')
-        .filter(project=project, section=section)
-        .first()
-    )
-    if volume is None:
-        return False
-    if volume.changes.exists():
-        # История — PROTECT: удаление плана с историей требует явного
-        # решения владельца, а не тихого CASCADE.
-        raise PlanVolumeInputInvalid(
-            'у плана есть история изменений: удаление запрещено, '
-            'введите новое значение'
-        )
-    volume.delete()
-    return True
-
-
 # --------------------------------------------------------------------------
 # Агрегация и отклонение
 # --------------------------------------------------------------------------
@@ -703,7 +679,7 @@ __all__ = [
     'PlanVolumeAccessDenied',
     'PlanVolumeInputInvalid',
     'can_manage_section_plan',
-    'delete_section_plan_volume',
+
     'history_for_volume',
     'managed_section_ids',
     'parse_plan_hours',

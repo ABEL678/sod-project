@@ -421,7 +421,11 @@ class PlanDeviationTests(PanelTestBase):
         }
 
         self.assertIn('planned_norm_hours_volume', fields)
-        self.assertIn('не хранится', fields['planned_norm_hours_volume'])
+        # Плановый объём в СОД теперь **хранится** (ввод — руководитель
+        # раздела, `storage.domain.services.plan_volume`), поэтому строка
+        # снимается, как только план введён. Здесь плана нет — строка на месте,
+        # но причина называет именно это состояние, а не прежнее «не хранится».
+        self.assertIn('не введён', fields['planned_norm_hours_volume'])
         self.assertIn('norm_hours_by_section', fields)
         self.assertIn('stage_plan_deviation', fields)
         # База названа, а не подразумевается.
