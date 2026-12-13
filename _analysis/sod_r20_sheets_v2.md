@@ -145,3 +145,35 @@ nullable-поле `version`. Один общий уникальный ключ `
 единственной точкой), RESTRICT у `VersionSheetChange.sheet`, легенда двух
 знаков пустоты, снимок «Всего листов» (M-4), отказ удаления листа из истории
 формы 10.
+
+## 7. Закрытие вердикта аудита (`docs/audit/2026-12-15-r20-sheets-v2.md`)
+
+Вердикт: **CHANGES REQUIRED** — 1 БЛОКЕР + 6 важных. Закрыто всё; каждая
+находка закрыта тестом, который падает на коде до правки
+(`storage/tests/test_r20_sheets_v2_verdict.py`, 16 тестов).
+
+| Находка | Что сделано | Тест |
+|---|---|---|
+| **B-1** (блокер) | В модалку загрузки добавлено поле «Листы этой версии» (`version_sheets`), `static/js/app.js` его отправляет в `storage:document_upload_ajax`. Раньше загрузка версии ранее утверждённого документа отклонялась **всегда** | `UploadModalInterfaceTests`, `UploadAjaxVersionSheetsTests` (POST без поля → 400, с полем → 200 и листы в реестре версии) |
+| **M-1** | `forward_per_version_registries` копирует реестр только для `approved`/`archived` и версий-изменений (`version_number > 1`); функция идемпотентна | `MigrationVerdictTests.test_forward_skips_documents_where_registry_is_shared`, `test_forward_is_idempotent_for_approved_document` |
+| **M-2** | `backward_document_registries` вместо пустого `backward_noop`: перенаправляет `VersionSheetChange` на строку общего реестра, удаляет копии (строке без двойника снимает версию) **до** возврата безусловного ключа `(document, number)`. Порядок наката на живой базе (бэкап → `migrate` → код) записан в докстринге миграции | `test_forward_then_backward_keeps_data` (данные целы, пар `(document, number)` нет) |
+| **M-3** | Свой реестр — только у версии-изменения (`version_registry_applies()` + `registry_scope()`); первая (утверждённая) версия живёт в общем реестре. История согласования видна: блок «только чтение» на странице листов и fallback «Всего листов» в форме 10, когда реестр версии пуст | `RegistryScopeNarrowingTests`, `Form10HistoryTotalTests` |
+| **M-4** | `ARCHITECTURE` 1.64(4) и `MASTER_SPEC` переписаны по факту: форма 9 печатается как прежде, гейт снят коммитом `dc43e5a`; из журнала (`PROGRESS` п.7) убрано упоминание несуществующих тестов формы 9 | `DocsConsistencyTests` |
+| **M-5** | `registry_total` считается в области реестра версии, в режиме «На согласовании» переиспользует один счётчик документа (нет ложного нуля и лишнего запроса) | `VersionTotalScopeTests` |
+| **M-6** | Правка/удаление строки прямым POST проверяет режим (`require_registry`) и соответствие области строки области реестра | `SheetActionScopeTests` |
+
+Взято из предложений: **S-1** — удалён мёртвый код (`version_registry_scope()`,
+`form9_note()`, `FORM_9_NOT_PRINTED_REASON`); **S-2** — восстановлена пустая
+строка между тестами; **S-3** — тесты человеческого пути загрузки (см. B-1);
+**S-4** — докстринг `change_table_print.build_form_not_applicable_pdf`
+приведён к факту (единственный вызывающий — форма 10).
+
+Открытыми остаются **вопросы** Q-1…Q-3 (§5): правомерность снятия гейта формы 9
+(вынесено владельцу — сейчас «печатается как прежде»), обязательность на
+системных путях и снимок «Всего листов» для строк, посчитанных до миграции.
+
+Прогон: `waves external_api storage --parallel 4 --settings=accept_settings` —
+**2240 тестов, OK** (база 2224 + 16 новых); `makemigrations --check` —
+«No changes detected». Миграции на dev не накатывались, контракт спайна не
+правился, `main` (= `a3fb8f0`) не тронут.
+
