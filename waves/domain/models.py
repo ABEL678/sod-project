@@ -467,6 +467,13 @@ class Increment(models.Model):
         ACCEPTED = 'accepted', 'Принят'
         ACCEPTED_WITH_REMARKS = 'accepted_with_remarks', 'Принят с замечаниями'
         REJECTED = 'rejected', 'Отклонён'
+        # Промежуточное состояние комплекта по решению владельца 16.12.2026:
+        # «Промежуточные состояния комплектов/томов: на согласовании,
+        # аннулирован». «На согласовании» — это уже существующий
+        # ``PRESENTED`` (подпись в статусах А/В/С — «На согласовании»,
+        # см. ``waves.domain.presentation_statuses``); «аннулирован» —
+        # отдельное значение, второй статусной машины не заводим.
+        ANNULLED = 'annulled', 'Аннулирован'
 
     project = models.ForeignKey(
         Project,
@@ -531,6 +538,17 @@ class Increment(models.Model):
 
     def __str__(self):
         return f'{self.project.code}: комплект {self.number} — {self.name}'
+
+    @property
+    def status_abc(self) -> str:
+        """Статус комплекта А/В/С (решение владельца 16.12.2026).
+
+        ``''`` — статуса ещё нет (черновик/готов); ``in_review`` — «на
+        согласовании» (предъявлен); ``annulled`` — «аннулирован». Правило
+        отображения — ``waves.domain.presentation_statuses``.
+        """
+        from waves.domain.presentation_statuses import increment_status
+        return increment_status(self)
 
     def save(self, *args, **kwargs):
         """Запрет смены статуса в обход сервисов (как у ``Wave``).

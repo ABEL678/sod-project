@@ -16,44 +16,166 @@ APPROVAL_OUTCOME_A = 'A'
 APPROVAL_OUTCOME_B = 'B'
 APPROVAL_OUTCOME_C = 'C'
 
+# Финальные статусы рассмотрения — дословно по решению владельца от
+# 16.12.2026 (формулировка зафиксирована в `_analysis/sod_presentation_abc.md`
+# и в доменной документации `docs/ARCHITECTURE.md`):
+#
+#   «А — согласовано без замечаний (все замечания к документу сняты или
+#   аннулированы); В — согласовано с замечаниями (речь о неблокирующих
+#   замечаниях, которые не отмечены флагом "блокирующее"); С — не
+#   согласовано/на доработку (имеются блокирующие замечания)».
+STATUS_A = APPROVAL_OUTCOME_A
+STATUS_B = APPROVAL_OUTCOME_B
+STATUS_C = APPROVAL_OUTCOME_C
+
+#: Промежуточные состояния комплектов/томов (то же решение владельца):
+#: «на согласовании» и «аннулирован». У документов и листов свои
+#: промежуточные состояния уже есть в кодовых статусных машинах
+#: (``Document.state``, реестр листов) — вторых значений здесь не заводим.
+STATUS_IN_REVIEW = 'in_review'
+STATUS_ANNULLED = 'annulled'
+
+#: Финальные статусы в порядке возрастания «плохости».
+FINAL_STATUSES = (STATUS_A, STATUS_B, STATUS_C)
+
+#: Ранг для агрегации: наихудший статус = максимум ранга.
+STATUS_RANK = {STATUS_A: 1, STATUS_B: 2, STATUS_C: 3}
+
+STATUS_LABELS = {
+    STATUS_A: 'Согласовано без замечаний',
+    STATUS_B: 'Согласовано с замечаниями',
+    STATUS_C: 'Не согласовано (на доработку)',
+    STATUS_IN_REVIEW: 'На согласовании',
+    STATUS_ANNULLED: 'Аннулирован',
+}
+
 
 def outcome_override_active(document) -> bool:
     """Активно ли ручное переопределение итога (B вопреки блокирующим)."""
     return bool(getattr(document, 'outcome_override', False))
 
 
+def document_status(open_issues_count: int, blocking_issues_count: int) -> str:
+    """Статус документа по формулировке владельца — единственная точка правила.
+
+    Чистая функция без ORM: на вход — число открытых замечаний (замечание
+    «снято», если статус DONE/CLOSED, и «аннулировано», если CANCELLED —
+    такие в ``open_issues_count`` не попадают) и число открытых замечаний с
+    флагом «блокирующее».
+
+    - нет открытых замечаний (все сняты/аннулированы) → ``A``;
+    - открыты только неблокирующие (без флага «блокирующее») → ``B``;
+    - есть хотя бы одно открытое блокирующее → ``C``.
+    """
+    if open_issues_count <= 0:
+        return STATUS_A
+    if blocking_issues_count > 0:
+        return STATUS_C
+    return STATUS_B
+
+
+def aggregate_status(statuses) -> str:
+    """Наихудший статус комплекта / раздела / тома по набору статусов.
+
+    Формулировка владельца: «если есть хотя бы один С — значит весь комплект
+    С; если есть хотя бы один В, но нет С — весь комплект В; если все А — то
+    А». Правило одно и то же для любого уровня (комплект → раздел → том),
+    поэтому функция чистая и не знает про модели.
+
+    Промежуточные состояния: аннулированные документы/комплекты в агрегат не
+    входят (аннулирование снимает объект из рассмотрения); если финальных
+    статусов не осталось, но есть «на согласовании» — агрегат
+    ``in_review``; если вообще ничего, кроме аннулированного — ``annulled``.
+    Пустой набор → ``''`` (статуса нет).
+    """
+    worst = None
+    seen_in_review = False
+    seen_annulled = False
+    for status in statuses:
+        if not status:
+            continue
+        if status == STATUS_ANNULLED:
+            seen_annulled = True
+            continue
+        if status == STATUS_IN_REVIEW:
+            seen_in_review = True
+            continue
+        if status not in STATUS_RANK:
+            raise ValueError(f'Неизвестный статус рассмотрения: {status}')
+        if worst is None or STATUS_RANK[status] > STATUS_RANK[worst]:
+            worst = status
+    if worst is not None:
+        return worst
+    if seen_in_review:
+        return STATUS_IN_REVIEW
+    if seen_annulled:
+        return STATUS_ANNULLED
+    return ''
+
+
+def status_label(status: str) -> str:
+    """Подпись статуса для UI (финальные и промежуточные — один словарь)."""
+    return STATUS_LABELS.get(status, status)
+
+
+def documents_status(documents) -> str:
+    """Наихудший статус по набору документов (комплект, раздел, том).
+
+    ``documents`` — queryset ``Document``; аннотации
+    ``annotate_suitability`` добавляются здесь, если их ещё нет, чтобы не
+    делать по два запроса на документ.
+    """
+    queryset = documents
+    if queryset.query.annotations.get('open_issues_count') is None:
+        queryset = annotate_suitability(queryset)
+    return aggregate_status(
+        approval_outcome(document) for document in queryset
+    )
+
+
+def section_status(section) -> str:
+    """Статус раздела (тома) — наихудший статус входящих документов.
+
+    Раздел — верхний уровень агрегации, предусмотренный решением владельца
+    («Комплекты или разделы/тома получают статус по признаку наличия
+    наихудшего статуса документа в этом комплекте/томе»). Отдельной модели
+    тома в коде нет: том — это раздел проекта (``Section``).
+    """
+    return documents_status(section.documents.all())
+
+
 def approval_outcome(document) -> str:
     """Итог согласования документа: 'A' / 'B' / 'C' (SPEC 2.0 ред. 3).
 
-    A — нет открытых замечаний; B — открыты только неблокирующие;
-    C — есть открытое (ACTIVE_ISSUE_STATUSES) замечание с блокирующим
-    флагом, в том числе в DISCUSSION (уточнение владельца 25.11.2026).
-    Активное переопределение ГИПа превращает C в B. Annotations
+    Считается по тому же правилу, что :func:`document_status`: нет открытых
+    замечаний — A, только неблокирующие — B, есть блокирующее — C.
+    Единственное отличие — **явно оформленное переопределение ГИПа**
+    (``outcome_override``, SPEC 2.0 ред. 3, п. 6): оно превращает C в B и
+    остаётся осознанным исключением из правила, вопрос вынесен в записку
+    ``_analysis/sod_presentation_abc.md`` §5. Annotations
     ``open_issues_count`` / ``blocking_issues_count`` используются, если
-    queryset уже их посчитал (таблица документов), иначе — два запроса.
+    queryset уже их посчитал (таблица документов), иначе — запросы.
     """
     open_count = getattr(document, 'open_issues_count', None)
     blocking_count = getattr(document, 'blocking_issues_count', None)
-    if open_count is not None:
-        if not open_count:
-            return APPROVAL_OUTCOME_A
-        if blocking_count is None:
-            blocking_count = document.issues.filter(
-                status__in=ACTIVE_ISSUE_STATUSES,
-                is_blocking=True,
-            ).count()
-    else:
-        open_qs = document.issues.filter(status__in=ACTIVE_ISSUE_STATUSES)
-        if not open_qs.exists():
-            return APPROVAL_OUTCOME_A
-        blocking_count = open_qs.filter(
+    if open_count is None:
+        open_count = document.issues.filter(
+            status__in=ACTIVE_ISSUE_STATUSES,
+        ).count()
+        blocking_count = None if not open_count else document.issues.filter(
+            status__in=ACTIVE_ISSUE_STATUSES,
+            is_blocking=True,
+        ).count()
+    elif open_count and blocking_count is None:
+        blocking_count = document.issues.filter(
             status__in=ACTIVE_ISSUE_STATUSES,
             is_blocking=True,
         ).count()
 
-    if blocking_count > 0 and not outcome_override_active(document):
-        return APPROVAL_OUTCOME_C
-    return APPROVAL_OUTCOME_B
+    status = document_status(open_count, blocking_count or 0)
+    if status == STATUS_C and outcome_override_active(document):
+        return STATUS_B
+    return status
 
 
 def open_blocking_issues_count(document) -> int:

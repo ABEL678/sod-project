@@ -456,6 +456,24 @@ class PresentationOutcome(models.Model):
     def __str__(self):
         return f'протокол {self.record_id}: комплект {self.increment_id} → {self.outcome}'
 
+    @property
+    def status_abc(self) -> str:
+        """Финальный статус А/В/С по исходу (решение владельца 16.12.2026).
+
+        Значения в БД (``accepted`` / ``accepted_with_remarks`` /
+        ``rejected``) не переписываются: это те же три финальных исхода,
+        приведённые к А/В/С отображением
+        ``waves.domain.presentation_statuses.OUTCOME_TO_STATUS``.
+        """
+        from waves.domain.presentation_statuses import outcome_status
+        return outcome_status(self.outcome)
+
+    @property
+    def status_abc_label(self) -> str:
+        """Подпись статуса А/В/С для UI."""
+        from storage.domain.outcomes import status_label
+        return status_label(self.status_abc)
+
     def save(self, *args, **kwargs):
         """Вставка исхода — только по запросу доменного сервиса.
 
