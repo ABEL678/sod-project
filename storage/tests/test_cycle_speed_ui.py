@@ -48,12 +48,18 @@ class CycleSpeedApiTests(GipDecisionTestBase):
         self.assertEqual(payload['cycles'][0]['accepted_increments_count'], 1)
         self.assertEqual(payload['discrepancy_counts']['discrepancies_open'], 1)
         self.assertTrue(payload['can_manage'])
-        # Остаток требования К4 назван явно: «не реализовано» ≠ «всё хорошо».
+        # «Не реализовано» названо явно: прогноз и отклонение от плана закрыты
+        # шагом Ф2.2 (R5-часть 2), осталась только невыразимость принятости на
+        # уровне задания (приближение скорости).
         # ``task_level_acceptance`` — признак приближения (MAJOR-1 аудита).
         self.assertEqual(
             payload['not_implemented'],
-            ['forecast', 'plan_deviation', 'task_level_acceptance'],
+            ['task_level_acceptance'],
         )
+        # Ф2.2: аналитика приходит теми же ключами, что и на панели цикла.
+        self.assertEqual(payload['burn_up']['unit'], 'increments')
+        self.assertEqual(payload['plan_deviation']['basis'], 'wave_end_date')
+        self.assertIn('status', payload['forecast'])
 
     def test_speed_api_marks_approximation_and_basis(self):
         """Сводка несёт базу расчёта: без неё число читается как точное."""
