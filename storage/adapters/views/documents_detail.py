@@ -46,8 +46,9 @@ from storage.domain.services import (
     get_accessible_documents,
     get_document_version_for_view,
     get_document_versions,
+    decorate_issue_lifecycle,
+    document_remarks,
     get_issue_assignees,
-    get_issues_for_version,
     open_blocking_issues_count,
     _effective_zone,
     _open_issues_count,
@@ -254,7 +255,7 @@ class DocumentDetailView(LoginRequiredMixin, DetailView):
         )
         context['open_issues_count'] = 0
         context['issues_registry_url'] = ''
-        issues = list(get_issues_for_version(self.object))
+        issues = document_remarks(self.object)
 
         # Спринт 5: по публичной share-ссылке аноним не должен получать
         # тексты, статусы, авторов и ответы замечаний — отдаём пустые
@@ -283,6 +284,10 @@ class DocumentDetailView(LoginRequiredMixin, DetailView):
                     related.status, 'text-bg-secondary',
                 )
             context['related_tasks'] = related_tasks
+            # Решение владельца 22.12.2026: замечания видны за документом
+            # независимо от цикла — в карточке показываем весь список и
+            # состояние каждого (открыто/снято/аннулировано, кто и когда).
+            issues = decorate_issue_lifecycle(issues)
             status_labels = dict(Issue.STATUS_CHOICES)
             for issue in issues:
                 issue.allowed_status_options = [

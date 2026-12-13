@@ -614,6 +614,11 @@
               <span>{{ issue.author.get_full_name|default:issue.author.username }}</span>
               <span>·</span>
               <span>{{ issue.created_at|date:"d.m.Y" }}</span>
+              {# Решение владельца 22.12.2026: замечание за документом — цикл и закрытие видны всегда. #}
+              <span class="text-muted" data-issue-cycle="{{ issue.pk }}">{{ issue.cycle_label }}</span>
+              {% if issue.is_closed_issue %}
+                <span class="text-muted" data-issue-closure="{{ issue.pk }}">{{ issue.closure_label }}</span>
+              {% endif %}
               <span class="badge"
                     style="margin-left:auto; --sfg: var(--status-{{ issue.status|lower }}-on); --sbg: var(--status-{{ issue.status|lower }}-bg);">
                 {{ issue.get_status_display }}
