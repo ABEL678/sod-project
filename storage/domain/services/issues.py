@@ -10,9 +10,10 @@ import uuid
 from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.db.models import Prefetch
 from django.utils import timezone
 from storage.domain.models import Document, DocumentVersion, User
-from issues.models import Issue, IssueComment
+from issues.models import Issue, IssueClosureLog, IssueComment
 from issues.notify import (
     notify_issue_assigned,
     notify_issue_commented,
@@ -34,7 +35,13 @@ from storage.domain.services.workflow import (
 
 ISSUE_DEVELOPER_STATUSES = ('IN_PROGRESS', 'DISCUSSION', 'DONE')
 ISSUE_REVIEWER_STATUSES = ('REJECTED', 'CLOSED', 'CANCELLED')
+# Закрывающие статусы: снятие (CLOSED) и аннулирование (CANCELLED). Только они
+# означают «замечание снято с документа», и ставит их только человек.
 ISSUE_CLOSED_STATUSES = ('CLOSED', 'CANCELLED')
+ISSUE_CLOSING_LABELS = {
+    'CLOSED': 'Снято (закрыто)',
+    'CANCELLED': 'Аннулировано',
+}
 ISSUE_CREATOR_ROLES = (
     'admin',
     'manager',
@@ -91,7 +98,24 @@ def allowed_issue_statuses(user: User, issue: Issue) -> list[str]:
 
 
 def update_issue_status(user: User, issue: Issue, new_status: str) -> Issue:
-    """Меняет статус замечания по матрице ГОСТ-ролей."""
+    """Меняет статус замечания по матрице ГОСТ-ролей.
+
+    **Инвариант принадлежности документу** (решение владельца 22.12.2026,
+    дословно): «Замечания сохраняются за документом вплоть до их полного
+    снятия/аннулирования человеком, в не зависимости от того, в каком цикле
+    находится документ.»
+
+    Следствия, закреплённые здесь:
+
+    * замечание принадлежит документу (``Issue.document``), а не циклу; смена
+      цикла, возврат в следующий цикл и переприём статус **не меняют** — эти
+      сервисы (``waves.domain.presentation_returns``, ``presentations``,
+      ``release_stage_grouping``) вообще не пишут в ``Issue``;
+    * единственный путь закрытия — этот метод, вызванный человеком: он же
+      фиксирует кто/когда в ``closed_at``/``closed_by`` и в неизменяемом
+      журнале ``IssueClosureLog``;
+    * повторное открытие не стирает историю: строка журнала остаётся.
+    """
     if new_status not in dict(Issue.STATUS_CHOICES):
         raise ValueError("Неверный статус замечания")
 
@@ -147,11 +171,21 @@ def update_issue_status(user: User, issue: Issue, new_status: str) -> Issue:
         issue.assignee = user
         update_fields.append('assignee')
 
-    issue.save(update_fields=update_fields)
-    # B-6 (аудит 15.12.2026): снятие последнего блокирующего замечания
-    # отменяет переопределение — иначе пометка «C → B» утверждала бы
-    # неактуальное, а флаг ожил бы при следующем блокирующем.
-    sync_outcome_override(issue.document)
+    with transaction.atomic():
+        issue.save(update_fields=update_fields)
+        if new_status in ISSUE_CLOSED_STATUSES:
+            # Кто/когда снял или аннулировал — навсегда, даже если замечание
+            # позже откроют заново (поля closed_* при открытии обнуляются).
+            IssueClosureLog.objects.create(
+                issue=issue,
+                status=new_status,
+                previous_status=current_status,
+                closed_by=user,
+            )
+        # B-6 (аудит 15.12.2026): снятие последнего блокирующего замечания
+        # отменяет переопределение — иначе пометка «C → B» утверждала бы
+        # неактуальное, а флаг ожил бы при следующем блокирующем.
+        sync_outcome_override(issue.document)
     if new_status == 'DISCUSSION':
         notify_issue_discussion_opened(issue, user)
         notify_issue_status_changed(
@@ -174,6 +208,104 @@ def get_issues_for_version(
     if version is not None:
         queryset = queryset.filter(version=version)
     return queryset.order_by('-created_at')
+
+
+def current_cycle_label(issue: Issue) -> str:
+    """Цикл, к которому замечание отнесено сейчас, — подпись для карточки.
+
+    Цикл берётся через протокол предъявления (``Issue.presentation.wave``);
+    отдельного поля цикла у ``Issue`` нет. Замечание без протокола — «вне
+    цикла»: принадлежность документу от этого не меняется.
+    """
+    record = issue.presentation if issue.presentation_id else None
+    wave = getattr(record, 'wave', None) if record is not None else None
+    number = getattr(wave, 'number', None) if wave is not None else None
+    if number is None:
+        return 'Вне цикла'
+    return f'Цикл {number}'
+
+
+def issue_lifecycle_state(issue: Issue) -> dict:
+    """Состояние замечания как факт документа, независимое от цикла.
+
+    Возвращает подписи для карточки: открыто/закрыто, чем и кем снято,
+    история закрытия (последняя запись ``IssueClosureLog``) и цикл.
+    """
+    is_closed = issue.status in ISSUE_CLOSED_STATUSES
+    closure = None
+    prefetched = getattr(issue, '_prefetched_objects_cache', {}).get(
+        'closure_logs',
+    )
+    if prefetched is not None:
+        closure = prefetched[0] if prefetched else None
+    else:
+        closure = issue.closure_logs.select_related('closed_by').first()
+
+    closed_by = issue.closed_by or (closure.closed_by if closure else None)
+    closed_at = issue.closed_at or (closure.closed_at if closure else None)
+    closed_by_label = ''
+    if closed_by is not None:
+        closed_by_label = closed_by.get_full_name() or closed_by.username
+
+    if is_closed:
+        closure_label = '{} — {}'.format(
+            ISSUE_CLOSING_LABELS.get(issue.status, issue.get_status_display()),
+            closed_by_label or 'автор не зафиксирован',
+        )
+        if closed_at is not None:
+            closure_label += ', ' + timezone.localtime(closed_at).strftime(
+                '%d.%m.%Y %H:%M',
+            )
+    else:
+        closure_label = ''
+
+    return {
+        'is_open': not is_closed,
+        'is_closed': is_closed,
+        'closed_by_label': closed_by_label,
+        'closed_at': closed_at,
+        'closure_label': closure_label,
+        'closure_status': closure.status if closure else '',
+        'cycle_label': current_cycle_label(issue),
+    }
+
+
+def document_remarks(document: Document):
+    """Все замечания документа — без отбора по версии и циклу.
+
+    Инвариант владельца: замечание живёт за документом, пока человек не снял
+    или не аннулировал его. Поэтому карточка документа показывает **весь**
+    список (открытые, выполненные, снятые, аннулированные) независимо от того,
+    в каком цикле документ и к какому протоколу отнесено замечание.
+
+    Журнал закрытий предзагружается одним запросом: ``issue_lifecycle_state``
+    не должна давать N+1 на карточке.
+    """
+    return (
+        document.issues.select_related(
+            'author', 'assignee', 'version', 'closed_by',
+            'presentation', 'presentation__wave',
+        )
+        .prefetch_related(
+            Prefetch(
+                'closure_logs',
+                queryset=IssueClosureLog.objects.select_related('closed_by'),
+            ),
+        )
+        .order_by('-created_at')
+    )
+
+
+def decorate_issue_lifecycle(issues) -> list:
+    """Проставляет на каждый объект ``Issue`` подписи состояния и цикла."""
+    prepared = list(issues)
+    for issue in prepared:
+        state = issue_lifecycle_state(issue)
+        issue.lifecycle_state = state
+        issue.cycle_label = state['cycle_label']
+        issue.closure_label = state['closure_label']
+        issue.is_closed_issue = state['is_closed']
+    return prepared
 
 
 def get_issue_assignees(user: User, document: Document):

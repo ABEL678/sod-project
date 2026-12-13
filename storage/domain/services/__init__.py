@@ -364,6 +364,7 @@ from storage.domain.services.documents import (
 
 from storage.domain.services.issues import (
     ISSUE_CLOSED_STATUSES,
+    ISSUE_CLOSING_LABELS,
     ISSUE_CREATOR_ROLES,
     ISSUE_DEVELOPER_STATUSES,
     ISSUE_REVIEWER_STATUSES,
@@ -375,11 +376,15 @@ from storage.domain.services.issues import (
     allowed_issue_statuses,
     check_issue_permission,
     create_issue,
+    current_cycle_label,
+    decorate_issue_lifecycle,
     delete_issue,
     delete_issue_crop,
+    document_remarks,
     export_pdf_with_issues,
     get_issue_assignees,
     get_issues_for_version,
+    issue_lifecycle_state,
     update_issue_answer,
     update_issue_status,
 )

@@ -157,6 +157,81 @@ class IssueFlagLog(models.Model):
         )
 
 
+class IssueClosureLog(models.Model):
+    """Журнал снятия/аннулирования замечания человеком (append-only).
+
+    Решение владельца (22.12.2026, дословно): «Замечания сохраняются за
+    документом вплоть до их полного снятия/аннулирования человеком, в не
+    зависимости от того, в каком цикле находится документ.»
+
+    Замечание закрывает только человек — статусами ``CLOSED`` («снято») или
+    ``CANCELLED`` («аннулировано»). Смена цикла документа, возврат замечаний в
+    следующий цикл и переприём закрывающих записей **не создают**. Запись
+    неизменяема (образец — ``IssueFlagLog`` и ``PresentationRemarkReturn``):
+    повторное открытие замечания не стирает историю того, кто и когда его снял.
+    """
+
+    CLOSED = 'CLOSED'
+    CANCELLED = 'CANCELLED'
+    STATUS_CHOICES = [
+        (CLOSED, 'Снято (закрыто)'),
+        (CANCELLED, 'Аннулировано'),
+    ]
+
+    issue = models.ForeignKey(
+        Issue,
+        on_delete=models.CASCADE,
+        related_name='closure_logs',
+        verbose_name='Замечание',
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        verbose_name='Чем закрыто',
+    )
+    previous_status = models.CharField(
+        max_length=20,
+        choices=Issue.STATUS_CHOICES,
+        verbose_name='Прежний статус',
+    )
+    closed_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='closed_issue_logs',
+        verbose_name='Кто закрыл',
+    )
+    closed_at = models.DateTimeField(
+        auto_now_add=True,
+        verbose_name='Когда закрыл',
+    )
+
+    class Meta:
+        ordering = ['-closed_at', '-pk']
+        verbose_name = 'Запись журнала закрытия замечания'
+        verbose_name_plural = 'Журнал закрытия замечаний'
+
+    def __str__(self):
+        return 'Закрытие замечания #{}: {}'.format(
+            self.issue_id, self.get_status_display(),
+        )
+
+    def save(self, *args, **kwargs):
+        """Запись неизменяема: повторный ``save()`` существующей строки запрещён."""
+        if self.pk is not None:
+            raise ValueError(
+                'Журнал закрытия замечания неизменяем: строка только добавляется',
+            )
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        """Удаление строки журнала закрытия запрещено (история — не цель уборки)."""
+        raise ValueError(
+            'Журнал закрытия замечания неизменяем: строка не удаляется',
+        )
+
+
 class IssueComment(models.Model):
     issue = models.ForeignKey(
         Issue,
