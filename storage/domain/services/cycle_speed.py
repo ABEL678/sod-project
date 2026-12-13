@@ -32,8 +32,14 @@
 * **проверяемость**: рядом с суммой отдаётся число принятых комплектов, всех
   комплектов, циклов и заданий — по ним значение можно пересчитать вручную.
 
-Остаток требования К4 (прогноз, отклонение от плана) в этот шаг не входит —
-в ``docs/MASTER_SPEC_4.0.md`` это отмечено как R8-часть 2 и R20.
+Остаток требования К4 (прогноз, burn-up, отклонение от плана) в этот шаг не
+входит — в ``docs/MASTER_SPEC_4.0.md`` это отмечено как R8-часть 2 и R20.
+
+**Отдача этапу (К4 спайна, ``waves.domain.k4_speed``).** Необязательный
+параметр ``wave_ids`` ограничивает расчёт набором циклов этапа — это тот же
+фильтр по группировке, что у К3 (:func:`waves.domain.k3_sets.stage_wave_ids`),
+а не второй его вариант. Без параметра поведение прежнее: скорость по всему
+проекту для интерфейса СОД.
 """
 
 from collections import Counter
@@ -77,13 +83,19 @@ def _current_increment_statuses(increments) -> dict:
     }
 
 
-def _increment_counters(project) -> tuple:
-    """Счётчики комплектов по циклам: ``(принятые, все)``."""
+def _increment_counters(project, wave_ids=None) -> tuple:
+    """Счётчики комплектов по циклам: ``(принятые, все)``.
+
+    ``wave_ids`` — ограничение набором циклов (фильтр по группировке этапа,
+    К4 спайна). ``None`` — весь проект (интерфейс СОД), пустой список — «циклов
+    нет»: это разные вещи, поэтому проверка ``is not None``, а не «истинность».
+    """
     from waves.domain.models import Increment
 
-    increments = list(
-        Increment.objects.filter(project=project).only('pk', 'wave_id', 'status')
-    )
+    queryset = Increment.objects.filter(project=project)
+    if wave_ids is not None:
+        queryset = queryset.filter(wave_id__in=wave_ids)
+    increments = list(queryset.only('pk', 'wave_id', 'status'))
     statuses = _current_increment_statuses(increments)
     accepted = Counter()
     total = Counter()
@@ -94,19 +106,34 @@ def _increment_counters(project) -> tuple:
     return accepted, total
 
 
-def _estimate_totals(project) -> dict:
-    """Суммы оценок и число заданий по циклам — один запрос."""
+def _estimate_totals(project, wave_ids=None) -> dict:
+    """Суммы оценок и число заданий по циклам — один запрос.
+
+    ``wave_ids`` — то же ограничение, что у :func:`_increment_counters`:
+    скорость этапа не должна видеть оценки чужих циклов.
+    """
+    queryset = TaskEstimate.objects.filter(
+        project=project, task__wave__isnull=False,
+    )
+    if wave_ids is not None:
+        queryset = queryset.filter(task__wave_id__in=wave_ids)
     rows = (
-        TaskEstimate.objects
-        .filter(project=project, task__wave__isnull=False)
+        queryset
         .values('task__wave_id')
         .annotate(total=Sum('norm_hours'), tasks=Count('task_id'))
     )
     return {row['task__wave_id']: row for row in rows}
 
 
-def cycle_speed(project) -> dict:
+def cycle_speed(project, wave_ids=None) -> dict:
     """Скорость по циклам проекта: строки циклов плюс сводка.
+
+    ``wave_ids`` — необязательное ограничение набором циклов: фильтр **по
+    группировке циклов** (``Wave.release_stage_external_id``), тот же, что у
+    К3. Задаёт его вызывающий через ``waves.domain.k3_sets.stage_wave_ids`` —
+    второй реализации этого фильтра не заводится. ``None`` — весь проект
+    (интерфейс СОД); пустой список — у этапа нет циклов, поэтому пустая
+    сводка, а не «все циклы проекта».
 
     Строка цикла: ``norm_hours`` (сумма оценок заданий цикла),
     ``tasks_count``, ``increments_count``, ``accepted_increments_count``,
@@ -128,13 +155,17 @@ def cycle_speed(project) -> dict:
     """
     from waves.domain.models import Wave
 
-    accepted, total = _increment_counters(project)
-    totals = _estimate_totals(project)
+    accepted, total = _increment_counters(project, wave_ids)
+    totals = _estimate_totals(project, wave_ids)
 
-    wave_ids = set(accepted) | set(total) | set(totals)
+    ids = set(accepted) | set(total) | set(totals)
+    if wave_ids is not None:
+        # Счётчики уже ограничены, но пересечение делаем явно: строка цикла
+        # появляется только изнутри разрешённого набора.
+        ids &= set(wave_ids)
     rows = []
     for wave in (
-        Wave.objects.filter(project=project, pk__in=wave_ids).order_by('number')
+        Wave.objects.filter(project=project, pk__in=ids).order_by('number')
     ):
         row = totals.get(wave.pk, {})
         hours = row.get('total') or Decimal('0')

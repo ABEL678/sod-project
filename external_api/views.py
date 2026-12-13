@@ -751,23 +751,6 @@ class ProjectAssignmentSyncView(APIView):
         )
 
 
-class ProjectSpeedView(APIView):
-    """GET /api/v1/projects/<code>/speed/ — К4: источника данных в СОД нет.
-
-    П3 контракта: пустой успешный ответ запрещён — только ``501``
-    ``not_implemented``, пока не появятся Ф2.1/Ф2.2.
-    """
-
-    authentication_classes = [ApiTokenAuthentication]
-    permission_classes = [IsAuthenticated, HasScope]
-    throttle_classes = [UserRateThrottle]
-    required_scope = ApiToken.Scope.TASKS_READ
-
-    def get(self, request, code):
-        _api_project(request, code)
-        raise NotSupportedError()
-
-
 class ProjectPresentationsView(APIView):
     """GET /api/v1/projects/<code>/presentations/ — К5: источника данных нет.
 

@@ -9,12 +9,12 @@ from external_api.views import (
     ProjectCreateView,
     ProjectPresentationsView,
     ProjectSectionsView,
-    ProjectSpeedView,
     SectionPresetView,
     SpecificationListView,
     VorCreateView,
 )
 from external_api.views_k3 import ProjectIncrementsView
+from external_api.views_k4 import ProjectSpeedView
 from external_api.views_backlog import ProjectBacklogSyncView
 from external_api.views_release_stage import ProjectReleaseStageSyncView
 
@@ -99,7 +99,9 @@ urlpatterns = [
         ApiRfiListView.as_view(),
         name="api_project_rfis",
     ),
-    # К4/К5: источников данных в СОД нет — явный 501 not_implemented (П3).
+    # К4: источник есть частично (Ф2.1 шаг 2) — снимок с явным перечнем
+    # того, чего ещё нет (`not_implemented`); 501 снят, см. views_k4.
+    # К5: источника данных в СОД нет — явный 501 not_implemented (П3).
     path(
         "projects/<str:code>/speed/",
         ProjectSpeedView.as_view(),

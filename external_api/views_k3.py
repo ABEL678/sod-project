@@ -8,12 +8,11 @@
 
 Способ аутентификации, scope и изоляции — тот же, что у остальных pull-маршрутов
 (:class:`external_api.views.ApiTaskListView`,
-:class:`external_api.views.ProjectSpeedView`): ``ApiTokenAuthentication`` +
+:class:`external_api.views_k4.ProjectSpeedView`): ``ApiTokenAuthentication`` +
 ``IsAuthenticated`` + ``HasScope``, компания берётся из токена, чужой проект
 неотличим от несуществующего (``404``).
 """
 
-from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
@@ -23,17 +22,28 @@ from external_api.authentication import ApiTokenAuthentication
 from external_api.exceptions import error_response
 from external_api.models import ApiToken
 from external_api.permissions import HasScope
+from external_api.stage_param import (
+    STAGE_EXTERNAL_ID_MAX_LENGTH,
+    STAGE_EXTERNAL_ID_PARAM,
+    read_stage_external_id,
+    stage_or_404,
+)
 from external_api.views import _api_project
-from storage.domain.spine_models import SpineReleaseStage
 from waves.domain.increment_id_gaps import MISSING_EXTERNAL_ID_REASON
 from waves.domain.k3_sets import (
     IncrementExternalIdMissing,
     build_increments_snapshot,
 )
 
-# §4: параметр обязателен. Предел длины — предел внешнего ID (§7.1, ≤100).
-STAGE_EXTERNAL_ID_PARAM = 'release_stage_external_id'
-STAGE_EXTERNAL_ID_MAX_LENGTH = 100
+# §4: обязательный параметр этапа и предел его длины (§7.1, ≤100) живут в
+# `external_api.stage_param` — одни для К3 и К4. Имена реэкспортируются, чтобы
+# прежние импорты `from external_api.views_k3 import STAGE_EXTERNAL_ID_PARAM`
+# не сломались и не завели вторую константу с тем же смыслом.
+__all__ = [
+    'STAGE_EXTERNAL_ID_MAX_LENGTH',
+    'STAGE_EXTERNAL_ID_PARAM',
+    'ProjectIncrementsView',
+]
 
 
 class ProjectIncrementsView(APIView):
@@ -65,31 +75,13 @@ class ProjectIncrementsView(APIView):
 
     def get(self, request, code):
         project = _api_project(request, code)
-        raw = (request.query_params.get(STAGE_EXTERNAL_ID_PARAM) or '').strip()
-        if not raw:
-            return error_response(
-                'validation_error',
-                f'{STAGE_EXTERNAL_ID_PARAM}: обязательный query-параметр '
-                'не передан (§4)',
-                status=400,
-            )
-        if len(raw) > STAGE_EXTERNAL_ID_MAX_LENGTH:
-            return error_response(
-                'validation_error',
-                f'{STAGE_EXTERNAL_ID_PARAM}: длина {len(raw)} больше '
-                f'{STAGE_EXTERNAL_ID_MAX_LENGTH} (§7.1)',
-                status=400,
-            )
-
-        stage = (
-            SpineReleaseStage.objects
-            .filter(project=project, external_id=raw)
-            .first()
-        )
-        if stage is None:
-            raise NotFound(
-                f'Этап выпуска {raw!r} в проекте {project.code} не найден',
-            )
+        # Обязательный параметр и поиск этапа — общие с К4
+        # (`external_api.stage_param`): одни пределы, один текст отказа, один
+        # `404` (§4, §5.1). Второй копии этих правил нет.
+        raw, error = read_stage_external_id(request)
+        if error is not None:
+            return error
+        stage = stage_or_404(project, raw)
         try:
             snapshot = build_increments_snapshot(project, stage)
         except IncrementExternalIdMissing as exc:
