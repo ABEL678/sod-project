@@ -4,6 +4,12 @@
 наименования граф, сокращение базовой части), матрицу прав аннулирования,
 историю статусов и таблицу регистрации изменений. Локальные прогоны не
 запускаются — проверка в CI.
+
+Решение владельца 16.12.2026: документы (формы 9 и 10) не выпускаются для
+изменений версий «В разработке». Печатные проверки контракта строятся на
+ранее утверждённом документе (``_changing_document``), а блокировка и её
+причина проверяются в ``DevelopmentStatePrintBlockTests`` — HTML и PDF,
+для рабочего состояния и для смешанного комплекта.
 """
 
 from django.contrib.auth import get_user_model
@@ -31,6 +37,7 @@ from storage.domain.services import (
     annul_change_permission,
     approve_change_permission,
     can_annul_change_permission,
+    change_permission_print_blocked_reason,
     create_change_permission_draft,
     create_project,
     get_change_permission_print_rows,
@@ -85,6 +92,16 @@ class RviPrintTestBase(TestCase):
             created_by=self.admin,
         )
 
+    def _changing_document(self, code):
+        """Документ, в который вносится изменение: ранее утверждён.
+
+        Решение владельца 16.12.2026: для версий «В разработке» («В работе»)
+        формы 9 и 10 не выпускаются, поэтому печатные проверки контракта
+        строятся на утверждённом документе — именно для него РВИ и
+        выпускается.
+        """
+        return self._document(code, Document.STATE_APPROVED)
+
     def _draft(self, document, content='Изменить документ', sheets=''):
         permission = create_change_permission_draft(
             self.gip,
@@ -138,8 +155,8 @@ class RviPrintContractTests(RviPrintTestBase):
         )
 
     def test_print_form_contains_verbatim_graph_names(self):
-        first = self._document('2345-12-АР')
-        second = self._document('2345-12-КЖ')
+        first = self._changing_document('2345-12-АР')
+        second = self._changing_document('2345-12-КЖ')
         permission = create_change_permission_draft(
             self.gip, self.project, content='Изменить планировку',
         )
@@ -203,7 +220,7 @@ class RviPrintContractTests(RviPrintTestBase):
         self.assertEqual(data['designations'], '2345-12-АР; КЖ')
 
     def test_print_pdf_export_returns_pdf(self):
-        permission = self._approved(self._document('2345-12-АР'))
+        permission = self._approved(self._changing_document('2345-12-АР'))
         self.client.force_login(self.gip)
         response = self.client.get(
             reverse(
@@ -222,7 +239,7 @@ class RviPrintContractTests(RviPrintTestBase):
 
         from pypdf import PdfReader
 
-        permission = self._approved(self._document('2345-12-АР'))
+        permission = self._approved(self._changing_document('2345-12-АР'))
         self.client.force_login(self.gip)
         response = self.client.get(
             reverse(
@@ -486,7 +503,7 @@ class RviSheetNumberTests(RviPrintTestBase):
         self.assertEqual(first_sheet_label(5), '—')
 
     def test_single_page_first_sheet_shows_one(self):
-        permission = self._approved(self._document('2345-12-SHEET'))
+        permission = self._approved(self._changing_document('2345-12-SHEET'))
 
         self.client.force_login(self.gip)
         response = self.client.get(
@@ -511,7 +528,7 @@ class RviSheetNumberTests(RviPrintTestBase):
             reason_code='4',
         )
         for index in range(3):
-            document = self._document(f'2345-12-PAGE-{index}')
+            document = self._changing_document(f'2345-12-PAGE-{index}')
             add_change_permission_document(
                 self.gip, permission, document,
             )
@@ -538,3 +555,315 @@ class RviSheetNumberTests(RviPrintTestBase):
         self.assertContains(
             response, 'data-role="rvi-sheet-number">2</td>',
         )
+
+
+class DevelopmentStatePrintBlockTests(RviPrintTestBase):
+    """Решение владельца 16.12.2026: формы 9 и 10 не выпускаются для «В разработке».
+
+    Дословно: «документы (формы 9 и 10) не выпускаются для изменений версий
+    "В разработке"». Прежнее поведение — форма 9 печаталась по самому РВИ
+    (коммит ``dc43e5a``, отказ был снят как ломавший контракт формы 9/9а) —
+    отменено требованием владельца: тесты переписаны под новое правило, а не
+    заглушены. Каждая печатная точка проверяется в двух направлениях:
+
+    * «В разработке» (``wip_*``) — документ **не** печатается, вместо бланка
+      лист с явной причиной (HTML и PDF), ни строк РВИ, ни граф ГОСТ;
+    * «Согласование» / «Утверждён» / «Архив» — печатается как раньше.
+
+    Область правила — только формы 9/10; статусы А/В/С и агрегация по
+    комплектам в этом шаге не затрагиваются.
+    """
+
+    WIP_STATES = (
+        Document.STATE_WIP_DRAFT,
+        Document.STATE_WIP_INTERNAL_REVIEW,
+        Document.STATE_WIP_REWORK,
+        Document.STATE_WIP_READY,
+    )
+
+    # --- Форма 9/9а: не печатается для «В разработке» --------------------
+
+    def test_form9_html_not_printed_for_development_document(self):
+        permission = self._approved(self._document('2345-12-АР'))
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:change_permission_print', args=[permission.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        # Вместо бланка — лист с причиной; страниц формы 9/9а нет.
+        self.assertEqual(response.context['pages'], [])
+        self.assertIn('Форма 9 (приложение К) не формируется', content)
+        self.assertIn('«В разработке»', content)
+        self.assertNotIn('data-form="9а"', content)
+        # Ни строки РВИ, ни графы формы: пустого бланка человек не получает.
+        self.assertNotIn('<u>2345-12-АР</u>', content)
+        self.assertNotIn('Содержание изменения', content)
+
+    def test_form9_pdf_not_printed_for_development_document(self):
+        import io
+
+        from pypdf import PdfReader
+
+        permission = self._approved(self._document('2345-12-АР'))
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse(
+                'storage:change_permission_print_pdf', args=[permission.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        text = PdfReader(
+            io.BytesIO(b''.join(response.streaming_content)),
+        ).pages[0].extract_text()
+        self.assertIn('не формируется', text)
+        self.assertIn('В разработке', text)
+        # Основной надписи формы 3 и таблицы формы 9 нет.
+        self.assertNotIn('Содержание изменения', text)
+        self.assertNotIn('Обозначение', text)
+
+    def test_form9_blocked_for_every_development_state(self):
+        """Блокируются все четыре состояния «В работе», а не только черновик."""
+        for state in self.WIP_STATES:
+            with self.subTest(state=state):
+                permission = self._approved(self._document(f'2345-12-{state}'))
+                self.client.force_login(self.gip)
+                response = self.client.get(
+                    reverse(
+                        'storage:change_permission_print', args=[permission.pk],
+                    )
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.context['pages'], [])
+                self.assertTrue(response.context['not_available_reason'])
+
+    def test_form9_blocked_when_any_document_of_rvi_is_development(self):
+        """Смешанный комплект: одна рабочая версия — отказ на всё РВИ.
+
+        Форма 9 — единый лист на всё РВИ (форма 9а — продолжение), поэтому
+        строка по рабочей версии попала бы в бланк, для которого разрешение
+        на изменение не выпускается.
+        """
+        approved_document = self._changing_document('2345-12-АР')
+        development_document = self._document('2345-12-КЖ')
+        permission = self._draft(approved_document)
+        add_change_permission_document(
+            self.gip, permission, development_document,
+        )
+        approve_change_permission(self.gip, permission)
+        permission.refresh_from_db()
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:change_permission_print', args=[permission.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['pages'], [])
+        self.assertIn(
+            'Форма 9 (приложение К) не формируется',
+            response.content.decode(),
+        )
+
+    def test_form9_pdf_blocked_for_mixed_rvi(self):
+        from pypdf import PdfReader
+        import io
+
+        permission = self._draft(self._changing_document('2345-12-АР'))
+        add_change_permission_document(
+            self.gip, permission, self._document('2345-12-КЖ'),
+        )
+        approve_change_permission(self.gip, permission)
+        permission.refresh_from_db()
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse(
+                'storage:change_permission_print_pdf', args=[permission.pk],
+            )
+        )
+
+        text = PdfReader(
+            io.BytesIO(b''.join(response.streaming_content)),
+        ).pages[0].extract_text()
+        self.assertIn('не формируется', text)
+
+    # --- Форма 9/9а: остальные состояния печатаются как раньше -----------
+
+    def test_form9_printed_for_shared_document(self):
+        permission = self._approved(
+            self._document('2345-12-АР', Document.STATE_SHARED),
+        )
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:change_permission_print', args=[permission.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.context['pages']), 1)
+        self.assertEqual(response.context['not_available_reason'], '')
+        self.assertContains(response, 'Форма 9')
+        self.assertNotContains(response, 'не формируется')
+
+    def test_form9_printed_for_approved_document(self):
+        permission = self._approved(self._changing_document('2345-12-АР'))
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:change_permission_print', args=[permission.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.context['pages']), 1)
+        self.assertNotContains(response, 'не формируется')
+        self.assertContains(response, 'data-role="rvi-print-page"')
+
+    def test_form9_printed_for_archived_document(self):
+        permission = self._approved(
+            self._document('2345-12-АР', Document.STATE_ARCHIVED),
+            approver=self.manager,
+        )
+
+        self.client.force_login(self.manager)
+        response = self.client.get(
+            reverse('storage:change_permission_print', args=[permission.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.context['pages']), 1)
+        self.assertNotContains(response, 'не формируется')
+
+    def test_form9_pdf_printed_for_shared_document(self):
+        from pypdf import PdfReader
+        import io
+
+        permission = self._approved(
+            self._document('2345-12-АР', Document.STATE_SHARED),
+        )
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse(
+                'storage:change_permission_print_pdf', args=[permission.pk],
+            )
+        )
+
+        text = PdfReader(
+            io.BytesIO(b''.join(response.streaming_content)),
+        ).pages[0].extract_text()
+        self.assertIn('Обозначение', text)
+        self.assertNotIn('не формируется', text)
+
+    def test_blocked_reason_helper_is_empty_for_printable_states(self):
+        approved_permission = self._approved(
+            self._changing_document('2345-12-АР'),
+        )
+        shared_permission = self._approved(
+            self._document('2345-12-КЖ', Document.STATE_SHARED),
+        )
+
+        self.assertEqual(
+            change_permission_print_blocked_reason(approved_permission), '',
+        )
+        self.assertEqual(
+            change_permission_print_blocked_reason(shared_permission), '',
+        )
+        self.assertEqual(change_permission_print_blocked_reason(None), '')
+
+    # --- Форма 10 (приложение М): не печатается для «В разработке» -------
+
+    def test_form10_html_not_printed_for_development_document(self):
+        document = self._document('2345-12-АР')
+        self._approved(document)
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:document_changes_table', args=[document.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['rows'], [])
+        self.assertIn('В работе', response.context['not_available_reason'])
+        self.assertContains(response, 'не формируется')
+
+    def test_form10_pdf_not_printed_for_development_document(self):
+        import io
+
+        from pypdf import PdfReader
+
+        document = self._document('2345-12-АР')
+        self._approved(document)
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:document_changes_table_pdf', args=[document.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        text = PdfReader(
+            io.BytesIO(b''.join(response.streaming_content)),
+        ).pages[0].extract_text()
+        self.assertIn('не формируется', text)
+        self.assertIn('В работе', text)
+
+    def test_form10_printed_for_shared_document(self):
+        document = self._document('2345-12-АР', Document.STATE_SHARED)
+        self._approved(document)
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:document_changes_table', args=[document.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['not_available_reason'], '')
+        self.assertContains(response, 'Таблица регистрации изменений')
+
+    def test_form10_printed_for_approved_document(self):
+        document = self._changing_document('2345-12-АР')
+        self._approved(document)
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:document_changes_table', args=[document.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['not_available_reason'], '')
+        self.assertContains(response, 'Таблица регистрации изменений')
+
+    def test_form10_pdf_printed_for_shared_document(self):
+        import io
+
+        from pypdf import PdfReader
+
+        document = self._document('2345-12-АР', Document.STATE_SHARED)
+        self._approved(document)
+
+        self.client.force_login(self.gip)
+        response = self.client.get(
+            reverse('storage:document_changes_table_pdf', args=[document.pk])
+        )
+
+        text = PdfReader(
+            io.BytesIO(b''.join(response.streaming_content)),
+        ).pages[0].extract_text()
+        self.assertNotIn('не формируется', text)
+        self.assertIn('Изм.', text)
+    def test_form10_printed_for_archived_document(self):
+        document = self._document('2345-12-АР', Document.STATE_ARCHIVED)
+        self._approved(document, approver=self.manager)
+
+        self.client.force_login(self.manager)
+        response = self.client.get(
+            reverse('storage:document_changes_table', args=[document.pk])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['not_available_reason'], '')
+        self.assertContains(response, 'Таблица регистрации изменений')

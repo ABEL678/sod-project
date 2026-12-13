@@ -303,12 +303,14 @@ from storage.domain.services.document_sheets import (
 # Р20-v2 (решение владельца 16.12.2026): режимы реестра листов.
 from storage.domain.services.sheet_registry_policy import (
     FORM_10_NOT_PRINTED_REASON,
+    FORM_9_NOT_PRINTED_REASON,
     REGISTRY_DOCUMENT,
     REGISTRY_MODE_LABELS,
     REGISTRY_NONE,
     REGISTRY_NOT_MAINTAINED_REASON,
     REGISTRY_VERSION,
     WIP_STATES,
+    change_permission_print_blocked_reason,
     registry_is_maintained,
     registry_mode,
     registry_mode_label,

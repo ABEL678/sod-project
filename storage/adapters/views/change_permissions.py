@@ -36,6 +36,7 @@ from storage.domain.services import (
     can_annul_change_permission,
     can_approve_change_permission,
     can_create_change_permission,
+    change_permission_print_blocked_reason,
     change_table_unavailable_reason,
     get_change_permission_print_rows,
     get_document_change_registration_rows,
@@ -364,7 +365,12 @@ class ChangePermissionAnnulView(LoginRequiredMixin, View):
 
 
 class ChangePermissionPrintView(LoginRequiredMixin, TemplateView):
-    """Печатная форма 9/9а (HTML): первый лист — форма 9, далее 9а."""
+    """Печатная форма 9/9а (HTML): первый лист — форма 9, далее 9а.
+
+    Решение владельца 16.12.2026: формы 9 и 10 не выпускаются для изменений
+    версий «В разработке». Вместо бланка печатается лист с причиной —
+    пустая форма читалась бы как ошибка данных.
+    """
 
     template_name = 'storage/change_permission_print.html'
 
@@ -373,6 +379,16 @@ class ChangePermissionPrintView(LoginRequiredMixin, TemplateView):
         permission = _get_visible_change_permission_or_404(
             self.request.user, self.kwargs['permission_id'],
         )
+        reason = change_permission_print_blocked_reason(permission)
+        if reason:
+            context.update({
+                'permission': permission,
+                'print_data': None,
+                'pages': [],
+                'first_sheet_label': '',
+                'not_available_reason': reason,
+            })
+            return context
         data = get_change_permission_print_rows(permission)
         pages = build_change_permission_pages(data)
         context.update({
@@ -380,6 +396,7 @@ class ChangePermissionPrintView(LoginRequiredMixin, TemplateView):
             'print_data': data,
             'pages': pages,
             'first_sheet_label': first_sheet_label(len(pages)),
+            'not_available_reason': '',
         })
         return context
 
@@ -391,8 +408,20 @@ class ChangePermissionPrintPdfView(LoginRequiredMixin, View):
         permission = _get_visible_change_permission_or_404(
             request.user, permission_id,
         )
-        data = get_change_permission_print_rows(permission)
-        buffer = build_change_permission_pdf(data)
+        reason = change_permission_print_blocked_reason(permission)
+        if reason:
+            buffer = build_form_not_applicable_pdf(
+                permission,
+                reason,
+                title='Форма 9 (приложение К)',
+                subtitle='РВИ {code} — {project}'.format(
+                    code=permission.code or permission.pk,
+                    project=permission.project.name,
+                ),
+            )
+        else:
+            data = get_change_permission_print_rows(permission)
+            buffer = build_change_permission_pdf(data)
         filename = 'rvi_{code}.pdf'.format(
             code=get_valid_filename(permission.code or permission.pk),
         )

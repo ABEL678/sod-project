@@ -474,11 +474,26 @@ W7, вторая приёмка владельца 29.11.2026 (задание 1)
     <a href="{% url 'storage:change_permission_print_pdf' permission.pk %}"
        class="btn btn-sm btn-outline-danger">Скачать PDF</a>
     <span class="text-muted small">
-      Форма 9 (первый лист) / 9а (последующие)
+      {% if not_available_reason %}Форма 9 не формируется{% else %}Форма 9 (первый лист) / 9а (последующие){% endif %}
     </span>
   </div>
 
 
+  {% if not_available_reason %}
+  {% comment %}Решение владельца 16.12.2026: формы 9 и 10 не выпускаются для
+    изменений версий «В разработке». Пустой бланк читался бы как ошибка
+    данных, поэтому печатается лист с явной причиной (та же логика, что у
+    формы 10).{% endcomment %}
+  <section class="rvi-page rvi-page--first"
+           data-role="rvi-print-page" data-form="9">
+    <div class="rvi-frame" style="padding:20mm;">
+      <h1 class="h5 mb-3">Форма 9 (приложение К) не формируется</h1>
+      <p class="mb-2"><strong>РВИ {{ permission.code|default:permission.pk }}</strong>
+        — {{ permission.project.name }}</p>
+      <p class="mb-0">{{ not_available_reason }}</p>
+    </div>
+  </section>
+  {% endif %}
   {% for page in pages %}
     <section class="rvi-page {% if forloop.first %}rvi-page--first{% else %}rvi-page--next{% endif %}"
              data-role="rvi-print-page"
