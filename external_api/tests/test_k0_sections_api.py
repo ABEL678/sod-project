@@ -893,22 +893,17 @@ class ErrorEnvelopeTests(K0ApiTestCase):
 
 
 class NotImplementedContractsTests(K0ApiTestCase):
-    """П3: К4 и К5 отвечают 501, а не пустым 200 (§2.3, С10)."""
+    """П3: К5 отвечает 501, а не пустым 200 (§2.3, С10).
+
+    К4 из этого класса убран: с Ф2.1 шаг 2 у него есть источник данных, и
+    ``501`` стал бы утверждением о несуществующем отсутствии. Ответ К4 и
+    маркеры неготовности проверяются в ``test_k4_speed_api.py``; изоляция
+    проекта ниже по-прежнему проверяется и для ``/speed/``.
+    """
 
     def setUp(self):
         super().setUp()
         _token, self.tasks_raw = self._make_token(ApiToken.Scope.TASKS_READ)
-
-    def test_speed_returns_501(self):
-        response = self._get(
-            SPEED_URL.format(code=self.project.code),
-            self.tasks_raw,
-        )
-
-        self.assertEqual(response.status_code, 501)
-        payload = response.json()
-        self.assertEqual(payload["code"], "not_implemented")
-        self.assertEqual(payload["status"], "error")
 
     def test_presentations_returns_501(self):
         response = self._get(
