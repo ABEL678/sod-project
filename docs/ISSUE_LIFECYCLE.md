@@ -77,6 +77,40 @@
 5. **Автор закрытия не теряется** (M-5): `IssueClosureLog.closed_by_name` — снимок имени
    на момент закрытия (миграция `issues/0014`); `issue_lifecycle_state()` берёт подпись
    из снимка, когда FK `closed_by` стал `NULL` после удаления пользователя.
+   Снимок **ретроактивен**: миграция `issues/0015_issueclosurelog_backfill_closed_by_name`
+   (только файлом, `RunPython`) заполняет пустые снимки у строк, где автор ещё существует.
+   Строки, у которых пользователь удалён до выката, остаются с пустым снимком — имени
+   восстановить не из чего; это граница данных, а не поведения.
+6. **Из админки замечание не удаляется** (аудит 2026-12-15-hardening, §3.1): у
+   `IssueAdmin` `has_delete_permission` → `False` (образец — `IssueClosureLogAdmin`,
+   `WaveAdmin`). Иначе штатное «удалить выбранные» идёт через `QuerySet.delete()` и уносит
+   журнал каскадом мимо `delete_issue()` (M-4) и мимо `IssueClosureLogQuerySet` (M-3).
+   Удалить замечание со следом закрытия человеком нельзя; допустимые пути — аннулирование
+   (`CANCELLED`) или уборка суперпользователем через сервис.
+7. **Канал не меняет терминальное состояние** (вторая сторона решения владельца): замечание
+   в `CLOSED`/`CANCELLED` не переводится внешними данными ни в открытые статусы, ни в другой
+   закрывающий — элемент уходит в `rejected[]` с причиной
+   `reopening_forbidden_by_external_channel` и не меняет замечание целиком (включая текст).
+   Правило — доменное: `external_channel_terminal_rejection()` проверяется в `sync_issues()`
+   **до** любой записи. Раньше элемент без `status` трактовался как `NEW` и обнулял
+   `closed_at`/`closed_by`, отменяя решение человека (аудит 2026-12-15-hardening, §2.2/§3.2).
+   Повтор того же терминального статуса сменой не является и отказа не даёт.
+
+**Остаточная граница append-only (честно).** Защиты M-2/M-3 действуют на прикладных
+ORM-путях: менеджер `objects`, related-менеджер `issue.closure_logs`, `save()`/`delete()`
+экземпляра, админка, сервисы. **Не действуют:**
+
+- `_base_manager` (`IssueClosureLog._base_manager`) — Django создаёт его сам для служебных
+  выборок; в коде приложения он не используется, но обойти им заглушку `QuerySet` технически
+  можно;
+- сырой SQL (`cursor().execute('UPDATE/DELETE issues_issueclosurelog …')`,
+  `QuerySet._raw_delete()`) — Django-заглушки его не перехватывают; триггера БД у журнала нет;
+- `manage.py flush`, `TRUNCATE … CASCADE` тестовой БД — инфраструктурные операции.
+
+Это сознательный выбор: строка журнала пишется ровно одной доменной функцией в транзакции
+смены статуса, а БД-триггер (как у `TaskEstimateChange`, миграция `storage.0068`) для
+журнала закрытия не заводился — при необходимости он ставится отдельной миграцией и
+работает уже против всех путей, включая сырой SQL.
 
 ## 3. Границы
 
@@ -91,10 +125,11 @@
 
 | Что | Где |
 |---|---|
-| Модель замечания и журнал закрытия | `issues/models.py` (`Issue`, `IssueClosureLog`, `IssueClosureLogQuerySet`), миграции `issues/0013_issueclosurelog.py`, `issues/0014_issueclosurelog_closed_by_name.py` |
-| Инвариант, закрытие, чтение для карточки | `storage/domain/services/issues.py` (`update_issue_status`, `delete_issue`, `external_channel_status_rejection`, `document_remarks`, `issue_lifecycle_state`, `decorate_issue_lifecycle`, `current_cycle_label`) |
-| Внешний канал (запрет закрытия) | `storage/domain/services/api_gateway.py::sync_issues`, `external_api/views.py::IssueSyncView`, `external_api/serializers.py::IssueSyncSerializer` |
-| Админка (только чтение) | `issues/admin.py` |
+| Модель замечания и журнал закрытия | `issues/models.py` (`Issue`, `IssueClosureLog`, `IssueClosureLogQuerySet`), миграции `issues/0013_issueclosurelog.py`, `issues/0014_issueclosurelog_closed_by_name.py`, `issues/0015_issueclosurelog_backfill_closed_by_name.py` |
+| Инвариант, закрытие, чтение для карточки | `storage/domain/services/issues.py` (`update_issue_status`, `delete_issue`, `external_channel_status_rejection`, `external_channel_terminal_rejection`, `document_remarks`, `issue_lifecycle_state`, `decorate_issue_lifecycle`, `current_cycle_label`) |
+| Внешний канал (запрет закрытия и переоткрытия) | `storage/domain/services/api_gateway.py::sync_issues`, `external_api/views.py::IssueSyncView`, `external_api/serializers.py::IssueSyncSerializer` |
+| Админка (только чтение, удаление запрещено) | `issues/admin.py` |
+| Страницы управления API-токенами | `external_api/views_tokens.py` (реэкспорт из `external_api/views.py`) |
 | Карточка документа | `storage/adapters/views/documents_detail.py`, `storage/adapters/templates/storage/document_detail.html` |
 | Возврат в следующий цикл (не меняет статус) | `waves/domain/presentation_returns.py` |
 | Отнесение замечания к протоколу/циклу | `waves/domain/presentations.py::assign_issue_to_presentation` |
