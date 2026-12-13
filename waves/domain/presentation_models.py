@@ -27,33 +27,53 @@
 
 1. **протокол неизменяем** — ``save()`` на существующей строке отклоняется,
    ``UPDATE`` в обход ORM отбивает триггер БД (миграция ``waves.0007``);
-2. **исход пишется только доменным сервисом** — ``save()`` требует
+2. **протокол создаётся только через ``save()``** (то есть только с номером
+   и зарегистрированным ``external_id``): ``external_id`` объявлен
+   ``null=False`` (миграция ``waves.0009``), ``PresentationRecordQuerySet``
+   отклоняет ``bulk_create``/``bulk_update``/``update``, а триггер БД требует
+   транзакционную настройку ``sod.presentation_record_writer``, которую
+   выставляет только ``save()``. Поэтому «протокол без ``external_id`` и без
+   строки реестра» невозможен на уровне БД, а не по соглашению (правка по
+   аудиту Ф0.3, M-2);
+3. **исход пишется только доменным сервисом** — ``save()`` требует
    ``allow_service_write=True`` (его ставит единственная функция
    ``waves.domain.presentations.record_outcome``), ``QuerySet.update()`` и
    ``bulk_create()`` отклоняются на уровне QuerySet, а триггер БД требует
    транзакционную настройку ``sod.presentation_outcome_writer``, которую
    выставляет тот же сервис. Поэтому «обход через ``update()``» и «исход,
-   созданный скриптом мимо сервиса» невозможны не по соглашению, а по БД.
+   созданный скриптом мимо сервиса» невозможны не по соглашению, а по БД;
+4. **исход не удаляется вручную** — ``DELETE`` отбивает триггер БД
+   (``waves.0009``); проходит только удаление в составе удаления протокола
+   (каскад), которое разрешено на время самого удаления протокола (правка по
+   аудиту Ф0.3, M-1). Иначе одна строка ``_base_manager.all().delete()``
+   стирала бы решение аттестации без следа.
 
-   Осознанная граница: прямой ``INSERT`` через ``psql`` с выставленной вручную
-   настройкой технически возможен — отличить его от сервисного вызова в БД
-   нечем. Это та же граница, что у ``storage_task_estimate_change`` (миграция
-   ``0068``), и она зафиксирована, а не замалчивается.
+   Осознанная граница: прямой ``INSERT``/``DELETE`` через ``psql`` с
+   выставленной вручную настройкой технически возможен — отличить его от
+   сервисного вызова в БД нечем. Это та же граница, что у
+   ``storage_task_estimate_change`` (миграция ``0068``), и она зафиксирована,
+   а не замалчивается.
 
-Удаление. Реквизиты протокола не правятся, но физическое удаление не
-запрещено: оно нужно каскаду от проекта (демо-команда ``--reset``, удаление
-компании). Активную строку реестра при удалении закрывает сигнал
-``pre_delete``; сами строки реестра не удаляются, поэтому занятость номера
-переживает удаление протокола (§1.2 — «не переиспользуется»).
+Удаление протокола. Реквизиты протокола не правятся, но физическое удаление
+протокола не запрещено: оно нужно каскаду от проекта (демо-команда
+``--reset``, удаление компании). Активную строку реестра при удалении
+закрывает сигнал ``pre_delete``; сами строки реестра не удаляются, поэтому
+занятость номера переживает удаление протокола (§1.2 — «не переиспользуется»).
+Исходы удаляются только вместе с протоколом — см. п. 4 выше.
 """
 
+import logging
+from contextlib import contextmanager
+
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
-from django.db.models.signals import pre_delete
+from django.db import DatabaseError, connection, models, transaction
+from django.db.models.signals import post_delete, pre_delete
 from django.dispatch import receiver
 
 from storage.domain.models import Project, User
 from waves.domain.models import Increment, Wave
+
+logger = logging.getLogger(__name__)
 
 #: Отказ «протокол неизменяем» — один текст на все пути правки.
 PRESENTATION_RECORD_IMMUTABLE_ERROR = (
@@ -66,12 +86,78 @@ PRESENTATION_OUTCOME_WRITE_ERROR = (
     'waves.domain.presentations.record_outcome'
 )
 
+#: Отказ «протокол создаётся только сервисом» — один текст на все пути.
+PRESENTATION_RECORD_WRITE_ERROR = (
+    'Протокол предъявления создаётся только доменным сервисом '
+    'waves.domain.presentations.present_increments'
+)
+
 #: Отказ «исход неизменяем».
 PRESENTATION_OUTCOME_IMMUTABLE_ERROR = (
     'Исход предъявления неизменяем: смена решения оформляется новым протоколом'
 )
 
 PRESENTATION_EXTERNAL_ID_TEMPLATE = 'pres:{project_code}:{number}'
+
+#: Транзакционное разрешение на ``INSERT`` протокола (триггер ``waves.0009``).
+#: Выставляет только ``PresentationRecord.save()`` — то есть любой путь,
+#: прошедший регистрацию в реестре; ``bulk_create`` и сырой SQL его не ставят.
+RECORD_WRITER_SETTING = 'sod.presentation_record_writer'
+
+#: Транзакционное разрешение на удаление исходов в составе удаления протокола
+#: (триггер ``waves.0009``). Ставит ``pre_delete`` протокола, снимает
+#: ``post_delete``: каскад Django удаляет исходы отдельным ``DELETE``, и триггер
+#: не отличил бы его от ручного удаления исхода.
+RECORD_DELETE_SETTING = 'sod.presentation_record_delete'
+
+
+# =====================================================================
+# Транзакционные разрешения (общий механизм для триггеров БД)
+# =====================================================================
+
+
+def _set_transaction_setting(setting: str, value: str) -> None:
+    """Выставить настройку на текущую транзакцию (``is_local=true``)."""
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT set_config(%s, %s, true)', [setting, value])
+
+
+def reset_permission(setting: str) -> None:
+    """Снять разрешение, **не подменяя** исходную ошибку вызывающего.
+
+    Снятие — это служебный ``SELECT``: если транзакция уже прервана
+    (``INSERT`` отбит триггером или ограничением), он поднял бы
+    ``InternalError``/``TransactionManagementError`` вместо исходного отказа и
+    сделал бы недостижимой любую обработку ошибки выше. Поэтому на прерванной
+    транзакции снятие пропускается, а сбой снятия только журналируется.
+    """
+    if connection.needs_rollback:
+        logger.warning(
+            'разрешение %s не снято: транзакция помечена на откат', setting,
+        )
+        return
+    try:
+        _set_transaction_setting(setting, 'off')
+    except DatabaseError:
+        logger.warning(
+            'разрешение %s не снято: транзакция непригодна', setting,
+            exc_info=True,
+        )
+
+
+@contextmanager
+def service_write_permission(setting: str):
+    """Разрешить запись на время операции и сразу снять разрешение.
+
+    Настройка транзакционная, поэтому её не видит ни одно другое соединение, а
+    снятие не даёт остаться разрешению до конца транзакции: иначе тест (или код)
+    в той же транзакции мог бы писать мимо сервиса, и запрет был бы фиктивным.
+    """
+    _set_transaction_setting(setting, 'on')
+    try:
+        yield
+    finally:
+        reset_permission(setting)
 
 
 def presentation_external_id(project_code, number) -> str:
@@ -86,6 +172,36 @@ def presentation_external_id(project_code, number) -> str:
     return PRESENTATION_EXTERNAL_ID_TEMPLATE.format(
         project_code=project_code, number=number,
     )
+
+
+class PresentationRecordWriteError(ValueError):
+    """Попытка создать протокол в обход доменного сервиса (bulk-путём)."""
+
+
+class PresentationRecordQuerySet(models.QuerySet):
+    """Протоколы — только вставка через ``save()`` (и только сервисом).
+
+    ``bulk_create``/``bulk_update``/``update`` отклоняются на уровне QuerySet:
+    общий контракт Django таков, что ``bulk_create`` не вызывает ``save()``, а
+    значит не занимает номер, не заполняет ``external_id`` и не пишет строку
+    реестра — ровно те три вещи, из которых состоит протокол (правка по аудиту
+    Ф0.3, M-2). Дополнительно то же самое отбивает БД (триггер ``waves.0009``
+    плюс ``NOT NULL`` на ``external_id``), поэтому обход через
+    ``_base_manager`` и сырой SQL тоже не работает.
+
+    ``delete`` **не перекрывается**: удаление протокола нужно каскаду от
+    проекта, а удаление исходов в его составе разрешено триггером на время
+    самого удаления (``pre_delete`` ставит разрешение, ``post_delete`` снимает).
+    """
+
+    def update(self, **kwargs):
+        raise PresentationRecordWriteError(PRESENTATION_RECORD_IMMUTABLE_ERROR)
+
+    def bulk_create(self, *args, **kwargs):
+        raise PresentationRecordWriteError(PRESENTATION_RECORD_WRITE_ERROR)
+
+    def bulk_update(self, *args, **kwargs):
+        raise PresentationRecordWriteError(PRESENTATION_RECORD_IMMUTABLE_ERROR)
 
 
 class PresentationRecord(models.Model):
@@ -115,8 +231,6 @@ class PresentationRecord(models.Model):
     number = models.PositiveIntegerField(verbose_name="Номер протокола")
     external_id = models.CharField(
         max_length=100,
-        null=True,
-        blank=True,
         db_index=True,
         verbose_name="Внешний ID",
         help_text="pres:{код проекта}:{номер} — присваивает СОД (§1.2)",
@@ -133,6 +247,8 @@ class PresentationRecord(models.Model):
         verbose_name="Создал",
     )
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="Дата создания")
+
+    objects = PresentationRecordQuerySet.as_manager()
 
     class Meta:
         ordering = ['number']
@@ -178,8 +294,12 @@ class PresentationRecord(models.Model):
            идентификатор не зарегистрирован» не возникает (§7.2).
 
         ``bulk_create``/``QuerySet.update()`` ``save()`` обходят — общий
-        контракт Django; от переписывания факта их закрывает триггер БД
-        (миграция ``waves.0007``).
+        контракт Django. Первый отклоняется ``PresentationRecordQuerySet``, а
+        оба вместе с сырым ``INSERT`` — триггером БД (миграция ``waves.0009``):
+        ``INSERT`` проходит, только если в транзакции выставлено разрешение
+        ``sod.presentation_record_writer``, а его ставит единственный вызов
+        ``save()`` ниже. ``external_id`` объявлен ``NOT NULL``: протокол без
+        идентификатора не создаётся даже при снятом триггере.
         """
         if not self._state.adding:
             raise ValidationError(PRESENTATION_RECORD_IMMUTABLE_ERROR)
@@ -192,7 +312,10 @@ class PresentationRecord(models.Model):
 
         with transaction.atomic():
             prepare_presentation_identity(self)
-            super().save(*args, **kwargs)
+            # Разрешение выставлено ровно на вставку строки и снято до
+            # регистрации: триггер ``waves.0009`` требует его только на INSERT.
+            with service_write_permission(RECORD_WRITER_SETTING):
+                super().save(*args, **kwargs)
             claim_presentation_identity(self)
 
 
@@ -211,6 +334,20 @@ def _close_presentation_registration_on_delete(sender, instance, **kwargs):
     from waves.domain.presentation_registry import close_presentation_registration
 
     close_presentation_registration(instance)
+    # Удаление исходов в составе удаления протокола разрешаем узко: триггер
+    # ``waves.0009`` отбивает ``DELETE`` исхода, а каскад Django удаляет исходы
+    # отдельным ``DELETE`` и от ручной уборки в БД неотличим. Разрешение
+    # транзакционное и снимается в ``post_delete`` — то есть действует только
+    # на время удаления этого протокола (правка по аудиту Ф0.3, M-1).
+    if not connection.needs_rollback:
+        _set_transaction_setting(RECORD_DELETE_SETTING, 'on')
+
+
+@receiver(post_delete, sender=PresentationRecord,
+          dispatch_uid='waves_clear_presentation_delete_permission')
+def _clear_presentation_delete_permission(sender, instance, **kwargs):
+    """Снять разрешение на удаление исходов после удаления протокола."""
+    reset_permission(RECORD_DELETE_SETTING)
 
 
 class PresentationOutcomeWriteError(ValueError):

@@ -49,9 +49,11 @@ from waves.domain.presentation_models import (
     PRESENTATION_OUTCOME_IMMUTABLE_ERROR,
     PRESENTATION_OUTCOME_WRITE_ERROR,
     PRESENTATION_RECORD_IMMUTABLE_ERROR,
+    PRESENTATION_RECORD_WRITE_ERROR,
     PresentationOutcome,
     PresentationOutcomeWriteError,
     PresentationRecord,
+    PresentationRecordWriteError,
     presentation_external_id,
 )
 from waves.domain.services import create_wave
@@ -506,6 +508,78 @@ class OutcomeWriterTests(PresentationTestBase):
                     )
         self.assertFalse(PresentationOutcome.objects.exists())
 
+    def test_base_manager_delete_of_outcome_is_refused_by_database(self):
+        """M-1: ``DELETE`` исхода отбит БД, а не только перекрытым QuerySet.
+
+        Проба аудита Ф0.3 A: ``PresentationOutcome._base_manager.all().delete()``
+        стирал решение аттестации молча — ни модель, ни QuerySet, ни БД не
+        отбивали. Теперь ``DELETE`` исхода запрещён триггером (``waves.0009``).
+        """
+        presentations.record_outcome(
+            self.gip, self.record, self._reload(),
+            PresentationOutcome.Outcome.ACCEPTED,
+        )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                PresentationOutcome._base_manager.all().delete()
+
+        self.assertEqual(PresentationOutcome.objects.count(), 1)
+
+    def test_outcomes_still_deleted_with_their_protocol(self):
+        """Каскад от протокола не сломан защитой ``DELETE`` исхода."""
+        presentations.record_outcome(
+            self.gip, self.record, self._reload(),
+            PresentationOutcome.Outcome.ACCEPTED,
+        )
+        self.assertEqual(PresentationOutcome.objects.count(), 1)
+
+        self.record.delete()
+
+        self.assertFalse(PresentationOutcome.objects.exists())
+        self.assertFalse(
+            PresentationRecord.objects.filter(pk=self.record.pk).exists(),
+        )
+        # Разрешение на удаление исходов узкое: после удаления протокола снято.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT current_setting('sod.presentation_record_delete', true)",
+            )
+            self.assertNotEqual(cursor.fetchone()[0], 'on')
+
+    def test_race_on_same_increment_gives_domain_error_not_500(self):
+        """M-3: гонка двух записей даёт доменный отказ, а не сбой транзакции.
+
+        Проба аудита Ф0.3 H: конкурентная вставка внутри ``record_outcome``
+        давала ``TransactionManagementError`` (снятие разрешения в ``finally``
+        падало на прерванной транзакции), из-за чего ``except IntegrityError``
+        был недостижим. Теперь вставка идёт под savepoint, разрешение снимается
+        на живой транзакции, и наружу уходит ``ValueError``.
+        """
+        increment = self._reload()
+        original_save = PresentationOutcome.save
+
+        def racing_save(instance, *args, **kwargs):
+            # Конкурент успел записать исход между проверкой и вставкой: строка
+            # появляется «извне», затем сервис пытается вставить свою.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'INSERT INTO waves_presentationoutcome '
+                    '(record_id, increment_id, outcome, comment, created_at) '
+                    "VALUES (%s, %s, 'rejected', '', now())",
+                    [instance.record_id, instance.increment_id],
+                )
+            return original_save(instance, *args, **kwargs)
+
+        with patch.object(PresentationOutcome, 'save', racing_save):
+            with self.assertRaisesMessage(ValueError, 'уже записан'):
+                presentations.record_outcome(
+                    self.gip, self.record, increment,
+                    PresentationOutcome.Outcome.ACCEPTED,
+                )
+
+        self.assertFalse(PresentationOutcome.objects.exists())
+
     def test_service_clears_writer_permission_after_write(self):
         """Разрешение транзакционное и снимается: иначе запрет был бы фиктивен."""
         presentations.record_outcome(
@@ -544,6 +618,61 @@ class ProtocolImmutabilityTests(PresentationTestBase):
                     )
         record.refresh_from_db()
         self.assertEqual(record.participants, PARTICIPANTS)
+
+    def test_bulk_create_of_record_is_refused(self):
+        """M-2: ``bulk_create`` протокола отклоняется — нет ни номера, ни реестра.
+
+        Проба аудита Ф0.3 C: ``bulk_create`` создавал протокол с
+        ``external_id = None`` и без строки реестра. Теперь путь закрыт
+        QuerySet-ом (``bulk_create`` не вызывает ``save()``, а значит не может
+        ни занять номер, ни зарегистрировать идентификатор).
+        """
+        record = self._present(self._ready_increment())
+
+        with self.assertRaisesMessage(
+            PresentationRecordWriteError, PRESENTATION_RECORD_WRITE_ERROR,
+        ):
+            PresentationRecord.objects.bulk_create([
+                PresentationRecord(
+                    project=self.project,
+                    wave=self.wave,
+                    number=90,
+                    date=TODAY,
+                    participants=PARTICIPANTS,
+                    created_by=self.gip,
+                ),
+            ])
+        self.assertEqual(list(PresentationRecord.objects.all()), [record])
+        self.assertEqual(SpineExternalId.objects.filter(
+            object_type='presentation',
+        ).count(), 1)
+
+    def test_raw_insert_of_record_without_service_is_refused_by_database(self):
+        """M-2: сырой ``INSERT`` протокола отбит БД (``NOT NULL`` + триггер).
+
+        Проба аудита Ф0.3 D: сырой ``INSERT`` проходил. Теперь он падает и с
+        пустым ``external_id`` (``NOT NULL``, миграция ``waves.0009``), и с
+        заполненным (нет транзакционного разрешения
+        ``sod.presentation_record_writer``, которое ставит только ``save()``).
+        """
+        self._present(self._ready_increment())
+
+        insert_sql = (
+            'INSERT INTO waves_presentationrecord '
+            '(project_id, wave_id, number, external_id, date, participants, '
+            'created_by_id, created_at) '
+            "VALUES (%s, %s, %s, %s, CURRENT_DATE, 'Стороны', %s, now())"
+        )
+        for number, external_id in ((90, None), (91, 'pres:manual:91')):
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            insert_sql,
+                            [self.project.pk, self.wave.pk, number,
+                             external_id, self.gip.pk],
+                        )
+        self.assertEqual(PresentationRecord.objects.count(), 1)
 
     def test_increment_status_change_guard_still_blocks_direct_save(self):
         """Смена статуса комплекта по-прежнему только сервисом (Ф0.2)."""

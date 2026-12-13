@@ -31,7 +31,7 @@ import logging
 from contextlib import contextmanager
 
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, transaction
 
 from storage.domain.models import Project, User
 from issues.models import Issue
@@ -45,6 +45,7 @@ from waves.domain.models import Increment, IncrementStatusLog, Wave
 from waves.domain.presentation_models import (
     PresentationOutcome,
     PresentationRecord,
+    service_write_permission,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,23 +87,19 @@ PARTICIPANTS_MAX_LENGTH = 2000
 def _outcome_writer():
     """Разрешить ``INSERT`` исхода на время записи и сразу снять разрешение.
 
-    Настройка транзакционная (``is_local=true``), поэтому её не видит ни одно
+    Тонкая обёртка над общим механизмом разрешений (``presentation_models``):
+    настройка транзакционная (``is_local=true``), поэтому её не видит ни одно
     другое соединение, а снятие в ``finally`` не даёт остаться разрешению до
     конца транзакции: иначе тест (или код) в той же транзакции мог бы записать
     исход мимо сервиса, и запрет был бы фиктивным.
+
+    Снятие не подменяет исходную ошибку: на прерванной транзакции оно
+    пропускается (см. ``presentation_models.reset_permission``) — иначе отказ
+    ``INSERT`` превращался бы в ``TransactionManagementError`` и обработка
+    конфликта ниже становилась бы недостижимой (правка по аудиту Ф0.3, M-3).
     """
-    with connection.cursor() as cursor:
-        cursor.execute(
-            'SELECT set_config(%s, %s, true)', [OUTCOME_WRITER_SETTING, 'on'],
-        )
-    try:
+    with service_write_permission(OUTCOME_WRITER_SETTING):
         yield
-    finally:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                'SELECT set_config(%s, %s, true)',
-                [OUTCOME_WRITER_SETTING, 'off'],
-            )
 
 
 # =====================================================================
@@ -328,19 +325,27 @@ def record_outcome(
         if locked.status != Increment.Status.PRESENTED:
             raise ValueError(PRESENTED_ONLY_ERROR.format(name=locked.name))
 
+        # Вставка идёт под savepoint: откат вложенного ``atomic`` возвращает
+        # транзакцию в рабочее состояние, поэтому снятие разрешения в
+        # ``_outcome_writer`` выполнится на живой транзакции, а ``IntegrityError``
+        # дойдёт до обработчика ниже неискажённым. Без savepoint первый же отказ
+        # ``INSERT`` делал транзакцию прерванной, снятие разрешения падало, и
+        # ветка ``except IntegrityError`` была недостижима (аудит Ф0.3, M-3).
         try:
             with _outcome_writer():
-                result = PresentationOutcome(
-                    record=record,
-                    increment=locked,
-                    outcome=outcome,
-                    comment=(comment or '').strip(),
-                    created_by=user,
-                )
-                result.save(allow_service_write=True)
+                with transaction.atomic():
+                    result = PresentationOutcome(
+                        record=record,
+                        increment=locked,
+                        outcome=outcome,
+                        comment=(comment or '').strip(),
+                        created_by=user,
+                    )
+                    result.save(allow_service_write=True)
         except IntegrityError as exc:
             # Гонка двух записей по одному комплекту: ограничение
-            # ``uniq_presentation_outcome_once`` — вторая строка не появляется.
+            # ``uniq_presentation_outcome_once`` (или триггер БД) — вторая
+            # строка не появляется, наружу уходит доменный отказ, а не 500.
             raise ValueError(
                 OUTCOME_ONCE_ERROR.format(name=locked.name),
             ) from exc
