@@ -4,7 +4,7 @@
 модели ``PresentationRecord`` и ``Issue``), §2.3 и П3 (:271–297, правило
 различения «источника нет» / «данных нет по факту»), С10 (:798: «К4/К5 —
 явный ``501`` на весь роут **+ тест** на отсутствие пустого успеха»), §5.1
-(неизвестный этап → ``404``), §7.1 (версия на факт).
+(неизвестный этап → ``404``).
 
 **Зачем этот модуль, если ``501`` уже покрыт** (``test_k0_sections_api.py``,
 ``test_not_implemented_contracts_keep_project_isolation``). Тот тест доказывает
@@ -22,6 +22,15 @@
   ``PresentationRecord``/``PresentationOutcome`` и связь ``Issue`` с этапом,
   сторож покраснеет с указанием, что делать, — вместо тихого «501 навсегда».
 
+**Состав и честные границы (правки по аудиту от 15.12.2026).** В модуле **9**
+содержательных тестов (6 маршрутных + 3 сторожевых). Вакуумных заготовок нет:
+три теста «версия на факт» (§7.1) сняты по замечанию К5-A2 — они хешировали
+локальный словарь и не могли покраснеть ни при какой реализации К5; §7.1 к К5
+проверяется вместе со снимком в Ф0.3. Формулировка блокера 3 приведена к факту
+(К5-A1): защита ``Increment.save()`` закрывает только ``save()``, а обходы
+``QuerySet.update()`` и ``IncrementStatusLog.objects.create()`` доступны и
+зафиксированы сторожем явно.
+
 Почему ``501`` остаётся (разведка — факты проверяются ниже, а не
 пересказываются):
 
@@ -33,30 +42,31 @@
    «замечания предъявления» к этапу не относятся ни напрямую, ни через
    владельца, поэтому подставить их в снимок можно только догадкой.
 3. Статусы ``Increment.Status.PRESENTED``/``ACCEPTED``/… заведены перечнем
-   (Ф0.2 «чтобы миграция Ф0.3 не меняла перечень»), но писателя у них нет:
-   переход ``ready → presented`` и исходы протокола — пакет Ф0.3, а прямая
-   смена статуса запрещена ``Increment.save()``. На dev-базе ``sod``
-   (27.12.2026) фактов предъявлений нет: 2 комплекта (``draft``, ``ready``),
-   1 запись журнала статусов (``→ ready``), 6 замечаний — все вне привязки к
-   этапу.
+   (Ф0.2 «чтобы миграция Ф0.3 не меняла перечень»), но **сервиса-писателя и UI
+   нет**: переход ``ready → presented`` и исходы протокола — пакет Ф0.3.
+   ``Increment.save()`` отвергает смену статуса, но это защита **только этого
+   пути**: ``QuerySet.update()`` и ``IncrementStatusLog.objects.create()``
+   технически доступны, и фикстура модуля сама пишет ``PRESENTED``-лог
+   напрямую. Поэтому блокер К5 держится не на защите модели, а на отсутствии
+   пакета Ф0.3. На dev-базе ``sod`` (27.12.2026) фактов предъявлений нет:
+   2 комплекта (``draft``, ``ready``), 1 запись журнала статусов (``→ ready``),
+   6 замечаний — все вне привязки к этапу.
 
 Вывод, зафиксированный в §2.3: «источника нет» — это ``501``, а не ``200`` с
 пустым ``presentations``; второй вариант приёмник ГИП прочитал бы как факт
 «предъявлений не было». Тем же правилом закрыт К4 (вердикт аудита
 ``docs/audit/2026-12-15-k4-speed.md``). Полевой схемы К5 контракт не
-enumerates — перечень открытых вопросов к ревизии 2.7 в записке
-``_analysis/sod_k5_presentations.md``.
+enumerates — разведка с числами и перечень 11 открытых вопросов к ревизии 2.7
+— отчёт аудита ``docs/audit/2026-12-15-k5-presentations.md`` (§1, §5).
 """
-
-import hashlib
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.db.models import Max
 from django.test import TestCase
 
 from external_api.tests.test_k3_sets_api import STAGE_ID, K3TestBase
 from issues.models import Issue
-from storage.domain.services import canonical_json
 from waves.domain.models import (
     INCREMENT_STATUS_CHANGE_ERROR,
     Increment,
@@ -103,17 +113,28 @@ class K5TestBase(K3TestBase):
     def _stage_increment(self):
         """Комплект, реально отнесённый к этапу (§5.3) + запись журнала.
 
-        Возвращает ``(increment, log)``. Запись журнала создаётся напрямую:
-        переход ``ready → presented`` в СОД ещё не реализован (Ф0.3), и это
-        ровно тот факт, который проверяет сторож ниже.
+        Возвращает ``(increment, log)``. Запись журнала создаётся **напрямую
+        через ORM, в обход модели**: перехода ``ready → presented`` в СОД нет
+        (Ф0.3), а ``IncrementStatusLog.objects.create()`` статус комплекта не
+        проверяет — это ровно тот обход, который фиксирует сторож
+        ``test_presentation_outcome_guard_covers_save_only``.
+
+        Номер берётся как ``max(number) + 1`` по проекту: уникальность объявлена
+        по проекту (``UniqueConstraint(project, number)``), поэтому глобальный
+        ``count() + 1`` был бы верен лишь случайно (правка К5-S2).
         """
         wave = self._wave(sections=[self.section_ar])
         wave.release_stage_external_id = STAGE_ID
         wave.save()
+        last_number = (
+            Increment.objects.filter(project=self.project)
+            .aggregate(last=Max('number'))['last']
+            or 0
+        )
         increment = Increment.objects.create(
             project=self.project,
             wave=wave,
-            number=Increment.objects.count() + 1,
+            number=last_number + 1,
             name='Комплект К5',
             created_by=self.admin,
         )
@@ -157,7 +178,8 @@ class K5RouteTests(K5TestBase):
         Пока маршрут объявлен нереализованным, параметр не читается вовсе;
         порядок «этап → снимок» включается вместе со снятием ``501``. Это
         расхождение §5.1 и §798 вынесено в открытые вопросы ревизии 2.7
-        (``_analysis/sod_k5_presentations.md``), а не решено молча.
+        (``docs/audit/2026-12-15-k5-presentations.md`` §5, вопрос К5-8), а не
+        решено молча.
         """
         response = self._get(
             params={'release_stage_external_id': 'gip-stage-k5-does-not-exist'},
@@ -222,7 +244,15 @@ class K5BlockerFactsTests(K5TestBase):
         )
 
     def test_issue_has_no_stage_binding(self):
-        """У ``Issue`` нет связи с циклом/комплектом/этапом — замечания вне этапа."""
+        """У ``Issue`` нет связи с циклом/комплектом/этапом — замечания вне этапа.
+
+        Область стража — **прямые** FK/M2M на ``Wave``/``Increment``/
+        ``SpineReleaseStage`` (``STAGE_BINDING_TARGETS``). Связь ``Issue`` с
+        протоколом (``PresentationRecord``) сюда не входит намеренно: это
+        штатный путь А плана Ф0.3, а появление самой модели ловит
+        ``test_presentation_source_models_absent`` (правка К5-S1 — страж не
+        обещает больше, чем проверяет).
+        """
         bound = sorted(
             field.name
             for field in Issue._meta.get_fields()
@@ -240,87 +270,47 @@ class K5BlockerFactsTests(K5TestBase):
             'К5 и переписывайте тесты заглушки.'.format(bound),
         )
 
-    def test_presentation_outcomes_cannot_be_written_yet(self):
-        """Исходы протокола не пишет никто: прямой переход статуса запрещён.
+    def test_presentation_outcome_guard_covers_save_only(self):
+        """Сторож смены статуса закрывает ``save()`` и **не** закрывает ORM-обходы.
 
-        ``Increment.save()`` — единственный сторож смены статуса (Ф0.2), а
-        сервиса перехода ``ready → presented`` и исходов нет (Ф0.3). Значит
-        статус исхода нельзя выставить и в обход: единственный путь — пакет
-        Ф0.3, который придёт вместе с ``PresentationRecord``.
+        Проверяется ровно то, что есть в коде (правка К5-A1: прежняя
+        формулировка «нельзя записать и в обход» была сильнее факта):
+
+        * ``Increment.save()`` — смену статуса отвергает (Ф0.2);
+        * ``QuerySet.update()`` — проходит молча: ``save()`` не вызывается
+          (общий контракт Django, оговорён и в докстринге ``Increment.save()``);
+        * ``IncrementStatusLog.objects.create(new_status=PRESENTED)`` — создаёт
+          «факт предъявления» в журнале одной строкой ORM (это делает и
+          фикстура модуля).
+
+        Вывод, на котором держится ``501``: блокер К5 — не в защите модели, а в
+        отсутствии пакета Ф0.3 (сервис-писатель исходов и UI). Когда обходы
+        закроют, третья проверка покраснеет с указанием, что переписать.
         """
-        increment, _log = self._stage_increment()
-        increment.status = Increment.Status.ACCEPTED
+        increment, log = self._stage_increment()
+        # 1) журнал: факт «предъявлен» уже создан напрямую, в обход модели.
+        self.assertEqual(log.new_status, Increment.Status.PRESENTED)
 
+        # 2) save(): единственный закрытый путь смены статуса.
+        increment.status = Increment.Status.ACCEPTED
         with self.assertRaisesMessage(
             ValidationError, INCREMENT_STATUS_CHANGE_ERROR,
         ):
             increment.save()
-
         increment.refresh_from_db()
         self.assertEqual(increment.status, Increment.Status.DRAFT)
         self.assertNotIn(increment.status, PRESENTATION_STATUSES)
 
-
-class K5VersionOnFactTests(TestCase):
-    """§7.1 подготовлен: версия снимка — на факт, а не на ``generated_at``.
-
-    Снимка К5 пока нет, но требование «версия на факт» проверяемо уже сейчас —
-    на том же каноническом JSON, каким считают версию К3 и К4
-    (``storage.domain.services.canonical_json``): повтор по неизменному факту
-    даёт ту же версию, изменение факта — другую, момент формирования в хеш не
-    входит.
-    """
-
-    @staticmethod
-    def _digest12(fact):
-        return hashlib.sha256(
-            canonical_json(fact).encode('utf-8'),
-        ).hexdigest()[:12]
-
-    def _fact(self, **overrides):
-        fact = {
-            'schema_version': 'k5-presentations-v1',
-            'release_stage_external_id': STAGE_ID,
-            'project_code': 'K2-01',
-            'presentations': [],
-            'meta': {'not_implemented': 'источника нет (Ф0.3)'},
-        }
-        fact.update(overrides)
-        return fact
-
-    def test_version_is_stable_for_same_fact(self):
+        # 3) queryset.update(): обход открыт — фиксируем явно, а не замалчиваем.
+        Increment.objects.filter(pk=increment.pk).update(
+            status=Increment.Status.ACCEPTED,
+        )
+        increment.refresh_from_db()
         self.assertEqual(
-            self._digest12(self._fact()), self._digest12(self._fact()),
+            increment.status,
+            Increment.Status.ACCEPTED,
+            'QuerySet.update() больше не обходит Increment.save() — обход '
+            'закрыт. Уберите из докстринга вьюхи, docs/ARCHITECTURE.md 1.59, '
+            'docs/MASTER_SPEC_4.0.md Ф3.3 и docs/PROGRESS.md оговорку '
+            '«защищён только save()» и перепишите этот тест.',
         )
-
-    def test_version_changes_with_fact(self):
-        self.assertNotEqual(
-            self._digest12(self._fact()),
-            self._digest12(
-                self._fact(presentations=[{'external_id': 'pres:1'}]),
-            ),
-        )
-
-    def test_generated_at_does_not_affect_version(self):
-        """Момент формирования в факт не входит — иначе версия «плывёт».
-
-        Проверяется правило построения, а не свойство хеша: версия считается по
-        проекции конверта без ``generated_at``, поэтому два ответа, различающиеся
-        только моментом формирования, обязаны совпасть по ``payload_version``.
-        Обе формы — те же, что у снимков К3/К4 (``generated_at`` добавляется
-        после расчёта версии).
-        """
-        first = self._fact()
-        first['generated_at'] = '2027-01-01T00:00:00Z'
-        second = self._fact()
-        second['generated_at'] = '2027-06-01T12:34:56Z'
-
-        def version(payload):
-            fact = {
-                key: value
-                for key, value in payload.items()
-                if key != 'generated_at'
-            }
-            return self._digest12(fact)
-
-        self.assertEqual(version(first), version(second))
