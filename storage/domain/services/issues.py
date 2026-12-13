@@ -42,6 +42,38 @@ ISSUE_CLOSING_LABELS = {
     'CLOSED': 'Снято (закрыто)',
     'CANCELLED': 'Аннулировано',
 }
+
+# Код отказа для конверта внешнего канала (``external_api`` issues sync).
+EXTERNAL_CLOSE_FORBIDDEN_REASON = 'closing_forbidden_by_external_channel'
+EXTERNAL_CLOSE_FORBIDDEN_MESSAGE = (
+    'Закрытие и аннулирование замечания через внешний канал запрещено: '
+    'решение принимает человек в карточке документа '
+    '(статусы CLOSED «закрыто» и CANCELLED «аннулировано» из канала не '
+    'принимаются)'
+)
+
+
+def external_channel_status_rejection(status: str) -> str:
+    """Причина отказа внешнему каналу или пустая строка, если статус допустим.
+
+    Решение владельца (дословно): «Внешний канал (интеграционный шлюз) может
+    сам прислать замечанию статус "закрыто" или "аннулировано". закрытие через
+    него запрещаем.»
+
+    Правило живёт в домене, а не во вьюхе: любой вызывающий
+    ``sync_issues`` получает один и тот же ответ, а не только HTTP-канал.
+    """
+    if status in ISSUE_CLOSED_STATUSES:
+        return EXTERNAL_CLOSE_FORBIDDEN_MESSAGE
+    return ''
+
+
+def _user_display_name(user: User | None) -> str:
+    """Имя человека для снимка (как ``Document.outcome_override_by_name``)."""
+    if user is None:
+        return ''
+    return (user.get_full_name() or user.username or '').strip()[:150]
+
 ISSUE_CREATOR_ROLES = (
     'admin',
     'manager',
@@ -176,11 +208,14 @@ def update_issue_status(user: User, issue: Issue, new_status: str) -> Issue:
         if new_status in ISSUE_CLOSED_STATUSES:
             # Кто/когда снял или аннулировал — навсегда, даже если замечание
             # позже откроют заново (поля closed_* при открытии обнуляются).
+            # Снимок имени (``closed_by_name``) переживает удаление
+            # пользователя: FK ``closed_by`` — SET_NULL (аудит 2026-12-15, M-5).
             IssueClosureLog.objects.create(
                 issue=issue,
                 status=new_status,
                 previous_status=current_status,
                 closed_by=user,
+                closed_by_name=_user_display_name(user),
             )
         # B-6 (аудит 15.12.2026): снятие последнего блокирующего замечания
         # отменяет переопределение — иначе пометка «C → B» утверждала бы
@@ -246,6 +281,10 @@ def issue_lifecycle_state(issue: Issue) -> dict:
     closed_by_label = ''
     if closed_by is not None:
         closed_by_label = closed_by.get_full_name() or closed_by.username
+    if not closed_by_label and closure is not None:
+        # FK ``closed_by`` — SET_NULL: после удаления пользователя «кто снял»
+        # читается из снимка имени (аудит 2026-12-15, M-5).
+        closed_by_label = (closure.closed_by_name or '').strip()
 
     if is_closed:
         closure_label = '{} — {}'.format(
@@ -483,7 +522,19 @@ def _can_edit_issue_answer(user: User, issue: Issue) -> bool:
 
 
 def delete_issue(user: User, issue: Issue) -> None:
-    """Удаляет замечание: автор, администратор или суперпользователь."""
+    """Удаляет замечание: автор, администратор или суперпользователь.
+
+    **Замечание со следом снятия/аннулирования не удаляется** (аудит
+    2026-12-15, M-4): каскад от ``Issue.delete()`` стирал строки
+    ``IssueClosureLog`` мимо их защиты, то есть автор замечания мог обнулить
+    единственный аудиторский факт «кто и когда снял». Вместо удаления такое
+    замечание аннулируется (``update_issue_status(..., 'CANCELLED')``) —
+    след остаётся. Исключение — суперпользователь (уборка данных).
+
+    Остающаяся граница: уничтожение документа целиком (очистка корзины,
+    ``Document.objects.delete()``) уносит журнал каскадом — следа без объекта
+    не существует; граница зафиксирована в ``docs/ISSUE_LIFECYCLE.md`` §2.4.
+    """
     profile = getattr(user, 'userprofile', None)
     if not (
         user.is_superuser
@@ -491,6 +542,11 @@ def delete_issue(user: User, issue: Issue) -> None:
         or (profile is not None and profile.role == 'admin')
     ):
         raise PermissionDenied("Нет прав на удаление замечания")
+    if not user.is_superuser and issue.closure_logs.exists():
+        raise PermissionDenied(
+            "Замечание со следом снятия/аннулирования не удаляется: история "
+            "закрытия — аудиторский факт. Аннулируйте замечание вместо удаления",
+        )
     issue.delete()
 
 

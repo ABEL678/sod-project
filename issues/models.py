@@ -157,6 +157,39 @@ class IssueFlagLog(models.Model):
         )
 
 
+class IssueClosureLogQuerySet(models.QuerySet):
+    """Журнал закрытия — только вставка сервисом: правка и удаление отклоняются.
+
+    «Append-only по соглашению» не защищает: одна строка
+    ``IssueClosureLog.objects.filter(...).update(status=...)`` переписала бы
+    факт «кто и чем снял», а ``.delete()`` стёрла бы историю молча. Защита
+    экземпляра (``save()``/``delete()`` модели) эти пути не закрывает.
+    Образец — ``waves/domain/presentation_return_models.py`` (аудит
+    ``docs/audit/2026-12-15-remarks-stay-with-document.md``, M-3).
+    """
+
+    def update(self, **kwargs):
+        raise ValueError(
+            'Журнал закрытия замечания неизменяем: строки не изменяются',
+        )
+
+    def delete(self):
+        raise ValueError(
+            'Журнал закрытия замечания неизменяем: строки не удаляются',
+        )
+
+    def bulk_create(self, *args, **kwargs):
+        raise ValueError(
+            'Журнал закрытия замечания неизменяем: строки добавляются '
+            'только сервисом закрытия замечания',
+        )
+
+    def bulk_update(self, *args, **kwargs):
+        raise ValueError(
+            'Журнал закрытия замечания неизменяем: строки не изменяются',
+        )
+
+
 class IssueClosureLog(models.Model):
     """Журнал снятия/аннулирования замечания человеком (append-only).
 
@@ -169,6 +202,14 @@ class IssueClosureLog(models.Model):
     следующий цикл и переприём закрывающих записей **не создают**. Запись
     неизменяема (образец — ``IssueFlagLog`` и ``PresentationRemarkReturn``):
     повторное открытие замечания не стирает историю того, кто и когда его снял.
+
+    Границы неизменяемости (аудит 2026-12-15, M-3/M-4): правка и удаление
+    отклоняются и набором запросов (``IssueClosureLogQuerySet``), и админка
+    (только чтение, удаление запрещено); индивидуальное удаление замечания со
+    следом закрытия запрещено (``delete_issue``). Каскад при уничтожении
+    документа или замечания целиком (очистка корзины, ``QuerySet.delete()``
+    замечаний документа) историю удаляет — осознанная граница: следа без
+    объекта не существует (``docs/ISSUE_LIFECYCLE.md`` §2.4).
     """
 
     CLOSED = 'CLOSED'
@@ -202,10 +243,22 @@ class IssueClosureLog(models.Model):
         related_name='closed_issue_logs',
         verbose_name='Кто закрыл',
     )
+    # Снимок имени автора на момент закрытия (аудит 2026-12-15, M-5): FK
+    # ``closed_by`` — ``SET_NULL``, поэтому удаление пользователя стирало бы
+    # «кто снял» навсегда. Ровно та же мера уже принята для переопределения
+    # итога (``Document.outcome_override_by_name``, B-1).
+    closed_by_name = models.CharField(
+        max_length=150,
+        blank=True,
+        default='',
+        verbose_name='Кто закрыл (имя на момент закрытия)',
+    )
     closed_at = models.DateTimeField(
         auto_now_add=True,
         verbose_name='Когда закрыл',
     )
+
+    objects = IssueClosureLogQuerySet.as_manager()
 
     class Meta:
         ordering = ['-closed_at', '-pk']

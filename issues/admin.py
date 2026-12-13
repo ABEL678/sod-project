@@ -5,10 +5,15 @@ from .models import Issue, IssueClosureLog, IssueFlagLog
 
 @admin.register(Issue)
 class IssueAdmin(admin.ModelAdmin):
-    """Замечания в админке: блокирующий флаг — только чтение.
+    """Замечания в админке: флаг и статус — только чтение.
 
     Смена флага выполняется в интерфейсе замечания через сервис
     (автор или ГИП проекта, с обоснованием и записью в журнал).
+    Статус — тем же путём: закрытие/аннулирование и переоткрытие делает
+    только ``update_issue_status()`` (журнал ``IssueClosureLog``, ``closed_at``,
+    ``closed_by``). Редактирование статуса в админке шло бы мимо сервиса:
+    замечание закрывалось бы «анонимно» и без строки журнала
+    (аудит ``docs/audit/2026-12-15-remarks-stay-with-document.md``, M-1).
     """
 
     list_display = (
@@ -17,7 +22,8 @@ class IssueAdmin(admin.ModelAdmin):
     list_filter = ('status', 'is_blocking')
     search_fields = ('description', 'document__code', 'document__name')
     readonly_fields = (
-        'is_blocking', 'created_at', 'updated_at', 'closed_at', 'closed_by',
+        'status', 'is_blocking', 'created_at', 'updated_at', 'closed_at',
+        'closed_by',
     )
 
 
@@ -28,19 +34,28 @@ class IssueClosureLogAdmin(admin.ModelAdmin):
     Записи создаются сервисом ``update_issue_status`` при закрытии замечания
     человеком; смена цикла, возврат в следующий цикл и переприём их не создают
     (решение владельца 22.12.2026).
+
+    Удаление запрещено явно (аудит 2026-12-15, M-2): штатное действие «удалить
+    выбранные» вызывает ``QuerySet.delete()``, а не ``delete()`` экземпляра,
+    поэтому заглушка модели его не отбивает. Запрет набора запросов —
+    ``IssueClosureLogQuerySet`` (M-3).
     """
 
     list_display = ('issue', 'status', 'previous_status', 'closed_by', 'closed_at')
     list_filter = ('status',)
     search_fields = ('issue__description',)
     readonly_fields = (
-        'issue', 'status', 'previous_status', 'closed_by', 'closed_at',
+        'issue', 'status', 'previous_status', 'closed_by', 'closed_by_name',
+        'closed_at',
     )
 
     def has_add_permission(self, request):
         return False
 
     def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
         return False
 
 
