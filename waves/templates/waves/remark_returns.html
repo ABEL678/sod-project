@@ -70,8 +70,7 @@
                                             <li class="d-flex align-items-start gap-2">
                                                 <input class="form-check-input mt-1" type="checkbox" name="issue_ids"
                                                        value="{{ issue.id }}" id="issue-{{ record.record_id }}-{{ issue.id }}"
-                                                       {% if issue.is_returned %}disabled{% endif %}
-                                                       {% if not issue.is_returned %}checked{% endif %}>
+                                                       {% if issue.is_returned %}disabled{% endif %}>
                                                 <label class="small" for="issue-{{ record.record_id }}-{{ issue.id }}">
                                                     <span class="text-muted">{{ issue.document_code }}</span> {{ issue.description }}
                                                     {% if issue.is_returned %}
@@ -81,18 +80,22 @@
                                             </li>
                                         {% endfor %}
                                     </ul>
+                                    <div class="small text-muted mb-2" data-role="remark-returns-selection-hint">
+                                        Отметьте замечания для возврата: по умолчанию не выбрано ни одного,
+                                        и без выбора возврат не выполняется.
+                                    </div>
                                     <div class="d-flex flex-wrap gap-2 align-items-center">
                                         <select class="form-select form-select-sm w-auto" name="target_wave_id" aria-label="Цикл возврата">
                                             <option value="">Следующий цикл (по номеру)</option>
                                             {% for wave in waves %}
                                                 <option value="{{ wave.pk }}" {% if wave.pk == record.suggested_target_wave_id %}selected{% endif %}>
-                                                    Цикл №{{ wave.number }}
+                                                    Цикл №{{ wave.number }} ({{ wave.get_status_display }})
                                                 </option>
                                             {% endfor %}
                                         </select>
                                         <input class="form-control form-control-sm w-auto" type="text" name="comment"
                                                maxlength="255" placeholder="Комментарий (необязательно)" aria-label="Комментарий">
-                                        <button class="btn btn-sm btn-primary" type="submit">Вернуть в следующий цикл</button>
+                                        <button class="btn btn-sm btn-primary" type="submit">Вернуть в цикл</button>
                                     </div>
                                 </form>
                             {% else %}
@@ -153,7 +156,7 @@
             </div>
         {% else %}
             <p class="text-muted small mb-0" data-role="remark-returns-journal-empty">
-                Записей пока нет: журнал наполняется действием «Вернуть в следующий цикл».
+                Записей пока нет: журнал наполняется действием «Вернуть в цикл».
             </p>
         {% endif %}
     </section>

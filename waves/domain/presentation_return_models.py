@@ -59,6 +59,23 @@ RETURN_IMMUTABLE_ERROR = (
     'Журнал возврата замечаний append-only: правка и удаление записей запрещены'
 )
 
+#: Основания, которые вообще допустимы у записи журнала: возврат дают только
+#: «Отклонён» и «Принят с замечаниями». ``accepted`` возврата не даёт, поэтому
+#: он не только не предлагается вызывающим кодом, но и **отбивается писателем**
+#: (``write_remark_return``) и отсутствует в ``choices`` модели — правка по
+#: аудиту R8-части 2 (I-4): проба с ``basis='accepted'`` проходила, потому что
+#: проверка шла по ``Outcome.values`` (там ``accepted`` есть).
+RETURN_BASIS_VALUES = (
+    PresentationOutcome.Outcome.REJECTED,
+    PresentationOutcome.Outcome.ACCEPTED_WITH_REMARKS,
+)
+
+#: ``choices`` поля ``basis`` — только два основания возврата.
+RETURN_BASIS_CHOICES = tuple(
+    (value.value, PresentationOutcome.Outcome(value).label)
+    for value in RETURN_BASIS_VALUES
+)
+
 
 class RemarkReturnWriteError(ValueError):
     """Попытка записать или изменить журнал в обход доменного сервиса."""
@@ -123,7 +140,7 @@ class PresentationRemarkReturn(models.Model):
     )
     basis = models.CharField(
         max_length=30,
-        choices=PresentationOutcome.Outcome.choices,
+        choices=RETURN_BASIS_CHOICES,
         verbose_name="Основание",
         help_text="Исход протокола, по которому замечание возвращено",
     )
@@ -225,11 +242,18 @@ def write_remark_return(record, issue, target_wave, basis, user, comment=''):
 
     Единственная точка ``INSERT``: разрешение ``waves.0010`` выставлено ровно на
     вставку и снимается сразу, чтобы код (или тест) в той же транзакции не мог
-    писать мимо сервиса. Сервисные проверки (права, основание, цикл) — в
-    ``waves.domain.presentation_returns.return_remarks``; здесь только запись.
+    писать мимо сервиса. Сервисные проверки (права, отбор замечаний, цикл) — в
+    ``waves.domain.presentation_returns.return_remarks``; здесь запись и
+    **собственная** проверка основания: допустимы только ``RETURN_BASIS_VALUES``
+    («Отклонён» / «Принят с замечаниями»). Проверка живёт в писателе, а не
+    только в вызывающем коде: иначе новый вызов с ``basis='accepted'`` обошёл бы
+    правило «``accepted`` возврата не даёт» (аудит R8-части 2, I-4).
     """
-    if basis not in PresentationOutcome.Outcome.values:
-        raise ValidationError(f'Неизвестное основание возврата: {basis}')
+    if basis not in RETURN_BASIS_VALUES:
+        raise ValidationError(
+            'Возврат замечаний дают только исходы «Отклонён» и '
+            f'«Принят с замечаниями»; получено: {basis}',
+        )
     with service_write_permission(RETURN_WRITER_SETTING):
         row = PresentationRemarkReturn(
             record=record,

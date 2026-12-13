@@ -110,6 +110,15 @@ RECORD_WRITER_SETTING = 'sod.presentation_record_writer'
 #: не отличил бы его от ручного удаления исхода.
 RECORD_DELETE_SETTING = 'sod.presentation_record_delete'
 
+#: Транзакционное разрешение на удаление записей журнала возврата замечаний
+#: **в составе удаления этого протокола** (триггер ``waves.0011``).
+#: Значение — ``pk`` удаляемого протокола, а не ``'on'``: разрешение ``'on'``
+#: (``sod.presentation_record_delete``) открывало ``DELETE`` **любой** строки
+#: журнала в той же транзакции — аудит R8-части 2 (I-3) воспроизвёл это пробой.
+#: Сверка ``OLD.record_id`` с ``pk`` удаляемого протокола оставляет окно ровно
+#: на каскад и убирает возможность удалить чужую строку.
+REMARK_RETURN_DELETE_SETTING = 'sod.presentation_remark_return_delete'
+
 
 # =====================================================================
 # Транзакционные разрешения (общий механизм для триггеров БД)
@@ -341,6 +350,11 @@ def _close_presentation_registration_on_delete(sender, instance, **kwargs):
     # на время удаления этого протокола (правка по аудиту Ф0.3, M-1).
     if not connection.needs_rollback:
         _set_transaction_setting(RECORD_DELETE_SETTING, 'on')
+        # Журнал возврата замечаний: разрешение узкое — только строки **этого**
+        # протокола (правка по аудиту R8-части 2, I-3; триггер ``waves.0011``).
+        _set_transaction_setting(
+            REMARK_RETURN_DELETE_SETTING, str(instance.pk),
+        )
 
 
 @receiver(post_delete, sender=PresentationRecord,
@@ -348,6 +362,7 @@ def _close_presentation_registration_on_delete(sender, instance, **kwargs):
 def _clear_presentation_delete_permission(sender, instance, **kwargs):
     """Снять разрешение на удаление исходов после удаления протокола."""
     reset_permission(RECORD_DELETE_SETTING)
+    reset_permission(REMARK_RETURN_DELETE_SETTING)
 
 
 class PresentationOutcomeWriteError(ValueError):

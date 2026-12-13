@@ -186,6 +186,15 @@
                 </div>
                 <div class="card-body text-muted small">
                     Появятся в Ф0.3: протокол предъявления и исходы по комплектам.
+                    {# R8-часть 2: вход в журнал возврата замечаний (аудит I-5). #}
+                    <div class="mt-2">
+                        <a href="{% url 'waves:remark_returns' project.pk %}"
+                           class="text-decoration-none"
+                           data-role="remark-returns-link">
+                            <i class="bi bi-journal-arrow-up me-1" aria-hidden="true"></i>
+                            Журнал возврата замечаний
+                        </a>
+                    </div>
                 </div>
             </div>
         </div>

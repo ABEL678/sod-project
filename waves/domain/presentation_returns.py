@@ -47,6 +47,7 @@ from waves.domain.presentation_models import (
     PresentationRecord,
 )
 from waves.domain.presentation_return_models import (
+    RETURN_BASIS_VALUES,
     PresentationRemarkReturn,
     RemarkReturnWriteError,
     write_remark_return,
@@ -56,13 +57,11 @@ logger = logging.getLogger(__name__)
 
 #: Исход протокола → основание возврата. ``accepted`` возврата не даёт:
 #: комплект принят без замечаний, возвращать в следующий цикл нечего.
+#: Набор берётся из модели (``RETURN_BASIS_VALUES``), чтобы список допустимых
+#: оснований был один и у писателя, и у ``choices`` поля.
 RETURN_BASIS_BY_OUTCOME = {
-    PresentationOutcome.Outcome.REJECTED: (
-        PresentationOutcome.Outcome.REJECTED
-    ),
-    PresentationOutcome.Outcome.ACCEPTED_WITH_REMARKS: (
-        PresentationOutcome.Outcome.ACCEPTED_WITH_REMARKS
-    ),
+    PresentationOutcome.Outcome(value): PresentationOutcome.Outcome(value)
+    for value in RETURN_BASIS_VALUES
 }
 
 #: Сила основания при смешанном протоколе: отклонение старше «принят с
@@ -78,6 +77,10 @@ NO_GROUNDS_ERROR = (
     '«Принят с замечаниями»'
 )
 NO_ISSUES_ERROR = 'У протокола нет замечаний для возврата'
+NO_SELECTION_ERROR = (
+    'Выберите хотя бы одно замечание для возврата: возврат «всех замечаний '
+    'протокола» по умолчанию не выполняется'
+)
 UNKNOWN_ISSUE_ERROR = 'Замечание не относится к этому протоколу'
 NO_NEXT_CYCLE_ERROR = (
     'Следующего цикла у протокола нет: укажите цикл возврата вручную'
@@ -87,7 +90,19 @@ BACKWARD_CYCLE_ERROR = (
     'Цикл возврата должен быть позже цикла протокола (номер больше)'
 )
 FOREIGN_CYCLE_ERROR = 'Цикл возврата относится к другому проекту'
+CLOSED_CYCLE_ERROR = (
+    'Цикл закрыт: возврат замечаний в закрытый цикл не оформляется'
+)
 COMMENT_MAX_LENGTH = 255
+
+#: Статусы цикла, в которые возврат осмыслен. ``closed`` (и любой иной статус
+#: вне набора) не предлагается и не принимается: возврат в закрытый цикл —
+#: отправка работы туда, где её не ждут (аудит R8-части 2, I-2).
+RETURN_CYCLE_STATUSES = (
+    Wave.Status.PLANNED,
+    Wave.Status.IN_PROGRESS,
+    Wave.Status.REVIEW,
+)
 
 
 # =====================================================================
@@ -96,11 +111,21 @@ COMMENT_MAX_LENGTH = 255
 
 
 def next_cycle(wave: Wave):
-    """Следующий цикл проекта: минимальный номер больше номера ``wave``."""
+    """Следующий цикл проекта: минимальный номер больше номера ``wave``.
+
+    Рассматриваются только циклы в статусах ``RETURN_CYCLE_STATUSES``: закрытый
+    цикл — не «следующий», возвращать в него нечего, поэтому он не предлагается
+    (аудит R8-части 2, I-2 — проба показала, что предложение закрытого цикла
+    проходило в возврат и предвыбиралось в форме).
+    """
     if wave is None or wave.pk is None:
         return None
     return (
-        Wave.objects.filter(project_id=wave.project_id, number__gt=wave.number)
+        Wave.objects.filter(
+            project_id=wave.project_id,
+            number__gt=wave.number,
+            status__in=RETURN_CYCLE_STATUSES,
+        )
         .order_by('number')
         .first()
     )
@@ -191,7 +216,9 @@ def _resolve_target_wave(record: PresentationRecord, target_wave):
     if target_wave is None:
         target = (
             Wave.objects.filter(
-                project_id=source.project_id, number__gt=source_number,
+                project_id=source.project_id,
+                number__gt=source_number,
+                status__in=RETURN_CYCLE_STATUSES,
             )
             .order_by('number')
             .first()
@@ -205,24 +232,40 @@ def _resolve_target_wave(record: PresentationRecord, target_wave):
         raise ValueError(FOREIGN_CYCLE_ERROR)
     if target_wave.pk == source.pk:
         raise ValueError(SELF_CYCLE_ERROR)
-    target_number = (
+    target_row = (
         Wave.objects.filter(pk=target_wave.pk)
-        .values_list('number', flat=True)
+        .values_list('number', 'status')
         .first()
     )
-    if target_number is None:
+    if target_row is None:
         raise ValueError('Цикл возврата не найден')
+    target_number, target_status = target_row
     if target_number <= source_number:
         raise ValueError(BACKWARD_CYCLE_ERROR)
+    # Статус читается из БД: у переданного объекта он может быть устаревшим, а
+    # «возврат в закрытый цикл» — именно то, что запрещено (аудит R8-части 2, I-2).
+    if target_status not in RETURN_CYCLE_STATUSES:
+        raise ValueError(CLOSED_CYCLE_ERROR)
     return target_wave
 
 
-def _resolve_issues(record: PresentationRecord, issue_ids) -> list:
-    """Отобрать замечания протокола; пустой отбор — отказ, а не «все подряд»."""
+def _resolve_issues(
+    record: PresentationRecord, issue_ids, all_issues: bool = False,
+) -> list:
+    """Отобрать замечания протокола; пустой отбор — отказ, а не «все подряд».
+
+    Отсутствие выбора (``issue_ids is None``) — **не** «все замечания протокола»,
+    а отказ: массовый возврат выполняется только явным флагом ``all_issues``.
+    Проверка стоит в сервисе, а не только во вьюхах: иначе любая новая форма или
+    API-вызов без ``issue_ids`` тихо возвращала бы весь протокол (аудит
+    R8-части 2, I-1 — проба: POST без единой галочки вернул 2 строки).
+    """
     available = list(returnable_issues(record))
     if not available:
         raise ValueError(NO_ISSUES_ERROR)
     if issue_ids is None:
+        if not all_issues:
+            raise ValueError(NO_SELECTION_ERROR)
         return available
     wanted = []
     for raw in issue_ids:
@@ -233,7 +276,7 @@ def _resolve_issues(record: PresentationRecord, issue_ids) -> list:
         if value not in wanted:
             wanted.append(value)
     if not wanted:
-        raise ValueError('Укажите хотя бы одно замечание для возврата')
+        raise ValueError(NO_SELECTION_ERROR)
     by_pk = {issue.pk: issue for issue in available}
     missing = [pk for pk in wanted if pk not in by_pk]
     if missing:
@@ -247,13 +290,15 @@ def return_remarks(
     target_wave=None,
     issue_ids=None,
     comment: str = '',
+    all_issues: bool = False,
 ) -> list:
     """Вернуть замечания протокола в состав работ следующего цикла.
 
     Инварианты: ГИП проекта или администратор (как у предъявления); у протокола
     есть исход, дающий возврат (``rejected`` / ``accepted_with_remarks``);
-    замечания относятся к этому протоколу; целевой цикл — того же проекта и
-    позже цикла протокола.
+    замечания выбраны явно (``issue_ids``) либо их возврат запрошен осознанно
+    флагом ``all_issues``; целевой цикл — того же проекта, позже цикла
+    протокола и не закрыт.
 
     Идемпотентность: возврат по тройке «протокол — замечание — цикл»
     уникален, поэтому повторный вызов **не дублирует** уже возвращённые
@@ -270,7 +315,7 @@ def return_remarks(
     basis = return_basis(record)
     if basis is None:
         raise ValueError(NO_GROUNDS_ERROR)
-    issues = _resolve_issues(record, issue_ids)
+    issues = _resolve_issues(record, issue_ids, all_issues=all_issues)
     target = _resolve_target_wave(record, target_wave)
     text = (comment or '').strip()
     if len(text) > COMMENT_MAX_LENGTH:
@@ -312,7 +357,10 @@ def return_remarks(
 
 __all__ = [
     'BASIS_STRENGTH',
+    'CLOSED_CYCLE_ERROR',
+    'NO_SELECTION_ERROR',
     'RETURN_BASIS_BY_OUTCOME',
+    'RETURN_CYCLE_STATUSES',
     'RemarkReturnWriteError',
     'next_cycle',
     'remark_returns',

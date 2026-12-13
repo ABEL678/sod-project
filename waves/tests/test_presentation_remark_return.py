@@ -33,14 +33,17 @@ from waves.domain import increments as increment_services
 from waves.domain import presentations, presentation_returns
 from waves.domain.models import Increment, Wave
 from waves.domain.presentation_models import (
+    RECORD_DELETE_SETTING,
     PresentationOutcome,
     PresentationRecord,
+    service_write_permission,
 )
 from waves.domain.presentation_return_models import (
     RETURN_IMMUTABLE_ERROR,
     RETURN_WRITE_ERROR,
     PresentationRemarkReturn,
     RemarkReturnWriteError,
+    write_remark_return,
 )
 from waves.domain.services import create_wave
 from waves.tests.increment_base import TODAY, IncrementTestBase
@@ -90,10 +93,13 @@ class RemarkReturnTestBase(IncrementTestBase):
             self.gip, issue, record,
         )
 
-    def _reply(self, record, target_wave=None, issue_ids=None, comment=''):
+    def _reply(
+        self, record, target_wave=None, issue_ids=None, comment='',
+        all_issues=False,
+    ):
         return presentation_returns.return_remarks(
             self.gip, record, target_wave=target_wave, issue_ids=issue_ids,
-            comment=comment,
+            comment=comment, all_issues=all_issues,
         )
 
 
@@ -105,7 +111,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
             PresentationOutcome.Outcome.REJECTED,
         )
 
-        rows = self._reply(record)
+        rows = self._reply(record, all_issues=True)
 
         self.assertEqual(len(rows), 2)
         self.assertEqual(
@@ -124,7 +130,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
             PresentationOutcome.Outcome.ACCEPTED_WITH_REMARKS,
         )
 
-        rows = self._reply(record)
+        rows = self._reply(record, all_issues=True)
 
         self.assertEqual(len(rows), 2)
         self.assertEqual(
@@ -138,7 +144,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.NO_GROUNDS_ERROR,
         ):
-            self._reply(record)
+            self._reply(record, all_issues=True)
         self.assertFalse(PresentationRemarkReturn.objects.exists())
 
     def test_protocol_without_outcomes_gives_no_return(self):
@@ -147,7 +153,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.NO_GROUNDS_ERROR,
         ):
-            self._reply(record)
+            self._reply(record, all_issues=True)
 
     def test_protocol_without_issues_gives_no_return(self):
         increment = self._increment(name='Без замечаний')
@@ -165,7 +171,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.NO_ISSUES_ERROR,
         ):
-            self._reply(record)
+            self._reply(record, all_issues=True)
 
     def test_mixed_protocol_basis_is_rejected(self):
         first = self._increment(name='Комплект А')
@@ -197,10 +203,40 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
         )
         self._protocol_issue(record, 'Штамп не по ГОСТ', self.doc_ar)
 
-        rows = self._reply(record)
+        rows = self._reply(record, all_issues=True)
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].basis, PresentationOutcome.Outcome.REJECTED)
+
+    def test_no_selection_is_refused_by_writer(self):
+        """Аудит I-1: отсутствие выбора — отказ, а не «все замечания»."""
+        record, _, _ = self._prepare()
+
+        with self.assertRaisesMessage(
+            ValueError, presentation_returns.NO_SELECTION_ERROR,
+        ):
+            self._reply(record)
+        self.assertFalse(PresentationRemarkReturn.objects.exists())
+
+    def test_empty_selection_is_refused(self):
+        """Пустой список — тот же отказ, что и отсутствие выбора."""
+        record, _, _ = self._prepare()
+
+        with self.assertRaisesMessage(
+            ValueError, presentation_returns.NO_SELECTION_ERROR,
+        ):
+            self._reply(record, issue_ids=[])
+        self.assertFalse(PresentationRemarkReturn.objects.exists())
+
+    def test_all_issues_flag_returns_everything(self):
+        """Массовый возврат — только осознанным флагом ``all_issues``."""
+        record, _, issues = self._prepare()
+
+        rows = self._reply(record, all_issues=True)
+
+        self.assertEqual(
+            {row.issue_id for row in rows}, {issue.pk for issue in issues},
+        )
 
     def test_selected_issues_only(self):
         record, _, issues = self._prepare()
@@ -223,7 +259,9 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
     def test_comment_is_saved_and_trimmed(self):
         record, _, _ = self._prepare()
 
-        rows = self._reply(record, comment='  Вернуть в работу  ')
+        rows = self._reply(
+            record, comment='  Вернуть в работу  ', all_issues=True,
+        )
 
         self.assertEqual(rows[0].comment, 'Вернуть в работу')
 
@@ -231,7 +269,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
         record, _, _ = self._prepare()
 
         with self.assertRaises(ValueError):
-            self._reply(record, comment='я' * 256)
+            self._reply(record, comment='я' * 256, all_issues=True)
 
     def test_developer_has_no_right_to_return(self):
         record, _, _ = self._prepare()
@@ -249,7 +287,7 @@ class RemarkReturnServiceTests(RemarkReturnTestBase):
     def test_admin_can_return(self):
         record, _, _ = self._prepare()
 
-        rows = presentation_returns.return_remarks(self.admin, record)
+        rows = presentation_returns.return_remarks(self.admin, record, all_issues=True)
 
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0].returned_by_id, self.admin.pk)
@@ -279,7 +317,7 @@ class RemarkReturnCycleTests(RemarkReturnTestBase):
             presentation_returns.next_cycle(self.wave).pk, self.next_wave.pk,
         )
 
-        rows = self._reply(record)
+        rows = self._reply(record, all_issues=True)
 
         self.assertEqual(rows[0].target_wave_id, self.next_wave.pk)
 
@@ -293,7 +331,7 @@ class RemarkReturnCycleTests(RemarkReturnTestBase):
         )
         record, _, _ = self._prepare()
 
-        rows = self._reply(record, target_wave=third)
+        rows = self._reply(record, target_wave=third, all_issues=True)
 
         self.assertEqual({row.target_wave_id for row in rows}, {third.pk})
 
@@ -306,7 +344,7 @@ class RemarkReturnCycleTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.NO_NEXT_CYCLE_ERROR,
         ):
-            self._reply(record)
+            self._reply(record, all_issues=True)
 
     def test_same_cycle_refused(self):
         record, _, _ = self._prepare()
@@ -314,7 +352,7 @@ class RemarkReturnCycleTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.SELF_CYCLE_ERROR,
         ):
-            self._reply(record, target_wave=self.wave)
+            self._reply(record, target_wave=self.wave, all_issues=True)
 
     def test_backward_cycle_refused(self):
         """Возврат «назад» — не возврат в следующий цикл.
@@ -333,7 +371,50 @@ class RemarkReturnCycleTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.BACKWARD_CYCLE_ERROR,
         ):
-            self._reply(record, target_wave=backward)
+            self._reply(record, target_wave=backward, all_issues=True)
+
+    def test_closed_cycle_is_not_suggested(self):
+        """Аудит I-2: закрытый цикл не предлагается."""
+        Wave.objects.filter(pk=self.next_wave.pk).update(
+            status=Wave.Status.CLOSED,
+        )
+        record, _, _ = self._prepare()
+
+        self.assertIsNone(presentation_returns.next_cycle(self.wave))
+        with self.assertRaisesMessage(
+            ValueError, presentation_returns.NO_NEXT_CYCLE_ERROR,
+        ):
+            self._reply(record, all_issues=True)
+
+    def test_closed_target_cycle_refused(self):
+        """Аудит I-2: возврат в закрытый цикл не оформляется."""
+        record, _, _ = self._prepare()
+        Wave.objects.filter(pk=self.next_wave.pk).update(
+            status=Wave.Status.CLOSED,
+        )
+        self.next_wave.refresh_from_db()
+
+        with self.assertRaisesMessage(
+            ValueError, presentation_returns.CLOSED_CYCLE_ERROR,
+        ):
+            self._reply(
+                record, target_wave=self.next_wave, all_issues=True,
+            )
+        self.assertFalse(PresentationRemarkReturn.objects.exists())
+
+    def test_open_cycle_after_closed_is_suggested(self):
+        """Закрытый ближайший пропускается: предлагается следующий открытый."""
+        third = create_wave(
+            self.gip, self.project, 'Третий цикл', date(2026, 12, 29),
+            date(2027, 1, 10),
+        )
+        Wave.objects.filter(pk=self.next_wave.pk).update(
+            status=Wave.Status.CLOSED,
+        )
+
+        self.assertEqual(
+            presentation_returns.next_cycle(self.wave).pk, third.pk,
+        )
 
     def test_foreign_project_wave_refused(self):
         record, _, _ = self._prepare()
@@ -353,7 +434,7 @@ class RemarkReturnCycleTests(RemarkReturnTestBase):
         with self.assertRaisesMessage(
             ValueError, presentation_returns.FOREIGN_CYCLE_ERROR,
         ):
-            self._reply(record, target_wave=foreign)
+            self._reply(record, target_wave=foreign, all_issues=True)
 
 
 class RemarkReturnIdempotencyTests(RemarkReturnTestBase):
@@ -362,8 +443,8 @@ class RemarkReturnIdempotencyTests(RemarkReturnTestBase):
     def test_repeat_does_not_duplicate(self):
         record, _, issues = self._prepare()
 
-        first = self._reply(record)
-        second = self._reply(record)
+        first = self._reply(record, all_issues=True)
+        second = self._reply(record, all_issues=True)
 
         self.assertEqual(len(first), 2)
         self.assertEqual(len(second), 2)
@@ -379,15 +460,15 @@ class RemarkReturnIdempotencyTests(RemarkReturnTestBase):
             date(2027, 1, 10),
         )
 
-        self._reply(record)
-        self._reply(record, target_wave=third)
+        self._reply(record, all_issues=True)
+        self._reply(record, target_wave=third, all_issues=True)
 
         self.assertEqual(PresentationRemarkReturn.objects.count(), 4)
 
     def test_links_protocol_issue_next_cycle(self):
         record, increment, issues = self._prepare()
 
-        rows = self._reply(record)
+        rows = self._reply(record, all_issues=True)
 
         row = rows[0]
         self.assertEqual(row.record.pk, record.pk)
@@ -419,7 +500,7 @@ class RemarkReturnAppendOnlyTests(RemarkReturnTestBase):
     def setUp(self):
         super().setUp()
         self.record, _, self.issues = self._prepare()
-        self.row = self._reply(self.record)[0]
+        self.row = self._reply(self.record, all_issues=True)[0]
 
     def test_direct_save_is_refused(self):
         with self.assertRaisesMessage(
@@ -541,10 +622,38 @@ class RemarkReturnAppendOnlyTests(RemarkReturnTestBase):
 
         self.assertFalse(PresentationRemarkReturn.objects.exists())
 
-    def test_basis_outside_outcome_set_is_refused(self):
+    def test_foreign_journal_row_survives_delete_permission(self):
+        """Аудит I-3: разрешение на удаление не открывает чужие строки."""
+        other_record, _, _ = self._prepare()
+        other_row = self._reply(other_record, all_issues=True)[0]
+        self.assertNotEqual(other_row.record_id, self.record.pk)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                with service_write_permission(RECORD_DELETE_SETTING):
+                    PresentationRemarkReturn._base_manager.filter(
+                        pk=other_row.pk,
+                    ).delete()
+
+        self.assertTrue(
+            PresentationRemarkReturn.objects.filter(
+                pk=other_row.pk,
+            ).exists(),
+        )
+
+    def test_accepted_basis_is_refused_by_writer(self):
+        """Аудит I-4: ``accepted`` отбивает сам писатель, не вызывающий."""
         from django.core.exceptions import ValidationError
 
-        from waves.domain.presentation_return_models import write_remark_return
+        with self.assertRaises(ValidationError):
+            write_remark_return(
+                self.record, self.issues[1], self.next_wave, 'accepted',
+                self.gip,
+            )
+        self.assertEqual(PresentationRemarkReturn.objects.count(), 2)
+
+    def test_basis_outside_outcome_set_is_refused(self):
+        from django.core.exceptions import ValidationError
 
         with self.assertRaises(ValidationError):
             write_remark_return(
@@ -581,7 +690,7 @@ class RemarkReturnApiTests(RemarkReturnTestBase):
 
         response = self.client.post(
             self._return_url(),
-            data={},
+            data={'all_issues': True},
             content_type='application/json',
         )
 
@@ -617,6 +726,43 @@ class RemarkReturnApiTests(RemarkReturnTestBase):
             response.json()['returns'][0]['comment'], 'В работу',
         )
 
+    def test_post_without_issue_selection_is_400(self):
+        """Аудит I-1: POST без выбора замечаний — 400, а не возврат всех."""
+        self.client.force_login(self.gip)
+
+        response = self.client.post(
+            self._return_url(), data={}, content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()['error'],
+            presentation_returns.NO_SELECTION_ERROR,
+        )
+        self.assertFalse(PresentationRemarkReturn.objects.exists())
+
+    def test_post_empty_issue_list_is_400(self):
+        self.client.force_login(self.gip)
+
+        response = self.client.post(
+            self._return_url(), data={'issue_ids': []},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(PresentationRemarkReturn.objects.exists())
+
+    def test_post_bad_all_issues_type_is_400(self):
+        self.client.force_login(self.gip)
+
+        response = self.client.post(
+            self._return_url(), data={'all_issues': 'да'},
+            content_type='application/json',
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('all_issues', response.json()['error'])
+
     def test_post_bad_issue_ids_type_is_400(self):
         self.client.force_login(self.gip)
 
@@ -635,7 +781,7 @@ class RemarkReturnApiTests(RemarkReturnTestBase):
         self.client.force_login(self.gip)
 
         response = self.client.post(
-            self._return_url(accepted_record), data={},
+            self._return_url(accepted_record), data={'all_issues': True},
             content_type='application/json',
         )
 
@@ -648,7 +794,8 @@ class RemarkReturnApiTests(RemarkReturnTestBase):
         self.client.force_login(self.dev)
 
         response = self.client.post(
-            self._return_url(), data={}, content_type='application/json',
+            self._return_url(), data={'all_issues': True},
+            content_type='application/json',
         )
 
         self.assertEqual(response.status_code, 403)
@@ -720,6 +867,48 @@ class RemarkReturnViewTests(RemarkReturnTestBase):
 
         self.assertEqual(response.status_code, 403)
         self.assertFalse(PresentationRemarkReturn.objects.exists())
+
+    def test_form_post_without_selection_returns_error(self):
+        """Аудит I-1: форма без единой галочки ничего не возвращает."""
+        self.client.force_login(self.gip)
+
+        response = self.client.post(
+            self._url(), data={'record_id': self.record.pk}, follow=True,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(PresentationRemarkReturn.objects.exists())
+        self.assertContains(response, 'Выберите хотя бы одно замечание')
+
+    def test_page_does_not_offer_closed_cycle(self):
+        """Аудит I-2: закрытый цикл не попадает в список целей и не предвыбран."""
+        Wave.objects.filter(pk=self.next_wave.pk).update(
+            status=Wave.Status.CLOSED,
+        )
+        self.client.force_login(self.gip)
+
+        response = self.client.get(self._url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(
+            response,
+            f'Цикл №{self.next_wave.number} (Завершён)',
+        )
+        self.assertContains(response, 'следующего цикла нет')
+
+    def test_wave_detail_links_to_journal(self):
+        """Аудит I-5: у страницы журнала есть входная ссылка в UI."""
+        self.client.force_login(self.gip)
+
+        response = self.client.get(
+            reverse('waves:wave_detail', args=[self.wave.pk]),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            reverse('waves:remark_returns', args=[self.project.pk]),
+        )
 
     def test_page_marks_returned_issue(self):
         self._reply(self.record, issue_ids=[self.issues[0].pk])

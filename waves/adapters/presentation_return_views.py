@@ -11,7 +11,8 @@
 * ``GET  projects/<id>/remarks-returns/api/`` — журнал проекта + предложение
   следующего цикла по протоколам с основанием возврата;
 * ``POST projects/<id>/presentations/<record_id>/returns/`` — выполнить возврат
-  (JSON: ``issue_ids``, ``target_wave_id``, ``comment``).
+  (JSON: ``issue_ids`` **или** явный ``all_issues: true``, ``target_wave_id``,
+  ``comment``; без выбора замечаний — 400, а не возврат всех).
 
 Почему отдельное действие, а не автоматика в ``record_outcome``: какие
 замечания возвращать и в какой цикл — решение человека (записка
@@ -194,6 +195,19 @@ class PresentationReturnApiView(LoginRequiredMixin, View):
                 {'error': 'issue_ids: ожидался список идентификаторов'},
                 status=400,
             )
+        all_issues = payload.get('all_issues', False)
+        if not isinstance(all_issues, bool):
+            return JsonResponse(
+                {'error': 'all_issues: ожидалось true/false'},
+                status=400,
+            )
+        if issue_ids is None and not all_issues:
+            # Отсутствие выбора — не «вернуть всё»: массовый возврат только
+            # явным флагом ``all_issues`` (аудит R8-части 2, I-1).
+            return JsonResponse(
+                {'error': presentation_returns.NO_SELECTION_ERROR},
+                status=400,
+            )
         try:
             target_wave = _target_wave(project, payload.get('target_wave_id'))
             rows = presentation_returns.return_remarks(
@@ -202,6 +216,7 @@ class PresentationReturnApiView(LoginRequiredMixin, View):
                 target_wave=target_wave,
                 issue_ids=issue_ids,
                 comment=payload.get('comment', ''),
+                all_issues=all_issues,
             )
         except PermissionDenied:
             return JsonResponse(
@@ -232,7 +247,12 @@ class RemarksReturnsView(LoginRequiredMixin, View):
             'records': journal['records'],
             'returns': journal['returns'],
             'can_manage': can_manage_increments(request.user, project),
-            'waves': Wave.objects.filter(project=project).order_by('number'),
+            # Только циклы, в которые возврат осмыслен: закрытый цикл не
+            # предлагается и не принимается (аудит R8-части 2, I-2).
+            'waves': Wave.objects.filter(
+                project=project,
+                status__in=presentation_returns.RETURN_CYCLE_STATUSES,
+            ).order_by('number'),
         })
 
     def post(self, request, project_id):
@@ -249,7 +269,9 @@ class RemarksReturnsView(LoginRequiredMixin, View):
                 user=request.user,
                 record=record,
                 target_wave=target_wave,
-                issue_ids=request.POST.getlist('issue_ids') or None,
+                # Всегда список: пустой отбор — отказ, а не «вернуть всё»
+                # (``getlist`` никогда не возвращает ``None``; аудит I-1).
+                issue_ids=request.POST.getlist('issue_ids'),
                 comment=request.POST.get('comment', ''),
             )
         except ValueError as exc:

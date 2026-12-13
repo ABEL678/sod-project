@@ -10,6 +10,13 @@
     <span class="fw-semibold">Циклы работ</span>
     <span class="badge text-bg-light border" data-role="waves-count">{{ waves_count }}</span>
     <span class="toolbar-spacer"></span>
+    {# R8-часть 2: вход в журнал возврата замечаний предъявления (аудит I-5 — страница была недостижима из UI). #}
+    <a href="{% url 'waves:remark_returns' project.pk %}"
+       class="btn btn-sm btn-outline-secondary"
+       data-role="remark-returns-link">
+        <i class="bi bi-journal-arrow-up" aria-hidden="true"></i>
+        Журнал возврата замечаний
+    </a>
     {% if can_manage_dod_templates %}
         <a href="{% url 'waves:dod_template_list' %}"
            class="btn btn-sm btn-outline-secondary"
