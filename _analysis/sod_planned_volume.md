@@ -64,3 +64,58 @@
 * Контракт спайна, правило А/В/С, формы 9/10, переопределение итога, замечания — не менялись.
 * Не делалось (и это осознанно, требует решений владельца): плановый объём по циклу/этапу; «базовый» (замороженный) план и история базовых версий; единицы, отличные от нормо-часов (ставок и календарей в СОД нет); распределение плана раздела по заданиям; удаление плана с историей (история `PROTECT`); экспорт «плана/факта» в PDF/Excel и включение отклонения по объёму в снимок К4 (пакет К4 — отдельная работа).
 * `burn_up` по-прежнему в принятых комплектах (`unit='increments'`): связь «задание ↔ комплект» в СОД не заведена, и подменять её долей документов нельзя.
+
+## 6. Закрытие по вердикту аудита `docs/audit/2026-12-15-planned-volume.md` (CHANGES REQUIRED)
+
+**База правок:** ветка `feat/planned-volume`, `HEAD` на момент правок — `76242d6` (коммит с отчётом аудита). Отчёт аудита **не изменялся**, `_analysis/` изменён только этой запиской, `main` (`11f41f4`) не тронут, пуш не выполнялся, миграции на dev не накатывались.
+
+### 6.1. I-1 — права: роль профиля проверяется (главное)
+
+`storage/domain/services/plan_volume.py::managed_section_ids()` теперь **до** выборки назначений отсекает всех, у кого `profile.role != 'group_leader'` (после веток «суперпользователь» и «админ компании»). Прежнее поведение подтверждено пробой аудитора: пользователь с ролью `developer`, имея `SectionAssignment` на раздел, сохранял план; так же проходил ГИП **с** назначением. Основание правила — докстрока самого модуля, `permissions.check_write_permission` (только `role == 'group_leader'` + назначение) и докстрока `waves.domain.services.assign_section_leader` («назначение на раздел само по себе прав не даёт»).
+
+Тесты (падают без правки — проверено прогоном на `76242d6` с новым файлом тестов):
+* `PlanVolumeServiceTests.test_developer_with_assignment_is_denied` — `managed_section_ids` пуст, сервис бросает `PlanVolumeAccessDenied`, строки `SectionPlanVolume` нет;
+* `PlanVolumeServiceTests.test_gip_with_assignment_is_denied` — то же для ГИПа, при этом настоящий руководитель своего раздела план ставит;
+* `PlanVolumeViewTests.test_form_post_by_developer_with_assignment_is_forbidden` — форма (HTTP 403) и отсутствие строки плана.
+
+### 6.2. I-2 — неаддитивность плана по циклам/этапам помечена
+
+Числа **не менялись**: делить план раздела по циклам нечем (решения владельца о таком делении нет), поэтому это приближение, и оно названо приближением с причиной, а не выдано за разбивку (правило I-7):
+
+* строка цикла и строка этапа несут `plan_additivity='not_additive'`; строка раздела и блок проекта — `'additive'`;
+* `reason` каждой строки цикла/этапа говорит прямо: план раздела учтён **целиком** в каждом цикле/этапе, где он есть, поэтому план по циклам **не суммируется** в план проекта;
+* `plan_volume_report['plan_additivity']` = `{sections: additive, project: additive, cycles: not_additive, stages: not_additive}` — это уходит в JSON-API (`/projects/<id>/plan-volumes/api/`) как есть;
+* шаблон `storage/adapters/templates/storage/section_plan_volumes.html`: шапка столбца «План, ч-ч / по разделам цикла, не суммируется» (+ `title`-тултип) и подпись под каждой таблицей (`data-role="plan-volume-cycles-additivity"` / `-stages-additivity"`).
+
+Тесты (падают без правки): `PlanVolumeAggregationTests.test_cycles_plan_is_not_additive_and_marked` (два цикла с разделом АР и планом 80 + раздел КР 50: план проекта `130.00`, сумма по циклам `210.00` — то есть сумма столбца больше плана проекта, и это помечено), дополненные проверки в `test_cycles_and_stages_sums`, `PlanVolumeViewTests.test_page_marks_cycle_plan_as_not_additive`.
+
+### 6.3. Граница `_base_manager` названа в ARCHITECTURE
+
+`docs/ARCHITECTURE.md` 1.75, §3.2.4.5 (п. «История») — честная формулировка остаточной границы append-only: `_base_manager`/`_default_manager`, сырой SQL (`cursor().execute`, `_raw_delete()`, `flush`/`TRUNCATE … CASCADE`) и каскад Django-collector при удалении сущности-владельца защиты модели/QuerySet и триггеры `0074` не проходят; граница та же, что у принятого `TaskEstimateChange` (`storage.0068`), и зафиксирована так же, как в `docs/ISSUE_LIFECYCLE.md` §2.4. Заодно приведена в соответствие одна неточность, найденная аудитом (§3, «предложение»): страница показывает **число** записей истории, полные записи отдаёт JSON-API — в ARCHITECTURE так и записано.
+
+### 6.4. Тестовые пробелы §3 отчёта
+
+| Пробел аудита | Тест |
+|---|---|
+| ветка `role='admin'` без суперпользователя | `PlanVolumeServiceTests.test_admin_role_without_superuser_sets_plan_for_any_section` |
+| отказ админу **чужой** компании | `PlanVolumeServiceTests.test_admin_of_other_company_is_denied` |
+| «не-group_leader с назначением» (I-1) | `test_developer_with_assignment_is_denied`, `test_gip_with_assignment_is_denied`, `test_form_post_by_developer_with_assignment_is_forbidden` |
+
+Итого тестов файла: **29 → 36**.
+
+### 6.5. Проверено (факты этой правки)
+
+* «Красный» прогон: worktree на `76242d6` с новым файлом тестов — `Ran 8, FAILED (failures=4, errors=2)`; падают ровно тесты по I-1 и I-2 (две проверки админа проходят и до правки — это покрытие существующей ветки, а не регресс; сказано честно).
+* «Зелёный» прогон файла: `manage.py test storage.tests.test_section_plan_volume` — **36 тестов, OK**.
+* Полный прогон: `manage.py test issues waves external_api storage --parallel 4 --verbosity=1` (`PYTHONPATH=%TEMP%\sod_accept`, `--settings=accept_settings`, база 2464) — **2471 найден, OK** (2464 + 7 новых).
+* `makemigrations --check --dry-run` — `No changes detected`; моделей и миграций правка не касалась.
+* Файлы ≤ 800 строк: `plan_volume.py` 736, тесты 753, шаблон ~260.
+* Права ввода: `developer`/ГИП с назначением — отказ (тест), настоящий руководитель — можно (тест); контракт спайна, правило А/В/С, формы 9/10, переопределение итога и замечания не тронуты.
+
+### 6.6. Что осталось открытым (не в этой правке)
+
+* Замечания §4 отчёта аудита (N+1 истории и разделов проекта, гонка `select_for_update()` на несуществующей строке → `IntegrityError`/500, разные имена состояний `partial`/`partial_fact`, `ordering` с JOIN, `sections_without_plan` = коды vs идентификаторы) — **предложения**, в эту правку не входили.
+* Вопрос §5.1 (жёсткое удаление проекта/раздела с введённым планом и `PROTECT`) — открыт: прогон зелёный, отдельного теста «удаление проекта с планом» нет.
+* Вопрос §5.3 (обратимость миграции `0074`) — подтверждения владельца нет; обратный ход уничтожит планы и историю.
+
+Подпись: backend-engineer
