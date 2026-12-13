@@ -52,6 +52,13 @@ ERROR_CODE_PERMISSION = 'permission_denied'
 ERROR_CODE_VALIDATION = 'validation_error'
 ERROR_CODE_INVALID = 'invalid_request'
 
+#: Внутренние действия, которые действительно применяют переопределение итога
+#: (B-4, аудит 15.12.2026): `approve_internal` ведёт к `ready_to_share`, а
+#: `submit_review` уходит в `transition_document_zone`; остальные действия
+#: итог не меняют — пустое обоснование на них не является попыткой
+#: переопределения.
+OVERRIDE_INTERNAL_ACTIONS = ('approve_internal', 'submit_review')
+
 
 def _json_error(message, code, status):
     """Единый конверт ошибки пилотной группы (шаг ``refactor/json-errors``).
@@ -272,7 +279,15 @@ class DocumentInternalStatusView(LoginRequiredMixin, View):
         )
         action = (request.POST.get('action') or '').strip()
         override_justification = request.POST.get('override_justification')
-        if override_justification is not None and not override_justification.strip():
+        # B-4 (аудит 15.12.2026): проверка только там, где переопределение
+        # действительно применяется, — иначе «send_to_review» с пустым
+        # override_justification получал бы отказ про переопределение,
+        # хотя итог это действие не меняет.
+        if (
+            action in OVERRIDE_INTERNAL_ACTIONS
+            and override_justification is not None
+            and not override_justification.strip()
+        ):
             return _json_error(
                 OVERRIDE_JUSTIFICATION_REQUIRED, ERROR_CODE_VALIDATION, 400,
             )

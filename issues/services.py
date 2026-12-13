@@ -341,7 +341,10 @@ def set_issue_blocking(user, issue, is_blocking: bool, justification: str):
     if old_value == new_value:
         return issue
 
-    from storage.domain.services import _clear_outcome_override
+    from storage.domain.services import (
+        _clear_outcome_override,
+        sync_outcome_override,
+    )
 
     with transaction.atomic():
         issue.is_blocking = new_value
@@ -355,6 +358,11 @@ def set_issue_blocking(user, issue, is_blocking: bool, justification: str):
         )
         if new_value:
             _clear_outcome_override(issue.document)
+        else:
+            # B-6 (аудит 15.12.2026): блокирующий флаг снят — если открытых
+            # блокирующих не осталось, переопределение больше ничего не
+            # переопределяет и снимается, чтобы пометка не «застыла».
+            sync_outcome_override(issue.document)
     if issue.status == 'DISCUSSION':
         notify_issue_blocking_changed(issue, user, old_value, new_value)
     return issue

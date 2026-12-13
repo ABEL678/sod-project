@@ -26,7 +26,10 @@ from storage.domain.services.access import (
     _is_project_gip,
 )
 from storage.domain.services.permissions import check_read_permission
-from storage.domain.services.workflow import _clear_outcome_override
+from storage.domain.services.workflow import (
+    _clear_outcome_override,
+    sync_outcome_override,
+)
 
 
 ISSUE_DEVELOPER_STATUSES = ('IN_PROGRESS', 'DISCUSSION', 'DONE')
@@ -145,6 +148,10 @@ def update_issue_status(user: User, issue: Issue, new_status: str) -> Issue:
         update_fields.append('assignee')
 
     issue.save(update_fields=update_fields)
+    # B-6 (аудит 15.12.2026): снятие последнего блокирующего замечания
+    # отменяет переопределение — иначе пометка «C → B» утверждала бы
+    # неактуальное, а флаг ожил бы при следующем блокирующем.
+    sync_outcome_override(issue.document)
     if new_status == 'DISCUSSION':
         notify_issue_discussion_opened(issue, user)
         notify_issue_status_changed(

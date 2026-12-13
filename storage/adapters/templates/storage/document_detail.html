@@ -161,6 +161,7 @@
      role="status" data-role="outcome-override-banner">
   <i class="bi bi-exclamation-triangle-fill text-warning" aria-hidden="true"></i>
   <span class="fw-semibold">Итог переопределён ГИПом: C → B</span>
+  <span class="small text-muted">(на момент переопределения)</span>
   <span class="small">Кто: <strong>{{ outcome_override_info.by_label|default:"не указан" }}</strong></span>
   <span class="small">Когда: {% if outcome_override_info.at %}{{ outcome_override_info.at|date:"d.m.Y H:i" }}{% else %}не указано{% endif %}</span>
   <span class="small" data-role="outcome-override-justification">Обоснование: «{{ outcome_override_info.justification }}»</span>
@@ -258,7 +259,7 @@
           <span class="badge text-bg-light border">{{ entry.get_entry_type_display }}</span>
           <span class="text-muted">v{{ entry.version.version_number }}</span>
           <span class="text-muted">{{ entry.created_at|date:"d.m.Y H:i" }}</span>
-          <span>{{ entry.created_by.get_full_name|default:entry.created_by.username|default:"—" }}</span>
+          <span>{% if entry.created_by %}{{ entry.created_by.get_full_name|default:entry.created_by.username }}{% else %}—{% endif %}</span>
           {% if entry.affected_sheets %}
             <span class="text-muted">Затронутые листы:</span>
             <span>{{ entry.affected_sheets }}</span>

@@ -69,24 +69,48 @@ def outcome_override_active(document) -> bool:
     return bool(getattr(document, 'outcome_override', False))
 
 
+def outcome_override_in_effect(document) -> bool:
+    """Действует ли переопределение **сейчас** (B-6, аудит 15.12.2026).
+
+    Переопределение — «B вопреки блокирующим». Если открытых блокирующих
+    замечаний у документа больше нет, пометка «переопределено» начала бы
+    утверждать неактуальное (после снятия блокирующих итог и так A/B).
+    Поэтому пометка живёт только пока есть открытые блокирующие; снятие
+    флага в БД делает сервис (`sync_outcome_override`), а здесь — страховка
+    для путей, идущих мимо сервисов (shell, admin, прямой ORM).
+    """
+    if not outcome_override_active(document):
+        return False
+    return open_blocking_issues_count(document) > 0
+
+
 def outcome_override_info(document) -> dict | None:
     """Пометка «итог переопределён» для карточки и реестра.
 
-    Возвращает ``None``, если переопределения нет. Иначе — кто, когда,
+    Возвращает ``None``, если переопределения нет или оно уже не действует
+    (B-6: не показываем пометку, которая утверждает C → B там, где
+    блокирующих замечаний не осталось; история остаётся в журнале
+    ``ChangeSetEntry('result_override')``). Иначе — кто, когда,
     с какого статуса на какой и обоснование: этого достаточно, чтобы
     человек в карточке увидел явный признак, а не строчку в журнале.
     """
-    if not outcome_override_active(document):
+    if not outcome_override_in_effect(document):
         return None
     author = getattr(document, 'outcome_override_by', None)
-    if author is None:
-        author_name = ''
-        author_label = 'не указан'
-    else:
+    # B-1: автор берётся из живого FK, а если пользователь удалён — из
+    # снимка имени, сделанного на момент переопределения.
+    snapshot = (getattr(document, 'outcome_override_by_name', '') or '').strip()
+    if author is not None:
         author_name = (
             getattr(author, 'get_full_name', lambda: '')() or author.username
         )
-        author_label = author_name
+        author_retained = False
+    elif snapshot:
+        author_name = snapshot
+        author_retained = True
+    else:
+        author_name = ''
+        author_retained = False
     moment = getattr(document, 'outcome_override_at', None)
     return {
         'from_status': OVERRIDE_FROM_STATUS,
@@ -94,7 +118,8 @@ def outcome_override_info(document) -> dict | None:
         'from_label': STATUS_LABELS[OVERRIDE_FROM_STATUS],
         'to_label': STATUS_LABELS[OVERRIDE_TO_STATUS],
         'by': author_name,
-        'by_label': author_label,
+        'by_label': author_name or 'не указан',
+        'by_retained': author_retained,
         'at': moment,
         'justification': (getattr(document, 'outcome_override_text', '') or ''),
     }

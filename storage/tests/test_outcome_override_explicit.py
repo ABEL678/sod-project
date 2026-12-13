@@ -17,7 +17,11 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from issues.models import Issue
-from issues.services import APPROVAL_BLOCKED_MESSAGE, approval_outcome
+from issues.services import (
+    APPROVAL_BLOCKED_MESSAGE,
+    approval_outcome,
+    set_issue_blocking,
+)
 from storage.domain.models import (
     ChangeSetEntry,
     Company,
@@ -37,6 +41,7 @@ from storage.domain.services import (
     create_project,
     transition_document_zone,
     update_internal_status,
+    update_issue_status,
     upload_document,
 )
 
@@ -293,6 +298,175 @@ class OutcomeOverrideExplicitTests(TestCase):
         self.assertEqual(entry.text, 'Причина')
         self.assertEqual(entry.created_by, self.gip)
         self.assertIsNotNone(entry.created_at)
+
+    # --- 4. правки по вердикту аудита (B-1, B-2, B-4, B-6) ---------------
+
+    def test_author_snapshot_survives_user_deletion(self):
+        """B-1: удаление ГИПа не ломается, автор пометки не теряется.
+
+        Без правки FK ``SET_NULL`` обнулял автора, а ``CheckConstraint``
+        требовал его — ``DELETE`` пользователя падал с ``IntegrityError``.
+        """
+        second_gip = User.objects.create_user(
+            'ovr-gip-2', password='pass',
+            first_name='Пётр', last_name='Уволенный',
+        )
+        UserProfile.objects.update_or_create(
+            user=second_gip,
+            defaults={'role': 'gip', 'company': self.company},
+        )
+        # Отдельный проект: в основном действующий ГИП — self.gip, а по
+        # инварианту `uniq_active_gip_per_project` он там один.
+        project = create_project(
+            company=self.company,
+            code='OVR-02',
+            name='Проект с уволенным ГИПом',
+            customer_id=None,
+            gip=second_gip,
+            created_by=self.admin,
+        )
+        section = Section.objects.create(
+            project=project,
+            code='АР',
+            name='Архитектурные решения',
+            order=1,
+        )
+        document = upload_document(
+            user=self.admin,
+            project=project,
+            section=section,
+            code='АР-ОВР-B1',
+            name='План',
+            doc_type='drawing',
+            file=SimpleUploadedFile('АР-ОВР-B1.pdf', b'%PDF-1.4 test'),
+            reason_text='Новая редакция',
+        ).document
+        update_internal_status(self.admin, document, 'send_to_review')
+        update_internal_status(self.admin, document, 'approve_internal')
+        document.refresh_from_db()
+        create_issue(
+            user=self.admin,
+            document=document,
+            description='Блокирующее замечание',
+            is_blocking=True,
+        )
+        # Переопределяет второй ГИП; сам он не создатель документа и не
+        # автор замечания, поэтому его удаление ничем, кроме SET_NULL-
+        # ссылок, не блокируется.
+        apply_outcome_override(second_gip, document, 'Причина удаления автора')
+        document.refresh_from_db()
+        self.assertEqual(document.outcome_override_by_name, 'Пётр Уволенный')
+
+        second_gip.delete()
+
+        document.refresh_from_db()
+        self.assertIsNone(document.outcome_override_by_id)
+        self.assertTrue(document.outcome_override)
+        info = outcome_override_info(document)
+        self.assertIsNotNone(info)
+        self.assertEqual(info['by_label'], 'Пётр Уволенный')
+        self.assertTrue(info['by_retained'])
+
+        self.client.force_login(self.admin)
+        card = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        ).content.decode()
+        self.assertIn('data-role="outcome-override-banner"', card)
+        self.assertIn('Пётр Уволенный', card)
+
+    def test_clean_requires_author_and_time(self):
+        """B-2: админка/формы дают валидационную ошибку, а не 500 из БД."""
+        document = self._ready_document()
+        self._blocking_issue(document)
+        document.outcome_override = True
+        document.outcome_override_text = 'Причина есть'
+        document.outcome_override_by = None
+        document.outcome_override_at = None
+        with self.assertRaises(ValidationError) as ctx:
+            document.clean()
+        self.assertEqual(
+            set(ctx.exception.message_dict),
+            {'outcome_override_by', 'outcome_override_at'},
+        )
+
+    def test_internal_action_without_override_is_not_rejected(self):
+        """B-4: проверка обоснования — только там, где есть переопределение."""
+        document = upload_document(
+            user=self.gip,
+            project=self.project,
+            section=self.section,
+            code='АР-ОВР-B4',
+            name='План',
+            doc_type='drawing',
+            file=SimpleUploadedFile('АР-ОВР-B4.pdf', b'%PDF-1.4 test'),
+            reason_text='Новая редакция',
+        ).document
+        update_internal_status(self.gip, document, 'send_to_review')
+        document.refresh_from_db()
+        self.assertEqual(document.internal_status, 'internal_review')
+        self.client.force_login(self.gip)
+        url = reverse('storage:document_internal_status_update', args=[document.pk])
+
+        # return_to_rework итог не переопределяет: пустое поле не отказ.
+        response = self.client.post(
+            url,
+            {'action': 'return_to_rework', 'override_justification': '   '},
+        )
+        self.assertEqual(response.status_code, 200)
+        document.refresh_from_db()
+        self.assertEqual(document.internal_status, 'rework')
+
+        # approve_internal ведёт к ready_to_share — там обоснование обязательно.
+        update_internal_status(self.gip, document, 'send_to_review')
+        response = self.client.post(
+            url,
+            {'action': 'approve_internal', 'override_justification': '  '},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()['error'], OVERRIDE_JUSTIFICATION_REQUIRED,
+        )
+
+    def test_mark_stops_claiming_override_after_last_blocking_closed(self):
+        """B-6: пометка не «застывает» после снятия блокирующих замечаний.
+
+        Без правки флаг оставался включённым, и карточка продолжала
+        утверждать «Итог переопределён ГИПом: C → B» при итоге A.
+        """
+        document = self._ready_document()
+        issue = self._blocking_issue(document)
+        apply_outcome_override(self.gip, document, 'Причина до снятия')
+        document.refresh_from_db()
+        self.assertIsNotNone(outcome_override_info(document))
+
+        update_issue_status(self.gip, issue, 'CLOSED')
+
+        document.refresh_from_db()
+        self.assertEqual(approval_outcome(document), 'A')
+        self.assertFalse(document.outcome_override)
+        self.assertIsNone(outcome_override_info(document))
+        self.client.force_login(self.admin)
+        card = self.client.get(
+            reverse('storage:document_detail', args=[document.pk]),
+        ).content.decode()
+        self.assertNotIn('data-role="outcome-override-banner"', card)
+        self.assertNotIn('data-role="outcome-override-chip"', card)
+        # Факт установки остался в журнале — история не потеряна.
+        self.assertEqual(self._override_entries(document).count(), 1)
+
+    def test_unblocking_flag_clears_override_that_lost_its_basis(self):
+        """B-6: снятие блокирующего флага у замечания тоже актуализирует пометку."""
+        document = self._ready_document()
+        issue = self._blocking_issue(document)
+        apply_outcome_override(self.gip, document, 'Причина флага')
+        document.refresh_from_db()
+        self.assertIsNotNone(outcome_override_info(document))
+
+        set_issue_blocking(self.gip, issue, False, 'Замечание не блокирует выпуск')
+
+        document.refresh_from_db()
+        self.assertFalse(document.outcome_override)
+        self.assertIsNone(outcome_override_info(document))
 
 
 @override_settings(AI_CHECKS_ENABLED=False)

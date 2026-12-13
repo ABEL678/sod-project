@@ -369,6 +369,16 @@ class Document(models.Model):
         related_name='+',
         verbose_name="Кто переопределил итог",
     )
+    # B-1 (правка по аудиту 15.12.2026): след автора без блокировки удаления
+    # пользователя. FK выше — SET_NULL, поэтому удаление ГИПа в админке не
+    # ломается, а имя на момент переопределения остаётся здесь — история
+    # автора не теряет. Инвариант БД принимает либо FK, либо этот снимок.
+    outcome_override_by_name = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name="Кто переопределил итог (имя на момент переопределения)",
+    )
     outcome_override_at = models.DateTimeField(
         null=True,
         blank=True,
@@ -625,13 +635,18 @@ class Document(models.Model):
             # явный случай, обоснование и автор обязательны. Инвариант держит
             # БД, а не только сервис: иначе признак «переопределено» может
             # появиться без причины (admin, shell, будущий код).
+            # Автор — либо живой FK, либо снимок имени (B-1): удаление
+            # пользователя обнуляет FK, но не делает строку противоречивой.
             models.CheckConstraint(
                 condition=(
                     models.Q(outcome_override=False)
                     | (
                         models.Q(outcome_override_text__gt='')
-                        & models.Q(outcome_override_by__isnull=False)
                         & models.Q(outcome_override_at__isnull=False)
+                        & (
+                            models.Q(outcome_override_by__isnull=False)
+                            | ~models.Q(outcome_override_by_name='')
+                        )
                     )
                 ),
                 name='document_outcome_override_requires_reason',
@@ -639,17 +654,35 @@ class Document(models.Model):
         ]
 
     def clean(self):
-        """Переопределение итога без обоснования недопустимо (инвариант)."""
+        """Переопределение итога без обоснования/автора/времени недопустимо.
+
+        B-2 (правка по аудиту 15.12.2026): проверяется та же тройка, что
+        требует ``CheckConstraint``, но человеческим сообщением — админка и
+        любые формы (`full_clean`) дают валидационную ошибку, а не 500 из БД.
+        """
         super().clean()
-        if self.outcome_override and not (
-            self.outcome_override_text or ''
+        if not self.outcome_override:
+            return
+        errors = {}
+        if not (self.outcome_override_text or '').strip():
+            errors['outcome_override_text'] = (
+                'Переопределение итога требует обоснования: '
+                'укажите причину C → B.'
+            )
+        if self.outcome_override_at is None:
+            errors['outcome_override_at'] = (
+                'Переопределение итога требует времени: укажите, когда '
+                'итог был переопределён (C → B).'
+            )
+        if self.outcome_override_by_id is None and not (
+            self.outcome_override_by_name or ''
         ).strip():
-            raise ValidationError({
-                'outcome_override_text': (
-                    'Переопределение итога требует обоснования: '
-                    'укажите причину C → B.'
-                ),
-            })
+            errors['outcome_override_by'] = (
+                'Переопределение итога требует автора: укажите, кто '
+                'переопределил итог (C → B).'
+            )
+        if errors:
+            raise ValidationError(errors)
 
     @property
     def has_active_share_link(self) -> bool:

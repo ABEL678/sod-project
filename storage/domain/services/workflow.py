@@ -337,6 +337,18 @@ def _workflow_role_allowed(user: User, document: Document, action_code: str) -> 
     return True
 
 
+def _override_author_name(user: User | None) -> str:
+    """Имя автора переопределения на момент записи (B-1, аудит 15.12.2026).
+
+    Снимок хранится рядом с FK: пользователя можно удалить (FK — SET_NULL),
+    но пометка в карточке обязана сохранить автора.
+    """
+    if user is None:
+        return ''
+    full_name = getattr(user, 'get_full_name', lambda: '')() or ''
+    return (full_name or getattr(user, 'username', '') or '')[:255]
+
+
 def apply_outcome_override(user: User, document: Document, justification: str) -> Document:
     """Переопределяет итог C на B (SPEC 2.0, волна 0, п. 6).
 
@@ -368,11 +380,13 @@ def apply_outcome_override(user: User, document: Document, justification: str) -
     with transaction.atomic():
         document.outcome_override = True
         document.outcome_override_by = user
+        document.outcome_override_by_name = _override_author_name(user)
         document.outcome_override_at = timezone.now()
         document.outcome_override_text = justification
         document.save(update_fields=[
             'outcome_override',
             'outcome_override_by',
+            'outcome_override_by_name',
             'outcome_override_at',
             'outcome_override_text',
         ])
@@ -391,14 +405,46 @@ def _clear_outcome_override(document: Document) -> None:
         return
     document.outcome_override = False
     document.outcome_override_by = None
+    document.outcome_override_by_name = ''
     document.outcome_override_at = None
     document.outcome_override_text = ''
     document.save(update_fields=[
         'outcome_override',
         'outcome_override_by',
+        'outcome_override_by_name',
         'outcome_override_at',
         'outcome_override_text',
     ])
+
+
+def _open_blocking_issues_count(document: Document) -> int:
+    """Открытые блокирующие замечания; аннотация реестра — без запроса."""
+    annotated = getattr(document, 'blocking_issues_count', None)
+    if annotated is not None:
+        return annotated
+    return Issue.objects.filter(
+        document=document,
+        status__in=ACTIVE_ISSUE_STATUSES,
+        is_blocking=True,
+    ).count()
+
+
+def sync_outcome_override(document: Document) -> None:
+    """Актуализирует пометку переопределения (B-6, аудит 15.12.2026).
+
+    Переопределение — «B вопреки блокирующим». Как только открытых
+    блокирующих замечаний не осталось, пометка перестаёт описывать
+    действительность, а флаг остаётся мёртвым грузом (и ожил бы сам при
+    следующем блокирующем, поставленном в обход журнала). Поэтому флаг
+    снимается в тот же момент, когда снято последнее блокирующее
+    замечание; факт установки остаётся в журнале
+    (`ChangeSetEntry('result_override')`).
+    """
+    if not getattr(document, 'outcome_override', False):
+        return
+    if _open_blocking_issues_count(document) > 0:
+        return
+    _clear_outcome_override(document)
 
 
 def can_override_outcome(user: User, document: Document) -> bool:

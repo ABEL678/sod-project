@@ -344,6 +344,7 @@ from storage.domain.services.workflow import (
     document_internal_actions,
     document_workflow_actions,
     get_zone_counts,
+    sync_outcome_override,
     transition_document_zone,
     update_internal_status,
     validate_transition,
