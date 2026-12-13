@@ -27,11 +27,14 @@ from storage.domain.models import (
 from storage.domain.design_colors import ISSUE_STATUS_HEX
 from storage.domain.services import (
     ACTIVE_ISSUE_STATUSES,
+    can_manage_estimates,
     can_manage_project_participants,
     can_view_all_tasks,
     can_purge_trash,
     check_write_permission,
     check_zone_permission,
+    cycle_choices,
+    estimates_by_task,
     get_accessible_documents,
     get_flat_folders,
     get_folder_mark_id,
@@ -41,6 +44,9 @@ from storage.domain.services import (
     get_trash,
     get_zone_counts,
     list_tasks,
+    parse_cycle_filter,
+    cycle_filter_value,
+    filter_tasks_by_cycle,
     tasks_matrix_for_project,
     list_rfis,
     rfi_summary_for_gip,
@@ -602,10 +608,20 @@ class _ProjectContextMixin:
         else:
             task_source_filter = task_target_filter = ''
 
+        # Ф2.1 (R4), шаг 1: фильтр «по циклам». Отбор — доменный
+        # (``filter_tasks_by_cycle``), тот же, что в JSON-API
+        # (``?cycle=`` у TaskListApiView): все циклы / конкретный / без цикла.
+        task_cycle = parse_cycle_filter(self.request.GET.get('cycle'))
+        tasks = filter_tasks_by_cycle(tasks, task_cycle)
+        project_cycle_choices = cycle_choices(project)
+
         # Декор строк для шаблона: бейдж статуса, просрочка, доступность
         # кнопки «Выдать» (черновик + автор/ГИП/админ; сама проверка прав
         # выполняется в issue_task — здесь только подсказка UI).
         can_manage = can_manage_project_participants(user, project)
+        can_edit_estimates = can_manage_estimates(user, project)
+        # Оценки — одним запросом на список (без N+1 в таблице заданий).
+        task_estimates_map = estimates_by_task([task.pk for task in tasks])
         for task in tasks:
             task.status_badge = TASK_STATUS_BADGES.get(task.status, 'text-bg-secondary')
             task.is_overdue = bool(
@@ -617,6 +633,25 @@ class _ProjectContextMixin:
                 task.status == DesignTask.Status.DRAFT
                 and (task.author_id == user.pk or can_manage)
             )
+            estimate = task_estimates_map.get(task.pk)
+            task.estimate = estimate
+            task.estimate_norm_hours = None if estimate is None else estimate.norm_hours
+            task.estimate_previous = (
+                None if estimate is None else estimate.previous_norm_hours
+            )
+            task.estimate_gip = None if estimate is None else estimate.gip_norm_hours
+            task.estimate_author = None if estimate is None else estimate.author
+            task.estimate_source = '' if estimate is None else estimate.source
+            task.estimate_is_local = bool(
+                estimate is not None and estimate.is_local_adjustment
+            )
+            task.estimate_updated_at = (
+                None if estimate is None else estimate.updated_at
+            )
+            task.estimate_backlog_external_id = (
+                '' if estimate is None else estimate.backlog_external_id
+            )
+            task.can_edit_estimate = can_edit_estimates
 
         return {
             'tasks': tasks,
@@ -637,6 +672,11 @@ class _ProjectContextMixin:
             'has_section_assignments': has_my_sections,
             'task_mine_filter': mine_filter,
             'my_leader_sections': list(section_work.my_sections(user, project)),
+            # Ф2.1 (R4), шаг 1: фильтр «по циклам» и оценки в нормо-часах.
+            'task_cycle_filter': task_cycle,
+            'task_cycle_filter_value': cycle_filter_value(task_cycle),
+            'cycle_choices': project_cycle_choices,
+            'can_manage_estimates': can_edit_estimates,
         }
 
     def _get_issues_context(self, user, project):

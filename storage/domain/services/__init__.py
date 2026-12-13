@@ -559,3 +559,33 @@ from storage.domain.services.spine_backlog import (
     list_backlog_items,
     section_state_map,
 )
+
+# Ф2.1 (R4), шаг 1: оценки заданий в нормо-часах и фильтр «по циклам».
+from storage.domain.services.task_cycle_filter import (
+    CYCLE_FILTER_UNASSIGNED,
+    cycle_choices,
+    cycle_filter_label,
+    cycle_filter_value,
+    filter_estimates_by_cycle,
+    filter_queryset_by_cycle,
+    filter_tasks_by_cycle,
+    parse_cycle_filter,
+)
+
+from storage.domain.services.task_estimates import (
+    BACKLOG_EXTERNAL_ID_MAX_LENGTH,
+    COMMENT_MAX_LENGTH,
+    MAX_NORM_HOURS,
+    MIN_NORM_HOURS,
+    EstimateAccessDenied,
+    EstimateConflict,
+    EstimateInputInvalid,
+    can_manage_estimates,
+    estimate_for_task,
+    estimates_by_task,
+    estimates_for_project,
+    history_for_estimate,
+    norm_hours_totals_by_cycle,
+    parse_norm_hours,
+    set_estimate,
+)

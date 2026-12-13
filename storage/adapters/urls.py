@@ -103,6 +103,26 @@ urlpatterns = [
         views.MatrixExportView.as_view(),
         name='task_matrix_export',
     ),
+    # Ф2.1 (R4), шаг 1: оценки заданий в нормо-часах (источник — элемент
+    # состава работ ГИП по external_id, локальная корректировка с автором)
+    # и фильтр «по циклам» в списке заданий. JSON-API и форма вкладки
+    # «Задания»; правила — в сервисах task_estimates / task_cycle_filter.
+    # Литералы объявлены до tasks/<int:task_id>/, как у dashboard/.
+    path(
+        'projects/<int:project_id>/tasks/api/',
+        views.TaskListApiView.as_view(),
+        name='task_list_api',
+    ),
+    path(
+        'projects/<int:project_id>/estimates/api/',
+        views.TaskEstimatesApiView.as_view(),
+        name='task_estimates_api',
+    ),
+    path(
+        'projects/<int:project_id>/tasks/<int:task_id>/estimate/',
+        views.TaskEstimateSetView.as_view(),
+        name='task_estimate_set',
+    ),
     # Этап R2: RFI — запросы информации
     path(
         'projects/<int:project_id>/rfis/new/',

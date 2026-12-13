@@ -686,6 +686,21 @@
                                     {% endfor %}
                                 </select>
                             </div>
+                            {% comment %}
+                            Ф2.1 (R4), шаг 1: фильтр «по циклам». Список циклов
+                            и отбор по ним — доменные (services.task_cycle_filter),
+                            те же, что в JSON-API ?cycle= у task_list_api.
+                            {% endcomment %}
+                            <div>
+                                <label class="form-label small text-muted mb-1" for="taskCycleFilter">Цикл</label>
+                                <select name="cycle" id="taskCycleFilter" class="form-select form-select-sm"
+                                        data-role="task-cycle-filter">
+                                    <option value="" {% if not task_cycle_filter_value %}selected{% endif %}>Все циклы</option>
+                                    {% for cycle in cycle_choices %}
+                                        <option value="{{ cycle.value }}" {% if task_cycle_filter_value == cycle.value %}selected{% endif %}>{{ cycle.label }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
                             <div>
                                 <label class="form-label small text-muted mb-1" for="taskDueFilter">Срок</label>
                                 <select name="due" id="taskDueFilter" class="form-select form-select-sm">
@@ -719,6 +734,7 @@
                                             <th>Исполнитель</th>
                                             <th>Срок</th>
                                             <th>Статус</th>
+                                            <th>Нормо-часы</th>
                                             <th class="text-end">Действия</th>
                                         </tr>
                                     </thead>
@@ -755,6 +771,55 @@
                                                 {% endif %}
                                             </td>
                                             <td><span class="badge {{ task.status_badge }}">{{ task.get_status_display }}</span></td>
+                                            {# Ф2.1 (R4), шаг 1: оценка задания в нормо-часах. #}
+                                            {# Видно значение, автора последней правки, прежнее #}
+                                            {# значение и источник (ГИП / локальная корректировка). #}
+                                            <td class="cde-tnum" data-role="task-estimate">
+                                                {% if task.estimate_norm_hours %}
+                                                    <span class="fw-semibold">{{ task.estimate_norm_hours|floatformat:"-2" }}</span>
+                                                    <span class="small text-muted">н/ч</span>
+                                                    {% if task.estimate_is_local %}
+                                                        <span class="badge text-bg-warning"
+                                                              title="Локальная корректировка; ГИП прислал {{ task.estimate_gip|default_if_none:'—' }}">локально</span>
+                                                    {% endif %}
+                                                    {% if task.estimate_backlog_external_id %}
+                                                        <div class="small text-muted">
+                                                            <span title="Элемент состава работ ГИП">{{ task.estimate_backlog_external_id }}</span>
+                                                        </div>
+                                                    {% endif %}
+                                                    <div class="small text-muted">
+                                                        {% if task.estimate_author %}
+                                                            {{ task.estimate_author.get_full_name|default:task.estimate_author.username }}
+                                                        {% else %}
+                                                            автор не указан
+                                                        {% endif %}
+                                                        {% if task.estimate_updated_at %}· {{ task.estimate_updated_at|date:"d.m.Y H:i" }}{% endif %}
+                                                        {% if task.estimate_previous %}
+                                                            <span title="Значение до последней правки">· было {{ task.estimate_previous|floatformat:"-2" }}</span>
+                                                        {% endif %}
+                                                    </div>
+                                                {% else %}
+                                                    <span class="text-muted">—</span>
+                                                {% endif %}
+                                                {% if task.can_edit_estimate %}
+                                                    <details class="mt-1">
+                                                        <summary class="small text-decoration-none">Изменить</summary>
+                                                        <form method="post"
+                                                              action="{% url 'storage:task_estimate_set' project.pk task.pk %}"
+                                                              class="d-flex gap-1 mt-1 align-items-center"
+                                                              data-role="task-estimate-form">
+                                                            {% csrf_token %}
+                                                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                                            <input type="hidden" name="backlog_external_id" value="{{ task.estimate_backlog_external_id }}">
+                                                            <input type="number" name="norm_hours" step="0.01" min="0.01" max="99999.99"
+                                                                   value="{{ task.estimate_norm_hours|default_if_none:'' }}"
+                                                                   class="form-control form-control-sm" style="width: 6rem;"
+                                                                   aria-label="Нормо-часы" required>
+                                                            <button type="submit" class="btn btn-sm btn-outline-secondary">ОК</button>
+                                                        </form>
+                                                    </details>
+                                                {% endif %}
+                                            </td>
                                             <td class="text-end">
                                                 {% if task.can_issue %}
                                                     <form method="post" action="{% url 'storage:task_issue' project.pk task.pk %}" class="d-inline">
@@ -775,7 +840,7 @@
                             {# Пустое состояние (спека 4.1) #}
                             <div class="text-center text-muted py-5" data-role="tasks-empty">
                                 <i class="bi bi-inbox d-block mb-2" style="font-size: 2rem;" aria-hidden="true"></i>
-                                {% if task_status_filter or task_priority_filter or task_due_filter or task_section_filter or task_source_filter %}
+                                {% if task_status_filter or task_priority_filter or task_due_filter or task_section_filter or task_source_filter or task_cycle_filter_value %}
                                     <p class="mb-3">По выбранным фильтрам заданий нет</p>
                                     <a class="btn btn-sm btn-outline-secondary"
                                        href="?tab=tasks&amp;role_filter={{ active_role_filter }}&amp;task_source=&amp;task_target=">Сбросить фильтры</a>
