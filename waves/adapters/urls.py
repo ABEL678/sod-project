@@ -12,6 +12,7 @@ from django.urls import path
 from waves.adapters import (
     dod_views,
     increment_views,
+    presentation_return_views,
     section_views,
     views,
 )
@@ -122,5 +123,21 @@ urlpatterns = [
         'projects/<int:project_id>/tasks/<int:task_id>/assignee/',
         section_views.TaskAssigneeView.as_view(),
         name='task_assignee',
+    ),
+    # --- Ф2.1 (R8-часть 2): возврат замечаний предъявления -----------
+    path(
+        'projects/<int:project_id>/remarks-returns/',
+        presentation_return_views.RemarksReturnsView.as_view(),
+        name='remark_returns',
+    ),
+    path(
+        'projects/<int:project_id>/remarks-returns/api/',
+        presentation_return_views.RemarksReturnsApiView.as_view(),
+        name='remark_returns_api',
+    ),
+    path(
+        'projects/<int:project_id>/presentations/<int:record_id>/returns/',
+        presentation_return_views.PresentationReturnApiView.as_view(),
+        name='presentation_return',
     ),
 ]

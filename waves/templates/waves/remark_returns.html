@@ -1,0 +1,161 @@
+{% extends 'storage/base.html' %}
+
+{% comment %}
+Журнал возврата замечаний предъявления (Ф2.1, R8-часть 2).
+
+Показывает два блока: «К возврату» — протоколы с основанием возврата
+(«Отклонён» / «Принят с замечаниями») и их замечания с формой возврата, и
+«Журнал возврата» — append-only записи (кто, когда, какое замечание, из какого
+протокола, в какой цикл, по какому основанию).
+
+Пометка «возвращено» — производная чтения журнала: модель Issue по ТЗ (R8) не
+меняется, поэтому нового поля у замечания нет. Кнопки возврата показывает
+только тот, кому это разрешено (ГИП проекта или администратор); права
+проверяет домен (waves.domain.presentation_returns.return_remarks).
+{% endcomment %}
+
+{% block title %}Журнал возврата замечаний — {{ project.name }} — Stream-CAD{% endblock %}
+
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_project=project topbar_title="Журнал возврата замечаний" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5" data-role="remark-returns-page">
+    {% if messages %}
+        <div class="flash-stack mb-3" data-role="remark-returns-messages">
+            {% for message in messages %}
+                <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} mb-0">{{ message }}</div>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-1">Журнал возврата замечаний</h1>
+            <div class="text-muted small">
+                {{ project.code }} · замечания предъявления возвращаются в состав работ следующего цикла
+            </div>
+        </div>
+        <a class="btn btn-sm btn-outline-secondary" href="{% url 'storage:project_detail' project.pk %}?tab=cycles">← К проекту</a>
+    </div>
+
+    <section class="mb-4" data-role="remark-returns-offer">
+        <h2 class="h6 text-uppercase text-muted mb-2">К возврату</h2>
+        {% if records %}
+            <div class="d-flex flex-column gap-2">
+                {% for record in records %}
+                    <div class="card" data-role="remark-returns-record" data-record-id="{{ record.record_id }}">
+                        <div class="card-body py-3">
+                            <div class="d-flex justify-content-between flex-wrap gap-2">
+                                <div>
+                                    <strong>Протокол №{{ record.record_number }}</strong>
+                                    <span class="badge text-bg-secondary align-middle">{{ record.basis_label }}</span>
+                                    <div class="text-muted small">
+                                        цикл №{{ record.source_wave_number }} ·
+                                        {% if record.suggested_target_wave_number %}
+                                            следующий цикл — №{{ record.suggested_target_wave_number }}
+                                        {% else %}
+                                            следующего цикла нет — укажите вручную
+                                        {% endif %}
+                                    </div>
+                                </div>
+                            </div>
+                            {% if can_manage %}
+                                <form method="post" action="{% url 'waves:remark_returns' project.pk %}" class="mt-2" data-role="remark-returns-form">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="record_id" value="{{ record.record_id }}">
+                                    <ul class="list-unstyled mb-2">
+                                        {% for issue in record.issues %}
+                                            <li class="d-flex align-items-start gap-2">
+                                                <input class="form-check-input mt-1" type="checkbox" name="issue_ids"
+                                                       value="{{ issue.id }}" id="issue-{{ record.record_id }}-{{ issue.id }}"
+                                                       {% if issue.is_returned %}disabled{% endif %}
+                                                       {% if not issue.is_returned %}checked{% endif %}>
+                                                <label class="small" for="issue-{{ record.record_id }}-{{ issue.id }}">
+                                                    <span class="text-muted">{{ issue.document_code }}</span> {{ issue.description }}
+                                                    {% if issue.is_returned %}
+                                                        <span class="badge text-bg-success">возвращено</span>
+                                                    {% endif %}
+                                                </label>
+                                            </li>
+                                        {% endfor %}
+                                    </ul>
+                                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                                        <select class="form-select form-select-sm w-auto" name="target_wave_id" aria-label="Цикл возврата">
+                                            <option value="">Следующий цикл (по номеру)</option>
+                                            {% for wave in waves %}
+                                                <option value="{{ wave.pk }}" {% if wave.pk == record.suggested_target_wave_id %}selected{% endif %}>
+                                                    Цикл №{{ wave.number }}
+                                                </option>
+                                            {% endfor %}
+                                        </select>
+                                        <input class="form-control form-control-sm w-auto" type="text" name="comment"
+                                               maxlength="255" placeholder="Комментарий (необязательно)" aria-label="Комментарий">
+                                        <button class="btn btn-sm btn-primary" type="submit">Вернуть в следующий цикл</button>
+                                    </div>
+                                </form>
+                            {% else %}
+                                <ul class="list-unstyled small mb-0 mt-2">
+                                    {% for issue in record.issues %}
+                                        <li>
+                                            <span class="text-muted">{{ issue.document_code }}</span> {{ issue.description }}
+                                            {% if issue.is_returned %}<span class="badge text-bg-success">возвращено</span>{% endif %}
+                                        </li>
+                                    {% endfor %}
+                                </ul>
+                            {% endif %}
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="text-muted small mb-0" data-role="remark-returns-empty">
+                Нет протоколов с замечаниями к возврату: возврат дают исходы «Отклонён» и «Принят с замечаниями».
+            </p>
+        {% endif %}
+    </section>
+
+    <section data-role="remark-returns-journal">
+        <h2 class="h6 text-uppercase text-muted mb-2">Журнал возврата</h2>
+        {% if returns %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead>
+                        <tr>
+                            <th scope="col">Когда</th>
+                            <th scope="col">Кто</th>
+                            <th scope="col">Протокол</th>
+                            <th scope="col">Замечание</th>
+                            <th scope="col">Документ</th>
+                            <th scope="col">Из цикла</th>
+                            <th scope="col">В цикл</th>
+                            <th scope="col">Основание</th>
+                            <th scope="col">Комментарий</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in returns %}
+                            <tr data-role="remark-returns-row" data-return-id="{{ row.id }}">
+                                <td class="small text-muted">{{ row.created_at }}</td>
+                                <td class="small">{{ row.returned_by_name }}</td>
+                                <td class="small">№{{ row.record_number }}</td>
+                                <td class="small">{{ row.issue_description }}</td>
+                                <td class="small text-muted">{{ row.document_code }}</td>
+                                <td class="small">№{{ row.source_wave_number }}</td>
+                                <td class="small">№{{ row.target_wave_number }}</td>
+                                <td class="small">{{ row.basis_label }}</td>
+                                <td class="small text-muted">{{ row.comment|default:"—" }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-muted small mb-0" data-role="remark-returns-journal-empty">
+                Записей пока нет: журнал наполняется действием «Вернуть в следующий цикл».
+            </p>
+        {% endif %}
+    </section>
+</main>
+{% endblock %}
