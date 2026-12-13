@@ -31,7 +31,8 @@ from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Sum
+from django.db.models import Count, F, Sum
+from django.utils import timezone
 
 from storage.domain.estimate_models import (
     NORM_HOURS_MAX,
@@ -361,6 +362,9 @@ def set_estimate(
             # привязки не должна показывать «было 8» без правки значения.
             if value_changed:
                 estimate.previous_norm_hours = old_value
+                # Новая локальная правка — новое положение дел: прежнее
+                # решение по расхождению с ГИП к этому числу не относится.
+                _clear_gip_decision(estimate)
             estimate.gip_norm_hours = gip_value
             estimate.backlog_external_id = external_id
             estimate.source = source
@@ -403,7 +407,211 @@ def set_estimate(
     return estimate
 
 
+def _load_estimate_for_update(project: Project, task: DesignTask) -> TaskEstimate:
+    """Текущая оценка задания под блокировкой или внятный отказ."""
+    if task is None:
+        raise EstimateInputInvalid('задание: не указано')
+    if task.project_id != project.pk:
+        raise EstimateInputInvalid('задание: относится к другому проекту')
+    estimate = (
+        TaskEstimate.objects.select_for_update()
+        .filter(project=project, task=task)
+        .first()
+    )
+    if estimate is None:
+        raise EstimateInputInvalid('оценка: у задания ещё нет оценки')
+    return estimate
+
+
+GIP_DECISION_FIELDS = [
+    'gip_decision', 'gip_decision_gip_value', 'gip_decision_by',
+    'gip_decision_at', 'gip_decision_comment',
+]
+
+
+def _clear_gip_decision(estimate: TaskEstimate) -> list:
+    """Снять пометку решения: она относилась к прежнему снимку/значению."""
+    estimate.gip_decision = TaskEstimate.GipDecision.NONE
+    estimate.gip_decision_gip_value = None
+    estimate.gip_decision_by = None
+    estimate.gip_decision_at = None
+    estimate.gip_decision_comment = ''
+    return GIP_DECISION_FIELDS
+
+
+def accept_gip_estimate(
+    *, actor: User | None, project: Project, task: DesignTask, comment='',
+) -> TaskEstimate:
+    """**Принять значение ГИП** вместо локальной оценки (ручное действие).
+
+    Замена с записью в append-only историю (``kind='gip_accepted'``): кто,
+    когда, что было и что стало, почему (комментарий). Автоматики нет —
+    снимок ГИП сам локальное значение не перетирает (решение владельца
+    23.12.2026); здесь его применяет человек.
+
+    Права — те же, что на правку оценки (ГИП проекта или администратор).
+    Повторное принятие того же значения идемпотентно: ни изменений, ни
+    записей истории не появляется.
+    """
+    _ensure_can_manage(actor, project)
+    note = _normalize_comment(comment)
+
+    with transaction.atomic():
+        estimate = _load_estimate_for_update(project, task)
+        if estimate.gip_norm_hours is None:
+            raise EstimateInputInvalid(
+                'снимок оценки ГИП: у оценки нет значения ГИП — принимать нечего'
+            )
+        gip_value = estimate.gip_norm_hours
+        old_value = estimate.norm_hours
+        already = (
+            old_value == gip_value
+            and estimate.gip_decision == TaskEstimate.GipDecision.ACCEPTED_GIP
+        )
+        if already:
+            return estimate
+
+        estimate.previous_norm_hours = old_value
+        estimate.norm_hours = gip_value
+        estimate.source = TaskEstimate.Source.GIP
+        estimate.author = actor
+        estimate.gip_decision = TaskEstimate.GipDecision.ACCEPTED_GIP
+        estimate.gip_decision_gip_value = gip_value
+        estimate.gip_decision_by = actor
+        estimate.gip_decision_at = timezone.now()
+        estimate.gip_decision_comment = note
+        estimate.save()
+
+        _record_change(
+            estimate,
+            kind=TaskEstimateChange.Kind.GIP_ACCEPTED,
+            author=actor,
+            comment=note,
+            norm_hours_old=old_value,
+            norm_hours_new=gip_value,
+            gip_old=gip_value,
+            gip_new=gip_value,
+        )
+
+    logger.info(
+        'Оценка задания %s проекта %s: принято значение ГИП %s (было %s), автор %s',
+        task.pk, project.pk, gip_value, old_value, getattr(actor, 'pk', None),
+    )
+    return estimate
+
+
+def keep_local_estimate(
+    *, actor: User | None, project: Project, task: DesignTask, comment='',
+) -> TaskEstimate:
+    """**Оставить локальное значение**, отклонив снимок ГИП (ручное действие).
+
+    Значения не меняются — фиксируется само решение: пометка на строке
+    оценки плюс запись ``kind='gip_rejected'`` в append-only историю (кто,
+    когда, какое локальное значение оставлено, какой снимок ГИП отклонён,
+    почему). После этого расхождение считается разрешённым и не показывается
+    как неразрешённое; новый снимок К1 или новая правка значения пометку
+    снимают — тогда расхождение открывается заново.
+
+    Повторное отклонение того же снимка идемпотентно.
+    """
+    _ensure_can_manage(actor, project)
+    note = _normalize_comment(comment)
+
+    with transaction.atomic():
+        estimate = _load_estimate_for_update(project, task)
+        if estimate.gip_norm_hours is None:
+            raise EstimateInputInvalid(
+                'расхождение: снимка оценки ГИП нет — отклонять нечего'
+            )
+        if estimate.norm_hours == estimate.gip_norm_hours:
+            raise EstimateInputInvalid(
+                'расхождение: локальная оценка уже совпадает со снимком ГИП'
+            )
+        gip_value = estimate.gip_norm_hours
+        if (
+            estimate.gip_decision == TaskEstimate.GipDecision.KEPT_LOCAL
+            and estimate.gip_decision_gip_value == gip_value
+        ):
+            return estimate
+
+        estimate.gip_decision = TaskEstimate.GipDecision.KEPT_LOCAL
+        estimate.gip_decision_gip_value = gip_value
+        estimate.gip_decision_by = actor
+        estimate.gip_decision_at = timezone.now()
+        estimate.gip_decision_comment = note
+        estimate.save()
+
+        _record_change(
+            estimate,
+            kind=TaskEstimateChange.Kind.GIP_REJECTED,
+            author=actor,
+            comment=note,
+            norm_hours_old=estimate.norm_hours,
+            norm_hours_new=estimate.norm_hours,
+            gip_old=gip_value,
+            gip_new=gip_value,
+        )
+
+    logger.info(
+        'Оценка задания %s проекта %s: оставлено локальное %s, снимок ГИП %s '
+        'отклонён вручную, автор %s',
+        task.pk, project.pk, estimate.norm_hours, gip_value,
+        getattr(actor, 'pk', None),
+    )
+    return estimate
+
+
+def _is_open_discrepancy(row) -> bool:
+    """То же правило, что ``TaskEstimate.has_open_discrepancy``, но по словарю."""
+    if row['gip_norm_hours'] is None or row['norm_hours'] == row['gip_norm_hours']:
+        return False
+    return row['gip_decision'] != TaskEstimate.GipDecision.KEPT_LOCAL
+
+
+def discrepancy_counts(project: Project) -> dict:
+    """Счётчики расхождений с ГИП по проекту: всего / неразрешённых.
+
+    «Расхождение» — снимок ГИП не равен локальной оценке; «неразрешённое» —
+    по нему ещё не принято решение человека. Счётчики нужны интерфейсу,
+    чтобы пометка была видимой, а не «где-то в истории».
+    """
+    rows = list(
+        TaskEstimate.objects.filter(
+            project=project, gip_norm_hours__isnull=False,
+        )
+        .exclude(norm_hours=F('gip_norm_hours'))
+        .values('norm_hours', 'gip_norm_hours', 'gip_decision')
+    )
+    return {
+        'discrepancies_total': len(rows),
+        'discrepancies_open': sum(1 for row in rows if _is_open_discrepancy(row)),
+    }
+
+
+def discrepancy_counts_by_cycle(project: Project) -> dict:
+    """То же по циклам: ``{wave_id: {'total': n, 'open': m}}``."""
+    rows = (
+        TaskEstimate.objects.filter(
+            project=project,
+            gip_norm_hours__isnull=False,
+            task__wave__isnull=False,
+        )
+        .exclude(norm_hours=F('gip_norm_hours'))
+        .values('norm_hours', 'gip_norm_hours', 'gip_decision', 'task__wave_id')
+    )
+    result = {}
+    for row in rows:
+        bucket = result.setdefault(
+            row['task__wave_id'], {'total': 0, 'open': 0},
+        )
+        bucket['total'] += 1
+        if _is_open_discrepancy(row):
+            bucket['open'] += 1
+    return result
+
+
 def sync_gip_snapshots(project: Project, external_ids, *, actor: User | None = None) -> int:
+
     """Обновить снимок оценки ГИП у оценок, привязанных к принятым элементам.
 
     Хук переприёма К1 (I-4): когда ГИП присылает элемент с новой
@@ -450,7 +658,13 @@ def sync_gip_snapshots(project: Project, external_ids, *, actor: User | None = N
                 if new_gip == estimate.norm_hours
                 else TaskEstimate.Source.LOCAL
             )
-            estimate.save(update_fields=['gip_norm_hours', 'source', 'updated_at'])
+            # Новый снимок ГИП — новое расхождение: прежнее решение человека
+            # относилось к другому числу и по нему не действует. Локальное
+            # значение при этом не меняется (приём К1 его не перетирает).
+            update_fields = ['gip_norm_hours', 'source', 'updated_at']
+            if estimate.gip_decision != TaskEstimate.GipDecision.NONE:
+                update_fields.extend(_clear_gip_decision(estimate))
+            estimate.save(update_fields=update_fields)
             _record_change(
                 estimate,
                 kind=TaskEstimateChange.Kind.GIP_SNAPSHOT,

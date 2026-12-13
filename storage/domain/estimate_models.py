@@ -60,6 +60,19 @@ class TaskEstimate(models.Model):
         # Значение отличается от оценки ГИП — локальная корректировка СОД.
         LOCAL = 'local', 'Локальная корректировка'
 
+    class GipDecision(models.TextChoices):
+        """Решение человека по расхождению «локальная оценка ↔ снимок ГИП».
+
+        Автоматики здесь нет и быть не должно (решение владельца 23.12.2026):
+        снимок ГИП **никогда** не перетирает локальную оценку сам, а принять
+        значение ГИП или оставить своё — явный выбор человека с записью в
+        историю (кто, когда, что и почему).
+        """
+
+        NONE = '', 'Решение не принято'
+        ACCEPTED_GIP = 'accepted_gip', 'Принято значение ГИП'
+        KEPT_LOCAL = 'kept_local', 'Оставлено локальное значение'
+
     project = models.ForeignKey(
         'storage.Project',
         on_delete=models.CASCADE,
@@ -110,6 +123,48 @@ class TaskEstimate(models.Model):
         choices=Source.choices,
         default=Source.LOCAL,
         verbose_name='Источник значения',
+    )
+    # --- Ручное разрешение расхождения «локальное ↔ снимок ГИП» -------------
+    # Пометка живёт на строке текущей оценки (чтобы список заданий читался
+    # одним запросом), автор/время/причина — и здесь, и в append-only истории.
+    # Решение действует, пока действует снимок, к которому оно принято: при
+    # новом снимке К1 и при новой локальной правке пометка снимается
+    # (``sync_gip_snapshots`` / ``set_estimate``), иначе «согласовано» висело
+    # бы на другом числе.
+    gip_decision = models.CharField(
+        max_length=20,
+        choices=GipDecision.choices,
+        blank=True,
+        default=GipDecision.NONE,
+        verbose_name='Решение по расхождению с ГИП',
+    )
+    gip_decision_gip_value = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Снимок ГИП, к которому принято решение',
+    )
+    gip_decision_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='gip_discrepancy_decisions',
+        verbose_name='Кто решил расхождение',
+    )
+    gip_decision_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name='Когда решено расхождение',
+    )
+    gip_decision_comment = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Почему так решено',
     )
     # Автор изменения. SET_NULL, а не PROTECT: увольнение сотрудника не
     # должно блокировать задания, но история изменений хранит автора
@@ -192,6 +247,25 @@ class TaskEstimate(models.Model):
         """Было ли уже изменение оценки (есть прежнее значение)."""
         return self.previous_norm_hours is not None
 
+    @property
+    def has_open_discrepancy(self) -> bool:
+        """Есть ли **неразрешённое** расхождение локальной оценки со снимком ГИП.
+
+        Расхождение — факт (снимок ГИП ≠ локальное значение). Разрешённым оно
+        становится только явным решением человека: либо значение ГИП принято
+        (тогда числа уже равны и расхождения нет), либо человек оставил своё —
+        пометка ``kept_local``. Автоматически это не гаснет.
+        """
+        if self.gip_norm_hours is None or self.norm_hours == self.gip_norm_hours:
+            return False
+        return self.gip_decision != self.GipDecision.KEPT_LOCAL
+
+    def decision_is_fresh(self) -> bool:
+        """Относится ли записанное решение к текущему снимку ГИП."""
+        if self.gip_decision == self.GipDecision.NONE:
+            return False
+        return self.gip_decision_gip_value == self.gip_norm_hours
+
     def as_dict(self) -> dict:
         """Представление для JSON-API: числа строками, даты ISO 8601."""
         return {
@@ -209,6 +283,27 @@ class TaskEstimate(models.Model):
             'source': self.source,
             'source_label': self.get_source_display(),
             'is_local_adjustment': self.is_local_adjustment,
+            # Ручное разрешение расхождения с ГИП: пометка + кто/когда/почему.
+            'has_open_discrepancy': self.has_open_discrepancy,
+            'gip_decision': self.gip_decision,
+            'gip_decision_label': self.get_gip_decision_display(),
+            'gip_decision_gip_value': (
+                None if self.gip_decision_gip_value is None
+                else str(self.gip_decision_gip_value)
+            ),
+            'gip_decision_by_id': self.gip_decision_by_id,
+            'gip_decision_by_name': (
+                None if self.gip_decision_by is None
+                else (
+                    self.gip_decision_by.get_full_name()
+                    or self.gip_decision_by.username
+                )
+            ),
+            'gip_decision_at': (
+                None if self.gip_decision_at is None
+                else self.gip_decision_at.isoformat()
+            ),
+            'gip_decision_comment': self.gip_decision_comment,
             'author_id': self.author_id,
             'author_name': (
                 None if self.author is None
@@ -249,7 +344,11 @@ class TaskEstimateChange(models.Model):
       (в том числе явное открепление) — это отдельный факт, а не «правка
       числа», поэтому он не смешивается со сменой значения;
     * ``gip_snapshot`` — обновился снимок оценки ГИП (переприём К1) без
-      изменения локального значения.
+      изменения локального значения;
+    * ``gip_accepted`` — человек **явно принял** значение ГИП вместо
+      локального (замена с записью «кто, когда, что и почему»);
+    * ``gip_rejected`` — человек **явно оставил** локальное значение, отклонив
+      снимок ГИП: значения не меняются, фиксируется само решение.
 
     Строка не переписывается и не удаляется: ``save()`` на существующей
     строке и ``delete()`` поднимают :class:`EstimateHistoryImmutable`,
@@ -262,6 +361,8 @@ class TaskEstimateChange(models.Model):
         VALUE = 'value', 'Значение'
         BINDING = 'binding', 'Привязка к элементу состава работ'
         GIP_SNAPSHOT = 'gip_snapshot', 'Снимок оценки ГИП'
+        GIP_ACCEPTED = 'gip_accepted', 'Принято значение ГИП (вручную)'
+        GIP_REJECTED = 'gip_rejected', 'Оставлено локальное значение (вручную)'
 
     class ActorKind(models.TextChoices):
         USER = 'user', 'Пользователь'
@@ -390,6 +491,16 @@ class TaskEstimateChange(models.Model):
         if self.kind == self.Kind.GIP_SNAPSHOT:
             old = '—' if self.gip_norm_hours_old is None else self.gip_norm_hours_old
             return f'оценка ГИП: {old} → {self.gip_norm_hours_new}'
+        if self.kind == self.Kind.GIP_ACCEPTED:
+            old = '—' if self.norm_hours_old is None else self.norm_hours_old
+            return (
+                f'принято значение ГИП вручную: {old} → {self.norm_hours_new}'
+            )
+        if self.kind == self.Kind.GIP_REJECTED:
+            return (
+                f'оставлено локальное значение {self.norm_hours_new} '
+                f'вместо снимка ГИП {self.gip_norm_hours_new}'
+            )
         old = '—' if self.norm_hours_old is None else self.norm_hours_old
         return f'оценка: {old} → {self.norm_hours_new}'
 
