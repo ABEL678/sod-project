@@ -2574,3 +2574,12 @@ from storage.domain.sheet_models import (  # noqa: E402,F401
     DocumentSheet,
     VersionSheetChange,
 )
+
+# Плановый объём работ в чел-часах по разделам (решение владельца: «объем
+# работ в чел-часах вводят Руководители разделов по результату своей оценки»)
+# — отдельный модуль по тому же правилу «файл ≤ 800 строк»; импорт здесь,
+# иначе ``makemigrations`` моделей не увидит.
+from storage.domain.plan_volume_models import (  # noqa: E402,F401
+    SectionPlanVolume,
+    SectionPlanVolumeChange,
+)

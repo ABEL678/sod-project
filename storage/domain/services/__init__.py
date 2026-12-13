@@ -655,3 +655,23 @@ from storage.domain.services.task_estimates import (
     set_estimate,
     sync_gip_snapshots,
 )
+
+# Плановый объём работ в чел-часах по разделам и отклонение факт↔план
+# (решение владельца: «объем работ в чел-часах вводят Руководители разделов
+# по результату своей оценки»). Публичный API — как у оценок заданий.
+from storage.domain.services.plan_volume import (
+    FACT_BASIS,
+    PLAN_BASIS as PLAN_VOLUME_BASIS,
+    PlanVolumeAccessDenied,
+    PlanVolumeInputInvalid,
+    can_manage_section_plan,
+    delete_section_plan_volume,
+    history_for_volume,
+    managed_section_ids,
+    parse_plan_hours,
+    plan_volume_for_section,
+    plan_volume_not_available_reason,
+    plan_volume_report,
+    plan_volumes_by_section,
+    set_section_plan_volume,
+)
