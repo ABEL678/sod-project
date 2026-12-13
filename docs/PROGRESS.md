@@ -1893,3 +1893,16 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 6. **Прогон:** `manage.py test waves external_api storage --parallel 4 --verbosity=1 --settings=accept_settings` (`PYTHONPATH` → `%TEMP%\sod_accept`) — **2301 тест, OK**; `makemigrations --check --dry-run --settings=accept_settings` — `No changes detected`.
 7. **Доки:** `docs/ARCHITECTURE.md` — п. 1.68 (все четыре находки) и правки 1.66(2)/(5); этот журнал; `_analysis/sod_presentation_abc.md` §7 (записка untracked, в коммит не входит).
 
+
+## 15.12.2026 — правки по вердикту аудита переопределения итога (B-1…B-6)
+
+**Ветка `feat/outcome-override` (база правок — `a636be2`). Пуш не выполнялся, `main` (`7df6ea6`) не тронут, миграция `storage.0073` — только файлом, на dev не накатывалась. Правило А/В/С, агрегация и блокировка форм 9/10 не тронуты; отчёт аудита `docs/audit/2026-12-15-outcome-override.md` не изменялся.**
+
+1. **B-1.** `Document.outcome_override_by_name` — снимок имени автора на момент переопределения; FK `outcome_override_by` остаётся `SET_NULL`, `CheckConstraint` принимает автора по FK **или** по снимку. Удаление пользователя в админке больше не падает и не теряет автора пометки. Побочно исправлен шаблон журнала карточки (`entry.created_by` может быть `NULL`).
+2. **B-2.** `Document.clean()` требует обоснование, автора и время — админка и формы дают валидационную ошибку вместо 500.
+3. **B-3.** Миграция `0073` дополнена `RunPython`-нормализацией до `AddConstraint`: полные переопределения получают снимок имени, неполные снимаются (на dev затронуто 0 строк).
+4. **B-4.** `DocumentInternalStatusView` проверяет обоснование только для действий, применяющих переопределение (`approve_internal`, `submit_review`).
+5. **B-5.** `docs/ARCHITECTURE.md` — восстановлен заголовок «Статус», запись 1.69 вынесена отдельной строкой, добавлена запись 1.70.
+6. **B-6.** Пометка актуализируется: `outcome_override_info()` не показывает её без открытых блокирующих, `sync_outcome_override()` снимает флаг при снятии последнего блокирующего замечания (`update_issue_status`, `set_issue_blocking`).
+7. **Тесты** — `storage/tests/test_outcome_override_explicit.py` (+5, всего 16 в файле): снимок автора после удаления пользователя, `clean()` без автора/времени, сужение проверки во view, снятие пометки закрытием замечания, снятие блокирующего флага. Падение B-1/B-6 без правки проверено прогоном на коде `a636be2` во временном worktree; worktree удалён.
+8. **Прогон:** `manage.py test waves external_api storage --parallel 4 --verbosity=1 --settings=accept_settings` (`PYTHONPATH` → `%TEMP%\sod_accept`) — **2317 тестов, OK**; `makemigrations --check --dry-run --settings=accept_settings` — `No changes detected`.
