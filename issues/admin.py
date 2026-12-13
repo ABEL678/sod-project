@@ -14,6 +14,14 @@ class IssueAdmin(admin.ModelAdmin):
     ``closed_by``). Редактирование статуса в админке шло бы мимо сервиса:
     замечание закрывалось бы «анонимно» и без строки журнала
     (аудит ``docs/audit/2026-12-15-remarks-stay-with-document.md``, M-1).
+
+    Удаление запрещено (аудит ``docs/audit/2026-12-15-remarks-closure-hardening.md``
+    §3.1). Штатное действие «удалить выбранные» вызывает ``QuerySet.delete()``,
+    а не ``delete_issue()``: журнал ``IssueClosureLog`` уходил каскадом мимо
+    ``IssueClosureLogQuerySet`` (M-3) и мимо запрета M-4 — тот же акт «человек
+    стирает след», который M-4 объявляет недопустимым. Образец — ``WaveAdmin``
+    и ``IssueClosureLogAdmin``: ``has_delete_permission → False`` (Django сам
+    скрывает и карточку удаления, и массовое действие).
     """
 
     list_display = (
@@ -25,6 +33,9 @@ class IssueAdmin(admin.ModelAdmin):
         'status', 'is_blocking', 'created_at', 'updated_at', 'closed_at',
         'closed_by',
     )
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(IssueClosureLog)

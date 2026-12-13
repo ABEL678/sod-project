@@ -214,6 +214,43 @@ class IssueDeletionKeepsTraceTests(IssueClosureHardeningBase):
         )
 
 
+class IssueAdminDeleteForbiddenTests(IssueClosureHardeningBase):
+    """§3.1 аудита 2026-12-15-hardening: из админки замечание не удаляется.
+
+    ``delete_selected`` идёт через ``QuerySet.delete()``, минуя ``delete_issue()``
+    (M-4) и ``IssueClosureLogQuerySet`` (M-3), и уносит журнал каскадом —
+    это тот же акт «человек стирает след», который M-4 запрещает.
+    """
+
+    def test_admin_cannot_delete_issue(self):
+        model_admin = IssueAdmin(Issue, django_admin.site)
+        request = self._request(self.superuser)
+
+        self.assertFalse(model_admin.has_delete_permission(request))
+        self.assertFalse(model_admin.has_delete_permission(request, None))
+
+    def test_delete_selected_action_is_absent(self):
+        model_admin = IssueAdmin(Issue, django_admin.site)
+        request = self._request(self.superuser)
+
+        self.assertNotIn('delete_selected', model_admin.get_actions(request))
+
+    def test_admin_delete_view_keeps_issue_and_trace(self):
+        issue = self._closed_issue()
+        self.client.force_login(self.superuser)
+
+        response = self.client.post(
+            f'/admin/issues/issue/{issue.pk}/delete/',
+            {'post': 'yes'},
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Issue.objects.filter(pk=issue.pk).exists())
+        self.assertTrue(
+            IssueClosureLog.objects.filter(issue_id=issue.pk).exists(),
+        )
+
+
 class IssueClosureAuthorSnapshotTests(IssueClosureHardeningBase):
     """M-5: «кто снял» переживает удаление пользователя."""
 

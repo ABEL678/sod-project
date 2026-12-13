@@ -26,9 +26,11 @@ from storage.domain.services.access import (
 )
 from storage.domain.services.issues import (
     EXTERNAL_CLOSE_FORBIDDEN_REASON,
+    EXTERNAL_REOPEN_FORBIDDEN_REASON,
     check_issue_permission,
     create_issue,
     external_channel_status_rejection,
+    external_channel_terminal_rejection,
     update_issue_status,
 )
 
@@ -277,6 +279,27 @@ def sync_issues(
                 .order_by("-created_at")
                 .first()
             )
+
+        if issue is not None:
+            # Вторая сторона того же решения: канал не переоткрывает и не
+            # меняет терминальное состояние. Элемент без ``status``
+            # трактуется как ``NEW`` — раньше он обнулял ``closed_at``/
+            # ``closed_by`` у закрытого замечания и отменял решение человека.
+            # Отказ — по элементу, до любой записи (аудит §2.2/§3.2).
+            terminal_refusal = external_channel_terminal_rejection(
+                issue.status, status,
+            )
+            if terminal_refusal:
+                if rejected is None:
+                    raise ValueError(terminal_refusal)
+                rejected.append({
+                    "index": index,
+                    "external_id": external_id or "",
+                    "document_code": item.get("document_code") or "",
+                    "reason": EXTERNAL_REOPEN_FORBIDDEN_REASON,
+                    "detail": terminal_refusal,
+                })
+                continue
 
         if issue is None:
             issue = create_issue(

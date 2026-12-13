@@ -36,6 +36,7 @@ from storage.domain.services import (
     sync_issues,
     update_issue_status,
 )
+from storage.domain.services.issues import external_channel_terminal_rejection
 
 User = get_user_model()
 
@@ -218,3 +219,183 @@ class IssueSyncClosureBlockTests(TestCase):
         log = IssueClosureLog.objects.get(issue=issue)
         self.assertEqual(log.status, 'CLOSED')
         self.assertEqual(log.closed_by, self.admin)
+
+
+class IssueSyncTerminalStateBlockTests(IssueSyncClosureBlockTests):
+    """Канал не переоткрывает и не меняет терминальное состояние замечания.
+
+    Вторая сторона решения владельца «закрытие через него запрещаем»: элемент
+    без ``status`` (трактуется как ``NEW``) или с не-закрывающим статусом
+    раньше обнулял ``closed_at``/``closed_by`` у закрытого замечания и отменял
+    состоявшееся решение человека (аудит
+    ``docs/audit/2026-12-15-remarks-closure-hardening.md`` §2.2/§3.2).
+    """
+
+    def _closed(self, external_id='VITRO-CLOSED', status='CLOSED'):
+        issue = self._issue(external_id=external_id)
+        update_issue_status(self.admin, issue, status)
+        issue.refresh_from_db()
+        return issue
+
+    def _assert_still_closed(self, issue, expected_status='CLOSED'):
+        issue.refresh_from_db()
+        self.assertEqual(issue.status, expected_status)
+        self.assertIsNotNone(issue.closed_at)
+        self.assertEqual(issue.closed_by, self.admin)
+        self.assertEqual(
+            IssueClosureLog.objects.filter(issue=issue).count(), 1,
+        )
+
+    def test_element_without_status_cannot_reopen_closed_issue(self):
+        issue = self._closed()
+        closed_at = issue.closed_at
+
+        response = self._post([{
+            'external_id': issue.external_id,
+            'document_code': self.document.code,
+            'issue_text': 'Витро переформулировал замечание',
+        }])
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body['status'], 'partial')
+        self.assertEqual(body['synced'], 0)
+        self.assertEqual(
+            body['rejected'][0]['reason'],
+            'reopening_forbidden_by_external_channel',
+        )
+        self.assertTrue(body['rejected'][0]['detail'])
+        self._assert_still_closed(issue)
+        self.assertEqual(issue.closed_at, closed_at)
+        # Отказ — по элементу целиком: текст тоже не применён.
+        self.assertNotEqual(
+            issue.description, 'Витро переформулировал замечание',
+        )
+
+    def test_open_status_cannot_reopen_closed_issue(self):
+        issue = self._closed('VITRO-REOPEN-OPEN')
+
+        response = self._post([{
+            'external_id': issue.external_id,
+            'document_code': self.document.code,
+            'issue_text': issue.description,
+            'status': 'IN_PROGRESS',
+        }])
+
+        body = response.json()
+        self.assertEqual(body['synced'], 0)
+        self.assertEqual(
+            body['rejected'][0]['reason'],
+            'reopening_forbidden_by_external_channel',
+        )
+        self._assert_still_closed(issue)
+
+    def test_discussion_status_cannot_reopen_cancelled_issue(self):
+        issue = self._closed('VITRO-CANCELLED', status='CANCELLED')
+
+        response = self._post([{
+            'external_id': issue.external_id,
+            'document_code': self.document.code,
+            'issue_text': issue.description,
+            'status': 'DISCUSSION',
+        }])
+
+        body = response.json()
+        self.assertEqual(body['synced'], 0)
+        self.assertEqual(
+            body['rejected'][0]['reason'],
+            'reopening_forbidden_by_external_channel',
+        )
+        self._assert_still_closed(issue, expected_status='CANCELLED')
+
+    def test_channel_cannot_switch_closed_to_cancelled(self):
+        issue = self._closed('VITRO-SWITCH')
+
+        # ``CANCELLED`` отбивается ещё правилом «канал не закрывает»; отказ
+        # по элементу, состояние остаётся прежним.
+        response = self._post([{
+            'external_id': issue.external_id,
+            'document_code': self.document.code,
+            'issue_text': issue.description,
+            'status': 'CANCELLED',
+        }])
+
+        body = response.json()
+        self.assertEqual(body['synced'], 0)
+        self.assertEqual(body['rejected'][0]['reason'],
+                         'closing_forbidden_by_external_channel')
+        self._assert_still_closed(issue)
+
+    def test_other_open_issues_pass_while_reopening_is_rejected(self):
+        closed = self._closed('VITRO-CLOSED-MIX')
+        opened = self._issue(external_id='VITRO-OPEN-MIX')
+
+        response = self._post([
+            {
+                'external_id': closed.external_id,
+                'document_code': self.document.code,
+                'issue_text': closed.description,
+            },
+            {
+                'external_id': opened.external_id,
+                'document_code': self.document.code,
+                'issue_text': opened.description,
+                'status': 'IN_PROGRESS',
+            },
+        ])
+
+        body = response.json()
+        self.assertEqual(body['status'], 'partial')
+        self.assertEqual(body['synced'], 1)
+        self.assertEqual(body['rejected'][0]['index'], 0)
+        self._assert_still_closed(closed)
+        opened.refresh_from_db()
+        self.assertEqual(opened.status, 'IN_PROGRESS')
+
+    def test_service_refuses_reopening_without_rejection_collector(self):
+        issue = self._closed('VITRO-SERVICE-REOPEN')
+
+        with self.assertRaises(ValueError):
+            sync_issues(
+                self.admin,
+                self.project,
+                self._validated([{
+                    'external_id': issue.external_id,
+                    'document_code': self.document.code,
+                    'issue_text': issue.description,
+                }]),
+            )
+
+        self._assert_still_closed(issue)
+
+    def test_same_terminal_status_is_not_a_refusal(self):
+        # Повтор того же статуса сменой не является: правило не запрещает
+        # идемпотентный отклик, запрещено именно изменение состояния.
+        self.assertEqual(
+            external_channel_terminal_rejection('CLOSED', 'CLOSED'), '',
+        )
+        self.assertEqual(
+            external_channel_terminal_rejection('NEW', 'IN_PROGRESS'), '',
+        )
+        self.assertTrue(
+            external_channel_terminal_rejection('CLOSED', 'NEW'),
+        )
+
+    def test_human_may_still_reopen_after_channel_refusal(self):
+        issue = self._closed('VITRO-HUMAN-REOPEN')
+
+        self._post([{
+            'external_id': issue.external_id,
+            'document_code': self.document.code,
+            'issue_text': issue.description,
+        }])
+
+        update_issue_status(self.admin, issue, 'IN_PROGRESS')
+
+        issue.refresh_from_db()
+        self.assertEqual(issue.status, 'IN_PROGRESS')
+        self.assertIsNone(issue.closed_at)
+        # История закрытия остаётся: переоткрытие не стирает след.
+        self.assertEqual(
+            IssueClosureLog.objects.filter(issue=issue).count(), 1,
+        )
