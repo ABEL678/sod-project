@@ -12,6 +12,7 @@
         '/bulk/',
         '/customers/',
         '/dashboard/',
+        '/demo-access/',
         '/documents/',
         '/dod-templates/',
         '/download/',

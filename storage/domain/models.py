@@ -1675,6 +1675,12 @@ class UserProfile(models.Model):
         verbose_name="Телефон",
     )
     allowed_sections = models.ManyToManyField(Section, blank=True, verbose_name="Доступные разделы")
+    demo_expires_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name='Демо-доступ до',
+    )
 
     class Meta:
         verbose_name = "Профиль пользователя"

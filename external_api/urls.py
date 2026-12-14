@@ -13,6 +13,7 @@ from external_api.views import (
     VorCreateView,
 )
 from external_api.views_k3 import ProjectIncrementsView
+from external_api.views_demo_access import DemoAccessView
 from external_api.views_k4 import ProjectSpeedView
 from external_api.views_k5 import ProjectPresentationsView
 from external_api.views_backlog import ProjectBacklogSyncView
@@ -112,5 +113,13 @@ urlpatterns = [
         "projects/<str:code>/presentations/",
         ProjectPresentationsView.as_view(),
         name="api_project_presentations",
+    ),
+    # Автозаведение демо-доступа (внутренний маршрут, не контракт спайна):
+    # заголовок `X-Demo-Token` из env `DEMO_ACCESS_TOKEN`, DRF-аутентификация
+    # отключена. Создаёт компанию и администратора с demo_expires_at = now+30д.
+    path(
+        "demo-access/",
+        DemoAccessView.as_view(),
+        name="api_demo_access",
     ),
 ]
