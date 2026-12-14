@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import importlib
 import socket
 from unittest.mock import MagicMock, patch
 
@@ -51,6 +52,7 @@ from ai_checks.domain.crypto import encrypt_ai_secret
 from ai_checks.domain.models import (
     CompanyAISettings,
     InternalChunk,
+    InternalDocument,
     ProjectDocumentChunk,
 )
 from storage.domain.models import Company
@@ -490,15 +492,48 @@ class SaveUrlValidationTests(TestCase):
         self.assertEqual(row.llm_base_url, 'https://allowed.example.com/v1')
 
 
+# Модели, которые ai_checks/admin.py регистрирует при AI_CHECKS_ENABLED=True.
+# Нужны для детерминированной очистки/восстановления admin.site._registry.
+_AI_CHECKS_ADMIN_MODELS = (InternalDocument, InternalChunk, CompanyAISettings)
+
+
+def _reset_ai_checks_admin_registry():
+    """Снять регистрацию моделей ai_checks, чтобы reload был идемпотентен."""
+    for model in _AI_CHECKS_ADMIN_MODELS:
+        if admin.site.is_registered(model):
+            admin.site.unregister(model)
+
+
 class AdminBaseUrlReadOnlyTests(SimpleTestCase):
-    """M-1: админка не даёт редактировать base_url (ввод — через T7)."""
+    """M-1: админка не даёт редактировать base_url (ввод — через T7).
+
+    Регистрация ModelAdmin в ``ai_checks/admin.py`` условна: она выполняется
+    только при ``AI_CHECKS_ENABLED=True`` (гейт — часть продукта, не теста).
+    В CI флаг False, поэтому без принудительного включения тест падал бы
+    ``KeyError`` на ``admin.site._registry[CompanyAISettings]``. Тест
+    герметичен: под ``override_settings(AI_CHECKS_ENABLED=True)``
+    перезагружает модуль админки, проверяет readonly/exclude и в ``finally``
+    возвращает реестр ``admin.site`` к исходному состоянию (при обоих
+    значениях флага окружения).
+    """
 
     def test_admin_base_url_fields_are_readonly(self):
-        model_admin = admin.site._registry[CompanyAISettings]
-        readonly = model_admin.get_readonly_fields(request=None, obj=None)
-        self.assertIn('llm_base_url', readonly)
-        self.assertIn('embedding_base_url', readonly)
-        self.assertIn('llm_api_key_encrypted', model_admin.exclude)
+        _reset_ai_checks_admin_registry()
+        try:
+            with override_settings(AI_CHECKS_ENABLED=True):
+                importlib.reload(ai_checks.admin)
+                model_admin = admin.site._registry[CompanyAISettings]
+                readonly = model_admin.get_readonly_fields(
+                    request=None, obj=None,
+                )
+                self.assertIn('llm_base_url', readonly)
+                self.assertIn('embedding_base_url', readonly)
+                self.assertIn('llm_api_key_encrypted', model_admin.exclude)
+        finally:
+            _reset_ai_checks_admin_registry()
+            # Восстановление по фактическому флагу окружения: при True —
+            # регистрация возвращается, при False — остаётся снятой.
+            importlib.reload(ai_checks.admin)
 
 
 # --- m-1: максимальная длина embedding_space --------------------------------

@@ -43,6 +43,7 @@
         '/rvi/',
         '/section-presets/',
         '/sections/',
+        '/settings/',
         '/tasks/',
         '/waves/',
     ];
