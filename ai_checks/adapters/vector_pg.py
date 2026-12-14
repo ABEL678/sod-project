@@ -66,6 +66,10 @@ class PgVectorBackend(VectorBackend):
 
         Возвращает список hits: id, text, document_id, score (cosine-
         similarity = 1 - distance), page_from, page_to.
+        Необязательный фильтр ``embedding_space`` (план v2 §2.3): при
+        заданном значении возвращаются только чанки этого пространства —
+        векторы разных моделей не смешиваются. Без фильтра поведение
+        прежнее; tenant-фильтр (``visibility_filter``) не меняется.
         """
         if connection.vendor != 'postgresql':
             raise NotImplementedError(
@@ -82,6 +86,10 @@ class PgVectorBackend(VectorBackend):
         scope = filters.get('tenant_scope')
         if scope:
             queryset = queryset.filter(document__tenant_scope=scope)
+
+        embedding_space = filters.get('embedding_space')
+        if embedding_space:
+            queryset = queryset.filter(embedding_space=embedding_space)
 
         rows = (
             queryset
@@ -106,8 +114,10 @@ class ProjectChunkVectorBackend:
 
     Контракт тот же, что у VectorBackend.search(vector, filters, top_k).
     Фильтры: project_id (обязателен), section_code (опционально — раздел
-    ОВ/ЭОМ/АР). Ищутся чанки неудалённых документов проекта; чанки
-    KB-* документов здесь не встречаются (они живут в InternalChunk).
+    ОВ/ЭОМ/АР), embedding_space (опционально — пространство эмбеддингов,
+    план v2 §2.3; без него поведение прежнее). Ищутся чанки неудалённых
+    документов проекта; чанки KB-* документов здесь не встречаются
+    (они живут в InternalChunk).
     На SQLite — NotImplementedError (как у PgVectorBackend.search).
     """
 
@@ -138,6 +148,10 @@ class ProjectChunkVectorBackend:
         section_code = filters.get('section_code')
         if section_code:
             queryset = queryset.filter(section__code=section_code)
+
+        embedding_space = filters.get('embedding_space')
+        if embedding_space:
+            queryset = queryset.filter(embedding_space=embedding_space)
 
         rows = (
             queryset

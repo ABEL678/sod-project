@@ -152,7 +152,14 @@ class InternalDocument(models.Model):
 
 
 class InternalChunk(models.Model):
-    """Фрагмент источника знаний с вектором bge-m3 (ARCHITECTURE.md 3.2)."""
+    """Фрагмент источника знаний с вектором bge-m3 (ARCHITECTURE.md 3.2).
+
+    ``embedding_space`` — канонический идентификатор векторного пространства
+    (``ai_checks.domain.ai_settings.embedding_space``, план v2 §2.3): вектор
+    сравним только с векторами того же пространства, поэтому поиск
+    фильтруется по этому полю. Пусто — пространство не задано (совместимость
+    с чанками до миграции 0016 и без фильтра).
+    """
 
     document = models.ForeignKey(
         InternalDocument,
@@ -170,6 +177,13 @@ class InternalChunk(models.Model):
     )
     embedding = VectorField(
         dimensions=1024, verbose_name='Вектор (bge-m3 dense)',
+    )
+    embedding_space = models.CharField(
+        max_length=120,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name='Пространство эмбеддингов',
     )
 
     class Meta:
@@ -194,6 +208,9 @@ class ProjectDocumentChunk(models.Model):
     исторических версий документов storage.Document. section/folder —
     снимки принадлежности на момент индексации (для фильтра по разделу
     ОВ/ЭОМ/АР и ссылок в источниках). Вектор — bge-m3 dense, 1024.
+    ``embedding_space`` — пространство эмбеддингов чанка (как у InternalChunk,
+    план v2 §2.3); у проектных чанков до миграции 0016 тега модели не было,
+    бэкфилл проставил системное пространство.
     """
 
     document = models.ForeignKey(
@@ -234,6 +251,13 @@ class ProjectDocumentChunk(models.Model):
     )
     embedding = VectorField(
         dimensions=1024, verbose_name='Вектор (bge-m3 dense)',
+    )
+    embedding_space = models.CharField(
+        max_length=120,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name='Пространство эмбеддингов',
     )
     created_at = models.DateTimeField(
         auto_now_add=True, verbose_name='Создан',
