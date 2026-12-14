@@ -42,6 +42,7 @@ import httpx
 
 from django.conf import settings
 
+from ai_checks.adapters.net_guard import ensure_url_allowed, validate_base_url
 from ai_checks.domain.ai_settings import embedding_space
 from ai_checks.ports.embedding import EmbeddingService as EmbeddingServicePort
 
@@ -239,6 +240,12 @@ class CloudRuEmbedding(EmbeddingServicePort):
 
     Fail-fast: без API-ключа (env AI_EMBEDDING_API_KEY) конструктор
     падает с понятной ошибкой RuntimeError — тихой деградации нет.
+
+    Правка по аудиту P1 (M-1): URL компании (``base_url_from_company=True``)
+    проверяется ``net_guard`` — синтаксис/allowlist при создании адаптера и
+    полная проверка с DNS перед каждым HTTP-вызовом (``ensure_url_allowed``).
+    Системный URL (аргумент не от компании, ``settings``/дефолт) не
+    валидируется — обратная совместимость/dev.
     """
 
     def __init__(
@@ -249,6 +256,7 @@ class CloudRuEmbedding(EmbeddingServicePort):
         dim: int = 1024,
         timeout: float = 30.0,
         verify_ssl: bool | None = None,
+        base_url_from_company: bool = False,
     ) -> None:
         resolved_key = (
             api_key or os.environ.get(CLOUD_EMBEDDING_API_KEY_ENV, '')
@@ -270,6 +278,13 @@ class CloudRuEmbedding(EmbeddingServicePort):
             or getattr(settings, 'AI_EMBEDDING_API_BASE_URL', '')
             or DEFAULT_CLOUD_BASE_URL
         ).rstrip('/')
+        # M-1: URL компании — синтаксис/allowlist сразу; DNS-проверка перед
+        # каждым HTTP-вызовом в _embed_batch.
+        self._base_url_from_company = bool(base_url_from_company)
+        if self._base_url_from_company:
+            self._base_url = validate_base_url(
+                self._base_url, resolve=False,
+            )
         self._api_key = resolved_key
         self._timeout = timeout
         self._verify_ssl = (
@@ -311,6 +326,9 @@ class CloudRuEmbedding(EmbeddingServicePort):
         payload = {'model': self._model, 'input': list(batch)}
         last_error: Exception | None = None
         for attempt in range(3):
+            # M-1: URL компании проверяется заново перед каждым HTTP-вызовом
+            # (вне try — UnsafeURL не ретраится и не подменяется RuntimeError).
+            self._ensure_base_url_allowed()
             started = time.monotonic()
             try:
                 with httpx.Client(
@@ -352,6 +370,11 @@ class CloudRuEmbedding(EmbeddingServicePort):
                 if attempt < 2:
                     time.sleep(0.5 * (attempt + 1))
         raise RuntimeError(f'Запрос эмбеддингов Cloud.ru не удался: {last_error}')
+
+    def _ensure_base_url_allowed(self) -> None:
+        """SSRF-проверка URL компании перед HTTP-вызовом (M-1)."""
+        if self._base_url_from_company:
+            ensure_url_allowed(self._base_url)
 
     @property
     def dim(self) -> int:

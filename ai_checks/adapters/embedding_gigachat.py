@@ -27,6 +27,12 @@ T5 плана v2 (§2.7): ``api_base_url`` принимается аргумен
 ``get_embedding_service()`` из этого модуля **удалена** (R11): единственная
 точка входа — ``ai_checks.adapters.embedding_factory.get_embedding_service()``
 (внешних импортов у удалённой функции не было — проверено grep).
+
+Правка по аудиту P1 (M-1): URL компании (``base_url_from_company=True``)
+проверяется ``net_guard`` — синтаксис/allowlist в конструкторе
+``GigaChatProvider`` и DNS-проверка перед каждым HTTP-вызовом через его же
+метод ``ensure_base_url_allowed()`` (одна реализация, не дублируется).
+Системный URL из settings не валидируется.
 """
 
 from __future__ import annotations
@@ -76,6 +82,7 @@ class GigaChatEmbedding(EmbeddingServicePort):
         batch_size: int | None = None,
         verify_ssl: bool | None = None,
         api_base_url: str | None = None,
+        base_url_from_company: bool = False,
     ) -> None:
         self.authorization_key = (
             authorization_key
@@ -110,6 +117,7 @@ class GigaChatEmbedding(EmbeddingServicePort):
             timeout=self.timeout,
             verify_ssl=self.verify_ssl,
             api_base_url=api_base_url,
+            base_url_from_company=base_url_from_company,
         )
         self.api_base_url = self._token_source.api_base_url
 
@@ -159,6 +167,10 @@ class GigaChatEmbedding(EmbeddingServicePort):
         payload = {'model': self.model, 'input': list(batch)}
         last_error: Exception | None = None
         for attempt in range(RETRIES):
+            # M-1: та же проверка, что у GigaChatProvider (один метод);
+            # вызывается перед каждым HTTP-вызовом и вне try — UnsafeURL
+            # не ретраится и не подменяется общим RuntimeError.
+            self._token_source.ensure_base_url_allowed()
             started = time.monotonic()
             try:
                 token = self._token_source.get_token()

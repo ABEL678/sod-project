@@ -31,6 +31,29 @@
   ``embedding_space()`` (в т.ч. для системного пути);
 - провайдер ``onnx`` компанией не настраивается — только системный путь.
 
+Правки по аудиту P1 (M-1, m-3, i-2):
+
+- **URL компании (M-1).** Резолвер не делает сетевых вызовов: он лишь
+  помечает ``base_url_from_company`` — URL взят из строки компании, а не из
+  системных ``settings`` (для ``openai_compatible`` это всегда так; для
+  ``gigachat``/``cloudru`` — только если поле компании не пустое). Проверку
+  URL (синтаксис/allowlist при создании адаптера и DNS-резолв перед каждым
+  HTTP-вызовом) выполняют адаптеры через ``ai_checks.adapters.net_guard``;
+  системные URL из ``settings`` не валидируются (обратная совместимость/dev);
+- **Таймауты и ``verify_ssl`` — общие (m-3).** Компания их не задаёт:
+  LLM (включая ``openai_compatible``) берёт ``AI_GIGACHAT_TIMEOUT``/
+  ``AI_GIGACHAT_VERIFY_SSL``, эмбеддинги — ``AI_EMBEDDING_TIMEOUT``,
+  ``AI_EMBEDDING_BATCH_SIZE`` и ``AI_EMBEDDING_VERIFY_SSL`` (для
+  ``gigachat``-эмбеддингов — ``AI_GIGACHAT_VERIFY_SSL``). Отдельных
+  ``AI_LLM_COMPAT_*`` в v1 нет — связь провайдер-агностична и
+  задокументирована;
+- **``dim`` и инвариант 1024 (i-2).** ``dim`` пробрасывается из
+  ``settings.AI_EMBEDDING_DIM`` как есть (никакой подмены); v1 предполагает
+  значение 1024, потому что колонки pgvector — ``vector(1024)``. Иное
+  значение не поддерживается: резолвер его не отклоняет (тесты проверяют
+  проброс), но адаптеры/индексация дадут несовместимость с индексом —
+  смена размерности вне v1 требует миграции колонок и переиндексации.
+
 Системная конфигурация LLM (``company=None``) читается из ``AI_GIGACHAT_*``
 — ровно те же значения, что использует нынешняя фабрика
 (``ai_checks.adapters.llm_http.get_llm_provider``): провайдер ``gigachat``,
@@ -44,12 +67,15 @@
 нормализованный словарь формы/сервиса. Читаются только ключи
 ``llm_use_system``, ``llm_provider``, ``llm_model``, ``llm_base_url``,
 ``llm_api_key`` (открытый ввод), ``llm_clear_key`` и одноимённые
-``embedding_*``; отсутствие ключа = «поле не менять». Непустой ввод ключа
-шифруется через ``encrypt_ai_secret``, пустой — «не менять», явный флаг
-очистки обнуляет поле (и не требует ``AI_SECRET_KEY``). Явный флаг очистки
-старше введённого ключа в том же запросе. Всё, что может упасть (шифрование,
-провайдер), проверяется **до** записи; сама запись — одной транзакцией,
-``updated_by`` = ``actor``.
+  ``embedding_*``; отсутствие ключа = «поле не менять». Непустой ввод ключа
+  шифруется через ``encrypt_ai_secret``, пустой — «не менять», явный флаг
+  очистки обнуляет поле (и не требует ``AI_SECRET_KEY``). Явный флаг очистки
+  старше введённого ключа в том же запросе. Всё, что может упасть (шифрование,
+  провайдер, **синтаксис/allowlist базового URL** — M-1), проверяется **до**
+  записи; сама запись — одной транзакцией, ``updated_by`` = ``actor``.
+  Синтаксическая проверка URL — чистая функция ``validate_company_base_url``
+  доменного модуля ``url_rules`` (без сети); DNS/публичность проверяет
+  адаптер перед вызовом.
 """
 
 from __future__ import annotations
@@ -103,7 +129,13 @@ class AIProviderConfigError(RuntimeError):
 
 @dataclass(frozen=True)
 class LLMConfig:
-    """Разрешённая конфигурация LLM (``source``: ``system`` | ``company``)."""
+    """Разрешённая конфигурация LLM (``source``: ``system`` | ``company``).
+
+    ``base_url_from_company`` (M-1): ``True`` — ``base_url`` взят из строки
+    компании и обязан пройти ``net_guard`` в адаптере; ``False`` — URL из
+    системных ``settings``/константы (не валидируется, обратная
+    совместимость/dev). Резолвер сетевых проверок не делает.
+    """
 
     provider: str
     model: str
@@ -112,11 +144,17 @@ class LLMConfig:
     timeout: float
     verify_ssl: bool
     source: str
+    base_url_from_company: bool = False
 
 
 @dataclass(frozen=True)
 class EmbeddingConfig:
-    """Разрешённая конфигурация эмбеддингов (``dim``/``space`` — план §2.3)."""
+    """Разрешённая конфигурация эмбеддингов (``dim``/``space`` — план §2.3).
+
+    ``base_url_from_company`` — то же, что у ``LLMConfig`` (M-1). ``dim`` —
+    всегда ``settings.AI_EMBEDDING_DIM``; v1 предполагает 1024 (колонки
+    pgvector ``vector(1024)``), иная размерность не поддерживается (i-2).
+    """
 
     provider: str
     model: str
@@ -128,6 +166,7 @@ class EmbeddingConfig:
     verify_ssl: bool
     source: str
     space: str
+    base_url_from_company: bool = False
 
 
 def embedding_space(provider: str, model: str, dim: int) -> str:
@@ -299,6 +338,8 @@ def _company_llm_config(row) -> LLMConfig:
         )
     base_url = (row.llm_base_url or '').strip()
     model = (row.llm_model or '').strip()
+    # M-1: флаг для адаптера — URL задан компанией (а не системным settings).
+    base_url_from_company = bool(base_url)
     if provider == 'gigachat':
         base_url = (
             base_url
@@ -335,6 +376,7 @@ def _company_llm_config(row) -> LLMConfig:
         timeout=float(_value_setting('AI_GIGACHAT_TIMEOUT', 60)),
         verify_ssl=bool(_value_setting('AI_GIGACHAT_VERIFY_SSL', True)),
         source='company',
+        base_url_from_company=base_url_from_company,
     )
 
 
@@ -353,6 +395,8 @@ def _company_embedding_config(row) -> EmbeddingConfig:
         )
     base_url = (row.embedding_base_url or '').strip()
     model = (row.embedding_model or '').strip()
+    # M-1: флаг для адаптера — URL задан компанией (а не системным settings).
+    base_url_from_company = bool(base_url)
     if provider == 'openai_compatible':
         if not base_url:
             raise AIProviderConfigError(
@@ -394,6 +438,7 @@ def _company_embedding_config(row) -> EmbeddingConfig:
         verify_ssl=_embedding_verify_ssl(provider),
         source='company',
         space=embedding_space(provider, model, dim),
+        base_url_from_company=base_url_from_company,
     )
 
 
@@ -430,7 +475,11 @@ def resolve_embedding_config(company=None) -> EmbeddingConfig:
     """Разрешить конфигурацию эмбеддингов: системную или компании.
 
     Правила те же, что у ``resolve_llm_config``; ``dim`` всегда из
-    ``settings.AI_EMBEDDING_DIM``, ``space`` — через ``embedding_space()``.
+    ``settings.AI_EMBEDDING_DIM`` (v1 рассчитан на 1024 — колонки pgvector
+    ``vector(1024)``; иное значение не поддерживается, i-2), ``space`` —
+    через ``embedding_space()``. URL компании помечается
+    ``base_url_from_company`` для адаптера (M-1), сам резолвер сеть не
+    трогает.
     """
     row = get_company_ai_settings(company)
     if row is None or row.embedding_use_system:
@@ -462,6 +511,24 @@ def _key_value(data, *, clear_key: str, plain_key: str):
         ) from exc
 
 
+def _validate_company_base_url(value: str, label: str) -> str:
+    """Синтаксис и allowlist базового URL компании (M-1) — без сети.
+
+    Возвращает нормализованный URL. Нарушение — ``AIProviderConfigError``
+    (fail-closed, до любой записи); текст безопасен: хост и причина, без
+    URL целиком, ключей и тел ответов. DNS-резолв и запрет непубличных
+    адресов выполнит адаптер (``net_guard``) перед HTTP-вызовом.
+    """
+    from ai_checks.domain.url_rules import UnsafeURL, validate_company_base_url
+
+    try:
+        return validate_company_base_url(value)
+    except UnsafeURL as exc:
+        raise AIProviderConfigError(
+            f'Базовый URL {label} компании отклонён: {exc}',
+        ) from exc
+
+
 def save_company_ai_settings(company, *, data, actor):
     """Сохранить настройки ИИ компании (одна запись на компанию).
 
@@ -470,6 +537,9 @@ def save_company_ai_settings(company, *, data, actor):
     «поле не менять», открытые ключи — ``llm_api_key``/``embedding_api_key``,
     флаги очистки — ``llm_clear_key``/``embedding_clear_key``. Непустой
     ввод ключа шифруется; очистка обнуляет поле без ``AI_SECRET_KEY``.
+    Непустые ``llm_base_url``/``embedding_base_url`` проверяются до записи
+    (только https, без userinfo/query/fragment/пути эндпоинта, allowlist
+    ``AI_COMPANY_AI_ALLOWED_HOSTS`` — M-1); DNS/публичность — в адаптере.
     Все проверки и шифрование — до записи; запись одной транзакцией,
     ``updated_by`` = ``actor`` (может быть ``None``).
     """
@@ -494,7 +564,10 @@ def save_company_ai_settings(company, *, data, actor):
     if 'llm_model' in data:
         defaults['llm_model'] = str(data['llm_model'] or '').strip()
     if 'llm_base_url' in data:
-        defaults['llm_base_url'] = str(data['llm_base_url'] or '').strip()
+        base_url = str(data['llm_base_url'] or '').strip()
+        if base_url:
+            base_url = _validate_company_base_url(base_url, 'LLM')
+        defaults['llm_base_url'] = base_url
     llm_key = _key_value(
         data, clear_key='llm_clear_key', plain_key='llm_api_key',
     )
@@ -519,9 +592,12 @@ def save_company_ai_settings(company, *, data, actor):
     if 'embedding_model' in data:
         defaults['embedding_model'] = str(data['embedding_model'] or '').strip()
     if 'embedding_base_url' in data:
-        defaults['embedding_base_url'] = str(
+        base_url = str(
             data['embedding_base_url'] or '',
         ).strip()
+        if base_url:
+            base_url = _validate_company_base_url(base_url, 'эмбеддингов')
+        defaults['embedding_base_url'] = base_url
     embedding_key = _key_value(
         data,
         clear_key='embedding_clear_key',

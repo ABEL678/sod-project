@@ -179,7 +179,7 @@ class InternalChunk(models.Model):
         dimensions=1024, verbose_name='Вектор (bge-m3 dense)',
     )
     embedding_space = models.CharField(
-        max_length=120,
+        max_length=160,
         blank=True,
         default='',
         db_index=True,
@@ -253,7 +253,7 @@ class ProjectDocumentChunk(models.Model):
         dimensions=1024, verbose_name='Вектор (bge-m3 dense)',
     )
     embedding_space = models.CharField(
-        max_length=120,
+        max_length=160,
         blank=True,
         default='',
         db_index=True,

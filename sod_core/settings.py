@@ -218,9 +218,12 @@ if sys.platform == 'win32' and not os.environ.get('CELERY_POOL'):
 # (StubLLMProvider) — контур работает локально.
 AI_GIGACHAT_AUTH_KEY = os.environ.get('AI_GIGACHAT_AUTH_KEY', '')
 AI_GIGACHAT_MODEL = os.environ.get('AI_GIGACHAT_MODEL', 'GigaChat-2-Max')
+# Таймаут LLM: общий источник и для компании-LLM (включая
+# openai_compatible) — см. ai_checks.domain.ai_settings (m-3, аудит P1).
 AI_GIGACHAT_TIMEOUT = env_int('AI_GIGACHAT_TIMEOUT', 60)
 # TLS: корневые сертификаты НУЦ Минцифры; если не установлены —
-# AI_GIGACHAT_VERIFY_SSL=false (осознанно, для dev).
+# AI_GIGACHAT_VERIFY_SSL=false (осознанно, для dev). Значение общее и для
+# компании-LLM (включая openai_compatible) — m-3, аудит P1.
 AI_GIGACHAT_VERIFY_SSL = env_bool('AI_GIGACHAT_VERIFY_SSL', True)
 # Базовый URL OpenAI-совместимого API GigaChat.
 AI_GIGACHAT_API_BASE_URL = os.environ.get(
@@ -283,13 +286,15 @@ AI_LLM_TIMEOUT = env_int('AI_LLM_TIMEOUT', 60)
 AI_SECRET_KEY = os.environ.get('AI_SECRET_KEY', '')
 
 # T5 (план v2 §2.7, §4 R3): опциональный allowlist хостов базового URL
-# внешнего ИИ-провайдера (OpenAI-совместимый LLM/эмбеддинги компании).
+# внешнего ИИ-провайдера — любой company base_url (GigaChat LLM/эмбеддинги,
+# Cloud.ru, OpenAI-совместимый LLM/эмбеддинги; M-1 аудита P1).
 # Формат: имена хостов через запятую, точное совпадение (напр.
 # 'api.example.com,llm.client.ru'); пусто — без allowlist, действуют общие
-# правила ai_checks.adapters.net_guard (только https, публичные адреса,
-# без userinfo/query/fragment и без пути эндпоинта). Настройка — рычаг
-# ужесточения: при заполненном значении адрес компании обязан указывать
-# на один из перечисленных хостов, иначе запрос отклоняется.
+# правила ai_checks.domain.url_rules + ai_checks.adapters.net_guard (только
+# https, публичные адреса, без userinfo/query/fragment и без пути эндпоинта).
+# Настройка — рычаг ужесточения: при заполненном значении адрес компании
+# обязан указывать на один из перечисленных хостов, иначе запрос отклоняется
+# (проверяется при сохранении сервисом и адаптером перед вызовом).
 AI_COMPANY_AI_ALLOWED_HOSTS = os.environ.get(
     'AI_COMPANY_AI_ALLOWED_HOSTS', '',
 )

@@ -16,6 +16,14 @@ T5 плана v2 (§2.7): фабрика ``get_llm_provider(model=None, company=
 игнорируется — модель берётся из конфигурации компании (R10: UI-список
 моделей GigaChat к чужому endpoint неприменим).
 
+Правка по аудиту P1 (M-1): компания может задать свой ``api_base_url`` и для
+**GigaChat** — такой URL (``base_url_from_company=True``, флаг из резолвера)
+проходит ``net_guard``: синтаксис/allowlist при создании провайдера и полная
+проверка с DNS перед **каждым** HTTP-вызовом (``ensure_base_url_allowed``).
+Системный путь (``base_url_from_company=False``) не валидируется — поведение
+1:1 как раньше. ``GigaChatEmbedding`` использует тот же метод провайдера,
+поэтому проверка одна и не теряется.
+
 Тексты промптов/ответов в БД не пишутся (приватность) — только
 метаданные в LLMCallLog. Retry ×2, таймаут ≤ 12 с (ARCHITECTURE.md 5.3,
 бюджет синхронного вызова < 30 с воркера gunicorn).
@@ -30,6 +38,7 @@ import uuid
 import httpx
 from django.conf import settings
 
+from ai_checks.adapters.net_guard import ensure_url_allowed, validate_base_url
 from ai_checks.ports.llm import LLMResponse
 
 
@@ -134,9 +143,12 @@ def get_llm_provider(model: str | None = None, company=None):
       Bearer-ключ, проверка URL); аргумент ``model`` **игнорируется** —
       модель компании (R10);
     - ``gigachat`` → ``GigaChatProvider``; приоритет модели
-      «UI (аргумент) → компания → система» (``model or cfg.model``).
+      «UI (аргумент) → компания → система» (``model or cfg.model``);
+      URL компании (``cfg.base_url_from_company``) проходит ``net_guard``.
 
-    Синхронный путь: таймаут ``min(cfg.timeout, 12)``, ретраев 2. Сломанная
+    Синхронный путь: таймаут ``min(cfg.timeout, 12)``, ретраев 2 (источник
+    таймаута/``verify_ssl`` — общие настройки провайдера, m-3: у компании
+    LLM это ``AI_GIGACHAT_TIMEOUT``/``AI_GIGACHAT_VERIFY_SSL``). Сломанная
     конфигурация компании (ключ/`AI_SECRET_KEY`/обязательные поля) —
     ``AIProviderConfigError`` из резолвера, без отката на системный ключ.
     """
@@ -165,6 +177,7 @@ def get_llm_provider(model: str | None = None, company=None):
             verify_ssl=cfg.verify_ssl,
             retries=2,
             api_base_url=cfg.base_url,
+            base_url_from_company=cfg.base_url_from_company,
         )
 
     # Fallback: StubLLMProvider — системный путь без ключа GigaChat.
@@ -194,6 +207,7 @@ class GigaChatProvider:
         retries: int = 3,
         verify_ssl: bool = True,
         api_base_url: str | None = None,
+        base_url_from_company: bool = False,
     ) -> None:
         self.authorization_key = authorization_key
         self.model = model
@@ -209,9 +223,27 @@ class GigaChatProvider:
             or getattr(settings, 'AI_GIGACHAT_API_BASE_URL', '')
             or self.API_BASE_URL
         ).rstrip('/')
+        # M-1: URL компании — синтаксис/allowlist сразу; DNS-проверка перед
+        # каждым HTTP-вызовом (ensure_base_url_allowed). Системный URL из
+        # settings не валидируется (обратная совместимость/dev).
+        self._base_url_from_company = bool(base_url_from_company)
+        if self._base_url_from_company:
+            self.api_base_url = validate_base_url(
+                self.api_base_url, resolve=False,
+            )
         self._access_token: str | None = None
         self._token_expires_at: float = 0.0
         self._token_lock = threading.Lock()
+
+    def ensure_base_url_allowed(self) -> None:
+        """SSRF-проверка URL компании перед HTTP-вызовом (M-1).
+
+        Единая точка для ``complete()`` и ``GigaChatEmbedding``: если URL
+        пришёл из настроек компании — полная проверка ``net_guard`` с
+        DNS-резолвом (``UnsafeURL`` до запроса); системный URL не трогаем.
+        """
+        if self._base_url_from_company:
+            ensure_url_allowed(self.api_base_url)
 
     def get_token(self) -> str:
         """OAuth-токен: из кэша (25 мин) или новый запрос.
@@ -262,6 +294,9 @@ class GigaChatProvider:
 
         last_error: Exception | None = None
         for attempt in range(self.retries):
+            # M-1: проверка перед каждым HTTP-вызовом (вне try, чтобы
+            # UnsafeURL не превратился в ретрай и общий RuntimeError).
+            self.ensure_base_url_allowed()
             started = time.monotonic()
             try:
                 token = self.get_token()

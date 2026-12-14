@@ -7,6 +7,12 @@
 полная проверка с DNS-резолвом — ещё и **перед каждым HTTP-вызовом**
 (``ensure_url_allowed``).
 
+Синтаксис и allowlist (схема https, хост, userinfo/query/fragment, путь
+эндпоинта, ``AI_COMPANY_AI_ALLOWED_HOSTS``) вынесены в чистый доменный
+модуль ``ai_checks.domain.url_rules`` (M-1: тот же синтаксис использует
+``save_company_ai_settings`` до записи). Здесь — сетевые правила: DNS-резолв
+и запрет непубличных адресов.
+
 Правила (все — отказы, «мягких» исправлений адреса нет):
 
 - только схема ``https`` (http-only и LAN-endpoint компаний в v1 не
@@ -22,7 +28,10 @@
   обязаны быть публичными (``ipaddress.is_global``) — RFC1918, loopback,
   link-local (в т. ч. ``169.254.169.254``), multicast, reserved и их
   IPv6-аналоги отклоняются; IPv4-mapped IPv6 (``::ffff:10.0.0.1``)
-  проверяется по вложенному IPv4.
+  проверяется по вложенному IPv4;
+- любая ошибка DNS-резолва (в т. ч. ``socket.herror``/``socket.timeout`` и
+  прочие ``OSError`` — m-2) переводится в ``UnsafeURL`` с безопасным
+  текстом, наружу не летит необработанная ошибка ОС.
 
 Остаточный риск (план §4 R3, зафиксирован): DNS rebinding (TOCTOU) —
 между проверкой и фактическим соединением имя может указать на другой
@@ -33,16 +42,21 @@
 Тексты ошибок безопасны: в них нет ни URL целиком, ни API-ключей, ни тел
 ответов — только имя хоста и причина отказа (адрес в сообщении об IP —
 публичный либо отклонённый непубличный, не секрет). Новых зависимостей
-нет: только stdlib (``ipaddress``, ``socket``, ``urllib.parse``).
+нет: только stdlib (``ipaddress``, ``socket``) и доменный ``url_rules``.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import socket
-from urllib.parse import urlsplit
 
-from django.conf import settings
+from ai_checks.domain.url_rules import (
+    ALLOWED_HOSTS_SETTING,
+    ENDPOINT_SUFFIXES,
+    UnsafeURL,
+    base_url_host,
+    validate_company_base_url,
+)
 
 __all__ = [
     'ALLOWED_HOSTS_SETTING',
@@ -53,42 +67,16 @@ __all__ = [
     'validate_base_url',
 ]
 
-# Настройка allowlist хостов base_url (пусто = без allowlist).
-ALLOWED_HOSTS_SETTING = 'AI_COMPANY_AI_ALLOWED_HOSTS'
-
-# Пути, которыми заканчивается URL эндпоинта, а не базовый URL.
-ENDPOINT_SUFFIXES = ('/chat/completions', '/embeddings')
-
 # Порт для DNS-запроса: при проверке важен только набор адресов хоста.
 DNS_PORT = 443
-
-
-class UnsafeURL(ValueError):
-    """Базовый URL внешнего ИИ-провайдера отклонён проверкой безопасности.
-
-    Наследник ``ValueError`` (ожидание плана §2.7: ``UnsafeURL``/
-    ``ValueError``), поэтому общая обработка ошибок конфигурации его ловит.
-    Текст безопасен для показа пользователю: причина отказа без ключей и
-    тел ответов.
-    """
-
-
-def _allowed_hosts() -> frozenset[str]:
-    """Хосты allowlist из ``AI_COMPANY_AI_ALLOWED_HOSTS`` (пусто — нет)."""
-    raw = getattr(settings, ALLOWED_HOSTS_SETTING, '')
-    if isinstance(raw, (list, tuple, set, frozenset)):
-        items = [str(item) for item in raw]
-    else:
-        items = str(raw or '').split(',')
-    return frozenset(item.strip().lower() for item in items if item.strip())
 
 
 def resolve_host_addresses(host: str) -> tuple[str, ...]:
     """Разрешить хост в IP-адреса (``socket.getaddrinfo``) — шов для тестов.
 
     Тесты подменяют эту функцию: сеть в тестах не используется. Любая
-    ошибка резолва (``gaierror``, некорректное имя) обрабатывается
-    вызывающей стороной как отказ.
+    ошибка резолва (``gaierror``, ``herror``, ``timeout``, некорректное имя)
+    обрабатывается вызывающей стороной как отказ.
     """
     infos = socket.getaddrinfo(host, DNS_PORT, type=socket.SOCK_STREAM)
     return tuple(str(info[4][0]) for info in infos)
@@ -117,7 +105,9 @@ def _assert_public_host(host: str) -> None:
     """Запретить хост, у которого есть хотя бы один непубличный адрес."""
     try:
         raw_addresses = resolve_host_addresses(host)
-    except (socket.gaierror, UnicodeError, ValueError) as exc:
+    except (OSError, UnicodeError, ValueError) as exc:
+        # OSError покрывает socket.gaierror/herror/timeout и прочие сбои
+        # резолва (m-2): наружу — только безопасный текст UnsafeURL.
         raise UnsafeURL(
             f'хост {host} не разрешается в DNS — соединение запрещено',
         ) from exc
@@ -151,41 +141,10 @@ def validate_base_url(url: str, *, resolve: bool = True) -> str:
     на каждый ввод не нужен); перед HTTP-вызовом адаптер повторяет
     проверку через ``ensure_url_allowed``.
     """
-    if not isinstance(url, str):
-        raise UnsafeURL('базовый URL должен быть строкой')
-    text = url.strip()
-    if not text:
-        raise UnsafeURL('базовый URL не задан')
-    if any(char.isspace() for char in text):
-        raise UnsafeURL('базовый URL содержит пробелы или управляющие символы')
-    try:
-        parsed = urlsplit(text)
-    except ValueError as exc:
-        raise UnsafeURL('базовый URL имеет неверный формат') from exc
-    if parsed.scheme.lower() != 'https':
-        raise UnsafeURL('разрешён только https: базовый URL с другой схемой запрещён')
-    if parsed.username or parsed.password or '@' in parsed.netloc:
-        raise UnsafeURL('базовый URL не должен содержать логин/пароль (userinfo)')
-    host = (parsed.hostname or '').strip().lower()
-    if not host:
-        raise UnsafeURL('в базовом URL не указан хост')
-    if parsed.query or parsed.fragment:
-        raise UnsafeURL('базовый URL не должен содержать query или fragment')
-    path = (parsed.path or '').rstrip('/').lower()
-    if path.endswith(ENDPOINT_SUFFIXES):
-        raise UnsafeURL(
-            'укажите базовый URL без пути эндпоинта, напр. '
-            'https://host/v1 — эндпоинт (chat/completions или embeddings) '
-            'добавляется адаптером',
-        )
-    allowed = _allowed_hosts()
-    if allowed and host not in allowed:
-        raise UnsafeURL(
-            f'хост {host} не входит в allowlist {ALLOWED_HOSTS_SETTING}',
-        )
+    normalized = validate_company_base_url(url)
     if resolve:
-        _assert_public_host(host)
-    return text.rstrip('/')
+        _assert_public_host(base_url_host(normalized))
+    return normalized
 
 
 def ensure_url_allowed(url: str) -> str:

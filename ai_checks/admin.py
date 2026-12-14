@@ -81,6 +81,12 @@ if settings.AI_CHECKS_ENABLED:
         ввод ключа из админки дал бы либо ошибку, либо открытый текст.
         Ввод ключей — через страницу «ИИ компании» (T7), где значение
         шифруется сервисом; здесь видно только «ключ задан/не задан».
+
+        Базовые URL (``llm_base_url``/``embedding_base_url``) тоже read-only
+        (правка по аудиту P1, M-1): произвольный URL — риск SSRF, а ввод
+        должен идти через форму T7, где действует ``net_guard`` (синтаксис,
+        https, allowlist) и серверные права. Здесь видно сохранённое
+        значение, но менять его из админки нельзя.
         """
 
         list_display = (
@@ -95,6 +101,7 @@ if settings.AI_CHECKS_ENABLED:
         search_fields = ('company__name',)
         readonly_fields = (
             'llm_key_set', 'embedding_key_set', 'created_at', 'updated_at',
+            'llm_base_url', 'embedding_base_url',
         )
         # Токены ключей не выводятся и не редактируются в админке.
         exclude = ('llm_api_key_encrypted', 'embedding_api_key_encrypted')

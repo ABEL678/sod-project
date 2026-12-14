@@ -24,6 +24,11 @@ fail-fast самого адаптера. Мёртвая копия фабрик�
 
 Все адаптеры имеют свойство ``space`` — канонический идентификатор
 векторного пространства (R1), согласованный с ``EmbeddingConfig.space``.
+
+Правка по аудиту P1 (M-1): признак ``cfg.base_url_from_company`` передаётся
+в адаптеры ``cloudru``/``gigachat`` — их URL компании проходит ``net_guard``
+(``openai_compatible`` валидирует URL всегда, он бывает только у компании).
+Системные URL из ``settings`` не валидируются.
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ def get_embedding_service(company=None) -> EmbeddingServicePort:
             dim=cfg.dim,
             timeout=cfg.timeout,
             verify_ssl=cfg.verify_ssl,
+            base_url_from_company=cfg.base_url_from_company,
         )
 
     if cfg.provider == 'gigachat':
@@ -68,6 +74,7 @@ def get_embedding_service(company=None) -> EmbeddingServicePort:
             batch_size=cfg.batch_size,
             verify_ssl=cfg.verify_ssl,
             api_base_url=cfg.base_url,
+            base_url_from_company=cfg.base_url_from_company,
         )
 
     if cfg.provider == 'openai_compatible':
