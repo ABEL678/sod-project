@@ -244,5 +244,42 @@
             </a>
         </div>
     </form>
+
+    <div class="card shadow-sm mt-3">
+        <div class="card-header bg-white fw-semibold">
+            <i class="bi bi-plug me-1" aria-hidden="true"></i>Проверка подключения
+        </div>
+        <div class="card-body">
+            <p class="small text-muted mb-2">
+                Проверяется <strong>сохранённая</strong> конфигурация компании
+                (не черновик формы): LLM — один пробный запрос «ping» с таймаутом
+                до 12 с, эмбеддинги — один текст с таймаутом до 10 с и проверкой
+                размерности вектора (нужна модель, отдающая 1024 измерения).
+                Ключи и тела ответов провайдера в результате не показываются,
+                пробные вызовы в журнал ИИ не записываются, настройки не меняются.
+                Без собственной секции проба идёт по системным настройкам.
+            </p>
+            <form method="post" action="{% url 'ai_checks:ai_settings' %}" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="test">
+                <button class="btn btn-outline-primary btn-sm" type="submit"
+                        data-role="ai-probe-button">
+                    <i class="bi bi-plug me-1" aria-hidden="true"></i>Проверить подключение
+                </button>
+            </form>
+            {% if probe_results %}
+                <div class="mt-3" data-role="ai-probe-results">
+                    {% for result in probe_results %}
+                        <div class="alert {% if result.level == 'ok' %}alert-success{% elif result.level == 'error' %}alert-danger{% else %}alert-secondary{% endif %} py-2 small mb-2"
+                             data-role="ai-probe-result"
+                             data-probe="{{ result.section }}"
+                             data-level="{{ result.level }}">
+                            {{ result.text }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        </div>
+    </div>
 </main>
 {% endblock %}
