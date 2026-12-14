@@ -7,6 +7,15 @@
 Cloud.ru Foundation Models поддерживает только эмбеддинги
 (/v1/embeddings), LLM-запросы (/chat/completions) недоступны.
 
+T5 плана v2 (§2.7): фабрика ``get_llm_provider(model=None, company=None)``
+берёт конфигурацию из резолвера ``ai_checks.domain.ai_settings``
+(``company=None`` — системные значения 1:1 как раньше) и, кроме GigaChat,
+умеет отдать **OpenAI-совместимый** адаптер ``OpenAICompatibleProvider``
+(``ai_checks.adapters.llm_openai``, свой хост компании + Bearer-ключ, с
+проверкой URL ``net_guard``). Для ``openai_compatible`` аргумент ``model``
+игнорируется — модель берётся из конфигурации компании (R10: UI-список
+моделей GigaChat к чужому endpoint неприменим).
+
 Тексты промптов/ответов в БД не пишутся (приватность) — только
 метаданные в LLMCallLog. Retry ×2, таймаут ≤ 12 с (ARCHITECTURE.md 5.3,
 бюджет синхронного вызова < 30 с воркера gunicorn).
@@ -111,33 +120,54 @@ class StubLLMProvider:
         )
 
 
-def get_llm_provider(model: str | None = None):
-    """Фабрика провайдера (GigaChat → Stub).
+def get_llm_provider(model: str | None = None, company=None):
+    """Фабрика провайдера: конфигурация из резолвера (T5 плана v2, §2.7).
 
-    Cloud.ru Foundation Models поддерживает только эмбеддинги
-    (/v1/embeddings), LLM-запросы (/chat/completions) недоступны.
-    Основной LLM-провайдер — GigaChat (api.giga.chat/v1).
+    ``company=None`` — системная конфигурация 1:1 как раньше (GigaChat по
+    ``AI_GIGACHAT_AUTH_KEY``, без ключа — ``StubLLMProvider``; Cloud.ru
+    Foundation Models поддерживает только эмбеддинги, LLM-запросы
+    (/chat/completions) недоступны).
+
+    Провайдер из конфигурации компании:
+
+    - ``openai_compatible`` → ``OpenAICompatibleProvider`` (свой хост,
+      Bearer-ключ, проверка URL); аргумент ``model`` **игнорируется** —
+      модель компании (R10);
+    - ``gigachat`` → ``GigaChatProvider``; приоритет модели
+      «UI (аргумент) → компания → система» (``model or cfg.model``).
+
+    Синхронный путь: таймаут ``min(cfg.timeout, 12)``, ретраев 2. Сломанная
+    конфигурация компании (ключ/`AI_SECRET_KEY`/обязательные поля) —
+    ``AIProviderConfigError`` из резолвера, без отката на системный ключ.
     """
-    # GigaChat (Сбер, api.giga.chat/v1) — основной LLM-провайдер.
-    auth_key = (
-        getattr(settings, 'AI_GIGACHAT_AUTH_KEY', '') or ''
-    ).strip()
-    if auth_key:
-        return GigaChatProvider(
-            auth_key,
-            model=model or getattr(
-                settings, 'AI_GIGACHAT_MODEL', 'GigaChat-2-Max',
-            ),
-            timeout=min(
-                float(getattr(settings, 'AI_GIGACHAT_TIMEOUT', 60)), 12.0,
-            ),
-            verify_ssl=bool(
-                getattr(settings, 'AI_GIGACHAT_VERIFY_SSL', True),
-            ),
+    from ai_checks.domain.ai_settings import resolve_llm_config
+
+    cfg = resolve_llm_config(company)
+    timeout = min(float(cfg.timeout), 12.0)
+
+    if cfg.provider == 'openai_compatible':
+        from ai_checks.adapters.llm_openai import OpenAICompatibleProvider
+
+        return OpenAICompatibleProvider(
+            api_key=cfg.api_key,
+            model=cfg.model,
+            base_url=cfg.base_url,
+            timeout=timeout,
+            verify_ssl=cfg.verify_ssl,
             retries=2,
         )
 
-    # Fallback: StubLLMProvider — если нет ключа GigaChat.
+    if cfg.provider == 'gigachat' and cfg.api_key:
+        return GigaChatProvider(
+            cfg.api_key,
+            model=model or cfg.model,
+            timeout=timeout,
+            verify_ssl=cfg.verify_ssl,
+            retries=2,
+            api_base_url=cfg.base_url,
+        )
+
+    # Fallback: StubLLMProvider — системный путь без ключа GigaChat.
     return StubLLMProvider()
 
 
@@ -163,16 +193,20 @@ class GigaChatProvider:
         timeout: float = 60.0,
         retries: int = 3,
         verify_ssl: bool = True,
+        api_base_url: str | None = None,
     ) -> None:
         self.authorization_key = authorization_key
         self.model = model
         self.timeout = timeout
         self.retries = retries
         self.verify_ssl = verify_ssl
-        # Базовый URL OpenAI-совместимого API: AI_GIGACHAT_API_BASE_URL,
-        # по умолчанию — публичный контур api.giga.chat/v1.
+        # Базовый URL OpenAI-совместимого API. Приоритет (план v2 §2.7):
+        # аргумент (настройки компании, T5) → AI_GIGACHAT_API_BASE_URL →
+        # публичный контур api.giga.chat/v1. OAUTH_URL — константа класса:
+        # это свойство GigaChat, а не общий параметр провайдера.
         self.api_base_url = (
-            getattr(settings, 'AI_GIGACHAT_API_BASE_URL', '')
+            (api_base_url or '').strip()
+            or getattr(settings, 'AI_GIGACHAT_API_BASE_URL', '')
             or self.API_BASE_URL
         ).rstrip('/')
         self._access_token: str | None = None

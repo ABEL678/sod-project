@@ -18,8 +18,15 @@ VectorField(dimensions=1024), миграции 0002/0010): несовпаден�
 настройкой = понятная ошибка вместо порчи векторного индекса.
 
 Офлайн-фолбэк: AI_EMBEDDING_PROVIDER=onnx → BgeM3OnnxEmbedding
-(bge-m3, локальная папка AI_EMBEDDING_MODEL_DIR) — фабрика
-get_embedding_service() ниже.
+(bge-m3, локальная папка AI_EMBEDDING_MODEL_DIR).
+
+T5 плана v2 (§2.7): ``api_base_url`` принимается аргументом и передаётся
+внутрь ``GigaChatProvider`` (у компании может быть свой контур GigaChat);
+свойство ``space`` даёт каноническое векторное пространство
+``gigachat-embeddings:{model}:{dim}`` (R1). Мёртвая фабрика
+``get_embedding_service()`` из этого модуля **удалена** (R11): единственная
+точка входа — ``ai_checks.adapters.embedding_factory.get_embedding_service()``
+(внешних импортов у удалённой функции не было — проверено grep).
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import httpx
 from django.conf import settings
 
 from ai_checks.adapters.llm_http import GigaChatProvider
+from ai_checks.domain.ai_settings import embedding_space
 from ai_checks.ports.embedding import EmbeddingService as EmbeddingServicePort
 
 logger = logging.getLogger(__name__)
@@ -67,6 +75,7 @@ class GigaChatEmbedding(EmbeddingServicePort):
         timeout: float | None = None,
         batch_size: int | None = None,
         verify_ssl: bool | None = None,
+        api_base_url: str | None = None,
     ) -> None:
         self.authorization_key = (
             authorization_key
@@ -94,11 +103,13 @@ class GigaChatEmbedding(EmbeddingServicePort):
             else getattr(settings, 'AI_GIGACHAT_VERIFY_SSL', True),
         )
         # OAuth-токен общий с LLM-провайдером: тот же Authorization Key,
-        # тот же кэш 25 мин, тот же базовый URL API.
+        # тот же кэш 25 мин, тот же базовый URL API (приоритет: аргумент
+        # компании → AI_GIGACHAT_API_BASE_URL → константа провайдера).
         self._token_source = GigaChatProvider(
             self.authorization_key,
             timeout=self.timeout,
             verify_ssl=self.verify_ssl,
+            api_base_url=api_base_url,
         )
         self.api_base_url = self._token_source.api_base_url
 
@@ -135,6 +146,11 @@ class GigaChatEmbedding(EmbeddingServicePort):
     @property
     def model_version(self) -> str:
         return f'gigachat:{self.model}:v1'
+
+    @property
+    def space(self) -> str:
+        """Каноническое векторное пространство (план §2.3.1, R1)."""
+        return embedding_space('gigachat', self.model, self._dim)
 
     # --- HTTP ------------------------------------------------------------
 
@@ -191,27 +207,3 @@ class GigaChatEmbedding(EmbeddingServicePort):
         raise RuntimeError(
             f'Запрос эмбеддингов GigaChat не удался: {last_error}'
         )
-
-
-def get_embedding_service() -> EmbeddingServicePort:
-    """Фабрика EmbeddingService (settings.AI_EMBEDDING_PROVIDER).
-
-    'gigachat' (по умолчанию) — облако Сбера (GigaChatEmbedding);
-    'onnx' — офлайн-фолбэк bge-m3 (BgeM3OnnxEmbedding, локальная папка
-    AI_EMBEDDING_MODEL_DIR, требует onnxruntime + transformers).
-    Неизвестное значение — RuntimeError (fail-fast, без «тихих»
-    заглушек: векторы заглушки несравнимы с реальными и портят RAG).
-    """
-    provider = (
-        getattr(settings, 'AI_EMBEDDING_PROVIDER', '') or 'gigachat'
-    ).strip().lower()
-    if provider == 'gigachat':
-        return GigaChatEmbedding()
-    if provider == 'onnx':
-        from ai_checks.adapters.embedding_onnx import BgeM3OnnxEmbedding
-
-        return BgeM3OnnxEmbedding()
-    raise RuntimeError(
-        f'AI_EMBEDDING_PROVIDER={provider!r} не поддерживается: '
-        "используйте 'gigachat' (облако Сбера) или 'onnx' (офлайн bge-m3)."
-    )

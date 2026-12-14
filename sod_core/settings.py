@@ -282,6 +282,18 @@ AI_LLM_TIMEOUT = env_int('AI_LLM_TIMEOUT', 60)
 # тихий откат на системный ключ.
 AI_SECRET_KEY = os.environ.get('AI_SECRET_KEY', '')
 
+# T5 (план v2 §2.7, §4 R3): опциональный allowlist хостов базового URL
+# внешнего ИИ-провайдера (OpenAI-совместимый LLM/эмбеддинги компании).
+# Формат: имена хостов через запятую, точное совпадение (напр.
+# 'api.example.com,llm.client.ru'); пусто — без allowlist, действуют общие
+# правила ai_checks.adapters.net_guard (только https, публичные адреса,
+# без userinfo/query/fragment и без пути эндпоинта). Настройка — рычаг
+# ужесточения: при заполненном значении адрес компании обязан указывать
+# на один из перечисленных хостов, иначе запрос отклоняется.
+AI_COMPANY_AI_ALLOWED_HOSTS = os.environ.get(
+    'AI_COMPANY_AI_ALLOWED_HOSTS', '',
+)
+
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md
 S3_SYNC_ENABLED = env_bool('S3_SYNC_ENABLED', False)

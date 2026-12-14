@@ -24,7 +24,10 @@ RAG-поиск: смешивание stub- и onnx-чанков в одном и
   адаптер не создаётся (fail-fast, RuntimeError).
 
 Оба адаптера возвращают векторы в одном пространстве (bge-m3 dense,
-L2) — чанки, проиндексированные локально и в облаке, сравнимы.
+L2) — чанки, проиндексированные локально и в облаке, сравнимы. Это же
+закреплено свойством ``space`` (T5 плана v2, §2.3.1): у обоих адаптеров
+bge-m3 каноническая строка одна — ``bge-m3:{dim}``, поэтому чанки
+локальной и облачной индексации остаются в одном пространстве поиска.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ import httpx
 
 from django.conf import settings
 
+from ai_checks.domain.ai_settings import embedding_space
 from ai_checks.ports.embedding import EmbeddingService as EmbeddingServicePort
 
 logger = logging.getLogger(__name__)
@@ -95,6 +99,11 @@ class BgeM3OnnxEmbedding(EmbeddingServicePort):
     @property
     def model_version(self) -> str:
         return 'bge-m3-onnx-v1'
+
+    @property
+    def space(self) -> str:
+        """bge-m3 в одном пространстве с Cloud.ru (план §2.3.1, R1)."""
+        return embedding_space('onnx', 'bge-m3', self._dim)
 
     # --- загрузка модели ------------------------------------------------------
 
@@ -351,6 +360,11 @@ class CloudRuEmbedding(EmbeddingServicePort):
     @property
     def model_version(self) -> str:
         return f'bge-m3-cloudru:{self._model}:v1'
+
+    @property
+    def space(self) -> str:
+        """bge-m3 в одном пространстве с ONNX (план §2.3.1, R1)."""
+        return embedding_space('cloudru', self._model, self._dim)
 
     # --- служебное ----------------------------------------------------------
 
