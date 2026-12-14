@@ -15,6 +15,10 @@
   адрес), ``openai_compatible`` без base_url/модели/ключа, модель GigaChat не
   из ``AI_AVAILABLE_MODELS``, ввод ключа без ``AI_SECRET_KEY`` — ошибка формы,
   запись не изменена/не создана;
+- F-1 аудита P2: поля выключенной секции (``*_use_system=True``) не
+  валидируются — возврат на системные настройки проходит при невалидном,
+  не проходящем allowlist или DNS сохранённом ``base_url`` и при модели не из
+  ``AI_AVAILABLE_MODELS``; сохранённые значения не теряются;
 - смена пространства эмбеддингов → предупреждение (текст), постоянная
   подсказка о переиндексации в шаблоне;
 - ссылка «ИИ компании» в «Панели управления» — только ``admin`` и только при
@@ -534,6 +538,97 @@ class AISettingsPageTests(AISettingsTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('llm_model', response.context['form'].errors)
         self.assertEqual(_snapshot(self.company_a), before)
+
+    # --- F-1 аудита P2: выключенная секция не валидируется ----------------
+
+    def test_return_to_system_with_invalid_saved_base_url(self):
+        """F-1: невалидный сохранённый URL выключенной секции не блокирует.
+
+        При ``*_use_system=True`` поля секции резолвером игнорируются:
+        сохранение проходит, флаги — True, сохранённые URL не теряются.
+        """
+        bad_llm_url = 'http://api.example.com/v1'
+        bad_embed_url = OPENAI_BASE_URL + '/embeddings'
+        CompanyAISettings.objects.filter(pk=self.row.pk).update(
+            llm_provider='openai_compatible',
+            llm_model='gpt-4o-mini',
+            llm_base_url=bad_llm_url,
+            embedding_provider='openai_compatible',
+            embedding_model='text-embedding-1024',
+            embedding_base_url=bad_embed_url,
+        )
+        response = self.client.post(self.url, self.payload(
+            llm_use_system='on',
+            llm_provider='openai_compatible',
+            llm_model='gpt-4o-mini',
+            llm_base_url=bad_llm_url,
+            embedding_use_system='on',
+            embedding_provider='openai_compatible',
+            embedding_model='text-embedding-1024',
+            embedding_base_url=bad_embed_url,
+        ))
+        self.assertEqual(response.status_code, 302)
+        self.row.refresh_from_db()
+        self.assertTrue(self.row.llm_use_system)
+        self.assertTrue(self.row.embedding_use_system)
+        self.assertEqual(self.row.llm_base_url, bad_llm_url)
+        self.assertEqual(self.row.embedding_base_url, bad_embed_url)
+
+    def test_return_to_system_with_url_not_in_allowlist(self):
+        """F-1: хост выпал из ``AI_COMPANY_AI_ALLOWED_HOSTS`` — сохранение идёт."""
+        CompanyAISettings.objects.filter(pk=self.row.pk).update(
+            llm_provider='openai_compatible',
+            llm_model='gpt-4o-mini',
+            llm_base_url=OPENAI_BASE_URL,
+        )
+        with override_settings(AI_COMPANY_AI_ALLOWED_HOSTS='only.example.com'):
+            response = self.client.post(self.url, self.payload(
+                llm_use_system='on',
+                llm_provider='openai_compatible',
+                llm_model='gpt-4o-mini',
+                llm_base_url=OPENAI_BASE_URL,
+            ))
+        self.assertEqual(response.status_code, 302)
+        self.row.refresh_from_db()
+        self.assertTrue(self.row.llm_use_system)
+        self.assertEqual(self.row.llm_base_url, OPENAI_BASE_URL)
+
+    def test_return_to_system_with_unresolvable_url(self):
+        """F-1: сохранённый хост перестал резолвиться в DNS — сохранение идёт."""
+        CompanyAISettings.objects.filter(pk=self.row.pk).update(
+            llm_provider='openai_compatible',
+            llm_model='gpt-4o-mini',
+            llm_base_url=OPENAI_BASE_URL,
+        )
+        with patch(
+            'ai_checks.adapters.net_guard.resolve_host_addresses',
+            side_effect=OSError('DNS недоступен'),
+        ):
+            response = self.client.post(self.url, self.payload(
+                llm_use_system='on',
+                llm_provider='openai_compatible',
+                llm_model='gpt-4o-mini',
+                llm_base_url=OPENAI_BASE_URL,
+            ))
+        self.assertEqual(response.status_code, 302)
+        self.row.refresh_from_db()
+        self.assertTrue(self.row.llm_use_system)
+        self.assertEqual(self.row.llm_base_url, OPENAI_BASE_URL)
+
+    def test_return_to_system_with_model_not_in_allowlist(self):
+        """F-1: модель убрана из ``AI_AVAILABLE_MODELS`` — возврат идёт."""
+        CompanyAISettings.objects.filter(pk=self.row.pk).update(
+            llm_model='Retired-Model',
+        )
+        response = self.client.post(self.url, self.payload(
+            llm_use_system='on',
+            llm_provider='gigachat',
+            llm_model='Retired-Model',
+        ))
+        self.assertEqual(response.status_code, 302)
+        self.row.refresh_from_db()
+        self.assertTrue(self.row.llm_use_system)
+        self.assertEqual(self.row.llm_model, 'Retired-Model')
 
     def test_key_without_ai_secret_key_rejected_and_nothing_created(self):
         CompanyAISettings.objects.all().delete()

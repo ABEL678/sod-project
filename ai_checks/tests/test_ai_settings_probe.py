@@ -6,7 +6,8 @@
   модель)`` и ``Эмбеддинги: подключение OK, пространство <space>, размерность
   1024``; проба шлёт ровно ``ping`` и один текст ``проверка подключения``;
 - таймауты пробы ограничены конструктором: LLM ≤ 12 с и ``retries=1``,
-  эмбеддинги ≤ 10 с;
+  эмбеддинги ≤ 10 с (лимит — на попытку; подсказка страницы говорит «на
+  попытку» и не обещает общий бюджет ≤ 10 с — F-2 аудита P2);
 - исключение с открытым ключом (и с Fernet-токеном) в тексте → ``***`` в
   HTML и в логах (``assertLogs``); ключа нет ни в ответе, ни в логах;
 - размерность 768 → явный отказ «получена размерность 768 вместо 1024 —
@@ -504,3 +505,20 @@ class AIProbeAccessTests(AIProbeTestBase):
         self.assertIn('name="action" value="test"', content)
         self.assertIn('data-role="ai-probe-button"', content)
         self.assertNotIn('data-role="ai-probe-results"', content)
+
+    def test_page_probe_hint_limits_timeout_per_attempt(self):
+        """F-2 аудита P2: подсказка о таймауте пробы — «на попытку».
+
+        Таймаут ограничен на попытку; внутренние ретраи адаптеров не
+        отключаются, поэтому подсказка не обещает общий бюджет ≤ 10 с.
+        """
+        self.make_row()
+        self.client.force_login(self.admin)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn('Таймаут ограничен на попытку:', content)
+        self.assertIn('≤ 12 с (LLM) и ≤ 10 с (эмбеддинги)', content)
+        self.assertIn('внутренние ретраи адаптеров', content)
+        self.assertIn('суммарное время', content)
+        self.assertNotIn('один текст с таймаутом до 10 с', content)

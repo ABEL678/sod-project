@@ -10,6 +10,11 @@
 
 Правила валидации (план v2 §2.5, §2.7, §2.10):
 
+- проверяются только активные секции (``*_use_system=False``): поля
+  выключенной секции резолвером игнорируются, поэтому её ``base_url``,
+  модель и обязательность не дают ошибок формы — иначе устаревший
+  адрес/модель не позволили бы вернуть секцию на системные настройки
+  (F-1 аудита P2);
 - при ``*_use_system=False`` ключ обязателен — введённый сейчас или уже
   сохранённый (флаг «Очистить ключ» старше введённого ключа, как и в сервисе
   сохранения);
@@ -195,14 +200,21 @@ class CompanyAISettingsForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
-        for field, label in (
-            ('llm_base_url', 'LLM'),
-            ('embedding_base_url', 'эмбеддингов'),
-        ):
-            self._validate_url(cleaned, field, label)
-
         llm_use_system = bool(cleaned.get('llm_use_system'))
         embedding_use_system = bool(cleaned.get('embedding_use_system'))
+
+        # F-1 аудита P2: поля выключенной секции резолвер игнорирует —
+        # проверяем URL только у активных секций, иначе сохранённый адрес,
+        # переставший проходить DNS/allowlist, не дал бы вернуть секцию на
+        # системные настройки.
+        self._validate_url(
+            cleaned, 'llm_base_url', 'LLM', validate=not llm_use_system,
+        )
+        self._validate_url(
+            cleaned, 'embedding_base_url', 'эмбеддингов',
+            validate=not embedding_use_system,
+        )
+
         llm_key_present = self._key_present(cleaned, 'llm')
         embedding_key_present = self._key_present(cleaned, 'embedding')
 
@@ -210,7 +222,10 @@ class CompanyAISettingsForm(forms.Form):
         llm_model = (cleaned.get('llm_model') or '').strip()
         if 'llm_model' in cleaned:
             cleaned['llm_model'] = llm_model
-        if llm_provider == 'gigachat' and llm_model:
+        # Модель GigaChat проверяется только у активной секции (F-1):
+        # выключенная секция с убранной из allowlist моделью должна
+        # сохраняться и возвращаться на системные настройки.
+        if not llm_use_system and llm_provider == 'gigachat' and llm_model:
             allowed = {
                 code for code, _label in getattr(
                     settings, 'AI_AVAILABLE_MODELS', [],
@@ -274,22 +289,26 @@ class CompanyAISettingsForm(forms.Form):
         self._set_space_change_warning(cleaned)
         return cleaned
 
-    def _validate_url(self, cleaned, field: str, label: str) -> None:
+    def _validate_url(
+        self, cleaned, field: str, label: str, *, validate: bool = True,
+    ) -> None:
         """Проверить непустой base_url (синтаксис + allowlist + DNS/IP).
 
         Ошибка — у поля; в cleaned_data остаётся нормализованный URL без
         завершающего ``/``. Текст ``UnsafeURL`` безопасен (хост и причина).
+        При ``validate=False`` (секция выключена, ``*_use_system=True``)
+        значение только обрезается по краям: поля такой секции резолвер
+        игнорирует, и устаревший URL не должен блокировать сохранение
+        (F-1 аудита P2).
         """
         value = (cleaned.get(field) or '').strip()
-        if not value:
-            cleaned[field] = ''
+        cleaned[field] = value
+        if not validate or not value:
             return
         try:
-            normalized = validate_base_url(value, resolve=True)
+            cleaned[field] = validate_base_url(value, resolve=True)
         except UnsafeURL as exc:
             self.add_error(field, f'Базовый URL {label}: {exc}')
-            return
-        cleaned[field] = normalized
 
     def _require(self, cleaned, field: str, message: str) -> None:
         """Добавить ошибку обязательности поля, если оно пусто."""
@@ -362,26 +381,34 @@ class CompanyAISettingsForm(forms.Form):
     def save_data(self) -> dict:
         """Нормализованный словарь для ``save_company_ai_settings`` (T4).
 
-        Ключи — ровно те, что читает сервис; пустые ``*_api_key`` означают
+        Ключи — те, что читает сервис; пустые ``*_api_key`` означают
         «ключ не менять», флаги ``*_clear_key`` — «очистить». Открытый ключ
         уходит только в сервис (шифрование до записи) и никуда не пишется.
+        У выключенной секции (``*_use_system=True``) ``base_url`` в словарь не
+        передаётся — поле не проверяется формой и не меняется в строке
+        (сервис иначе отклонил бы устаревший адрес, F-1 аудита P2).
         """
         cleaned = self.cleaned_data
-        return {
+        data = {
             'llm_use_system': bool(cleaned.get('llm_use_system')),
             'llm_provider': cleaned.get('llm_provider', ''),
             'llm_model': (cleaned.get('llm_model') or '').strip(),
-            'llm_base_url': (cleaned.get('llm_base_url') or '').strip(),
             'llm_api_key': (cleaned.get('llm_api_key') or '').strip(),
             'llm_clear_key': bool(cleaned.get('llm_clear_key')),
             'embedding_use_system': bool(cleaned.get('embedding_use_system')),
             'embedding_provider': cleaned.get('embedding_provider', ''),
             'embedding_model': (cleaned.get('embedding_model') or '').strip(),
-            'embedding_base_url': (
-                cleaned.get('embedding_base_url') or ''
-            ).strip(),
             'embedding_api_key': (
                 cleaned.get('embedding_api_key') or ''
             ).strip(),
             'embedding_clear_key': bool(cleaned.get('embedding_clear_key')),
         }
+        if not data['llm_use_system']:
+            data['llm_base_url'] = (
+                cleaned.get('llm_base_url') or ''
+            ).strip()
+        if not data['embedding_use_system']:
+            data['embedding_base_url'] = (
+                cleaned.get('embedding_base_url') or ''
+            ).strip()
+        return data
