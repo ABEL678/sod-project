@@ -9,6 +9,7 @@
 - ``visibility_filter`` не меняется.
 """
 
+import ast
 import importlib
 import inspect
 from pathlib import Path
@@ -93,12 +94,32 @@ class EmbeddingSpaceFunctionTests(SimpleTestCase):
         args = ('openai_compatible', 'model-x', 1024)
         self.assertEqual(embedding_space(*args), embedding_space(*args))
 
-    def test_module_has_no_django_dependency(self):
+    def test_module_has_no_top_level_django_dependency(self):
+        """T4 добавил в модуль резолверы с ленивыми импортами Django.
+
+        Поэтому проверяется то, что действительно нужно: на верхнем уровне
+        модуля Django не импортируется (модуль импортируем без настроенного
+        Django), а сама ``embedding_space`` остаётся чистой — в её теле нет
+        обращений к Django.
+        """
         source = Path(inspect.getsourcefile(embedding_space)).read_text(
             encoding='utf-8',
         )
-        self.assertNotIn('from django', source)
-        self.assertNotIn('import django', source)
+        tree = ast.parse(source)
+        top_level_imports = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                top_level_imports.update(
+                    alias.name.split('.')[0] for alias in node.names
+                )
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.level == 0
+                and node.module
+            ):
+                top_level_imports.add(node.module.split('.')[0])
+        self.assertNotIn('django', top_level_imports)
+        self.assertNotIn('django', inspect.getsource(embedding_space).lower())
 
 
 class MigrationBackfillMappingTests(SimpleTestCase):
