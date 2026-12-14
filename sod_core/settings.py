@@ -271,6 +271,17 @@ AI_LLM_PROVIDER = os.environ.get('AI_LLM_PROVIDER', 'gigachat')
 AI_LLM_MODEL = os.environ.get('AI_LLM_MODEL', 'GigaChat-2-Max')
 AI_LLM_TIMEOUT = env_int('AI_LLM_TIMEOUT', 60)
 
+# T1 (план v2 §2.4): AI_SECRET_KEY — ключ Fernet для ключей ИИ-компаний
+# (CompanyAISettings.llm_api_key_encrypted / embedding_api_key_encrypted).
+# Формат: 32 байта urlsafe-base64 (44 символа). Хранение — только
+# env/.env (в git не попадает). Fail-closed: без ключа ключи компаний не
+# шифруются и не расшифровываются (ai_checks.domain.crypto поднимает
+# AISecretKeyError); системный путь (без компании) от AI_SECRET_KEY не
+# зависит. Ротация ключа в v1 не входит: при смене значения сохранённые
+# токены перестают расшифровываться — это ошибка конфигурации, а не
+# тихий откат на системный ключ.
+AI_SECRET_KEY = os.environ.get('AI_SECRET_KEY', '')
+
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md
 S3_SYNC_ENABLED = env_bool('S3_SYNC_ENABLED', False)
