@@ -1,0 +1,248 @@
+{% extends 'storage/base.html' %}
+
+{% block title %}ИИ компании — Stream-CAD{% endblock %}
+
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_company=company topbar_title="ИИ компании" %}
+{% endblock %}
+
+{% block content %}
+<main id="main-content" class="container-fluid px-3 py-3 pb-5">
+    <div class="d-flex justify-content-between align-items-start mb-3">
+        <div>
+            <h1 class="h4 mb-0">ИИ компании</h1>
+            <div class="small text-muted">
+                Свой LLM и свои эмбеддинги для ИИ-поиска, отчётов ГИПа и индексации документов
+            </div>
+        </div>
+        <a class="btn btn-sm btn-outline-secondary text-nowrap"
+           href="{% url 'storage:dashboard' %}">
+            <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>В панель управления
+        </a>
+    </div>
+
+    {% if messages %}
+        {% for message in messages %}
+            <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %}">
+                {{ message }}
+            </div>
+        {% endfor %}
+    {% endif %}
+
+    <p class="text-muted small">
+        Настройки действуют на компанию «{{ company.name }}». Ключи хранятся только
+        в зашифрованном виде и в интерфейсе не показываются: видно лишь
+        «ключ задан / ключ не задан». Пустое поле ключа означает «не менять».
+        Без собственных настроек компания работает на системных.
+    </p>
+
+    {% if settings_row %}
+        <div class="small text-muted mb-3">
+            Последнее изменение: {{ settings_row.updated_at|date:"d.m.Y H:i" }}
+            {% if settings_row.updated_by %}
+                — {{ settings_row.updated_by.get_full_name|default:settings_row.updated_by.username }}
+            {% endif %}
+        </div>
+    {% endif %}
+
+    <form method="post" action="{% url 'ai_checks:ai_settings' %}" autocomplete="off" novalidate>
+        {% csrf_token %}
+
+        {% if form.non_field_errors %}
+            <div class="alert alert-danger py-2">
+                {% for error in form.non_field_errors %}
+                    <div>{{ error }}</div>
+                {% endfor %}
+            </div>
+        {% endif %}
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-header bg-white fw-semibold">
+                <i class="bi bi-chat-dots me-1" aria-hidden="true"></i>LLM — ответы ИИ-поиска и отчёты ГИПа
+            </div>
+            <div class="card-body">
+                <div class="form-check form-switch mb-2">
+                    {{ form.llm_use_system }}
+                    <label class="form-check-label" for="{{ form.llm_use_system.id_for_label }}">
+                        {{ form.llm_use_system.label }}
+                    </label>
+                </div>
+                <p class="small text-muted">
+                    Снимите флажок, чтобы подключить свой LLM. Ключ вводится заново,
+                    чтобы изменить значение; сохранённый ключ в поле не выводится.
+                </p>
+
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.llm_provider.id_for_label }}">
+                            {{ form.llm_provider.label }}
+                        </label>
+                        {{ form.llm_provider }}
+                        {% if form.llm_provider.errors %}
+                            <div class="invalid-feedback d-block">{{ form.llm_provider.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.llm_model.id_for_label }}">
+                            {{ form.llm_model.label }}
+                        </label>
+                        {{ form.llm_model }}
+                        <datalist id="aiAvailableModels">
+                            {% for code in available_models %}
+                                <option value="{{ code }}"></option>
+                            {% endfor %}
+                        </datalist>
+                        <div class="form-text">
+                            Для GigaChat — из разрешённого списка; для
+                            «OpenAI-совместимого» — имя модели провайдера (обязательно).
+                            Пусто у GigaChat — системная модель.
+                        </div>
+                        {% if form.llm_model.errors %}
+                            <div class="invalid-feedback d-block">{{ form.llm_model.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.llm_base_url.id_for_label }}">
+                            {{ form.llm_base_url.label }}
+                        </label>
+                        {{ form.llm_base_url }}
+                        <div class="form-text">
+                            Только https и публичный адрес, без пути эндпоинта;
+                            у «OpenAI-совместимого» — обязательно, включает версию
+                            (напр. https://api.example.com/v1).
+                        </div>
+                        {% if form.llm_base_url.errors %}
+                            <div class="invalid-feedback d-block">{{ form.llm_base_url.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.llm_api_key.id_for_label }}">
+                            {{ form.llm_api_key.label }}
+                        </label>
+                        {{ form.llm_api_key }}
+                        <div class="form-text">
+                            {% if llm_key_set %}
+                                <span class="badge bg-success">ключ задан</span>
+                            {% else %}
+                                <span class="badge bg-secondary">ключ не задан</span>
+                            {% endif %}
+                        </div>
+                        {% if form.llm_api_key.errors %}
+                            <div class="invalid-feedback d-block">{{ form.llm_api_key.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-4 d-flex align-items-end">
+                        <div class="form-check mb-2">
+                            {{ form.llm_clear_key }}
+                            <label class="form-check-label small" for="{{ form.llm_clear_key.id_for_label }}">
+                                {{ form.llm_clear_key.label }}
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-header bg-white fw-semibold">
+                <i class="bi bi-vector-pen me-1" aria-hidden="true"></i>Эмбеддинги — поиск по базе знаний и документам
+            </div>
+            <div class="card-body">
+                <div class="form-check form-switch mb-2">
+                    {{ form.embedding_use_system }}
+                    <label class="form-check-label" for="{{ form.embedding_use_system.id_for_label }}">
+                        {{ form.embedding_use_system.label }}
+                    </label>
+                </div>
+                <div class="alert alert-warning small py-2 mb-3">
+                    <i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>
+                    Смена модели или провайдера эмбеддингов меняет пространство поиска:
+                    старые фрагменты перестанут находиться. Потребуется полная
+                    переиндексация — перезагрузка источников базы знаний и
+                    «Переиндексировать проект». Векторы сравнимы только внутри одного
+                    пространства; поддерживается модель, отдающая 1024 измерения.
+                    Компания в своём пространстве не видит глобальные источники, пока
+                    они не переиндексированы в это пространство.
+                </div>
+
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.embedding_provider.id_for_label }}">
+                            {{ form.embedding_provider.label }}
+                        </label>
+                        {{ form.embedding_provider }}
+                        {% if form.embedding_provider.errors %}
+                            <div class="invalid-feedback d-block">{{ form.embedding_provider.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.embedding_model.id_for_label }}">
+                            {{ form.embedding_model.label }}
+                        </label>
+                        {{ form.embedding_model }}
+                        <div class="form-text">
+                            Пусто — системная модель провайдера; у
+                            «OpenAI-совместимого» — обязательно.
+                        </div>
+                        {% if form.embedding_model.errors %}
+                            <div class="invalid-feedback d-block">{{ form.embedding_model.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.embedding_base_url.id_for_label }}">
+                            {{ form.embedding_base_url.label }}
+                        </label>
+                        {{ form.embedding_base_url }}
+                        <div class="form-text">
+                            Только https и публичный адрес; у Cloud.ru — без /v1
+                            (он добавляется кодом), у «OpenAI-совместимого» — с версией.
+                        </div>
+                        {% if form.embedding_base_url.errors %}
+                            <div class="invalid-feedback d-block">{{ form.embedding_base_url.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label small" for="{{ form.embedding_api_key.id_for_label }}">
+                            {{ form.embedding_api_key.label }}
+                        </label>
+                        {{ form.embedding_api_key }}
+                        <div class="form-text">
+                            {% if embedding_key_set %}
+                                <span class="badge bg-success">ключ задан</span>
+                            {% else %}
+                                <span class="badge bg-secondary">ключ не задан</span>
+                            {% endif %}
+                            <span class="d-block mt-1">
+                                Для GigaChat пустой ключ эмбеддингов означает
+                                использование ключа LLM компании.
+                            </span>
+                        </div>
+                        {% if form.embedding_api_key.errors %}
+                            <div class="invalid-feedback d-block">{{ form.embedding_api_key.errors|join:" " }}</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-4 d-flex align-items-end">
+                        <div class="form-check mb-2">
+                            {{ form.embedding_clear_key }}
+                            <label class="form-check-label small" for="{{ form.embedding_clear_key.id_for_label }}">
+                                {{ form.embedding_clear_key.label }}
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="d-flex gap-2">
+            <button class="btn btn-primary btn-sm" type="submit">
+                <i class="bi bi-check2 me-1" aria-hidden="true"></i>Сохранить
+            </button>
+            <a class="btn btn-outline-secondary btn-sm" href="{% url 'storage:dashboard' %}">
+                Отмена
+            </a>
+        </div>
+    </form>
+</main>
+{% endblock %}

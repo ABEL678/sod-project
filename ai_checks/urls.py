@@ -2,11 +2,14 @@
 
 from django.urls import path
 
-from ai_checks import views
+from ai_checks import views, views_ai_settings
 
 app_name = 'ai_checks'
 
 urlpatterns = [
+    # T7 плана v2: настройки ИИ компании (LLM + эмбеддинги), только admin
+    # своей компании; отдельный модуль views_ai_settings (views.py — 754 строки).
+    path('settings/', views_ai_settings.ai_settings, name='ai_settings'),
     # Ф2: RAG по внутренним документам (вкладка «ИИ-поиск»).
     path('project/<int:project_id>/rag/', views.rag_panel, name='rag_panel'),
     path(
