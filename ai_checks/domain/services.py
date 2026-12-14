@@ -2,9 +2,10 @@
 
 Контракт (ARCHITECTURE.md 8.4): pypdfium2 извлекает текст и страницы,
 текст режется на чанки с перекрытием, векторы пишутся в InternalChunk /
-ProjectDocumentChunk. Эмбеддинги по умолчанию — облако Сбера
-(GigaChat, адаптер embedding_gigachat.get_embedding_service;
-офлайн-фолбэк — bge-m3 ONNX). Сервис не знает про HTTP/UI/
+ProjectDocumentChunk. Эмбеддинги — через единственную фабрику
+ai_checks.adapters.embedding_factory.get_embedding_service(company=...):
+системные настройки AI_EMBEDDING_* или настройки ИИ компании (план v2,
+T6); офлайн-фолбэк — bge-m3 ONNX. Сервис не знает про HTTP/UI/
 Celery — только домен и ORM.
 
 Состав (этап 20, после зачистки нормоконтроля 2026-11-09):
@@ -141,7 +142,12 @@ def index_document(
             get_embedding_service,
         )
 
-        embedding_service = get_embedding_service()
+        # План v2 §2.8: компания документа — явная (company-scope) или
+        # унаследованная от проекта (project-scope); global — None.
+        company = internal_doc.company or (
+            internal_doc.project.company if internal_doc.project_id else None
+        )
+        embedding_service = get_embedding_service(company=company)
 
     chunks = split_into_chunks(extract_pages(file_path))
     if not chunks:
@@ -168,6 +174,9 @@ def index_document(
 
     with transaction.atomic():
         internal_doc.chunks.all().delete()
+        # R1 (план v2 §2.3): пространство эмбеддингов — на каждом чанке;
+        # getattr — совместимость с DI-моками без свойства space.
+        embedding_space = getattr(embedding_service, 'space', '')
         InternalChunk.objects.bulk_create([
             InternalChunk(
                 document=internal_doc,
@@ -176,6 +185,7 @@ def index_document(
                 page_from=chunk.page_from,
                 page_to=chunk.page_to,
                 embedding=vector,
+                embedding_space=embedding_space,
             )
             for seq, (chunk, vector) in enumerate(zip(chunks, vectors))
         ])
@@ -201,7 +211,12 @@ def index_project_document(
     try:
         version = (
             DocumentVersion.objects
-            .select_related('document', 'document__section', 'document__folder')
+            .select_related(
+                'document',
+                'document__section',
+                'document__folder',
+                'document__project__company',
+            )
             .get(pk=version_id)
         )
     except DocumentVersion.DoesNotExist:
@@ -216,7 +231,10 @@ def index_project_document(
                 get_embedding_service,
             )
 
-            embedding_service = get_embedding_service()
+            # План v2 §2.8: компания — владелец проекта версии.
+            embedding_service = get_embedding_service(
+                company=version.document.project.company,
+            )
 
         chunks = split_into_chunks(extract_pages(version.file.path))
         vectors: list[list[float]] = []
@@ -244,6 +262,7 @@ def index_project_document(
                 document=version.document,
             ).delete()
             if chunks:
+                embedding_space = getattr(embedding_service, 'space', '')
                 ProjectDocumentChunk.objects.bulk_create([
                     ProjectDocumentChunk(
                         document=version.document,
@@ -255,6 +274,7 @@ def index_project_document(
                         page_from=chunk.page_from,
                         page_to=chunk.page_to,
                         embedding=vector,
+                        embedding_space=embedding_space,
                     )
                     for seq, (chunk, vector) in enumerate(zip(chunks, vectors))
                 ])
@@ -418,15 +438,10 @@ def rag_answer(
     if source_type not in (None, 'project', 'standard'):
         raise ValueError('Тип источника: project или standard')
 
-    if embedding_service is None:
-        from ai_checks.adapters.embedding_factory import (
-            get_embedding_service,
-        )
-
-        embedding_service = get_embedding_service()
-
     # company_id: явный аргумент (совместимость со старыми вызовами) или
     # компания проекта — для tenant-фильтра базы знаний (8.2).
+    # План v2 §2.8: определяется ДО фабрики эмбеддингов — компания нужна
+    # для выбора её конфигурации/пространства.
     if company_id is None and project_id is not None:
         company_id = (
             Document.objects
@@ -434,6 +449,17 @@ def rag_answer(
             .values_list('project__company_id', flat=True)
             .first()
         )
+
+    if embedding_service is None:
+        from ai_checks.adapters.embedding_factory import (
+            get_embedding_service,
+        )
+
+        embedding_service = get_embedding_service(company=company_id)
+
+    # R1 (§2.3): пространство фильтрует оба поиска; пусто (DI-мок без
+    # space) — фильтр не добавляется (совместимость тестов).
+    space = getattr(embedding_service, 'space', '')
 
     vectors = embedding_service.embed_texts([question])
     if not vectors:
@@ -453,12 +479,15 @@ def rag_answer(
                 dimension=embedding_service.dim,
             )
         try:
+            project_filters = {
+                'project_id': project_id,
+                'section_code': section_code,
+            }
+            if space:
+                project_filters['embedding_space'] = space
             project_hits = project_backend.search(
                 question_vector,
-                {
-                    'project_id': project_id,
-                    'section_code': section_code,
-                },
+                project_filters,
                 top_k,
             )
         except NotImplementedError:
@@ -479,6 +508,8 @@ def rag_answer(
             'company_id': company_id,
             'project_id': project_id,
         }
+        if space:
+            filters['embedding_space'] = space
         try:
             internal_hits = vector_backend.search(
                 question_vector, filters, top_k,
@@ -605,7 +636,7 @@ def rag_answer(
         if llm_provider is None:
             from ai_checks.adapters.llm_http import get_llm_provider
 
-            llm_provider = get_llm_provider(model=model)
+            llm_provider = get_llm_provider(model=model, company=company_id)
 
         try:
             response = llm_provider.complete([
@@ -940,7 +971,9 @@ def generate_gip_report(
     if llm_provider is None:
         from ai_checks.adapters.llm_http import get_llm_provider
 
-        llm_provider = get_llm_provider(model=model)
+        llm_provider = get_llm_provider(
+            model=model, company=project.company,
+        )
 
     context_text = _gip_report_context(
         project, period_start, period_end, aggregates,

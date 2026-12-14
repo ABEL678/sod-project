@@ -1,10 +1,13 @@
 """Порт сервиса эмбеддингов (ARCHITECTURE.md 5.4, Этап 19).
 
-Реализация по умолчанию (зачистка 2026-11-10): ``GigaChatEmbedding``
-(облако Сбера, OpenAI-совместимый /v1/embeddings) — фабрика
-``ai_checks.adapters.embedding_gigachat.get_embedding_service``;
-офлайн-фолбэк — ``BgeM3OnnxEmbedding`` (ONNX int8, CPU, локально,
-AI_EMBEDDING_PROVIDER=onnx).
+Реализации (T5 плана v2): ``CloudRuEmbedding``, ``GigaChatEmbedding``,
+``OpenAICompatibleEmbedding`` и офлайн-фолбэк ``BgeM3OnnxEmbedding``
+(ONNX int8, CPU, локально, AI_EMBEDDING_PROVIDER=onnx). Единственная
+точка входа — фабрика
+``ai_checks.adapters.embedding_factory.get_embedding_service(company=None)``
+(системные настройки или настройки ИИ компании); адаптеры дополнительно
+несут свойство ``space`` — канонический идентификатор векторного
+пространства (R1, план v2 §2.3).
 """
 
 from __future__ import annotations
