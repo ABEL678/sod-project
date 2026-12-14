@@ -7,7 +7,11 @@
 from django.conf import settings
 from django.contrib import admin, messages
 
-from ai_checks.domain.models import InternalChunk, InternalDocument
+from ai_checks.domain.models import (
+    CompanyAISettings,
+    InternalChunk,
+    InternalDocument,
+)
 from ai_checks.domain.services import index_document
 
 
@@ -66,3 +70,64 @@ if settings.AI_CHECKS_ENABLED:
         list_display = ('document', 'seq', 'page_from', 'page_to')
         list_filter = ('document',)
         readonly_fields = ('document', 'seq', 'text', 'page_from', 'page_to')
+
+    @admin.register(CompanyAISettings)
+    class CompanyAISettingsAdmin(admin.ModelAdmin):
+        """Настройки ИИ компании: ключи в админке не показываются.
+
+        Поля ключей исключены из формы целиком (образец — ``mail.admin``:
+        секрет ящика там write-only): в T2 сервиса шифрования ещё нет, а
+        ``CompanyAISettings.save()`` отклоняет не-Fernet значение, поэтому
+        ввод ключа из админки дал бы либо ошибку, либо открытый текст.
+        Ввод ключей — через страницу «ИИ компании» (T7), где значение
+        шифруется сервисом; здесь видно только «ключ задан/не задан».
+        """
+
+        list_display = (
+            'company', 'llm_use_system', 'llm_provider', 'llm_key_set',
+            'embedding_use_system', 'embedding_provider',
+            'embedding_key_set', 'updated_at',
+        )
+        list_filter = (
+            'llm_use_system', 'llm_provider',
+            'embedding_use_system', 'embedding_provider',
+        )
+        search_fields = ('company__name',)
+        readonly_fields = (
+            'llm_key_set', 'embedding_key_set', 'created_at', 'updated_at',
+        )
+        # Токены ключей не выводятся и не редактируются в админке.
+        exclude = ('llm_api_key_encrypted', 'embedding_api_key_encrypted')
+        fieldsets = (
+            (
+                'Компания',
+                {'fields': ('company', 'updated_by')},
+            ),
+            (
+                'LLM',
+                {
+                    'fields': (
+                        'llm_use_system', 'llm_provider', 'llm_model',
+                        'llm_base_url',
+                    ),
+                },
+            ),
+            (
+                'Эмбеддинги',
+                {
+                    'fields': (
+                        'embedding_use_system', 'embedding_provider',
+                        'embedding_model', 'embedding_base_url',
+                    ),
+                },
+            ),
+            (
+                'Ключи и аудит',
+                {
+                    'fields': (
+                        'llm_key_set', 'embedding_key_set',
+                        'created_at', 'updated_at',
+                    ),
+                },
+            ),
+        )

@@ -14,8 +14,11 @@ PDF-версий документов проекта, треб. 1) и RagQuery (
 from __future__ import annotations
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from pgvector.django import VectorField
+
+from sod_core.secret_box import is_fernet_token
 
 
 class IndexingStatus(models.TextChoices):
@@ -438,3 +441,150 @@ class LLMCallLog(models.Model):
 
     def __str__(self) -> str:
         return f'{self.provider}/{self.model} ({self.get_purpose_display()})'
+
+
+class CompanyAISettings(models.Model):
+    """Настройки ИИ компании (T2, план v2 §2.2): свой LLM и свои эмбеддинги.
+
+    Одна запись на компанию (OneToOne): нет записи — компания работает на
+    системных настройках (`settings.AI_*`). Флажки ``*_use_system`` —
+    осознанный возврат к системной конфигурации: сохранённые значения
+    компании при этом остаются в строке (решение владельца Q3).
+
+    Ключи провайдеров хранятся ТОЛЬКО Fernet-токенами (``AI_SECRET_KEY``,
+    см. ``ai_checks.domain.crypto``): открытый ключ в БД не пишется, и
+    ``save()`` отклоняет не-Fernet значение поля ключа
+    ``ValidationError`` — «страховка» под сервисом сохранения (T4), а не
+    замена ему. Размерность эмбеддингов в модели не хранится: она всегда
+    ``settings.AI_EMBEDDING_DIM`` (1024), колонки pgvector зафиксированы.
+    """
+
+    class LLMProvider(models.TextChoices):
+        GIGACHAT = 'gigachat', 'GigaChat'
+        OPENAI_COMPATIBLE = 'openai_compatible', 'OpenAI-совместимый'
+
+    class EmbeddingProvider(models.TextChoices):
+        CLOUDRU = 'cloudru', 'Cloud.ru'
+        GIGACHAT = 'gigachat', 'GigaChat'
+        OPENAI_COMPATIBLE = 'openai_compatible', 'OpenAI-совместимый'
+
+    # Поля ключей: единственные, для которых действует инвариант
+    # «непустое значение — только Fernet-токен».
+    KEY_FIELDS = ('llm_api_key_encrypted', 'embedding_api_key_encrypted')
+
+    company = models.OneToOneField(
+        'storage.Company',
+        on_delete=models.CASCADE,
+        related_name='ai_settings',
+        verbose_name='Компания',
+    )
+    llm_use_system = models.BooleanField(
+        default=True,
+        verbose_name='Использовать системные настройки LLM',
+    )
+    llm_provider = models.CharField(
+        max_length=24,
+        choices=LLMProvider.choices,
+        default=LLMProvider.GIGACHAT,
+        verbose_name='Провайдер LLM',
+    )
+    llm_model = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='Модель LLM',
+    )
+    llm_api_key_encrypted = models.TextField(
+        blank=True,
+        default='',
+        verbose_name='Ключ LLM (Fernet-токен)',
+    )
+    llm_base_url = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Базовый URL LLM',
+    )
+    embedding_use_system = models.BooleanField(
+        default=True,
+        verbose_name='Использовать системные настройки эмбеддингов',
+    )
+    embedding_provider = models.CharField(
+        max_length=24,
+        choices=EmbeddingProvider.choices,
+        default=EmbeddingProvider.CLOUDRU,
+        verbose_name='Провайдер эмбеддингов',
+    )
+    embedding_model = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='Модель эмбеддингов',
+    )
+    embedding_api_key_encrypted = models.TextField(
+        blank=True,
+        default='',
+        verbose_name='Ключ эмбеддингов (Fernet-токен)',
+    )
+    embedding_base_url = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='Базовый URL эмбеддингов',
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='company_ai_settings_updates',
+        verbose_name='Изменил',
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True, verbose_name='Создан',
+    )
+    updated_at = models.DateTimeField(
+        auto_now=True, verbose_name='Обновлён',
+    )
+
+    class Meta:
+        verbose_name = 'Настройки ИИ компании'
+        verbose_name_plural = 'Настройки ИИ компаний'
+        ordering = ['-updated_at']
+
+    def __str__(self) -> str:
+        company = self.company if self.company_id else None
+        if company is None:
+            return 'Настройки ИИ компании'
+        return f'ИИ компании «{company}»'
+
+    @property
+    def llm_key_set(self) -> bool:
+        """True, если ключ LLM компании задан (в поле — Fernet-токен)."""
+        return bool(self.llm_api_key_encrypted)
+
+    @property
+    def embedding_key_set(self) -> bool:
+        """True, если ключ эмбеддингов компании задан."""
+        return bool(self.embedding_api_key_encrypted)
+
+    def _validate_key_fields(self) -> None:
+        """Инвариант «нет открытого ключа»: непустое значение — токен.
+
+        Значение поля в текст ошибки не попадает: сообщение называет
+        только поле и правило.
+        """
+        for field_name in self.KEY_FIELDS:
+            value = getattr(self, field_name) or ''
+            if value and not is_fernet_token(value):
+                raise ValidationError({
+                    field_name: (
+                        'Поле ключа хранит только Fernet-токен: значение '
+                        'не зашифровано (открытый ключ запрещён). '
+                        'Шифруйте через ai_checks.domain.crypto.'
+                    ),
+                })
+
+    def save(self, *args, **kwargs):
+        self._validate_key_fields()
+        return super().save(*args, **kwargs)

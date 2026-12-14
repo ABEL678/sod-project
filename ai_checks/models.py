@@ -5,6 +5,7 @@ ReminderRule удалены вместе с ИИ-нормоконтролем (�
 """
 
 from ai_checks.domain.models import (
+    CompanyAISettings,
     GeneratedReport,
     IndexingStatus,
     InternalChunk,
@@ -15,6 +16,7 @@ from ai_checks.domain.models import (
 )
 
 __all__ = [
+    'CompanyAISettings',
     'GeneratedReport',
     'IndexingStatus',
     'InternalChunk',
