@@ -369,7 +369,12 @@ def issue_detail_htmx(request, issue_id):
 @login_required
 def issue_delete_crop(request, issue_id):
     issue = get_object_or_404(Issue, pk=issue_id)
-    if issue.document not in get_accessible_documents(request.user):
+    # Аудит 2026-12-20 (M-5): раньше `issue.document not in
+    # get_accessible_documents(request.user)` выгружало ВЕСЬ список доступных
+    # документов в память на каждый запрос. Проверка — EXISTS по pk.
+    if not get_accessible_documents(request.user).filter(
+        pk=issue.document_id,
+    ).exists():
         return HttpResponseForbidden('Нет доступа')
 
     try:
@@ -382,7 +387,11 @@ def issue_delete_crop(request, issue_id):
 @login_required
 def add_comment(request, issue_id):
     issue = get_object_or_404(Issue, pk=issue_id)
-    if issue.document not in get_accessible_documents(request.user):
+    # Аудит 2026-12-20 (M-5): EXISTS вместо полной выгрузки queryset —
+    # комментарий добавляется с карточки замечания, путь горячий.
+    if not get_accessible_documents(request.user).filter(
+        pk=issue.document_id,
+    ).exists():
         return HttpResponseForbidden('Нет доступа к этому замечанию')
 
     if request.method == 'POST':

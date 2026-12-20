@@ -149,7 +149,10 @@ class DoDTemplatePageTests(IncrementUiTestBase):
         )
         other.refresh_from_db()
         self.assertFalse(other.is_active)
-        self.assertIsNone(dod.get_active_template())
+        # M-1: после выключения своего активного действует системный резерв.
+        fallback = dod.get_active_template(self.company)
+        self.assertIsNotNone(fallback)
+        self.assertIsNone(fallback.company_id)
 
     def test_edit_template_changes_items(self):
         self._login(self.gip)

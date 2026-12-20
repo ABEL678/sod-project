@@ -175,14 +175,16 @@ class DoDTemplateAdmin(admin.ModelAdmin):
     """Шаблон контроля готовности: включение — только сервис."""
 
     list_display = (
-        'name', 'scope', 'is_active', 'items_count', 'created_by',
+        'name', 'company', 'scope', 'is_active', 'items_count', 'created_by',
         'created_at',
     )
-    list_filter = ('scope', 'is_active')
+    list_filter = ('company', 'scope', 'is_active')
     search_fields = ('name',)
-    list_select_related = ('created_by',)
+    list_select_related = ('created_by', 'company')
     readonly_fields = (
-        'is_active', 'created_by', 'created_at', 'updated_at',
+        # М-1 (аудит 2026-12-20): компания-владелец задаётся сервисом
+        # create_dod_template (профиль создателя); в админке — только чтение.
+        'company', 'is_active', 'created_by', 'created_at', 'updated_at',
     )
 
     @admin.display(description="Пунктов")

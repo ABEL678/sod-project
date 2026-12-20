@@ -2,8 +2,10 @@
 
 Шаблон — источник чек-листа комплекта: при сборке комплекта пункты
 шаблона копируются снимком в ``DoDItem``. Поэтому правка шаблона уже
-собранные комплекты не меняет (правило снимка), а активный шаблон
-всегда один — включение нового снимает ``is_active`` с прежнего.
+собранные комплекты не меняет (правило снимка), а активный шаблон один
+в пределах своей организации: включение нового снимает ``is_active`` с
+активного того же скоупа (M-1, аудит 2026-12-20 — шаблон принадлежит
+компании, ``company IS NULL`` — системный, правит только superuser).
 
 Права: настройка шаблонов — ГИП и администратор (спека §5, страница
 «Шаблоны контроля готовности»). Сервисы шаблонов в §4 спеки не описаны
@@ -16,9 +18,9 @@ import logging
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q as models_q
 
-from storage.domain.models import Section, User
+from storage.domain.models import Company, Section, User
 
 from waves.domain.models import (
     DoDKind,
@@ -60,30 +62,80 @@ def _ensure_can_manage_templates(user: User) -> None:
         raise PermissionDenied(MANAGE_TEMPLATES_ERROR)
 
 
-def get_active_template() -> DoDTemplate | None:
-    """Активный шаблон контроля готовности (один на организацию)."""
-    return (
-        DoDTemplate.objects.filter(is_active=True)
-        .prefetch_related('items')
-        .first()
-    )
+def _template_scope_company(user: User) -> 'Company | None':
+    """Компания-владелец для создаваемых шаблонов (M-1, аудит 2026-12-20).
+
+    Компания из профиля пользователя; superuser без компании создаёт
+    системный шаблон (``company IS NULL``).
+    """
+    profile = _profile(user)
+    return profile.company if profile is not None else None
 
 
-def require_active_template() -> DoDTemplate:
-    """Активный шаблон или ``ValueError`` с текстом для UI."""
-    template = get_active_template()
+def _ensure_template_editable(user: User, template: DoDTemplate) -> None:
+    """Правка/включение/выключение шаблона с учётом компании (M-1).
+
+    Свой шаблон компании правят её ГИП/админ; системный
+    (``company IS NULL``) — только superuser: раньше правка была
+    кросс-тенантной — админ любой компании менял общий шаблон всех.
+    """
+    _ensure_can_manage_templates(user)
+    if template.company_id is None:
+        if not user.is_superuser:
+            raise PermissionDenied(
+                'Системный шаблон контроля готовности правит только '
+                'владелец платформы; создайте свой шаблон компании и '
+                'включите его'
+            )
+        return
+    profile = _profile(user)
+    if user.is_superuser:
+        return
+    if profile is None or profile.company_id != template.company_id:
+        raise PermissionDenied('Шаблон контроля готовности другой организации')
+
+
+def get_active_template(company=None) -> DoDTemplate | None:
+    """Активный шаблон контроля готовности (M-1: скоуп по компании).
+
+    Сначала — свой активный шаблон компании; если у компании своего нет —
+    системный (``company IS NULL``). Без компании (``company=None``) —
+    только системный: вызов без контекста проекта не должен подменять
+    чужой активный. Активный — один в пределах организации (спека §2.2).
+    """
+    queryset = DoDTemplate.objects.filter(is_active=True).prefetch_related('items')
+    if company is not None:
+        own = queryset.filter(company_id=company.pk).first()
+        if own is not None:
+            return own
+        return queryset.filter(company__isnull=True).first()
+    return queryset.filter(company__isnull=True).first()
+
+
+def require_active_template(company=None) -> DoDTemplate:
+    """Активный шаблон компании или системный; иначе ``ValueError`` для UI."""
+    template = get_active_template(company)
     if template is None:
         raise ValueError(ACTIVE_TEMPLATE_MISSING)
     return template
 
 
-def list_dod_templates():
-    """Шаблоны для страницы настройки: счётчик пунктов без N+1."""
-    return (
+def list_dod_templates(company=None):
+    """Шаблоны для страницы настройки: свой компании + системные (без N+1).
+
+    Шаблоны чужих компаний не отдаются (M-1): раньше список был общим на
+    весь SaaS.
+    """
+    queryset = (
         DoDTemplate.objects.annotate(items_count=Count('items', distinct=True))
-        .select_related('created_by')
+        .select_related('created_by', 'company')
         .order_by('-is_active', 'name')
     )
+    if company is not None:
+        queryset = queryset.filter(
+            models_q(company_id=company.pk) | models_q(company__isnull=True),
+        )
+    return queryset
 
 
 def template_items(template: DoDTemplate):
@@ -151,6 +203,9 @@ def create_dod_template(
 
     Новый шаблон создаётся неактивным: активный один, и его включает
     отдельный сервис ``activate_dod_template``.
+    М-1 (аудит 2026-12-20): шаблон принадлежит компании пользователя
+    (``company`` из профиля); superuser без компании создаёт системный
+    (``company IS NULL``) — только он правит системные шаблоны.
     """
     _ensure_can_manage_templates(user)
     cleaned_name = (name or '').strip()
@@ -167,6 +222,7 @@ def create_dod_template(
             name=cleaned_name,
             scope=scope,
             is_active=False,
+            company=_template_scope_company(user),
             created_by=user,
         )
         _save_template_items(template, normalized)
@@ -188,10 +244,12 @@ def update_dod_template(
 
     Правка не трогает уже собранные комплекты — они держат снимок
     пунктов в ``DoDItem`` (спека §5: подсказка страницы).
+    М-1 (аудит 2026-12-20): свой шаблон правит его компания, системный —
+    только superuser.
     """
-    _ensure_can_manage_templates(user)
     if template is None:
         raise ValueError('Шаблон не найден')
+    _ensure_template_editable(user, template)
 
     update_fields = []
     if name is not None:
@@ -224,15 +282,27 @@ def update_dod_template(
 
 
 def activate_dod_template(user: User, template: DoDTemplate) -> DoDTemplate:
-    """Включение шаблона: активным становится только он (ГИП/админ)."""
-    _ensure_can_manage_templates(user)
+    """Включение шаблона: активным становится только он (ГИП/админ).
+
+    М-1 (аудит 2026-12-20): «активный один» — в пределах скоупа шаблона:
+    включение снимает активность только с шаблона той же компании (или с
+    системного — при включении системного). Свой активный компании
+    приоритетнее системного в ``get_active_template``. Правки чужой
+    компании и системного шаблона не-суперпользователем — отказ.
+    """
     if template is None:
         raise ValueError('Шаблон не найден')
+    _ensure_template_editable(user, template)
 
     with transaction.atomic():
-        DoDTemplate.objects.filter(is_active=True).exclude(
+        siblings = DoDTemplate.objects.filter(is_active=True).exclude(
             pk=template.pk,
-        ).update(is_active=False)
+        )
+        if template.company_id is not None:
+            siblings = siblings.filter(company_id=template.company_id)
+        else:
+            siblings = siblings.filter(company__isnull=True)
+        siblings.update(is_active=False)
         if not template.is_active:
             template.is_active = True
             template.save(update_fields=['is_active', 'updated_at'])
@@ -244,9 +314,9 @@ def activate_dod_template(user: User, template: DoDTemplate) -> DoDTemplate:
 
 def deactivate_dod_template(user: User, template: DoDTemplate) -> DoDTemplate:
     """Выключение шаблона (сборка комплекта без активного шаблона запрещена)."""
-    _ensure_can_manage_templates(user)
     if template is None:
         raise ValueError('Шаблон не найден')
+    _ensure_template_editable(user, template)
     if template.is_active:
         template.is_active = False
         template.save(update_fields=['is_active', 'updated_at'])

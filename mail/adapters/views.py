@@ -20,6 +20,7 @@ from django.core.paginator import Paginator
 from django.http import FileResponse, HttpResponse, Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.generic import TemplateView
 
@@ -976,8 +977,9 @@ class MailTaskReplyActionView(MailAccessMixin, View):
             raise
         except ValueError as error:
             messages.error(request, str(error))
-            fallback = request.POST.get('next') or reverse('mail:inbox')
-            return redirect(fallback)
+            # Аудит 2026-12-20 (M-3): raw `next` из POST был открытым
+            # редиректом (redirect() пропускает абсолютные URL).
+            return redirect(_safe_next(request, reverse('mail:inbox')))
         messages.success(
             request,
             f'Черновик ответа «{draft.subject}» создан; отправка — отдельным действием.',
@@ -1040,9 +1042,20 @@ class MailOriginalEmlView(MailAccessMixin, View):
 
 
 def _safe_next(request, fallback: str) -> str:
-    """Безопасный редирект «next»: только внутренний путь сайта."""
+    """Безопасный редирект «next»: только внутренний путь сайта.
+
+    Аудит 2026-12-20 (M-3): раньше проверка была ``startswith('/')`` без
+    учёта ``//host`` и ``/\\host`` — браузеры нормализуют обратный слэш в
+    protocol-relative URL, и ``next=/\\evil.com`` уводил пользователя на
+    внешний домен. Проверка — штатный
+    ``url_has_allowed_host_and_scheme`` (текущий хост, схема как у запроса).
+    """
     candidate = (request.POST.get('next') or '').strip()
-    if candidate.startswith('/') and not candidate.startswith('//'):
+    if candidate and url_has_allowed_host_and_scheme(
+        candidate,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
         return candidate
     return fallback
 

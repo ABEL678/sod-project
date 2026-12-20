@@ -16,9 +16,10 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
-from django.urls import include, path
 from django.conf import settings
-from django.conf.urls.static import static
+from django.urls import include, path, re_path
+
+from sod_core.media_serve import protected_media
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -38,7 +39,14 @@ urlpatterns = [
     # AI_CHECKS_ENABLED=False (ARCHITECTURE.md 8.1).
     path('ai/', include('ai_checks.urls')),
     path('help/', include('help.urls')),
-] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+    # Аудит B-1: media отдаётся только после проверки прав
+    # (sod_core/media_serve.py). Прежний `static(settings.MEDIA_URL, ...)`
+    # раздавал все файлы хранилища анонимам по предсказуемому пути.
+    re_path(
+        r'^%s(?P<file_path>.+)$' % settings.MEDIA_URL.lstrip('/'),
+        protected_media,
+    ),
+]
 
 handler404 = 'django.views.defaults.page_not_found'
 handler500 = 'django.views.defaults.server_error'

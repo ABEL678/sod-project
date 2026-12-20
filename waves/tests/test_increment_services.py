@@ -215,10 +215,11 @@ class IncrementCreationTests(IncrementTestBase):
 
     def test_active_template_required(self):
         dod.deactivate_dod_template(self.gip, self.template)
-        for template in dod.list_dod_templates():
+        for template in dod.list_dod_templates(self.company):
             if template.is_active:
-                dod.deactivate_dod_template(self.gip, template)
-        self.assertIsNone(dod.get_active_template())
+                # Системный резерв (company IS NULL) гасит только superuser.
+                dod.deactivate_dod_template(self.admin, template)
+        self.assertIsNone(dod.get_active_template(self.company))
         with self.assertRaisesMessage(
             ValueError, 'Активный шаблон контроля готовности не задан',
         ):

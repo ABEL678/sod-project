@@ -46,6 +46,17 @@ logger = logging.getLogger(__name__)
 FETCH_CYCLE_LIMIT = 100
 ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
 
+# Аудит 2026-12-20 (M-4): пределы заголовков — max_length моделей
+# (IncomingEmail/EmailAttachment). Раньше разбор не обрезал Message-ID,
+# тему и имя вложения: письмо с заголовком длиннее предела роняло
+# create_incoming_email (DataError), watermark замирал и ящик останавливался
+# навсегда на одном «отравленном» письме.
+MESSAGE_ID_MAX_LENGTH = 255
+SUBJECT_MAX_LENGTH = 500
+SENDER_NAME_MAX_LENGTH = 255
+SENDER_EMAIL_MAX_LENGTH = 254
+ATTACHMENT_NAME_MAX_LENGTH = 500
+
 
 def _default_imap_factory(host: str, port: int):
     """IMAP4_SSL + TLS, таймаут 60 с (порт по умолчанию 993)."""
@@ -77,6 +88,25 @@ def _decode_rfc2047(value) -> str:
         return raw
 
 
+def _part_text(part) -> str:
+    """Текст листовой MIME-части с фолбэком кодировки (M-4).
+
+    ``part.get_content_charset()`` возвращает то, что заявил отправитель:
+    неизвестная кодировка («unknown-8bit», экзотика) роняла ``str.decode``
+    с ``LookupError`` вне ``MailConnectionError`` — сбор ящика падал на
+    каждом тике. Фолбэк — utf-8 с ``errors='replace'``, как в
+    ``mail.domain.eml`` (P-7а).
+    """
+    payload = part.get_payload(decode=True)
+    if payload is None:
+        return ''
+    charset = part.get_content_charset() or 'utf-8'
+    try:
+        return payload.decode(charset, errors='replace')
+    except (LookupError, UnicodeError):
+        return payload.decode('utf-8', errors='replace')
+
+
 def _parse_message(raw_bytes: bytes) -> RawEmail:
     """RFC822-байты → RawEmail (тема, отправитель, тело, вложения).
 
@@ -86,8 +116,10 @@ def _parse_message(raw_bytes: bytes) -> RawEmail:
     text/html без имени файла становятся телом письма.
     """
     message = email_module.message_from_bytes(raw_bytes)
-    subject = _decode_rfc2047(message.get('Subject'))
+    subject = _decode_rfc2047(message.get('Subject'))[:SUBJECT_MAX_LENGTH]
     from_name, from_email = parseaddr(_decode_rfc2047(message.get('From')))
+    from_name = from_name[:SENDER_NAME_MAX_LENGTH]
+    from_email = from_email[:SENDER_EMAIL_MAX_LENGTH]
     date_value = message.get('Date')
     received_at = _parse_date(date_value)
     body_text = ''
@@ -96,7 +128,7 @@ def _parse_message(raw_bytes: bytes) -> RawEmail:
     for part in message.walk():
         if part.get_content_maintype() == 'multipart':
             continue  # контейнер, не лист
-        filename = _decode_rfc2047(part.get_filename())
+        filename = _decode_rfc2047(part.get_filename())[:ATTACHMENT_NAME_MAX_LENGTH]
         content_type = part.get_content_type()
         if filename:
             payload = part.get_payload(decode=True) or b''
@@ -107,17 +139,14 @@ def _parse_message(raw_bytes: bytes) -> RawEmail:
             ))
             continue
         if content_type == 'text/plain' and not body_text:
-            charset = part.get_content_charset() or 'utf-8'
             # Нормализация: конечный «\n», который MIME-упаковка добавляет
             # к текстовой части, в тело письма не включается.
-            body_text = part.get_payload(decode=True).decode(
-                charset, errors='replace').rstrip('\r\n')
+            body_text = _part_text(part).rstrip('\r\n')
         elif content_type == 'text/html' and not body_html:
-            charset = part.get_content_charset() or 'utf-8'
-            body_html = part.get_payload(decode=True).decode(
-                charset, errors='replace').rstrip('\r\n')
+            body_html = _part_text(part).rstrip('\r\n')
+    message_id = str(message.get('Message-ID') or '').strip()
     return RawEmail(
-        message_id=(message.get('Message-ID') or '').strip() or '<no-id@unknown>',
+        message_id=message_id[:MESSAGE_ID_MAX_LENGTH] or '<no-id@unknown>',
         received_at=received_at,
         subject=subject,
         sender_name=from_name,
@@ -265,6 +294,12 @@ class ImapSmtpAdapter:
             raise MailConnectionError(f'IMAP: поиск в папке {folder} не выполнен')
         uids: list[int] = []
         for token in ((search_data or [''])[0] or b'').split():
+            # Аудит 2026-12-20 (M-4): мусорный токен в ответе SEARCH не
+            # роняет цикл (ValueError до этого вылетал наружу и замирал
+            # watermark) — токен пропускается, как у поллера Mailbox
+            # (_parse_search_uids).
+            if not token.isdigit():
+                continue
             uid = int(token)
             # Квирк RFC 3501: «UID n:*» может вернуть и сам n — фильтруем.
             if uid > floor:

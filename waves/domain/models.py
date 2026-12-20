@@ -267,10 +267,17 @@ class DoDTemplateScope(models.TextChoices):
 class DoDTemplate(models.Model):
     """Шаблон контроля готовности (источник чек-листа комплекта).
 
-    Активный шаблон один: включение нового снимает ``is_active`` с
-    прежнего (сервис ``activate_dod_template``), а частичный уникальный
-    индекс ``uniq_active_dod_template`` не даёт обойти это правилом в
-    обход сервиса. Комплект получает **снимок** пунктов при создании:
+    Активный шаблон — один в ПРЕДЕЛАХ СВОЕЙ ОРГАНИЗАЦИИ (аудит 2026-12-20,
+    M-1: раньше шаблон был один глобально, и админ/ГИП любой компании SaaS
+    правил чек-лист всех остальных). Компании принадлежит свой шаблон
+    (``company``); ``company IS NULL`` — системный шаблон: он служит
+    резервом для компаний без своего активного и правится только
+    superuser'ом (правило в ``waves.domain.dod``). Разрешение активного:
+    свой активный компании, иначе системный (``get_active_template``).
+    Включение нового снимает ``is_active`` с активного того же скоупа
+    (сервис ``activate_dod_template``), а частичные уникальные индексы
+    ``uniq_active_dod_template_company``/``_global`` не дают обойти правило
+    в обход сервиса. Комплект получает **снимок** пунктов при создании:
     правка шаблона уже собранные комплекты не меняет.
     """
 
@@ -282,6 +289,17 @@ class DoDTemplate(models.Model):
         verbose_name="Область применения",
     )
     is_active = models.BooleanField(default=False, verbose_name="Активный")
+    # Компания-владелец шаблона (M-1, аудит 2026-12-20). NULL — системный
+    # шаблон (сид миграции 0003 остаётся системным): резервный активный для
+    # компаний без своего и эталон набора пунктов. Правит — только superuser.
+    company = models.ForeignKey(
+        'storage.Company',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='dod_templates',
+        verbose_name="Компания-владелец",
+    )
     # Сид активного шаблона создаётся миграцией без пользователя,
     # поэтому автор допускает NULL (спека §2.2 поле не оговаривает).
     created_by = models.ForeignKey(
@@ -299,13 +317,23 @@ class DoDTemplate(models.Model):
         ordering = ['name', 'pk']
         verbose_name = "Шаблон контроля готовности"
         verbose_name_plural = "Шаблоны контроля готовности"
+        indexes = [
+            models.Index(fields=['company', 'is_active']),
+        ]
         constraints = [
-            # Активный шаблон один (спека §2.2): частичный уникальный
-            # индекс по булеву полю — в PostgreSQL это WHERE is_active.
+            # Активный шаблон — один НА КОМПАНИЮ (спека §2.2 + M-1): два
+            # частичных уникальных индекса вместо прежнего глобального.
+            # Company-скоуп: одна активная строка на компанию.
+            models.UniqueConstraint(
+                fields=['company'],
+                condition=models.Q(is_active=True),
+                name='uniq_active_dod_template_company',
+            ),
+            # Системный скоуп: не более одного активного шаблона с NULL-компанией.
             models.UniqueConstraint(
                 fields=['is_active'],
-                condition=models.Q(is_active=True),
-                name='uniq_active_dod_template',
+                condition=models.Q(is_active=True, company__isnull=True),
+                name='uniq_active_dod_template_global',
             ),
         ]
 

@@ -540,12 +540,36 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
     created_count = 0
     skipped_count = 0
     queued_count = 0
+    parse_errors = 0
     limit_reached = False
     for raw in raws:
         if limit and accepted_today >= limit:
             limit_reached = True
             break
-        email, created = create_incoming_email(account, raw)
+        # Аудит 2026-12-20 (M-4): «отравленное» письмо не должно останавливать
+        # ящик навсегда. Исключение разбора/записи одного письма (битая
+        # кодировка, заголовок сверх лимитов, IntegrityError на дедупе и
+        # прочее вне MailConnectionError) раньше вылетало из цикла: watermark
+        # не сохранялся, и на следующем тике то же письмо выбиралось снова —
+        # сбор ящика замирал без алерта (счётчик останова растёт только на
+        # MailConnectionError/MailSecretKeyError). Теперь письмо пропускается
+        # с WARNING (без тела письма — только UID и ящик), остальные письма
+        # цикла сохраняются, watermark по циклу двигается штатно.
+        try:
+            email, created = create_incoming_email(account, raw)
+        except MailConnectionError:
+            raise
+        except Exception as error:  # noqa: BLE001 — изоляция одного письма
+            parse_errors += 1
+            logger.warning(
+                'Сбор почты: письмо UID %s ящика %s не принято (%s: %s) — '
+                'пропущено, сбор продолжается',
+                getattr(raw, 'uid', '?'),
+                account.pk,
+                type(error).__name__,
+                error,
+            )
+            continue
         if created:
             created_count += 1
             accepted_today += 1
@@ -566,6 +590,10 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
         'created': created_count,
         'skipped': skipped_count,
         'queued': queued_count,
+        # Аудит 2026-12-20 (M-4): письма, отклонённые разбором/записью
+        # (изоляция одного письма). Ненулевое значение — повод для
+        # владельца проверить ящик, но сбор при этом не останавливается.
+        'parse_errors': parse_errors,
     }
     if limit_reached:
         report.update({

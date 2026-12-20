@@ -137,10 +137,10 @@ class DoDTemplateServiceTests(DoDTemplateTestBase):
         first = self._template('Первый')
         second = self._template('Второй')
         dod.activate_dod_template(self.gip, first)
-        self.assertEqual(dod.get_active_template().pk, first.pk)
+        self.assertEqual(dod.get_active_template(self.company).pk, first.pk)
 
         dod.activate_dod_template(self.admin, second)
-        self.assertEqual(dod.get_active_template().pk, second.pk)
+        self.assertEqual(dod.get_active_template(self.company).pk, second.pk)
         first.refresh_from_db()
         self.assertFalse(first.is_active)
 
@@ -148,11 +148,17 @@ class DoDTemplateServiceTests(DoDTemplateTestBase):
         template = self._template()
         dod.activate_dod_template(self.gip, template)
         dod.deactivate_dod_template(self.gip, template)
-        self.assertIsNone(dod.get_active_template())
+        # M-1: без своего активного компания получает системный резерв.
+        fallback = dod.get_active_template(self.company)
+        self.assertIsNotNone(fallback)
+        self.assertIsNone(fallback.company_id)
+        # Системный шаблон гасит только superuser — тогда активного нет.
+        dod.deactivate_dod_template(self.admin, fallback)
+        self.assertIsNone(dod.get_active_template(self.company))
         with self.assertRaisesMessage(
             ValueError, 'Активный шаблон контроля готовности не задан',
         ):
-            dod.require_active_template()
+            dod.require_active_template(self.company)
 
     def test_single_active_template_enforced_by_db(self):
         first = self._template('Первый')
@@ -285,6 +291,93 @@ class DoDTemplateServiceTests(DoDTemplateTestBase):
         self._template('Второй')
         with self.assertNumQueries(1):
             rows = {row.name: row.items_count
-                    for row in dod.list_dod_templates()}
+                    for row in dod.list_dod_templates(self.company)}
         self.assertEqual(rows['Первый'], 2)
         self.assertEqual(rows['Второй'], 2)
+
+
+class DoDTemplateCompanyScopeTests(DoDTemplateTestBase):
+    """M-1 (аудит 2026-12-20): шаблоны контроля готовности — на компанию.
+
+    Раньше шаблон был один на весь SaaS: админ/ГИП любой компании правил
+    чек-лист гейта всех остальных. Теперь шаблон принадлежит компании
+    (``DoDTemplate.company``), ``company IS NULL`` — системный (сид 0003),
+    правится только superuser'ом и служит резервным активным.
+    """
+
+    def _other_company_gip(self):
+        company = Company.objects.create(name='Компания соседей')
+        gip = User.objects.create_user('gip_other_dod', password='pass')
+        UserProfile.objects.update_or_create(
+            user=gip, defaults={'role': 'gip', 'company': company},
+        )
+        return company, gip
+
+    def test_created_template_belongs_to_user_company(self):
+        template = self._template('Свой шаблон')
+        self.assertEqual(template.company_id, self.company.pk)
+
+    def test_active_template_prefers_own_company_over_system(self):
+        # Свой активный компании перекрывает системный (компания NULL).
+        own = self._template('Свой шаблон')
+        dod.activate_dod_template(self.gip, own)
+        self.assertEqual(dod.get_active_template(self.company).pk, own.pk)
+        # Системный активный при этом не трогается — он резерв для других.
+        system_active = dod.get_active_template(None)
+        if system_active is not None:
+            self.assertIsNone(system_active.company_id)
+
+    def test_company_without_own_template_falls_back_to_system(self):
+        # Системный сид активен; компания соседей без своего шаблона
+        # собирает комплекты по системному активному.
+        other_company, _other_gip = self._other_company_gip()
+        own = self._template('Шаблон первой компании')
+        dod.activate_dod_template(self.gip, own)
+        active = dod.get_active_template(other_company)
+        self.assertIsNotNone(active)
+        self.assertIsNone(active.company_id)
+
+    def test_foreign_gip_cannot_edit_or_activate_foreign_template(self):
+        _other_company, other_gip = self._other_company_gip()
+        own = self._template('Шаблон первой компании')
+        with self.assertRaisesMessage(
+            PermissionDenied, 'другой организации',
+        ):
+            dod.update_dod_template(other_gip, own, name='Взлом')
+        with self.assertRaisesMessage(
+            PermissionDenied, 'другой организации',
+        ):
+            dod.activate_dod_template(other_gip, own)
+        own.refresh_from_db()
+        self.assertEqual(own.name, 'Шаблон первой компании')
+        self.assertFalse(own.is_active)
+
+    def test_foreign_gip_cannot_touch_system_template(self):
+        _other_company, other_gip = self._other_company_gip()
+        # Системный шаблон создаёт superuser без компании (сигнал профиля
+        # привязывает нового superuser к первой компании — снимаем привязку).
+        UserProfile.objects.filter(user=self.admin).update(company=None)
+        root = User.objects.get(pk=self.admin.pk)
+        system_template = dod.create_dod_template(
+            root, 'Системный шаблон правки',
+            items=[{'label': 'Пункт', 'kind': DoDKind.CUSTOM}],
+        )
+        # Суперюзер без компании создаёт системный шаблон (company NULL).
+        self.assertIsNone(system_template.company_id)
+        with self.assertRaises(PermissionDenied):
+            dod.update_dod_template(other_gip, system_template, name='Взлом')
+        with self.assertRaises(PermissionDenied):
+            dod.activate_dod_template(other_gip, system_template)
+
+    def test_list_templates_hides_foreign_companies(self):
+        other_company, other_gip = self._other_company_gip()
+        self._template('Шаблон первой')
+        dod.create_dod_template(
+            other_gip, 'Шаблон соседей',
+            items=[{'label': 'Пункт', 'kind': DoDKind.CUSTOM}],
+        )
+        foreign_names = {
+            row.name for row in dod.list_dod_templates(other_company)
+        }
+        self.assertIn('Шаблон соседей', foreign_names)
+        self.assertNotIn('Шаблон первой', foreign_names)

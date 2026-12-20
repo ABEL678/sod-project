@@ -439,13 +439,15 @@ def _composition_sections(increment: Increment) -> list[Section]:
     )
 
 
-def _sync_section_readiness(increment: Increment) -> None:
+def _sync_section_readiness(increment: Increment, company=None) -> None:
     """Собрать пункты «Готовность раздела» по составу комплекта.
 
     Состав мог измениться (добавили или убрали версию документа):
     пункт готовности заводится на каждый раздел состава и снимается с
     разделов, которых в составе не осталось. Уже закрытые пункты
     сохраняются — пересобираются только набор и подписи новых.
+    M-1 (аудит 2026-12-20): подписи берутся из активного шаблона
+    КОМПАНИИ комплекта (``company``), иначе из системного.
     """
     sections = _composition_sections(increment)
     section_ids = {section.pk for section in sections}
@@ -463,7 +465,7 @@ def _sync_section_readiness(increment: Increment) -> None:
     missing = [s for s in sections if s.pk not in existing]
     if not missing:
         return
-    template = dod.get_active_template()
+    template = dod.get_active_template(company)
     template_items = dod.template_section_items(template) if template else {}
     last_order = (
         increment.dod_items.aggregate(last=Max('order'))['last'] or 0
@@ -489,15 +491,16 @@ def _sync_section_readiness(increment: Increment) -> None:
     )
 
 
-def _build_dod_snapshot(increment: Increment) -> None:
+def _build_dod_snapshot(increment: Increment, company=None) -> None:
     """Снимок гейта из активного шаблона + пункты готовности разделов.
 
     Пункты «Готовность раздела» из шаблона не копируются как есть: они
     разворачиваются по разделам фактического состава (спека §2.2,
     сценарий ГИПа), подпись и обязательность берутся из шаблона, если
     раздел там заведён.
+    M-1 (аудит 2026-12-20): активный шаблон — компании комплекта.
     """
-    template = dod.require_active_template()
+    template = dod.require_active_template(company)
     items = [
         item for item in dod.template_items(template)
         if item.kind != DoDKind.SECTION_READINESS
@@ -549,7 +552,8 @@ def create_increment(
         raise ValueError('Название комплекта не должно превышать 255 символов')
     versions = _load_versions(project, version_ids)
     # Активный шаблон проверяем до создания записи: без него чек-листа нет.
-    dod.require_active_template()
+    # М-1 (аудит 2026-12-20): активный шаблон — компании проекта.
+    dod.require_active_template(project.company)
 
     with transaction.atomic():
         number = _allocate_increment_number(project)
@@ -568,7 +572,7 @@ def create_increment(
             IncrementItem(increment=increment, document_version=version)
             for version in versions
         )
-        _build_dod_snapshot(increment)
+        _build_dod_snapshot(increment, project.company)
         # §7.2: реестр — источник истины о соответствии. В той же транзакции.
         register_increment(increment)
     logger.info(
@@ -607,7 +611,7 @@ def add_item(
                 )
         except IntegrityError as exc:
             raise ValueError('Эта версия уже входит в комплект') from exc
-        _sync_section_readiness(increment)
+        _sync_section_readiness(increment, increment.project.company)
     logger.info(
         "add_item: user=%s increment=%s version=%s",
         user.pk, increment.pk, document_version.pk,
@@ -637,7 +641,7 @@ def remove_item(
         ).delete()
         if not deleted:
             raise ValueError('Эта версия не входит в комплект')
-        _sync_section_readiness(increment)
+        _sync_section_readiness(increment, increment.project.company)
     logger.info(
         "remove_item: user=%s increment=%s version=%s",
         user.pk, increment.pk, document_version.pk,

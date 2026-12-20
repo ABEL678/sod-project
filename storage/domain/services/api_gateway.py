@@ -223,120 +223,130 @@ def sync_issues(
     было бы обойти, вызвав сервис напрямую.
     """
     synced = []
-    for index, item in enumerate(issues_data):
-        status = item.get("status") or "NEW"
-        external_id = (item.get("external_id") or "").strip() or None
-        refusal = external_channel_status_rejection(status)
-        if refusal:
-            if rejected is None:
-                raise ValueError(refusal)
-            rejected.append({
-                "index": index,
-                "external_id": external_id or "",
-                "document_code": item.get("document_code") or "",
-                "reason": EXTERNAL_CLOSE_FORBIDDEN_REASON,
-                "detail": refusal,
-            })
-            continue
-
-        document = Document.objects.filter(
-            project=project,
-            code=item["document_code"],
-            is_deleted=False,
-        ).first()
-        if document is None:
-            raise ValidationError({
-                f"issues[{index}].document_code": (
-                    "Документ с таким кодом не найден в проекте"
-                ),
-            })
-        if not check_issue_permission(user, document):
-            raise PermissionDenied(
-                "Нет прав на синхронизацию замечаний к документу"
-            )
-
-        text = (item.get("issue_text") or "").strip()
-        if not text:
-            raise ValidationError({
-                f"issues[{index}].issue_text": "Текст замечания обязателен",
-            })
-
-        if external_id:
-            issue = (
-                Issue.objects.filter(
-                    document__project=project,
-                    external_id=external_id,
-                )
-                .order_by("-created_at")
-                .first()
-            )
-        else:
-            issue = (
-                Issue.objects.filter(
-                    document=document,
-                    description=text,
-                )
-                .order_by("-created_at")
-                .first()
-            )
-
-        if issue is not None:
-            # Вторая сторона того же решения: канал не переоткрывает и не
-            # меняет терминальное состояние. Элемент без ``status``
-            # трактуется как ``NEW`` — раньше он обнулял ``closed_at``/
-            # ``closed_by`` у закрытого замечания и отменял решение человека.
-            # Отказ — по элементу, до любой записи (аудит §2.2/§3.2).
-            terminal_refusal = external_channel_terminal_rejection(
-                issue.status, status,
-            )
-            if terminal_refusal:
+    # Аудит 2026-12-20 (M-2): приём пакета — «ноль записи на отказ», как у
+    # остальных маршрутов спайна (apply_backlog/apply_assignment/
+    # apply_release_stage). Раньше ValidationError/PermissionDenied в
+    # середине пакета оставляли уже записанные элементы: клиент получал
+    # 400/403, не зная, что часть пакета применена. Вся запись — в одной
+    # транзакции: отказ по любому элементу откатывает её целиком;
+    # per-element отказы (закрытие/переоткрытие каналом) — это
+    # «пропустить и продолжить», они записи не создают и атомарности не
+    # ломают.
+    with transaction.atomic():
+        for index, item in enumerate(issues_data):
+            status = item.get("status") or "NEW"
+            external_id = (item.get("external_id") or "").strip() or None
+            refusal = external_channel_status_rejection(status)
+            if refusal:
                 if rejected is None:
-                    raise ValueError(terminal_refusal)
+                    raise ValueError(refusal)
                 rejected.append({
                     "index": index,
                     "external_id": external_id or "",
                     "document_code": item.get("document_code") or "",
-                    "reason": EXTERNAL_REOPEN_FORBIDDEN_REASON,
-                    "detail": terminal_refusal,
+                    "reason": EXTERNAL_CLOSE_FORBIDDEN_REASON,
+                    "detail": refusal,
                 })
                 continue
 
-        if issue is None:
-            issue = create_issue(
-                user,
-                document,
-                text,
-                page_number=item.get("page_number"),
-                x_ratio=item.get("x_ratio"),
-                y_ratio=item.get("y_ratio"),
-            )
-            if external_id:
-                issue.external_id = external_id
-                issue.save(update_fields=["external_id"])
-        else:
-            update_fields = []
-            if issue.description != text:
-                issue.description = text
-                update_fields.append("description")
-            if external_id and issue.external_id != external_id:
-                issue.external_id = external_id
-                update_fields.append("external_id")
-            if issue.document_id != document.pk:
-                issue.document = document
-                issue.version = None
-                update_fields.extend(["document", "version"])
-            if item.get("page_number") is not None:
-                issue.page_number = item["page_number"]
-                issue.x_ratio = item["x_ratio"]
-                issue.y_ratio = item["y_ratio"]
-                update_fields.extend(
-                    ["page_number", "x_ratio", "y_ratio"]
+            document = Document.objects.filter(
+                project=project,
+                code=item["document_code"],
+                is_deleted=False,
+            ).first()
+            if document is None:
+                raise ValidationError({
+                    f"issues[{index}].document_code": (
+                        "Документ с таким кодом не найден в проекте"
+                    ),
+                })
+            if not check_issue_permission(user, document):
+                raise PermissionDenied(
+                    "Нет прав на синхронизацию замечаний к документу"
                 )
-            if update_fields:
-                issue.save(update_fields=update_fields)
-        if status != issue.status:
-            issue = update_issue_status(user, issue, status)
-        synced.append(issue)
+
+            text = (item.get("issue_text") or "").strip()
+            if not text:
+                raise ValidationError({
+                    f"issues[{index}].issue_text": "Текст замечания обязателен",
+                })
+
+            if external_id:
+                issue = (
+                    Issue.objects.filter(
+                        document__project=project,
+                        external_id=external_id,
+                    )
+                    .order_by("-created_at")
+                    .first()
+                )
+            else:
+                issue = (
+                    Issue.objects.filter(
+                        document=document,
+                        description=text,
+                    )
+                    .order_by("-created_at")
+                    .first()
+                )
+
+            if issue is not None:
+                # Вторая сторона того же решения: канал не переоткрывает и не
+                # меняет терминальное состояние. Элемент без ``status``
+                # трактуется как ``NEW`` — раньше он обнулял ``closed_at``/
+                # ``closed_by`` у закрытого замечания и отменял решение человека.
+                # Отказ — по элементу, до любой записи (аудит §2.2/§3.2).
+                terminal_refusal = external_channel_terminal_rejection(
+                    issue.status, status,
+                )
+                if terminal_refusal:
+                    if rejected is None:
+                        raise ValueError(terminal_refusal)
+                    rejected.append({
+                        "index": index,
+                        "external_id": external_id or "",
+                        "document_code": item.get("document_code") or "",
+                        "reason": EXTERNAL_REOPEN_FORBIDDEN_REASON,
+                        "detail": terminal_refusal,
+                    })
+                    continue
+
+            if issue is None:
+                issue = create_issue(
+                    user,
+                    document,
+                    text,
+                    page_number=item.get("page_number"),
+                    x_ratio=item.get("x_ratio"),
+                    y_ratio=item.get("y_ratio"),
+                )
+                if external_id:
+                    issue.external_id = external_id
+                    issue.save(update_fields=["external_id"])
+            else:
+                update_fields = []
+                if issue.description != text:
+                    issue.description = text
+                    update_fields.append("description")
+                if external_id and issue.external_id != external_id:
+                    issue.external_id = external_id
+                    update_fields.append("external_id")
+                if issue.document_id != document.pk:
+                    issue.document = document
+                    issue.version = None
+                    update_fields.extend(["document", "version"])
+                if item.get("page_number") is not None:
+                    issue.page_number = item["page_number"]
+                    issue.x_ratio = item["x_ratio"]
+                    issue.y_ratio = item["y_ratio"]
+                    update_fields.extend(
+                        ["page_number", "x_ratio", "y_ratio"]
+                    )
+                if update_fields:
+                    issue.save(update_fields=update_fields)
+            if status != issue.status:
+                issue = update_issue_status(user, issue, status)
+            synced.append(issue)
     return synced
 
 

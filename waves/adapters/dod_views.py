@@ -13,11 +13,12 @@
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views import View
 
 from storage.domain.models import Section
-from storage.domain.services import get_accessible_projects
+from storage.domain.services import get_accessible_projects, get_user_company
 
 from waves.adapters.common import form_error_status
 from waves.domain import dod
@@ -35,6 +36,31 @@ def _can_manage(request) -> bool:
 def _guard(request):
     if not _can_manage(request):
         raise PermissionDenied(dod.MANAGE_TEMPLATES_ERROR)
+
+
+def _user_company(request):
+    """Компания страницы (M-1, аудит 2026-12-20): компания из профиля."""
+    return get_user_company(request.user)
+
+
+def _load_template(request, pk):
+    """Шаблон страницы с изоляцией по компании (M-1).
+
+    Свои шаблоны компании и системные (для superuser); чужие компании и
+    системные для не-суперпользователя — 404 (неотличимо от несуществующих).
+    """
+    template = get_object_or_404(
+        DoDTemplate.objects.select_related('company'),
+        pk=pk,
+    )
+    if template.company_id is None:
+        if not request.user.is_superuser:
+            raise Http404('Шаблон не найден')
+        return template
+    company = _user_company(request)
+    if company is None or template.company_id != company.pk:
+        raise Http404('Шаблон не найден')
+    return template
 
 
 def _accessible_sections(user):
@@ -150,7 +176,7 @@ class DoDTemplateListView(LoginRequiredMixin, View):
 
     def get(self, request):
         _guard(request)
-        templates = list(dod.list_dod_templates())
+        templates = list(dod.list_dod_templates(_user_company(request)))
         for template in templates:
             template.item_list = list(dod.template_items(template))
         return render(request, self.template_name, {
@@ -221,7 +247,7 @@ class DoDTemplateEditView(LoginRequiredMixin, View):
 
     def get(self, request, pk):
         _guard(request)
-        template = get_object_or_404(DoDTemplate, pk=pk)
+        template = _load_template(request, pk)
         return render(
             request, self.template_name,
             _form_context(request, template=template),
@@ -229,7 +255,7 @@ class DoDTemplateEditView(LoginRequiredMixin, View):
 
     def post(self, request, pk):
         _guard(request)
-        template = get_object_or_404(DoDTemplate, pk=pk)
+        template = _load_template(request, pk)
         rows = _rows_for(template)
         items = _parse_items(request.POST, rows, request.user)
         form_data = {
@@ -269,7 +295,7 @@ class DoDTemplateActivateView(LoginRequiredMixin, View):
 
     def post(self, request, pk):
         _guard(request)
-        template = get_object_or_404(DoDTemplate, pk=pk)
+        template = _load_template(request, pk)
         try:
             dod.activate_dod_template(request.user, template)
         except (PermissionDenied, ValueError, ValidationError) as exc:
@@ -288,7 +314,7 @@ class DoDTemplateDeactivateView(LoginRequiredMixin, View):
 
     def post(self, request, pk):
         _guard(request)
-        template = get_object_or_404(DoDTemplate, pk=pk)
+        template = _load_template(request, pk)
         try:
             dod.deactivate_dod_template(request.user, template)
         except (PermissionDenied, ValueError, ValidationError) as exc:
