@@ -1,35 +1,20 @@
 {% comment %}
-Треб. 9: раскрываемый ответ выбранного запроса истории — ответ и источники
-(тип, документ, раздел, лист, цитата, score).
+Треб. 9: раскрываемая карточка выбранного запроса истории — вопрос,
+метаданные и источники (тип, документ, раздел, лист, цитата, score).
+FR-9/S-03: сырой текст ответа модели в БД не хранится — вместо него
+честная пометка answer_notice; новый ответ — только новым запросом.
 {% endcomment %}
 <div class="p-2">
   <div class="text-muted mb-1">
     {{ query.created_at|date:"d.m.Y H:i" }}
     {% if query.user %} · {{ query.user.get_full_name|default:query.user.username }}{% endif %}
     {% if query.model %} · модель {{ query.model }}{% endif %}
+    {% if query.llm_call %} · провайдер {{ query.llm_call.provider }} · статус вызова: {{ query.llm_call.get_status_display }}{% endif %}
   </div>
   <div class="fw-semibold small mb-1">«{{ query.question }}»</div>
 
-  {# UI-аудит (треб. 6.2): ответ раскрывается блоками справки. #}
-  {# Для старых записей без структуры весь текст попадёт в блок «Ответ». #}
-  {% if sections.answer %}
-    <div class="small mb-2">
-      <span class="text-muted">Ответ:</span>
-      <div class="border rounded p-2 bg-white" style="white-space: pre-wrap;">{{ sections.answer }}</div>
-    </div>
-  {% endif %}
-  {% if sections.conclusions %}
-    <div class="small mb-2">
-      <span class="text-muted">Выводы:</span>
-      <div class="border rounded p-2 bg-white" style="white-space: pre-wrap;">{{ sections.conclusions }}</div>
-    </div>
-  {% endif %}
-  {% if sections.recommendations %}
-    <div class="small mb-2">
-      <span class="text-muted">Рекомендации:</span>
-      <div class="border rounded p-2 bg-white" style="white-space: pre-wrap;">{{ sections.recommendations }}</div>
-    </div>
-  {% endif %}
+  {# FR-9/S-03: сырой ответ/выводы/рекомендации LLM не хранятся. #}
+  <div class="alert alert-light border small mb-2 py-1 px-2">{{ answer_notice }}</div>
 
   {% if not groups %}
     <div class="small text-muted">Источников нет.</div>

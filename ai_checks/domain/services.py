@@ -41,6 +41,10 @@ from ai_checks.domain.models import (
     ProjectDocumentChunk,
     RagQuery,
 )
+from ai_checks.domain.privacy import (
+    RAG_ANSWER_NOT_STORED_NOTICE,
+    REPORT_SUMMARY_NOT_STORED_NOTICE,
+)
 from ai_checks.ports.embedding import EmbeddingService
 from storage.domain.models import DesignTask, Document, DocumentVersion, Project
 
@@ -420,7 +424,9 @@ def rag_answer(
     опционально section_code) и по InternalChunk (tenant_scope 8.2:
     project/company + глобальные) → объединение, сортировка по score,
     top_k → LLM-синтез с цитатами [N] → запись RagQuery (история,
-    треб. 9). Возвращает {answer, sources}.
+    треб. 9). Возвращает {answer, sources}. FR-9: текст ответа модели
+    возвращается вызывающему, но в БД не сохраняется (в истории —
+    вопрос, источники, модель и ссылка на журнал вызова llm_call).
 
     Формат sources (треб. 6): [{type, document_title, section_code,
     page, text, score}]; дополнительно chunk_id/tenant_scope для UI.
@@ -601,6 +607,9 @@ def rag_answer(
 
     answer = RAG_NO_INFO_ANSWER
     used_model = model or ''
+    # S-03: ссылка на журнал вызова (метаданные) для истории; сам текст
+    # ответа модели в БД не сохраняется (FR-9).
+    call_log = None
     if sources or matrix_summary_text:
         # Формируем контекст для LLM-синтеза.
         source_lines = []
@@ -743,9 +752,9 @@ def rag_answer(
         user=user if getattr(user, 'is_authenticated', user is not None) else None,
         project_id=project_id,
         question=question,
-        answer=answer,
         sources=clean_sources,
         model=used_model[:100],
+        llm_call=call_log,
     )
 
     return {
@@ -909,8 +918,11 @@ def generate_gip_report(
     """Сводка ЗАМЕЧАНИЙ проекта для ГИПа за период (Issue, не находки ИИ).
 
     payload: {total_issues, by_status (open/progress/review/closed),
-    overdue_count, by_assignee, by_document, top_issues, summary}.
-    Резюме — LLM по агрегатам; при сбое — «Резюме недоступно (ошибка LLM)».
+    overdue_count, by_assignee, by_document, top_issues} — только
+    детерминированные агрегаты. Вызов LLM ведёт журнал LLMCallLog
+    (учёт/лимиты, llm_call), но текст его резюме не хранится (FR-9):
+    ключей summary/llm_summary в payload нет, для нового резюме отчёт
+    формируется заново. При сбое/останове вызова статус — в llm_call.
     """
     if period_start > period_end:
         raise ValueError('Начало периода позже конца')
@@ -1010,17 +1022,14 @@ def generate_gip_report(
             company_id=company_id,
         )
     )
-    summary = LLM_ERROR_SUMMARY
     if limit_violation is not None:
-        summary = f'Резюме недоступно: {limit_violation.message}'
         logger.warning(
             'Отчёт ГИПа остановлен лимитом (%s)', limit_violation.code,
         )
-    elif error is None:
-        summary = response.text
 
+    # S-03/FR-9: сырой текст резюме модели в payload не сохраняется —
+    # только детерминированные агрегаты; метаданные вызова — в llm_call.
     payload = dict(aggregates)
-    payload['summary'] = summary
     return GeneratedReport.objects.create(
         project=project,
         period=f'{period_start.isoformat()}..{period_end.isoformat()}',
@@ -1095,26 +1104,12 @@ def _report_title(report) -> str:
     )
 
 
-def _report_summary_text(report) -> str:
-    payload = report.payload or {}
-    lines = [
-        f'Всего замечаний: {payload.get("total_issues", 0)}',
-        f'Просрочено: {payload.get("overdue_count", 0)}',
-        'По статусам: ' + ', '.join(
-            f'{ISSUE_GROUP_LABELS[group]}: '
-            f'{payload.get("by_status", {}).get(group, 0)}'
-            for group in ISSUE_GROUP_ORDER
-        ),
-        f'Резюме: {payload.get("summary", "")}',
-    ]
-    return '\n'.join(lines)
-
-
 def _report_conclusions(report) -> list[str]:
     """Выводы для экспорта (треб. 12): короткие тезисы из агрегатов.
 
     Детерминированные (без LLM) — чтобы PDF/Word не зависели от сбоев
-    синтеза; резюме LLM печатается отдельным блоком.
+    синтеза; сырой текст резюме LLM в отчёте не хранится и не печатается
+    (FR-9), поэтому экспорт опирается только на агрегаты.
     """
     payload = report.payload or {}
     conclusions: list[str] = []
@@ -1350,12 +1345,9 @@ def gip_report_pdf(report) -> bytes:
         'meta',
     ))
 
-    # 2) Краткое резюме (LLM; при сбое — деградация, см. generate_gip_report).
-    story.append(_para('Краткое резюме', 'h2'))
-    summary_text = str(payload.get('summary', '')) or '—'
-    for paragraph in summary_text.split('\n'):
-        if paragraph.strip():
-            story.append(_para(paragraph.strip(), 'body'))
+    # 2) Резюме модели в отчёте не хранится (FR-9): честная пометка,
+    # агрегаты и детерминированные выводы — ниже.
+    story.append(_para(REPORT_SUMMARY_NOT_STORED_NOTICE, 'meta'))
 
     # 3) Статистика: по статусам + по ответственным.
     story.append(_para('Статистика', 'h2'))
@@ -1496,12 +1488,8 @@ def gip_report_docx(report) -> bytes:
         f'Автор: {author}',
     )
 
-    # Краткое резюме (LLM).
-    document.add_heading('Резюме (LLM)', level=2)
-    summary_text = str(payload.get('summary', '')) or '—'
-    for paragraph in summary_text.split('\n'):
-        if paragraph.strip():
-            document.add_paragraph(paragraph.strip())
+    # Резюме модели в отчёте не хранится (FR-9): честная пометка.
+    document.add_paragraph(REPORT_SUMMARY_NOT_STORED_NOTICE)
 
     # Статистика: по статусам + по ответственным.
     document.add_heading('Статистика', level=2)
@@ -1865,16 +1853,15 @@ def knowledge_documents(project):
 def rag_report_pdf(query) -> bytes:
     """Справка ИИ-поиска в PDF (треб. 6.3) — reportlab/platypus.
 
-    Блоки справки (треб. 6.1/6.2): Вопрос, Ответ, Источники, Выводы,
-    Рекомендации. Источники берутся из снимка query.sources (JSON) на
-    момент запроса. Шрифт с кириллицей — общий реестр
-    _register_cyrillic_font (как у отчёта ГИПу).
+    FR-9/S-03: сырой текст ответа модели в БД не хранится, поэтому
+    справка печатает вопрос, метаданные (автор, дата, модель), снимок
+    источников query.sources (JSON) на момент запроса и честную пометку
+    вместо ответа/выводов/рекомендаций LLM.
 
     Оформление:
     - Шапка в виде таблицы с фоном #E8ECF1;
     - Блок «Вопрос» — выделенный (backColor='#F5F7FA');
     - Источники — таблицей (№ | Документ | Лист/раздел | Цитата);
-    - Рекомендации — с рамкой (BOX #3D5A98);
     - Подвал: «Сформировано автоматически… · Стр. N из M».
     """
     import io
@@ -1895,7 +1882,6 @@ def rag_report_pdf(query) -> bytes:
     accent = colors.HexColor('#3D5A98')
     header_bg = colors.HexColor('#E8ECF1')
     question_bg = colors.HexColor('#F5F7FA')
-    recommendation_bg = colors.HexColor('#F0F4FA')
     grid = colors.HexColor('#B9C2CC')
 
     styles = {
@@ -1943,7 +1929,6 @@ def rag_report_pdf(query) -> bytes:
         """Убирает HTML-теги из текста (источники могут содержать <table>...)."""
         return re.sub(r'<[^>]+>', '', str(text or ''))
 
-    sections = parse_rag_sections(query.answer)
     author = _user_label(query.user)
     project = query.project
     today_str = timezone.localdate().strftime('%d.%m.%Y')
@@ -2009,7 +1994,7 @@ def rag_report_pdf(query) -> bytes:
 
     # === БЛОК «ВОПРОС» (выделенный) ===
     story.append(Paragraph('Вопрос', styles['h2']))
-    question_text = sections.get('question') or '—'
+    question_text = query.question or '—'
     q_table = Table(
         [[Paragraph(_esc(question_text), styles['question'])]],
         colWidths=A4[0] - 36 * mm,
@@ -2022,12 +2007,11 @@ def rag_report_pdf(query) -> bytes:
     story.append(q_table)
     story.append(Spacer(1, 8 * mm))
 
-    # === БЛОК «ОТВЕТ» ===
+    # === БЛОК «ОТВЕТ»: сырой ответ модели не хранится (FR-9) ===
     story.append(Paragraph('Ответ', styles['h2']))
-    answer_text = sections.get('answer') or '—'
-    for paragraph in answer_text.split('\n'):
-        if paragraph.strip():
-            story.append(Paragraph(_esc(paragraph.strip()), styles['body']))
+    story.append(Paragraph(
+        _esc(RAG_ANSWER_NOT_STORED_NOTICE), styles['body'],
+    ))
     story.append(Spacer(1, 8 * mm))
 
     # === БЛОК «ИСТОЧНИКИ» (таблицей) ===
@@ -2087,30 +2071,6 @@ def rag_report_pdf(query) -> bytes:
         ]))
         story.append(source_table)
     story.append(Spacer(1, 8 * mm))
-
-    # === БЛОК «ВЫВОДЫ» ===
-    story.append(Paragraph('Выводы', styles['h2']))
-    conclusions_text = sections.get('conclusions') or '—'
-    for paragraph in conclusions_text.split('\n'):
-        if paragraph.strip():
-            story.append(Paragraph(_esc(paragraph.strip()), styles['body']))
-    story.append(Spacer(1, 8 * mm))
-
-    # === БЛОК «РЕКОМЕНДАЦИИ» (с рамкой) ===
-    story.append(Paragraph('Рекомендации', styles['h2']))
-    rec_text = sections.get('recommendations') or '—'
-    rec_table = Table(
-        [[Paragraph(_esc(rec_text), styles['body'])]],
-        colWidths=A4[0] - 36 * mm,
-    )
-    rec_table.setStyle(TableStyle([
-        ('BOX', (0, 0), (-1, -1), 0.5, accent),
-        ('BACKGROUND', (0, 0), (-1, -1), recommendation_bg),
-        ('PADDING', (0, 0), (-1, -1), 8),
-        ('SPACEBEFORE', (0, 0), (-1, -1), 3),
-        ('SPACBEHIND', (0, 0), (-1, -1), 3),
-    ]))
-    story.append(rec_table)
 
     document.build(story)
     return buffer.getvalue()

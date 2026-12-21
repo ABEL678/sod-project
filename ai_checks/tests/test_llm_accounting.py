@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 from django.contrib.auth.models import User
@@ -636,7 +637,13 @@ class GipReportAccountingIntegrationTests(TestCase):
         provider = FakeLLMProvider(text='Краткое резюме')
         report = self._report(provider)
         self.assertEqual(provider.calls, 1)
-        self.assertEqual(report.payload['summary'], 'Краткое резюме')
+        # S-03/FR-9: текст резюме модели в payload не сохраняется.
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn('llm_summary', report.payload)
+        self.assertNotIn(
+            'Краткое резюме',
+            json.dumps(report.payload, ensure_ascii=False),
+        )
         log = report.llm_call
         self.assertEqual(log.purpose, LLMCallLog.Purpose.GIP_REPORT)
         self.assertEqual(log.cost_est, Decimal('4.0000'))
@@ -672,11 +679,13 @@ class GipReportAccountingIntegrationTests(TestCase):
         report = self._report(provider)
         self.assertEqual(provider.calls, 0)
         self.assertIsInstance(report, GeneratedReport)
-        self.assertIn('Резюме недоступно', report.payload['summary'])
-        self.assertIn('ручная доработка', report.payload['summary'])
+        # S-03/FR-9: резюме в payload нет; причина останова — в журнале.
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn('llm_summary', report.payload)
         log = report.llm_call
         self.assertEqual(log.status, LLMCallLog.Status.STOPPED)
         self.assertEqual(log.stop_reason, llm_limits.COST_COMPANY)
+        self.assertIn('ручная доработка', log.error_message)
         self.assertEqual(log.cost_status, pricing.CostStatus.NOT_APPLICABLE)
         self.assertIsNone(log.cost_est)
 
@@ -684,12 +693,18 @@ class GipReportAccountingIntegrationTests(TestCase):
         AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE,
         AI_LLM_MAX_CALL_COST_USD='1',
     )
-    def test_report_post_call_cost_stop_replaces_summary(self):
+    def test_report_post_call_cost_stop_stores_no_summary(self):
         provider = FakeLLMProvider(text='Дорогое резюме')
         report = self._report(provider)
         self.assertEqual(provider.calls, 1)
-        self.assertNotIn('Дорогое резюме', report.payload['summary'])
-        self.assertIn('ручная доработка', report.payload['summary'])
+        # S-03/FR-9: даже при стопе после вызова текст модели не хранится.
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn('llm_summary', report.payload)
+        self.assertNotIn(
+            'Дорогое резюме',
+            json.dumps(report.payload, ensure_ascii=False),
+        )
         self.assertEqual(report.llm_call.status, LLMCallLog.Status.STOPPED)
         self.assertEqual(report.llm_call.stop_reason, llm_limits.COST_CALL)
+        self.assertIn('ручная доработка', report.llm_call.error_message)
         self.assertEqual(report.llm_call.cost_est, Decimal('4.0000'))

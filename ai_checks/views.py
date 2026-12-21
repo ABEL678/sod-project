@@ -30,6 +30,10 @@ from ai_checks.domain.models import (
     InternalDocument,
     RagQuery,
 )
+from ai_checks.domain.privacy import (
+    RAG_ANSWER_NOT_STORED_NOTICE,
+    REPORT_SUMMARY_NOT_STORED_NOTICE,
+)
 from ai_checks.domain.services import (
     KB_CODE_PREFIX,
     generate_gip_report,
@@ -276,14 +280,17 @@ def rag_history_item(request, project_id: int, pk: int):
         get_accessible_projects(request.user), pk=project_id,
     )
     query = get_object_or_404(
-        RagQuery.objects.filter(project=project).select_related('user'),
+        RagQuery.objects.filter(project=project).select_related(
+            'user', 'llm_call',
+        ),
         pk=pk,
     )
     return render(request, 'ai_checks/_rag_history_detail.html', {
         'project': project,
         'query': query,
-        # UI-аудит (треб. 6.2): блоки справки для записи истории.
-        'sections': parse_rag_sections(query.answer),
+        # FR-9/S-03: сырой ответ модели в БД не хранится — показываем
+        # вопрос, метаданные, источники и честную пометку.
+        'answer_notice': RAG_ANSWER_NOT_STORED_NOTICE,
         'groups': _rag_groups(query.sources or []),
     })
 
@@ -383,7 +390,7 @@ def rag_report_pdf(request, pk: int):
     """Скачивание справки ИИ-поиска в PDF (треб. 6.3, reportlab)."""
     _ensure_enabled()
     query = get_object_or_404(
-        RagQuery.objects.select_related('project', 'user'), pk=pk,
+        RagQuery.objects.select_related('project', 'user', 'llm_call'), pk=pk,
     )
     if query.project_id is not None:
         get_object_or_404(
@@ -488,6 +495,7 @@ def report_generate(request, project_id: int):
         'report': report,
         'error': error,
         'reports': _gip_reports(project),
+        'summary_notice': REPORT_SUMMARY_NOT_STORED_NOTICE,
         'period_label': (
             f'{period_start:%d.%m.%Y} — {period_end:%d.%m.%Y}'
             if report else ''

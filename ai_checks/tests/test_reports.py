@@ -1,6 +1,7 @@
 """Отчёт ГИПу из замечаний (Issue) + экспорт PDF/Word."""
 
 import io
+import json
 from datetime import timedelta
 
 from django.contrib.auth.models import User
@@ -11,7 +12,6 @@ from ai_checks import pdfium_tools
 from ai_checks.adapters.llm_http import StubLLMProvider
 from ai_checks.domain.models import GeneratedReport, LLMCallLog
 from ai_checks.domain.services import (
-    LLM_ERROR_SUMMARY,
     generate_gip_report,
     gip_report_docx,
     gip_report_pdf,
@@ -106,16 +106,21 @@ class GipReportTests(TestCase):
         self.assertEqual(payload['by_document'], {'GIP-DOC': 6})
         self.assertEqual(payload['by_assignee'], {'Иван Петров': 6})
         self.assertLessEqual(len(payload['top_issues']), 7)
-        self.assertTrue(payload['summary'])
-        self.assertIn('замечаний', payload['summary'].lower())
-        self.assertNotIn('находк', payload['summary'].lower())
+        # S-03/FR-9: сырой текст резюме LLM в payload не хранится —
+        # только детерминированные агрегаты.
+        self.assertEqual(set(payload), {
+            'total_issues', 'by_status', 'overdue_count', 'by_assignee',
+            'by_document', 'top_issues',
+        })
+        self.assertNotIn('summary', payload)
+        self.assertNotIn('llm_summary', payload)
         self.assertEqual(
             report.llm_call.purpose, LLMCallLog.Purpose.GIP_REPORT,
         )
         self.assertEqual(report.llm_call.status, LLMCallLog.Status.OK)
 
-    def test_llm_error_summary_text(self):
-        """Ошибка LLM даёт текстовую заглушку и запись ERROR.
+    def test_llm_error_marks_call_error_without_stored_summary(self):
+        """Ошибка LLM: запись ERROR, сырой текст/заглушка в payload нет.
 
         Провайдер внедряется тестом (BrokenProvider), а не берётся из
         окружения: тест герметичен и не ходит в сеть.
@@ -135,11 +140,14 @@ class GipReportTests(TestCase):
             self.user,
             llm_provider=BrokenProvider(),
         )
-        self.assertEqual(report.payload['summary'], LLM_ERROR_SUMMARY)
-        self.assertEqual(
-            report.payload['summary'], 'Резюме недоступно (ошибка LLM)',
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn('llm_summary', report.payload)
+        self.assertNotIn(
+            'Резюме недоступно',
+            json.dumps(report.payload, ensure_ascii=False),
         )
         self.assertEqual(report.llm_call.status, LLMCallLog.Status.ERROR)
+        self.assertIn('нет сети', report.llm_call.error_message)
 
     def test_no_issues_report(self):
         report = generate_gip_report(
@@ -191,6 +199,8 @@ class GipReportTests(TestCase):
         self.assertIn('GIP-DOC', text)
         self.assertIn('Ответственный', text)
         self.assertIn('Новое', text)
+        # S-03/FR-9: экспорт не падает без summary и честно помечает это.
+        self.assertIn('Текст резюме модели не хранится (FR-9)', text)
         # Треб. 12: раздел «Выводы» после сводки (блок 6: «Выводы и рекомендации»).
         self.assertIn('Выводы', text)
 
@@ -211,7 +221,10 @@ class GipReportTests(TestCase):
             for row in table.rows for cell in row.cells
         )
         self.assertIn('Отчет ГИПа по проекту', paragraphs)
-        self.assertIn('Резюме (LLM)', paragraphs)
+        # S-03/FR-9: блока с сырым резюме LLM больше нет, вместо него —
+        # честная пометка; детерминированные выводы сохранены.
+        self.assertNotIn('Резюме (LLM)', paragraphs)
+        self.assertIn('Текст резюме модели не хранится (FR-9)', paragraphs)
         # Треб. 12: раздел «Выводы» после сводки.
         self.assertIn('Выводы', paragraphs)
         self.assertIn('GIP-DOC', tables_text)

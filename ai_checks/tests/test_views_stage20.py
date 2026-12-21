@@ -236,7 +236,8 @@ class ReportHistoryViewTests(MediaIsolationMixin, TestCase):
         GeneratedReport.objects.create(
             project=self.project,
             period=f'{date(2026, 1, 1).isoformat()}..{date(2026, 1, 31).isoformat()}',
-            payload={'total_issues': 0, 'summary': 'Пусто'},
+            # S-03/FR-9: в payload отчёта только детерминированные агрегаты.
+            payload={'total_issues': 0},
             created_by=self.gip,
         )
         response = self.client.get(

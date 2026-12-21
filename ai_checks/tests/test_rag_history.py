@@ -188,7 +188,7 @@ class CrossSourceRagTests(TestCase):
 
     def test_rag_query_saved_on_empty_result(self):
         """Пустой результат тоже попадает в историю."""
-        rag_answer(
+        result = rag_answer(
             self.question,
             self.project.pk,
             self.user,
@@ -200,9 +200,13 @@ class CrossSourceRagTests(TestCase):
         self.assertEqual(query.sources, [])
         # UI-аудит (треб. 6.1): новая формулировка при отсутствии информации.
         self.assertEqual(
-            query.answer,
+            result['answer'],
             'Нет информации в предоставленных источниках',
         )
+        # S-03/FR-9: сырой текст ответа модели в БД не хранится — поля
+        # answer у истории больше нет (остались вопрос/источники/модель).
+        self.assertFalse(hasattr(query, 'answer'))
+        self.assertEqual(query.question, self.question)
 
 
 class ProjectChunkFactory:
@@ -281,7 +285,6 @@ class RagHistoryViewTests(TestCase):
             user=user,
             project=project if project is not None else self.project,
             question=question,
-            answer='Ответ',
             sources=[],
             model=model,
         )

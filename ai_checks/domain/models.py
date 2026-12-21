@@ -281,10 +281,14 @@ class ProjectDocumentChunk(models.Model):
 class RagQuery(models.Model):
     """История ИИ-поиска (треб. 2, 9, 10).
 
-    Одна строка = один запрос пользователя: вопрос, ответ, снимок
-    источников (sources JSON) и модель LLM. Видна всем участникам
-    проекта (треб. 9); поиск/фильтры/пагинация — по этому индексу
-    (треб. 10). Тексты промптов в БД не хранятся (приватность).
+    Одна строка = один запрос пользователя: вопрос, снимок источников
+    (sources JSON), модель LLM и ссылка на журнал вызова (метаданные:
+    провайдер, correlation_id, статус). Видна всем участникам проекта
+    (треб. 9); поиск/фильтры/пагинация — по этому индексу (треб. 10).
+
+    FR-9: сырой текст ответа модели в БД не хранится — он возвращается
+    пользователю в ответе на запрос и не сохраняется ни в одном поле.
+    Тексты промптов в БД также не хранятся.
     """
 
     user = models.ForeignKey(
@@ -304,14 +308,22 @@ class RagQuery(models.Model):
         verbose_name='Проект',
     )
     question = models.TextField(verbose_name='Вопрос')
-    answer = models.TextField(
-        blank=True, verbose_name='Ответ',
-    )
     sources = models.JSONField(
         default=list, blank=True, verbose_name='Источники',
     )
     model = models.CharField(
         max_length=100, blank=True, verbose_name='Модель LLM',
+    )
+    # S-03: допустимые метаданные вызова (провайдер, correlation_id,
+    # статус, стоимость/токены) остаются в журнале LLMCallLog; ссылка
+    # на него не содержит сырого текста ответа.
+    llm_call = models.ForeignKey(
+        'LLMCallLog',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='rag_queries',
+        verbose_name='Вызов LLM',
     )
     created_at = models.DateTimeField(
         auto_now_add=True, db_index=True, verbose_name='Создан',
@@ -335,9 +347,14 @@ class RagQuery(models.Model):
 class GeneratedReport(models.Model):
     """Сгенерированный отчёт для ГИПа (ARCHITECTURE.md, дополнение к 7).
 
-    payload — сводка: total/by_severity/by_document/top_issues + текст
-    резюме. period — ISO-диапазон 'YYYY-MM-DD..YYYY-MM-DD'.
-    Тексты промптов/ответов не хранятся (приватность), только метаданные.
+    payload — только детерминированные агрегаты: total_issues, by_status,
+    overdue_count, by_assignee, by_document, top_issues. period —
+    ISO-диапазон 'YYYY-MM-DD..YYYY-MM-DD'. Ссылка llm_call хранит
+    метаданные вызова (провайдер, модель, correlation_id, статус).
+
+    FR-9: сырой текст резюме модели в payload не хранится (ключей
+    summary/llm_summary нет); для нового резюме отчёт формируется заново.
+    Тексты промптов/ответов не хранятся, только метаданные.
     """
 
     project = models.ForeignKey(
@@ -384,8 +401,10 @@ class GeneratedReport(models.Model):
 class LLMCallLog(models.Model):
     """Журнал вызовов LLM (ARCHITECTURE.md 3.2, Этап 19).
 
-    Правило приватности: тексты промптов и ответов в БД не хранятся —
-    только метаданные вызова; детальные логи — в лог-файле приложения.
+    Правило приватности (FR-9): тексты промптов и ответов модели не
+    хранятся ни в БД, ни в журнале вызовов — только метаданные вызова.
+    Сырые ответы RAG/отчётов запрещены и в RagQuery/GeneratedReport
+    (ранее сохранённые значения очищены миграцией 0019).
     """
 
     class Purpose(models.TextChoices):

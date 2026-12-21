@@ -1,5 +1,6 @@
 """Выбор LLM-модели в UI: параметр model доходит до LLMProvider.complete."""
 
+import json
 from datetime import timedelta
 
 from django.contrib.auth.models import User
@@ -84,7 +85,12 @@ class ModelSelectionServiceTests(TestCase):
         )
         self.assertEqual(len(spy.calls), 1)
         self.assertEqual(spy.calls[0]['model'], 'GigaChat-2-Max')
-        self.assertEqual(report.payload['summary'], 'Ответ выбранной модели')
+        # S-03/FR-9: ответ модели не сохраняется в payload отчёта.
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn(
+            'Ответ выбранной модели',
+            json.dumps(report.payload, ensure_ascii=False),
+        )
         self.assertEqual(
             report.llm_call.model, 'GigaChat-2-Max',
         )

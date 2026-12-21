@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import json
 import os
 import warnings
 from decimal import Decimal
@@ -375,11 +376,14 @@ class GipReportInvalidLimitIntegrationTests(TestCase):
                 llm_provider=provider,
             )
         self.assertEqual(provider.calls, 0)
+        # S-03/FR-9: резюме модели (и заглушки) в payload не хранятся;
+        # причина отказа — в метаданных журнала llm_call.
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn('llm_summary', report.payload)
         self.assertNotIn(
-            'Не должно попасть в отчёт', report.payload['summary'],
+            'Не должно попасть в отчёт',
+            json.dumps(report.payload, ensure_ascii=False),
         )
-        self.assertIn('Резюме недоступно', report.payload['summary'])
-        self.assertIn('Некорректный лимит', report.payload['summary'])
         log = report.llm_call
         self.assertEqual(log.status, LLMCallLog.Status.STOPPED)
         self.assertEqual(log.stop_reason, llm_limits.INVALID_LIMIT)

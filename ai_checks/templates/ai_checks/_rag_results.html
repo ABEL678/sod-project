@@ -1,9 +1,10 @@
 {% comment %}
 Треб. 8 + UI-аудит 6.1–6.3: результаты ИИ-поиска оформлены справкой —
 блоки Вопрос / Ответ / Источники / Выводы / Рекомендации, кнопка
-«Скачать справку (PDF)» (rag_report_pdf), карточки источников с цитатами
-[N] (тип, документ, раздел, лист, цитата). Группировка: документы
-проекта → внутренние стандарты.
+«Скачать вопрос и источники (PDF)» (rag_report_pdf; FR-9: сырой ответ
+модели в БД не хранится, поэтому в PDF его нет), карточки источников
+с цитатами [N] (тип, документ, раздел, лист, цитата). Группировка:
+документы проекта → внутренние стандарты.
 {% endcomment %}
 {% if error %}
   <div class="alert alert-warning py-1 px-2 small mb-2">{{ error }}</div>
@@ -20,8 +21,8 @@
       {% if query_id %}
         <a class="btn btn-sm btn-outline-secondary py-0"
            href="{% url 'ai_checks:rag_report_pdf' query_id %}"
-           title="Скачать справку в PDF (reportlab)">
-          <i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>Скачать справку (PDF)
+           title="Скачать вопрос и источники в PDF (текст ответа модели не хранится — FR-9)">
+          <i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>Скачать вопрос и источники (PDF)
         </a>
       {% endif %}
     </div>
