@@ -25,6 +25,7 @@ from sod_core.env import (
     env_bool,
     env_float,
     env_int,
+    env_llm_limit,
     env_list,
     resolve_secret_key,
 )
@@ -312,15 +313,19 @@ if _raw_llm_price_table:
 #   AI_LLM_MAX_COMPANY_DAILY_COST_USD — суточный потолок компании (USD);
 #   AI_LLM_MAX_CALL_DURATION_SECONDS — потолок длительности вызова (с);
 #   AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS — суточный потолок компании (с).
-AI_LLM_MAX_CALL_COST_USD = env_float('AI_LLM_MAX_CALL_COST_USD', 0.0)
-AI_LLM_MAX_COMPANY_DAILY_COST_USD = env_float(
-    'AI_LLM_MAX_COMPANY_DAILY_COST_USD', 0.0,
+# Сырая строка (env_llm_limit), а не env_float: «глотающий» фолбэк превращал
+# опечатку (abc, 0,5) в 0.0 = «лимит не задан» (fail-open). Некорректное
+# значение доходит до resolve_limits как есть → invalid_settings →
+# fail-closed (invalid_limit до провайдера). Пусто/0 — лимит не задан.
+AI_LLM_MAX_CALL_COST_USD = env_llm_limit('AI_LLM_MAX_CALL_COST_USD')
+AI_LLM_MAX_COMPANY_DAILY_COST_USD = env_llm_limit(
+    'AI_LLM_MAX_COMPANY_DAILY_COST_USD',
 )
-AI_LLM_MAX_CALL_DURATION_SECONDS = env_float(
-    'AI_LLM_MAX_CALL_DURATION_SECONDS', 0.0,
+AI_LLM_MAX_CALL_DURATION_SECONDS = env_llm_limit(
+    'AI_LLM_MAX_CALL_DURATION_SECONDS',
 )
-AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS = env_float(
-    'AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS', 0.0,
+AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS = env_llm_limit(
+    'AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS',
 )
 
 # T1 (план v2 §2.4): AI_SECRET_KEY — ключ Fernet для ключей ИИ-компаний

@@ -30,6 +30,7 @@ from sod_core.env import (
     env_bool,
     env_float,
     env_int,
+    env_llm_limit,
     resolve_secret_key,
 )
 
@@ -102,6 +103,32 @@ class EnvFloatTests(SimpleTestCase):
         with mock.patch.dict(os.environ, {TEST_ENV_NAME: 'zero'}):
             with self.assertLogs('sod_core.env', level='WARNING'):
                 self.assertEqual(env_float(TEST_ENV_NAME, 0.3), 0.3)
+
+
+class EnvLLMLimitTests(SimpleTestCase):
+    """Лимиты LLM: сырая строка, без подмены на 0.0 (иначе fail-open)."""
+
+    def test_valid_and_invalid_values_are_returned_raw(self):
+        for raw, expected in (
+            ('1.5', '1.5'),
+            (' 0.25 ', '0.25'),
+            ('0', '0'),
+            ('abc', 'abc'),
+            ('0,5', '0,5'),
+            ('-1', '-1'),
+            ('nan', 'nan'),
+            ('inf', 'inf'),
+        ):
+            with mock.patch.dict(os.environ, {TEST_ENV_NAME: raw}):
+                self.assertEqual(env_llm_limit(TEST_ENV_NAME), expected)
+
+    def test_empty_whitespace_and_unset_become_empty_string(self):
+        for raw in ('', '   '):
+            with mock.patch.dict(os.environ, {TEST_ENV_NAME: raw}):
+                self.assertEqual(env_llm_limit(TEST_ENV_NAME), '')
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(TEST_ENV_NAME, None)
+            self.assertEqual(env_llm_limit(TEST_ENV_NAME), '')
 
 
 class SecretKeyResolutionTests(SimpleTestCase):

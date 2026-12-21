@@ -10,8 +10,15 @@
 
 from __future__ import annotations
 
+import importlib.util
+import itertools
+import os
+import warnings
 from decimal import Decimal
+from pathlib import Path
+from unittest import mock
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
@@ -34,6 +41,41 @@ from storage.domain.models import (
     Project,
     Section,
 )
+
+# Имена четырёх env-настроек лимитов — для probe-исполнения settings.py.
+LIMIT_ENV_NAMES = (
+    llm_limits.SETTING_CALL_COST,
+    llm_limits.SETTING_COMPANY_COST,
+    llm_limits.SETTING_CALL_DURATION,
+    llm_limits.SETTING_COMPANY_DURATION,
+)
+_SETTINGS_PROBE_SEQ = itertools.count()
+
+
+def _exec_settings_with_limit_env(values: dict[str, str]):
+    """Исполнить ``sod_core/settings.py`` под управляемым окружением лимитов.
+
+    Реальный путь env → settings.py → значение настройки: внешние
+    ``AI_LLM_MAX_*`` игнорируются (снимаются), применяются только ``values``.
+    Отдельный экземпляр модуля не меняет ``django.conf.settings`` процесса.
+    """
+    settings_path = Path(settings.BASE_DIR) / 'sod_core' / 'settings.py'
+    spec = importlib.util.spec_from_file_location(
+        f'sod_core_settings_llm_limit_probe_{next(_SETTINGS_PROBE_SEQ)}',
+        settings_path,
+    )
+    module = importlib.util.module_from_spec(spec)
+    probe_env = {'DJANGO_DEBUG': 'True'}
+    if not os.environ.get('POSTGRES_DB'):
+        probe_env['POSTGRES_DB'] = 'settings-probe'
+    with mock.patch.dict(os.environ, probe_env, clear=False):
+        for name in LIMIT_ENV_NAMES:
+            os.environ.pop(name, None)
+        os.environ.update(values)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            spec.loader.exec_module(module)
+    return module
 
 
 class InvalidLimitSettingsUnitTests(SimpleTestCase):
@@ -142,6 +184,80 @@ class InvalidLimitSettingsUnitTests(SimpleTestCase):
         )
 
 
+class EnvLimitSettingsProbeTests(SimpleTestCase):
+    """R-MAJOR-1: лимиты, заданные через env, не теряют невалидное значение.
+
+    Проверяется реальная цепочка env → ``sod_core/settings.py`` → значение
+    настройки → ``resolve_limits``/``_pre_call_violation`` (не только разбор
+    готовых float). ``env_float`` больше не используется: опечатка не
+    превращается в 0.0 («лимит не задан»), а помечается ``invalid_settings``.
+    """
+
+    SETTINGS_KEYS = InvalidLimitSettingsUnitTests.SETTINGS_KEYS
+    DECIMAL_KEYS = {'call_cost', 'company_cost'}
+
+    def _limits_from_module(self, module):
+        return llm_limits.resolve_limits({
+            key: getattr(module, setting_name)
+            for key, (setting_name, _attr) in self.SETTINGS_KEYS.items()
+        })
+
+    def test_invalid_env_values_fail_closed_for_all_four_settings(self):
+        for key, (setting_name, attr) in self.SETTINGS_KEYS.items():
+            for bad in ('abc', '0,5', '-1', 'nan', 'inf'):
+                with self.subTest(key=key, value=bad):
+                    module = _exec_settings_with_limit_env({setting_name: bad})
+                    self.assertEqual(getattr(module, setting_name), bad)
+                    with self.assertLogs(
+                        'ai_checks.domain.llm_limits', level='ERROR',
+                    ):
+                        limits = self._limits_from_module(module)
+                    self.assertTrue(limits.has_invalid)
+                    self.assertFalse(limits.is_empty)
+                    self.assertEqual(limits.invalid_settings, (setting_name,))
+                    self.assertIsNone(getattr(limits, attr))
+                    violation = llm_limits._pre_call_violation(
+                        limits, provider='fake-llm', model='fake-model',
+                    )
+                    self.assertEqual(violation.code, llm_limits.INVALID_LIMIT)
+                    self.assertIn(setting_name, violation.message)
+
+    def test_empty_zero_and_unset_env_mean_limit_not_set(self):
+        for key, (setting_name, attr) in self.SETTINGS_KEYS.items():
+            for raw in ('', '0', None):
+                with self.subTest(key=key, value=raw):
+                    module = _exec_settings_with_limit_env(
+                        {} if raw is None else {setting_name: raw},
+                    )
+                    expected = '' if raw is None else raw
+                    self.assertEqual(getattr(module, setting_name), expected)
+                    limits = self._limits_from_module(module)
+                    self.assertFalse(limits.has_invalid)
+                    self.assertTrue(limits.is_empty)
+                    self.assertIsNone(getattr(limits, attr))
+                    self.assertIsNone(llm_limits._pre_call_violation(
+                        limits, provider='fake-llm', model='fake-model',
+                    ))
+
+    def test_valid_env_values_become_limits(self):
+        for key, (setting_name, attr) in self.SETTINGS_KEYS.items():
+            for raw, expected in (
+                ('1.5', Decimal('1.5')),
+                ('0.25', Decimal('0.25')),
+            ):
+                with self.subTest(key=key, value=raw):
+                    module = _exec_settings_with_limit_env({setting_name: raw})
+                    self.assertEqual(getattr(module, setting_name), raw)
+                    limits = self._limits_from_module(module)
+                    self.assertFalse(limits.has_invalid)
+                    self.assertFalse(limits.is_empty)
+                    value = getattr(limits, attr)
+                    if key in self.DECIMAL_KEYS:
+                        self.assertEqual(value, expected)
+                    else:
+                        self.assertEqual(value, float(expected))
+
+
 @override_settings(AI_GIGACHAT_AUTH_KEY='')
 class RagInvalidLimitIntegrationTests(TestCase):
     DIM = 1024
@@ -198,6 +314,37 @@ class RagInvalidLimitIntegrationTests(TestCase):
         self.assertEqual(log.status, LLMCallLog.Status.STOPPED)
         self.assertEqual(log.stop_reason, llm_limits.INVALID_LIMIT)
         self.assertIn('Некорректный лимит', log.error_message)
+        self.assertIsNone(log.cost_est)
+        self.assertEqual(log.cost_status, pricing.CostStatus.NOT_APPLICABLE)
+
+    def test_rag_invalid_env_limit_is_rejected_before_provider(self):
+        # Реальный env 'abc' → settings.py → значение настройки → runtime
+        # pre-call: провайдер не вызывается, в журнале stopped/invalid_limit.
+        module = _exec_settings_with_limit_env({
+            llm_limits.SETTING_COMPANY_COST: 'abc',
+        })
+        env_settings = {
+            name: getattr(module, name) for name in LIMIT_ENV_NAMES
+        }
+        provider = FakeLLMProvider()
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            with override_settings(
+                AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE, **env_settings,
+            ):
+                result = rag_answer(
+                    self.question,
+                    project_id=self.project.pk,
+                    embedding_service=self.embedding,
+                    vector_backend=self.backend,
+                    llm_provider=provider,
+                )
+        self.assertEqual(provider.calls, 0)
+        self.assertIn('Ответ ИИ остановлен', result['answer'])
+        self.assertIn('Некорректный лимит', result['answer'])
+        log = LLMCallLog.objects.get(purpose=LLMCallLog.Purpose.RAG_ANSWER)
+        self.assertEqual(log.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(log.stop_reason, llm_limits.INVALID_LIMIT)
+        self.assertIn(llm_limits.SETTING_COMPANY_COST, log.error_message)
         self.assertIsNone(log.cost_est)
         self.assertEqual(log.cost_status, pricing.CostStatus.NOT_APPLICABLE)
 

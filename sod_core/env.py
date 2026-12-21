@@ -90,6 +90,24 @@ def env_float(name: str, default: float) -> float:
         return default
 
 
+def env_llm_limit(name: str) -> str:
+    """Читает лимит вызова LLM как сырую строку — без «глотающего» фолбэка.
+
+    Для четырёх лимитов ``AI_LLM_MAX_*`` нельзя использовать :func:`env_float`:
+    он превращает опечатку (``abc``, ``0,5``) в ``0.0`` — «лимит не задан» —
+    и предохранитель бюджета молча отключается (fail-open). Здесь значение
+    возвращается как есть (обрезанным по краям): ``''`` — переменная не
+    задана/пуста, положительное число с точкой разберёт
+    ``ai_checks.domain.llm_limits.resolve_limits``, а некорректное значение
+    (нечисловое, отрицательное, NaN/Inf) дойдёт до резолвера и будет
+    помечено ``invalid_settings`` (fail-closed).
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return ''
+    return str(raw).strip()
+
+
 def resolve_secret_key(
     secret_key: str,
     debug: bool,
