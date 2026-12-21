@@ -88,6 +88,7 @@ class MailAccountingTests(MailTestBase):
         ):
             outcome = classify_email(email.pk, provider=provider)
         self.assertEqual(outcome.status, 'hinted')
+        self.assertEqual(len(provider.calls), 2)
         runs = list(
             LLMCallLog.objects
             .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
@@ -107,6 +108,155 @@ class MailAccountingTests(MailTestBase):
         self.assertEqual(runs[1].cost_status, pricing.CostStatus.PRICED)
         # Компания проставлена у обеих записей операции.
         self.assertEqual({run.company_id for run in runs}, {self.company.pk})
+
+    @override_settings(AI_LLM_PRICE_TABLE={})
+    def test_non_retryable_failure_without_limit_logs_single_error(self):
+        email = self._email('mid-acc-noretry@example.ru')
+        provider = ScriptedProvider([ValueError('плохой ответ модели')])
+        outcome = classify_email(email.pk, provider=provider)
+        self.assertEqual(outcome.status, 'error')
+        self.assertEqual(len(provider.calls), 1)
+        runs = list(
+            LLMCallLog.objects
+            .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
+        )
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run.status, LLMCallLog.Status.ERROR)
+        self.assertIn('ValueError', run.error_message)
+        self.assertIn('плохой ответ модели', run.error_message)
+        self.assertEqual(run.stop_reason, '')
+        self.assertTrue(run.correlation_id)
+        self.assertIsNone(run.cost_est)
+        self.assertEqual(run.cost_status, pricing.CostStatus.NOT_APPLICABLE)
+
+    @override_settings(AI_LLM_PRICE_TABLE={})
+    def test_retryable_failures_without_limit_log_one_error_per_attempt(self):
+        email = self._email('mid-acc-two-errors@example.ru')
+        provider = ScriptedProvider([
+            httpx.ReadTimeout('временный таймаут 1'),
+            httpx.ReadTimeout('временный таймаут 2'),
+        ])
+        with mock.patch(
+            'mail.adapters.classify_llm.MAIL_CLASSIFY_RETRY_DELAY', 0,
+        ):
+            outcome = classify_email(email.pk, provider=provider)
+        self.assertEqual(outcome.status, 'error')
+        self.assertEqual(len(provider.calls), 2)
+        runs = list(
+            LLMCallLog.objects
+            .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
+            .order_by('pk')
+        )
+        # Две фактические попытки → ровно две строки, обе error (лимита нет).
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(
+            [run.status for run in runs],
+            [LLMCallLog.Status.ERROR, LLMCallLog.Status.ERROR],
+        )
+        self.assertIn('attempt 1/2', runs[0].error_message)
+        self.assertIn('временный таймаут 1', runs[0].error_message)
+        self.assertIn('attempt 2/2', runs[1].error_message)
+        self.assertEqual(runs[0].correlation_id, runs[1].correlation_id)
+        self.assertEqual({run.stop_reason for run in runs}, {''})
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=SCRIPTED_PRICE_TABLE,
+        AI_LLM_MAX_CALL_DURATION_SECONDS='1',
+    )
+    def test_retry_stop_by_limit_logs_single_stopped_row_per_attempt(self):
+        email = self._email('mid-acc-retry-stop@example.ru')
+        provider = ScriptedProvider([
+            httpx.ReadTimeout('временный таймаут'),
+            {'category': 'INFO', 'confidence': 0.9},
+        ])
+        with mock.patch(
+            'mail.adapters.classify_llm.MAIL_CLASSIFY_RETRY_DELAY', 0,
+        ), mock.patch('mail.domain.classify.time') as fake_time:
+            # started=0.0 с; проверка лимита после попытки видит 5.0 с > 1 с.
+            fake_time.monotonic.side_effect = [0.0, 5.0, 5.0, 5.0]
+            outcome = classify_email(email.pk, provider=provider)
+        # Повторная попытка не выполнялась — провайдер вызван один раз.
+        self.assertEqual(len(provider.calls), 1)
+        self.assertEqual(outcome.status, 'stopped')
+        self.assertEqual(
+            outcome.extra['stop_reason'], llm_limits.DURATION_CALL,
+        )
+        runs = list(
+            LLMCallLog.objects
+            .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
+        )
+        # Одна фактическая попытка → ровно одна строка с итоговым stopped.
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(run.stop_reason, llm_limits.DURATION_CALL)
+        self.assertEqual(outcome.run.pk, run.pk)
+        # Сохранён и факт ошибки попытки, и причина останова.
+        self.assertIn('attempt 1/2', run.error_message)
+        self.assertIn('ReadTimeout', run.error_message)
+        self.assertIn('остановлено лимитом', run.error_message)
+        self.assertIn('Превышен лимит длительности', run.error_message)
+        self.assertIn('ручная доработка', run.error_message)
+        self.assertIsNotNone(run.latency_ms)
+        self.assertIsNone(run.cost_est)
+        self.assertEqual(run.cost_status, pricing.CostStatus.NOT_APPLICABLE)
+        self.assertTrue(run.correlation_id)
+        self.assertEqual(run.company_id, self.company.pk)
+        email.refresh_from_db()
+        self.assertIsNone(email.suggested_category)
+        self.assertIsNone(email.suggested_at)
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=SCRIPTED_PRICE_TABLE,
+        AI_LLM_MAX_CALL_COST_USD='-1',
+    )
+    def test_invalid_limit_rejected_before_provider(self):
+        email = self._email('mid-acc-invalid@example.ru')
+        provider = ScriptedProvider([{'category': 'INFO', 'confidence': 0.9}])
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            outcome = classify_email(email.pk, provider=provider)
+        self.assertEqual(outcome.status, 'stopped')
+        self.assertEqual(len(provider.calls), 0)
+        self.assertEqual(
+            outcome.extra['stop_reason'], llm_limits.INVALID_LIMIT,
+        )
+        self.assertIn('Некорректный лимит', outcome.error)
+        runs = list(
+            LLMCallLog.objects
+            .filter(purpose=LLMCallLog.Purpose.MAIL_CLASSIFY)
+        )
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(run.stop_reason, llm_limits.INVALID_LIMIT)
+        self.assertIn('Некорректный лимит', run.error_message)
+        self.assertIn(
+            llm_limits.SETTING_CALL_COST, run.error_message,
+        )
+        self.assertIsNone(run.cost_est)
+        self.assertEqual(run.cost_status, pricing.CostStatus.NOT_APPLICABLE)
+        email.refresh_from_db()
+        self.assertIsNone(email.suggested_category)
+        self.assertIsNone(email.suggested_at)
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=SCRIPTED_PRICE_TABLE,
+        AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS='nan',
+    )
+    def test_invalid_nan_duration_limit_rejected_before_provider(self):
+        email = self._email('mid-acc-invalid-nan@example.ru')
+        provider = ScriptedProvider([{'category': 'INFO', 'confidence': 0.9}])
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            outcome = classify_email(email.pk, provider=provider)
+        self.assertEqual(outcome.status, 'stopped')
+        self.assertEqual(len(provider.calls), 0)
+        self.assertEqual(
+            outcome.extra['stop_reason'], llm_limits.INVALID_LIMIT,
+        )
+        self.assertIn(
+            llm_limits.SETTING_COMPANY_DURATION, outcome.error,
+        )
 
     @override_settings(
         AI_LLM_PRICE_TABLE=SCRIPTED_PRICE_TABLE,

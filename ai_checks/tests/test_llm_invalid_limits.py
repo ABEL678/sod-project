@@ -1,0 +1,241 @@
+"""MINOR-2 (ревью MPI wave 0): некорректные лимиты — fail-closed.
+
+Отрицательное, NaN/Inf или нечисловое значение любой из четырёх настроек
+лимитов — невалидная конфигурация: ERROR в лог, ``invalid_settings`` в
+``LLMLimits``, отказ до провайдера (``stop_reason='invalid_limit'``) во
+всех трёх контурах (RAG, отчёт, почта — почта в
+``mail.tests.test_llm_accounting``). ``0``/пусто — по-прежнему «лимит не
+задан»; валидный положительный лимит работает как прежде.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from django.contrib.auth.models import User
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
+
+from ai_checks.domain import llm_limits, pricing
+from ai_checks.domain.models import (
+    InternalChunk,
+    InternalDocument,
+    LLMCallLog,
+)
+from ai_checks.domain.services import generate_gip_report, rag_answer
+from ai_checks.tests.mocks import MockEmbeddingService, MockVectorBackend
+from ai_checks.tests.test_llm_accounting import (
+    FAKE_PRICE_TABLE,
+    FakeLLMProvider,
+)
+from storage.domain.models import (
+    Company,
+    Document,
+    Project,
+    Section,
+)
+
+
+class InvalidLimitSettingsUnitTests(SimpleTestCase):
+    SETTINGS_KEYS = {
+        'call_cost': (
+            llm_limits.SETTING_CALL_COST, 'max_call_cost_usd',
+        ),
+        'company_cost': (
+            llm_limits.SETTING_COMPANY_COST, 'max_company_daily_cost_usd',
+        ),
+        'call_duration': (
+            llm_limits.SETTING_CALL_DURATION, 'max_call_duration_seconds',
+        ),
+        'company_duration': (
+            llm_limits.SETTING_COMPANY_DURATION,
+            'max_company_daily_duration_seconds',
+        ),
+    }
+
+    def test_invalid_values_are_marked_fail_closed_for_all_four_settings(self):
+        for key, (setting_name, attr) in self.SETTINGS_KEYS.items():
+            for bad in ('-1', 'abc', 'nan', 'inf', '-inf', 'NaN', 'Infinity'):
+                with self.subTest(key=key, value=bad):
+                    with self.assertLogs(
+                        'ai_checks.domain.llm_limits', level='ERROR',
+                    ):
+                        limits = llm_limits.resolve_limits({key: bad})
+                    self.assertTrue(limits.has_invalid)
+                    self.assertFalse(limits.is_empty)
+                    self.assertEqual(limits.invalid_settings, (setting_name,))
+                    self.assertIsNone(getattr(limits, attr))
+                    violation = llm_limits._pre_call_violation(
+                        limits, provider='fake-llm', model='fake-model',
+                    )
+                    self.assertIsNotNone(violation)
+                    self.assertEqual(violation.code, llm_limits.INVALID_LIMIT)
+                    self.assertIn('Некорректный лимит', violation.message)
+                    self.assertIn(setting_name, violation.message)
+                    post = llm_limits._post_call_violation(
+                        limits,
+                        elapsed_ms=1,
+                        cost_est=None,
+                        cost_status=pricing.CostStatus.UNKNOWN,
+                        provider='fake-llm',
+                        model='fake-model',
+                    )
+                    self.assertEqual(post.code, llm_limits.INVALID_LIMIT)
+
+    def test_valid_positive_limits_still_work(self):
+        limits = llm_limits.resolve_limits({
+            'call_cost': '0.5',
+            'company_cost': '10',
+            'call_duration': '2.5',
+            'company_duration': '60',
+        })
+        self.assertFalse(limits.has_invalid)
+        self.assertFalse(limits.is_empty)
+        self.assertEqual(limits.invalid_settings, ())
+        self.assertEqual(limits.max_call_cost_usd, Decimal('0.5'))
+        self.assertEqual(limits.max_company_daily_cost_usd, Decimal('10'))
+        self.assertEqual(limits.max_call_duration_seconds, 2.5)
+        self.assertEqual(limits.max_company_daily_duration_seconds, 60.0)
+
+    def test_zero_and_empty_limit_means_unset(self):
+        limits = llm_limits.resolve_limits({
+            'call_cost': 0,
+            'company_cost': '',
+            'call_duration': '  ',
+            'company_duration': None,
+        })
+        self.assertTrue(limits.is_empty)
+        self.assertFalse(limits.has_invalid)
+        self.assertEqual(limits.invalid_settings, ())
+        self.assertIsNone(llm_limits._pre_call_violation(
+            limits, provider='fake-llm', model='fake-model',
+        ))
+
+    @override_settings(AI_LLM_MAX_CALL_COST_USD='-1')
+    def test_pre_post_and_retry_public_checks_reject_invalid_limit(self):
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            pre = llm_limits.pre_call_violation(
+                provider='fake-llm', model='fake-model',
+            )
+        self.assertEqual(pre.code, llm_limits.INVALID_LIMIT)
+        self.assertIn('Некорректный лимит', pre.message)
+        post = llm_limits.post_call_violation(
+            None,
+            elapsed_ms=1,
+            provider='fake-llm',
+            model='fake-model',
+        )
+        self.assertEqual(post.code, llm_limits.INVALID_LIMIT)
+        retry = llm_limits.retry_violation(
+            provider='fake-llm', model='fake-model', elapsed_ms=0,
+        )
+        self.assertEqual(retry.code, llm_limits.INVALID_LIMIT)
+
+    @override_settings(AI_LLM_MAX_CALL_COST_USD='-1')
+    def test_get_limits_does_not_raise_on_invalid_settings(self):
+        # Резолвер не падает: конфигурацию можно прочитать и отклонить вызов.
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            limits = llm_limits.get_llm_limits()
+        self.assertTrue(limits.has_invalid)
+        self.assertEqual(
+            limits.invalid_settings, (llm_limits.SETTING_CALL_COST,),
+        )
+
+
+@override_settings(AI_GIGACHAT_AUTH_KEY='')
+class RagInvalidLimitIntegrationTests(TestCase):
+    DIM = 1024
+
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username='inv_rag_user', email='inv_rag@example.com',
+            password='TestPass123',
+        )
+        self.company = Company.objects.create(name='Компания RAG-инвалид')
+        self.project = Project.objects.create(
+            company=self.company, code='INV-R1', name='Проект RAG-инвалид',
+            status='active', created_by=self.user,
+        )
+        self.section = Section.objects.create(
+            project=self.project, code='АР', name='Архитектура', order=1,
+        )
+        document = Document.objects.create(
+            project=self.project, section=self.section,
+            code='INV-R1-DOC', name='Источник RAG',
+            doc_type='report', status='draft', created_by=self.user,
+        )
+        internal = InternalDocument.objects.create(
+            tenant_scope='company', company=self.company, project=None,
+            source_document=document, doc_type='internal_standard',
+            title='СП по лифтам', is_active=True, created_by=self.user,
+        )
+        self.embedding = MockEmbeddingService(dim=self.DIM)
+        self.backend = MockVectorBackend()
+        self.question = 'Минимальные габариты лифтовой шахты 1500 мм'
+        InternalChunk.objects.create(
+            document=internal, seq=0, text=self.question,
+            embedding=self.embedding.embed_texts([self.question])[0],
+        )
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE,
+        AI_LLM_MAX_CALL_COST_USD='-1',
+    )
+    def test_rag_invalid_limit_is_rejected_before_provider(self):
+        provider = FakeLLMProvider()
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            result = rag_answer(
+                self.question,
+                project_id=self.project.pk,
+                embedding_service=self.embedding,
+                vector_backend=self.backend,
+                llm_provider=provider,
+            )
+        self.assertEqual(provider.calls, 0)
+        self.assertIn('Ответ ИИ остановлен', result['answer'])
+        self.assertIn('Некорректный лимит', result['answer'])
+        log = LLMCallLog.objects.get(purpose=LLMCallLog.Purpose.RAG_ANSWER)
+        self.assertEqual(log.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(log.stop_reason, llm_limits.INVALID_LIMIT)
+        self.assertIn('Некорректный лимит', log.error_message)
+        self.assertIsNone(log.cost_est)
+        self.assertEqual(log.cost_status, pricing.CostStatus.NOT_APPLICABLE)
+
+
+@override_settings(AI_GIGACHAT_AUTH_KEY='')
+class GipReportInvalidLimitIntegrationTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_superuser(
+            username='inv_report_user', email='inv_rep@example.com',
+            password='TestPass123',
+        )
+        self.company = Company.objects.create(name='Компания отчёта-инвалид')
+        self.project = Project.objects.create(
+            company=self.company, code='INV-G1', name='Проект отчёта-инвалид',
+            status='active', created_by=self.user,
+        )
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE,
+        AI_LLM_MAX_CALL_DURATION_SECONDS='inf',
+    )
+    def test_report_invalid_limit_is_rejected_before_provider(self):
+        provider = FakeLLMProvider(text='Не должно попасть в отчёт')
+        today = timezone.localdate()
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            report = generate_gip_report(
+                self.project, today, today, self.user,
+                llm_provider=provider,
+            )
+        self.assertEqual(provider.calls, 0)
+        self.assertNotIn(
+            'Не должно попасть в отчёт', report.payload['summary'],
+        )
+        self.assertIn('Резюме недоступно', report.payload['summary'])
+        self.assertIn('Некорректный лимит', report.payload['summary'])
+        log = report.llm_call
+        self.assertEqual(log.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(log.stop_reason, llm_limits.INVALID_LIMIT)
+        self.assertIn('Некорректный лимит', log.error_message)
+        self.assertIsNone(log.cost_est)
+        self.assertEqual(log.cost_status, pricing.CostStatus.NOT_APPLICABLE)

@@ -504,23 +504,15 @@ def classify_email(
     )
 
     def _log_attempt_error(attempt, exc, latency_ms):
-        record_mail_classification(
-            email,
-            provider=provider_name,
-            model=provider_model,
-            latency_ms=latency_ms,
-            status='error',
-            error_message=(
-                f'attempt {attempt}/{MAIL_CLASSIFY_RETRY_ATTEMPTS}: '
-                f'{type(exc).__name__}: {exc}'
-            )[:1000],
-            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
-            user=user,
-            correlation_id=correlation_id,
-            company_id=company_id,
-        )
+        error_text = (
+            f'attempt {attempt}/{MAIL_CLASSIFY_RETRY_ATTEMPTS}: '
+            f'{type(exc).__name__}: {exc}'
+        )[:1000]
         # S-02: повторная попытка не выполняется, если лимит длительности
-        # уже превышен или суточный потолок компании исчерпан.
+        # уже превышен, суточный потолок компании исчерпан или конфигурация
+        # лимитов некорректна. Проверяем ДО записи журнала: на одну
+        # фактическую попытку — ровно одна запись с итоговым статусом
+        # (stopped при остановке лимитом, иначе error).
         retry_stop = llm_limits.retry_violation(
             provider=provider_name,
             model=provider_model,
@@ -528,7 +520,35 @@ def classify_email(
             elapsed_ms=int((time.monotonic() - started) * 1000),
         )
         if retry_stop is not None:
-            raise llm_limits.LLMLimitStop(retry_stop)
+            run = record_mail_classification(
+                email,
+                provider=provider_name,
+                model=provider_model,
+                latency_ms=latency_ms,
+                status=LLMCallLog.Status.STOPPED,
+                error_message=(
+                    f'{error_text}; остановлено лимитом: '
+                    f'{retry_stop.message}'
+                )[:1000],
+                prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
+                user=user,
+                correlation_id=correlation_id,
+                company_id=company_id,
+                stop_reason=retry_stop.code,
+            )
+            raise llm_limits.LLMLimitStop(retry_stop, run=run)
+        record_mail_classification(
+            email,
+            provider=provider_name,
+            model=provider_model,
+            latency_ms=latency_ms,
+            status='error',
+            error_message=error_text,
+            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
+            user=user,
+            correlation_id=correlation_id,
+            company_id=company_id,
+        )
 
     started = time.monotonic()
     try:
@@ -544,19 +564,24 @@ def classify_email(
             'LLM-сортировка письма %s остановлена лимитом (%s)',
             email_id, stop_violation.code,
         )
-        run = record_mail_classification(
-            email,
-            provider=provider_name,
-            model=provider_model,
-            latency_ms=int((time.monotonic() - started) * 1000),
-            status=LLMCallLog.Status.STOPPED,
-            error_message=stop_violation.message,
-            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
-            user=user,
-            correlation_id=correlation_id,
-            company_id=company_id,
-            stop_reason=stop_violation.code,
-        )
+        # MINOR-1: если запись попытки уже создана (stopped с причиной
+        # ошибки и лимита), переиспользуем её — вторая строка на ту же
+        # попытку не создаётся.
+        run = stop.run
+        if run is None:
+            run = record_mail_classification(
+                email,
+                provider=provider_name,
+                model=provider_model,
+                latency_ms=int((time.monotonic() - started) * 1000),
+                status=LLMCallLog.Status.STOPPED,
+                error_message=stop_violation.message,
+                prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
+                user=user,
+                correlation_id=correlation_id,
+                company_id=company_id,
+                stop_reason=stop_violation.code,
+            )
         return ClassificationOutcome(
             email_id=email_id,
             status='stopped',

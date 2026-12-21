@@ -8,9 +8,13 @@
 - ``AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS`` — суточный потолок
   длительности компании (с).
 
-Значение ``0``/пусто/нечисловое = лимит НЕ задан (явное поведение по
-умолчанию: не блокировать, но стоимость всё равно честно пишется в
-журнал). Заданный лимит (>0) обязателен к исполнению.
+Значение ``0``/пусто = лимит НЕ задан (явное поведение по умолчанию: не
+блокировать, но стоимость всё равно честно пишется в журнал). Заданный
+лимит (>0) обязателен к исполнению. Отрицательное, NaN/Inf или
+нечисловое значение — **некорректная конфигурация**, а не «лимит не
+задан»: пишется ERROR в лог, а вызов отклоняется до провайдера
+(fail-closed, ``stop_reason='invalid_limit'``, сообщение «Некорректный
+лимит …»), пока настройку не исправят.
 
 Правила:
 
@@ -38,6 +42,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -52,6 +57,7 @@ COST_COMPANY = 'cost_company'
 COST_UNKNOWN = 'cost_unknown'
 DURATION_CALL = 'duration_call'
 DURATION_COMPANY = 'duration_company'
+INVALID_LIMIT = 'invalid_limit'
 
 MANUAL_NOTE = 'Требуется ручная доработка/эскалация.'
 
@@ -64,12 +70,22 @@ SETTING_COMPANY_DURATION = 'AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS'
 
 @dataclass(frozen=True)
 class LLMLimits:
-    """Разрешённые лимиты: ``None`` — лимит не задан."""
+    """Разрешённые лимиты: ``None`` — лимит не задан.
+
+    ``invalid_settings`` — имена настроек с некорректным значением
+    (отрицательное/NaN/Inf/нечисловое). Непустой кортеж означает
+    fail-closed: любой вызов отклоняется до провайдера.
+    """
 
     max_call_cost_usd: Decimal | None = None
     max_company_daily_cost_usd: Decimal | None = None
     max_call_duration_seconds: float | None = None
     max_company_daily_duration_seconds: float | None = None
+    invalid_settings: tuple[str, ...] = ()
+
+    @property
+    def has_invalid(self) -> bool:
+        return bool(self.invalid_settings)
 
     @property
     def has_cost_limit(self) -> bool:
@@ -81,7 +97,8 @@ class LLMLimits:
     @property
     def is_empty(self) -> bool:
         return (
-            not self.has_cost_limit
+            not self.has_invalid
+            and not self.has_cost_limit
             and self.max_call_duration_seconds is None
             and self.max_company_daily_duration_seconds is None
         )
@@ -98,37 +115,86 @@ class LimitViolation:
 class LLMLimitStop(RuntimeError):
     """Остановка операции лимитом (прерывает ретраи до следующего вызова)."""
 
-    def __init__(self, violation: LimitViolation) -> None:
+    def __init__(self, violation: LimitViolation, *, run=None) -> None:
         super().__init__(violation.message)
         self.violation = violation
+        # Уже записанная строка журнала попытки (если вызывающий её создал),
+        # чтобы не плодить вторую запись на ту же попытку.
+        self.run = run
 
 
 # --- разбор настроек (чистый, без БД) --------------------------------------
 
 
-def _positive_decimal(value, name: str) -> Decimal | None:
-    if value is None or value == '':
+class _InvalidLimit:
+    """Маркер некорректного значения настройки лимита."""
+
+    __slots__ = ()
+
+
+_INVALID = _InvalidLimit()
+
+
+def _is_unset(value) -> bool:
+    """``None`` или пустая/пробельная строка — лимит не задан."""
+    if value is None:
+        return True
+    return isinstance(value, str) and not value.strip()
+
+
+def _positive_decimal(value, name: str) -> Decimal | None | _InvalidLimit:
+    if _is_unset(value):
         return None
     try:
         number = Decimal(str(value).strip())
     except (InvalidOperation, TypeError, ValueError):
-        logger.warning('%s=%r не число — лимит не задан', name, value)
+        logger.error(
+            '%s=%r — некорректный лимит (не число); вызов будет отклонён '
+            '(fail-closed)', name, value,
+        )
+        return _INVALID
+    if not number.is_finite():
+        logger.error(
+            '%s=%r — некорректный лимит (NaN/Inf); вызов будет отклонён '
+            '(fail-closed)', name, value,
+        )
+        return _INVALID
+    if number == 0:
         return None
-    if not number.is_finite() or number <= 0:
-        return None
+    if number < 0:
+        logger.error(
+            '%s=%r — некорректный лимит (отрицательное значение); вызов '
+            'будет отклонён (fail-closed)', name, value,
+        )
+        return _INVALID
     return number
 
 
-def _positive_float(value, name: str) -> float | None:
-    if value is None or value == '':
+def _positive_float(value, name: str) -> float | None | _InvalidLimit:
+    if _is_unset(value):
         return None
     try:
         number = float(str(value).strip())
     except (TypeError, ValueError):
-        logger.warning('%s=%r не число — лимит не задан', name, value)
+        logger.error(
+            '%s=%r — некорректный лимит (не число); вызов будет отклонён '
+            '(fail-closed)', name, value,
+        )
+        return _INVALID
+    if not math.isfinite(number):
+        logger.error(
+            '%s=%r — некорректный лимит (NaN/Inf); вызов будет отклонён '
+            '(fail-closed)', name, value,
+        )
+        return _INVALID
+    if number == 0:
         return None
-    if not (number > 0) or number == float('inf'):
-        return None
+    if number < 0:
+        logger.error(
+            '%s=%r — некорректный лимит (отрицательное значение); вызов '
+            'будет отклонён (fail-closed)', name, value,
+        )
+        return _INVALID
     return number
 
 
@@ -136,8 +202,10 @@ def resolve_limits(values: dict | None = None) -> LLMLimits:
     """Собрать ``LLMLimits`` из словаря/настроек.
 
     ``values`` — уже прочитанные значения (тесты/чистые проверки); ``None``
-    — читать ``django.conf.settings``. ``0``/пусто/некорректно → лимит не
-    задан (``None``).
+    — читать ``django.conf.settings``. ``0``/пусто → лимит не задан
+    (``None``); отрицательное/NaN/Inf/нечисловое → настройка попадает в
+    ``invalid_settings`` (исключение не поднимается: Django check/settings
+    не должны падать на старте, отказ происходит при вызове).
     """
     if values is None:
         from django.conf import settings
@@ -150,19 +218,42 @@ def resolve_limits(values: dict | None = None) -> LLMLimits:
                 settings, SETTING_COMPANY_DURATION, None,
             ),
         }
-    return LLMLimits(
-        max_call_cost_usd=_positive_decimal(
+    parsed = {
+        SETTING_CALL_COST: _positive_decimal(
             values.get('call_cost'), SETTING_CALL_COST,
         ),
-        max_company_daily_cost_usd=_positive_decimal(
+        SETTING_COMPANY_COST: _positive_decimal(
             values.get('company_cost'), SETTING_COMPANY_COST,
         ),
-        max_call_duration_seconds=_positive_float(
+        SETTING_CALL_DURATION: _positive_float(
             values.get('call_duration'), SETTING_CALL_DURATION,
         ),
-        max_company_daily_duration_seconds=_positive_float(
+        SETTING_COMPANY_DURATION: _positive_float(
             values.get('company_duration'), SETTING_COMPANY_DURATION,
         ),
+    }
+    invalid = tuple(
+        name for name, value in parsed.items()
+        if isinstance(value, _InvalidLimit)
+    )
+    return LLMLimits(
+        max_call_cost_usd=(
+            None if isinstance(parsed[SETTING_CALL_COST], _InvalidLimit)
+            else parsed[SETTING_CALL_COST]
+        ),
+        max_company_daily_cost_usd=(
+            None if isinstance(parsed[SETTING_COMPANY_COST], _InvalidLimit)
+            else parsed[SETTING_COMPANY_COST]
+        ),
+        max_call_duration_seconds=(
+            None if isinstance(parsed[SETTING_CALL_DURATION], _InvalidLimit)
+            else parsed[SETTING_CALL_DURATION]
+        ),
+        max_company_daily_duration_seconds=(
+            None if isinstance(parsed[SETTING_COMPANY_DURATION], _InvalidLimit)
+            else parsed[SETTING_COMPANY_DURATION]
+        ),
+        invalid_settings=invalid,
     )
 
 
@@ -234,6 +325,18 @@ def _fmt_seconds(ms: int) -> str:
     return f'{ms / 1000:.1f}'.rstrip('0').rstrip('.')
 
 
+def _invalid_limit_violation(limits: LLMLimits) -> LimitViolation:
+    names = ', '.join(limits.invalid_settings)
+    return LimitViolation(
+        code=INVALID_LIMIT,
+        message=(
+            f'Некорректный лимит в настройках: {names} — ожидается '
+            'положительное число (0/пусто = лимит не задан). '
+            'Вызов отклонён (fail-closed). ' + MANUAL_NOTE
+        ),
+    )
+
+
 def _pre_call_violation(
     limits: LLMLimits,
     *,
@@ -244,6 +347,8 @@ def _pre_call_violation(
     company_duration_ms: int | None = None,
 ) -> LimitViolation | None:
     """Проверка до вызова (чистая; суммы передаются аргументами)."""
+    if limits.has_invalid:
+        return _invalid_limit_violation(limits)
     if limits.is_empty:
         return None
     if (
@@ -301,6 +406,8 @@ def _post_call_violation(
     company_duration_ms: int | None = None,
 ) -> LimitViolation | None:
     """Проверка после вызова (чистая; суммы передаются аргументами)."""
+    if limits.has_invalid:
+        return _invalid_limit_violation(limits)
     if limits.is_empty:
         return None
     if (
@@ -377,6 +484,8 @@ def _post_call_violation(
 def pre_call_violation(*, provider: str, model: str, company_id=None):
     """Проверить лимиты до внешнего вызова; ``None`` — можно вызывать."""
     limits = get_llm_limits()
+    if limits.has_invalid:
+        return _invalid_limit_violation(limits)
     if limits.is_empty:
         return None
     company_cost = None
@@ -406,6 +515,8 @@ def post_call_violation(
 ):
     """Проверить лимиты после вызова с учётом только что записанного лога."""
     limits = get_llm_limits()
+    if limits.has_invalid:
+        return _invalid_limit_violation(limits)
     if limits.is_empty:
         return None
     company_cost = None
@@ -442,6 +553,8 @@ def retry_violation(
     стоимости — повторный вызов не выполняется.
     """
     limits = get_llm_limits()
+    if limits.has_invalid:
+        return _invalid_limit_violation(limits)
     if limits.is_empty:
         return None
     if (

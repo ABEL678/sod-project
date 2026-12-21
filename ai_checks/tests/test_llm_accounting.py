@@ -157,17 +157,25 @@ class LimitSettingsUnitTests(SimpleTestCase):
         self.assertTrue(limits.has_cost_limit)
 
     @override_settings(
-        AI_LLM_MAX_CALL_COST_USD='abc',
-        AI_LLM_MAX_CALL_DURATION_SECONDS='-5',
+        AI_LLM_MAX_CALL_COST_USD=0,
+        AI_LLM_MAX_COMPANY_DAILY_COST_USD='',
+        AI_LLM_MAX_CALL_DURATION_SECONDS='  ',
+        AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS=None,
     )
-    def test_invalid_or_nonpositive_limit_means_unset(self):
-        limits = llm_limits.resolve_limits({
-            'call_cost': 'abc',
-            'call_duration': '-5',
-            'company_cost': 0,
-            'company_duration': '',
-        })
+    def test_zero_and_empty_limit_means_unset(self):
+        limits = llm_limits.get_llm_limits()
         self.assertTrue(limits.is_empty)
+        self.assertFalse(limits.has_invalid)
+        self.assertFalse(limits.has_cost_limit)
+        self.assertEqual(limits.invalid_settings, ())
+        self.assertIsNone(limits.max_call_cost_usd)
+        self.assertIsNone(limits.max_company_daily_cost_usd)
+        self.assertIsNone(limits.max_call_duration_seconds)
+        self.assertIsNone(limits.max_company_daily_duration_seconds)
+        violation = llm_limits._pre_call_violation(
+            limits, provider='fake-llm', model='fake-model',
+        )
+        self.assertIsNone(violation)
 
     def test_pure_pre_call_checks(self):
         limits = llm_limits.LLMLimits(
