@@ -1088,6 +1088,9 @@ def record_mail_classification(
     error_message: str = '',
     prompt_version: str = '',
     user: User | None = None,
+    correlation_id: str = '',
+    company_id: int | None = None,
+    stop_reason: str = '',
 ):
     """Журнал LLM для классификации почты — ТОЛЬКО метаданные (аудит п. 25).
 
@@ -1099,19 +1102,26 @@ def record_mail_classification(
     исправление псевдокода Спеки P5 ``llm_log.write(..., raw=out)``.
     Возвращает созданную запись журнала.
     """
+    from ai_checks.domain import llm_journal
     from ai_checks.domain.models import LLMCallLog
 
-    run = LLMCallLog.objects.create(
+    # S-01/S-02: единая точка журнала (стоимость по AI_LLM_PRICE_TABLE или
+    # явное «цена неизвестна», correlation_id операции, компания-арендатор,
+    # статус останова/причина). Тексты писем/ответов сюда не попадают.
+    run = llm_journal.record_call(
+        purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
         provider=provider,
         model=model,
-        purpose=LLMCallLog.Purpose.MAIL_CLASSIFY,
-        prompt_tokens=prompt_tokens or 0,
-        completion_tokens=completion_tokens or 0,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
         latency_ms=latency_ms,
         status=status,
-        error_message=error_message or '',
-        prompt_version=prompt_version or '',
+        error_message=error_message,
+        prompt_version=prompt_version,
         user=user,
+        company_id=company_id if company_id is not None else email.company_id,
+        correlation_id=correlation_id,
+        stop_reason=stop_reason,
     )
     email.llm_run = run
     email.save(update_fields=['llm_run', 'updated_at'])

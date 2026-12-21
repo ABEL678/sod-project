@@ -633,82 +633,85 @@ def rag_answer(
         context_text = '\n\n'.join(source_lines)
 
         # LLM-синтез ответа с цитатами (модель выбирается в UI, треб. 14).
+        from ai_checks.domain import llm_journal
+
         if llm_provider is None:
             from ai_checks.adapters.llm_http import get_llm_provider
 
             llm_provider = get_llm_provider(model=model, company=company_id)
-
-        try:
-            response = llm_provider.complete([
-                {
-                    'role': 'system',
-                    'content': (
-                        'Ты — помощник ГИПа. Ответь на вопрос, используя '
-                        'ТОЛЬКО предоставленные фрагменты документов. '
-                        'Оформи ответ справкой строго в следующем формате '
-                        '(с этими заголовками, каждый с новой строки):\n'
-                        'ВОПРОС: <текст вопроса>\n'
-                        'ОТВЕТ: <связный текст с числами и ссылками на '
-                        'источники в квадратных скобках [N]>\n'
-                        'ИСТОЧНИКИ: <список: документ, лист/раздел, краткая '
-                        'цитата — одна строка на источник>\n'
-                        'ВЫВОДЫ: <что это значит для проекта>\n'
-                        'РЕКОМЕНДАЦИИ: <что делать ГИПу>\n'
-                        'Правила оформления: не используй LaTeX и '
-                        'математическую разметку (знаки доллара, \\frac, '
-                        '\\times и т.п.) — числа пиши как есть, с запятой '
-                        'в качестве десятичного разделителя (например: '
-                        '15,0 кВт; 2 350 м2 без степеней и формул). '
-                        'Не используй HTML-теги (таблицы, <table>, <row>, '
-                        '<cell>, <br> и т.д.). Пиши обычным текстом. Для '
-                        'списков используй перенос строки и дефис. '
-                        'Не выдумывай факты и числа. '
-                        'Если фрагменты относятся к теме вопроса, но прямого '
-                        'ответа не содержат, кратко укажи, что найдено и чего '
-                        'не хватает, прежде чем писать «Нет информации». '
-                        'Если в контексте есть блок «Матрица заданий '
-                        '(автосводка)», используй его числа для вопросов '
-                        'о заданиях, парах и статусах — они актуальны на '
-                        'момент запроса. '
-                        'Если ответа нет во фрагментах — в поле ОТВЕТ '
-                        'напиши ровно: «Нет информации в предоставленных '
-                        'источниках».'
-                    ),
-                },
-                {
-                    'role': 'user',
-                    'content': (
-                        f'Вопрос: {question}\n\n'
-                        f'Фрагменты документов:\n{context_text}'
-                    ),
-                },
-            ], model=model)
+        messages = [
+            {
+                'role': 'system',
+                'content': (
+                    'Ты — помощник ГИПа. Ответь на вопрос, используя '
+                    'ТОЛЬКО предоставленные фрагменты документов. '
+                    'Оформи ответ справкой строго в следующем формате '
+                    '(с этими заголовками, каждый с новой строки):\n'
+                    'ВОПРОС: <текст вопроса>\n'
+                    'ОТВЕТ: <связный текст с числами и ссылками на '
+                    'источники в квадратных скобках [N]>\n'
+                    'ИСТОЧНИКИ: <список: документ, лист/раздел, краткая '
+                    'цитата — одна строка на источник>\n'
+                    'ВЫВОДЫ: <что это значит для проекта>\n'
+                    'РЕКОМЕНДАЦИИ: <что делать ГИПу>\n'
+                    'Правила оформления: не используй LaTeX и '
+                    'математическую разметку (знаки доллара, \\frac, '
+                    '\\times и т.п.) — числа пиши как есть, с запятой '
+                    'в качестве десятичного разделителя (например: '
+                    '15,0 кВт; 2 350 м2 без степеней и формул). '
+                    'Не используй HTML-теги (таблицы, <table>, <row>, '
+                    '<cell>, <br> и т.д.). Пиши обычным текстом. Для '
+                    'списков используй перенос строки и дефис. '
+                    'Не выдумывай факты и числа. '
+                    'Если фрагменты относятся к теме вопроса, но прямого '
+                    'ответа не содержат, кратко укажи, что найдено и чего '
+                    'не хватает, прежде чем писать «Нет информации». '
+                    'Если в контексте есть блок «Матрица заданий '
+                    '(автосводка)», используй его числа для вопросов '
+                    'о заданиях, парах и статусах — они актуальны на '
+                    'момент запроса. '
+                    'Если ответа нет во фрагментах — в поле ОТВЕТ '
+                    'напиши ровно: «Нет информации в предоставленных '
+                    'источниках».'
+                ),
+            },
+            {
+                'role': 'user',
+                'content': (
+                    f'Вопрос: {question}\n\n'
+                    f'Фрагменты документов:\n{context_text}'
+                ),
+            },
+        ]
+        # S-01/S-02: один correlation_id на операцию «RAG-ответ»; guard
+        # лимитов до вызова, журнал стоимости/токенов/latency и стоп после
+        # превышения — единый конвейер llm_journal.complete_and_log.
+        call_log, response, limit_violation, error = (
+            llm_journal.complete_and_log(
+                llm_provider,
+                messages,
+                purpose=LLMCallLog.Purpose.RAG_ANSWER,
+                prompt_version=RAG_PROMPT_VERSION,
+                model_arg=model,
+                user=user,
+                company_id=company_id,
+            )
+        )
+        if limit_violation is not None:
+            used_model = (
+                getattr(llm_provider, 'model', '') or model or 'unknown'
+            )
+            answer = f'Ответ ИИ остановлен: {limit_violation.message}'
+            logger.warning(
+                'RAG-ответ остановлен лимитом (%s)',
+                limit_violation.code,
+            )
+        elif error is not None:
+            used_model = model or getattr(llm_provider, 'model', '') or ''
+            answer = LLM_ERROR_SUMMARY
+        else:
             answer = re.sub(r'<[^>]+>', '', response.text)
             used_model = response.model or model or ''
-            LLMCallLog.objects.create(
-                provider=getattr(llm_provider, 'name', 'unknown'),
-                model=response.model or 'unknown',
-                purpose=LLMCallLog.Purpose.RAG_ANSWER,
-                prompt_tokens=response.prompt_tokens,
-                completion_tokens=response.completion_tokens,
-                latency_ms=response.latency_ms,
-                status=LLMCallLog.Status.OK,
-                prompt_version=RAG_PROMPT_VERSION,
-                user=user,
-            )
-        except Exception as exc:  # noqa: BLE001 — поиск важнее сбоя LLM
-            logger.exception('LLM для RAG-ответа упал: %s', exc)
-            used_model = model or getattr(llm_provider, 'model', '') or ''
-            LLMCallLog.objects.create(
-                provider=getattr(llm_provider, 'name', 'unknown'),
-                model=getattr(llm_provider, 'model', 'unknown'),
-                purpose=LLMCallLog.Purpose.RAG_ANSWER,
-                status=LLMCallLog.Status.ERROR,
-                error_message=str(exc)[:1000],
-                prompt_version=RAG_PROMPT_VERSION,
-                user=user,
-            )
-            answer = LLM_ERROR_SUMMARY
 
     # Треб. 6/9: запрос попадает в историю (RagQuery) — её видят все
     # участники проекта; пользователь может быть анонимным (API) → null.
@@ -968,6 +971,8 @@ def generate_gip_report(
         'top_issues': top_issues,
     }
 
+    from ai_checks.domain import llm_journal
+
     if llm_provider is None:
         from ai_checks.adapters.llm_http import get_llm_provider
 
@@ -978,45 +983,41 @@ def generate_gip_report(
     context_text = _gip_report_context(
         project, period_start, period_end, aggregates,
     )
-    llm_call = None
+    messages = [
+        {
+            'role': 'system',
+            'content': (
+                'Ты — помощник ГИПа. Составь краткое деловое резюме для '
+                'ГИПа по замечаниям проекта за период, используя только '
+                'переданные данные. Начни со строк: «Всего замечаний: X. '
+                'Просрочено: Y. В работе: Z.» и перечисли основные '
+                'проблемы. Без выдумок.'
+            ),
+        },
+        {'role': 'user', 'content': context_text},
+    ]
+    company_id = project.company_id
+    # S-01/S-02: единый конвейер guard → вызов → журнал → лимиты; один
+    # correlation_id на операцию «отчёт ГИПу».
+    llm_call, response, limit_violation, error = (
+        llm_journal.complete_and_log(
+            llm_provider,
+            messages,
+            purpose=LLMCallLog.Purpose.GIP_REPORT,
+            prompt_version=GIP_REPORT_PROMPT_VERSION,
+            model_arg=model,
+            user=user,
+            company_id=company_id,
+        )
+    )
     summary = LLM_ERROR_SUMMARY
-    try:
-        response = llm_provider.complete([
-            {
-                'role': 'system',
-                'content': (
-                    'Ты — помощник ГИПа. Составь краткое деловое резюме для '
-                    'ГИПа по замечаниям проекта за период, используя только '
-                    'переданные данные. Начни со строк: «Всего замечаний: X. '
-                    'Просрочено: Y. В работе: Z.» и перечисли основные '
-                    'проблемы. Без выдумок.'
-                ),
-            },
-            {'role': 'user', 'content': context_text},
-        ], model=model)
+    if limit_violation is not None:
+        summary = f'Резюме недоступно: {limit_violation.message}'
+        logger.warning(
+            'Отчёт ГИПа остановлен лимитом (%s)', limit_violation.code,
+        )
+    elif error is None:
         summary = response.text
-        llm_call = LLMCallLog.objects.create(
-            provider=getattr(llm_provider, 'name', 'unknown'),
-            model=response.model or 'unknown',
-            purpose=LLMCallLog.Purpose.GIP_REPORT,
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            latency_ms=response.latency_ms,
-            status=LLMCallLog.Status.OK,
-            prompt_version=GIP_REPORT_PROMPT_VERSION,
-            user=user,
-        )
-    except Exception as exc:  # noqa: BLE001 — отчёт важнее сбоя LLM
-        logger.exception('LLM для отчёта ГИПа упал: %s', exc)
-        llm_call = LLMCallLog.objects.create(
-            provider=getattr(llm_provider, 'name', 'unknown'),
-            model=getattr(llm_provider, 'model', 'unknown'),
-            purpose=LLMCallLog.Purpose.GIP_REPORT,
-            status=LLMCallLog.Status.ERROR,
-            error_message=str(exc)[:1000],
-            prompt_version=GIP_REPORT_PROMPT_VERSION,
-            user=user,
-        )
 
     payload = dict(aggregates)
     payload['summary'] = summary

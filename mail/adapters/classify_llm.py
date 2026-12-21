@@ -178,21 +178,34 @@ def get_mail_classify_provider():
     ``None`` — локальная модель не настроена: домен не вызывает LLM,
     очередь «Подтвердить»/new копится (критерий P5). Внешний LLM
     (GigaChat) здесь принципиально не используется (ПП № 614).
+
+    S-02: если задан лимит длительности вызова
+    ``AI_LLM_MAX_CALL_DURATION_SECONDS`` (>0), таймаут дополнительно
+    ограничивается им — вызов не ждёт дольше лимита.
     """
     base_url = (
         getattr(settings, 'MAIL_CLASSIFY_LLM_BASE_URL', '') or ''
     ).strip()
     if not base_url:
         return None
+    timeout = float(
+        getattr(settings, 'MAIL_CLASSIFY_LLM_TIMEOUT', 30) or 30,
+    )
+    try:
+        duration_cap = float(
+            getattr(settings, 'AI_LLM_MAX_CALL_DURATION_SECONDS', 0) or 0,
+        )
+    except (TypeError, ValueError):
+        duration_cap = 0.0
+    if duration_cap > 0:
+        timeout = min(timeout, duration_cap)
     return LocalLLMClassifier(
         base_url=base_url,
         model=getattr(
             settings, 'MAIL_CLASSIFY_LLM_MODEL', 'qwen2.5-7b-instruct',
         ),
         api_key=getattr(settings, 'MAIL_CLASSIFY_LLM_API_KEY', '') or '',
-        timeout=float(
-            getattr(settings, 'MAIL_CLASSIFY_LLM_TIMEOUT', 30) or 30,
-        ),
+        timeout=timeout,
         temperature=float(
             getattr(settings, 'MAIL_CLASSIFY_LLM_TEMPERATURE', 0) or 0,
         ),

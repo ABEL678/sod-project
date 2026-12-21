@@ -274,6 +274,55 @@ AI_LLM_PROVIDER = os.environ.get('AI_LLM_PROVIDER', 'gigachat')
 AI_LLM_MODEL = os.environ.get('AI_LLM_MODEL', 'GigaChat-2-Max')
 AI_LLM_TIMEOUT = env_int('AI_LLM_TIMEOUT', 60)
 
+# S-01 (FR-9/И4/И8/FR-24): таблица цен LLM — USD за 1000 токенов,
+# ключ "provider/model" (регистр не важен):
+#   AI_LLM_PRICE_TABLE='{"gigachat/GigaChat-2-Max": {"input_per_1k": "0.5", "output_per_1k": "1"}}'
+# Пусто (по умолчанию) — тарифы не заданы владельцем: cost_est не
+# выдумывается, в журнале пишется cost_status='unknown' («цена неизвестна»).
+# Реальные тарифы провайдеров в коде не зашиты.
+AI_LLM_PRICE_TABLE = {}
+_raw_llm_price_table = os.environ.get('AI_LLM_PRICE_TABLE', '').strip()
+if _raw_llm_price_table:
+    try:
+        import json as _json
+
+        _parsed_price_table = _json.loads(_raw_llm_price_table)
+        if isinstance(_parsed_price_table, dict):
+            AI_LLM_PRICE_TABLE = _parsed_price_table
+        else:
+            logger.warning(
+                'AI_LLM_PRICE_TABLE: ожидается JSON-объект — таблица цен '
+                'не применена (цена будет «неизвестна»)',
+            )
+    except ValueError:
+        logger.warning(
+            'AI_LLM_PRICE_TABLE: некорректный JSON — таблица цен '
+            'не применена (цена будет «неизвестна»)',
+        )
+
+# S-02 (FR-9/И8): лимиты стоимости и длительности вызовов LLM
+# (ai_checks.domain.llm_limits). Значение 0/пусто = лимит НЕ задан
+# (поведение по умолчанию: не блокировать; стоимость всё равно пишется в
+# LLMCallLog честно). Бюджетные суммы владельца в коде не выдумываются —
+# задаются env/настройками явно. При заданном лимите превышение
+# останавливает вызов/следующие вызовы компании: LLMCallLog.status=
+# 'stopped', stop_reason + error_message, результат не отдаётся,
+# подмена модели не выполняется — ручная доработка/эскалация.
+#   AI_LLM_MAX_CALL_COST_USD — потолок стоимости одного вызова (USD);
+#   AI_LLM_MAX_COMPANY_DAILY_COST_USD — суточный потолок компании (USD);
+#   AI_LLM_MAX_CALL_DURATION_SECONDS — потолок длительности вызова (с);
+#   AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS — суточный потолок компании (с).
+AI_LLM_MAX_CALL_COST_USD = env_float('AI_LLM_MAX_CALL_COST_USD', 0.0)
+AI_LLM_MAX_COMPANY_DAILY_COST_USD = env_float(
+    'AI_LLM_MAX_COMPANY_DAILY_COST_USD', 0.0,
+)
+AI_LLM_MAX_CALL_DURATION_SECONDS = env_float(
+    'AI_LLM_MAX_CALL_DURATION_SECONDS', 0.0,
+)
+AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS = env_float(
+    'AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS', 0.0,
+)
+
 # T1 (план v2 §2.4): AI_SECRET_KEY — ключ Fernet для ключей ИИ-компаний
 # (CompanyAISettings.llm_api_key_encrypted / embedding_api_key_encrypted).
 # Формат: 32 байта urlsafe-base64 (44 символа). Хранение — только
@@ -612,4 +661,3 @@ LOGGING = {
         },
     },
 }
-

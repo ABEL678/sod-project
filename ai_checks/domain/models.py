@@ -400,6 +400,9 @@ class LLMCallLog(models.Model):
     class Status(models.TextChoices):
         OK = 'ok', 'Успешно'
         ERROR = 'error', 'Ошибка'
+        # S-02: вызов остановлен/отклонён лимитом стоимости или
+        # длительности; причина — stop_reason + error_message.
+        STOPPED = 'stopped', 'Остановлено (лимит)'
 
     provider = models.CharField(
         max_length=50, verbose_name='Провайдер',
@@ -425,6 +428,19 @@ class LLMCallLog(models.Model):
         blank=True,
         verbose_name='Оценка стоимости, USD',
     )
+    # S-01: статус стоимости — «рассчитана по таблице цен» / «цена
+    # неизвестна» / «не применимо (вызов не выполнен)». NULL cost_est при
+    # cost_status='unknown' — это явное «цена неизвестна», не ноль.
+    cost_status = models.CharField(
+        max_length=16,
+        choices=[
+            ('priced', 'Рассчитана по таблице цен'),
+            ('unknown', 'Цена неизвестна'),
+            ('not_applicable', 'Не применимо (вызов не выполнен)'),
+        ],
+        default='unknown',
+        verbose_name='Статус стоимости',
+    )
     latency_ms = models.PositiveIntegerField(
         null=True, blank=True, verbose_name='Задержка, мс',
     )
@@ -437,8 +453,35 @@ class LLMCallLog(models.Model):
     error_message = models.TextField(
         blank=True, verbose_name='Текст ошибки',
     )
+    # S-02: код причины останова (cost_call/cost_company/duration_call/
+    # duration_company/cost_unknown); пусто — вызов не остановлен лимитом.
+    stop_reason = models.CharField(
+        max_length=32,
+        blank=True,
+        default='',
+        verbose_name='Причина останова',
+    )
     prompt_version = models.CharField(
         max_length=50, blank=True, verbose_name='Версия промпта',
+    )
+    # S-01: корреляция вызова с операцией/прогоном (один RAG-ответ,
+    # отчёт, письмо). Будущая привязка к ReviewTask пойдёт по этому полю.
+    correlation_id = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        db_index=True,
+        verbose_name='Идентификатор корреляции',
+    )
+    # S-01/S-02: компания-арендатор вызова (потолок расходов компании);
+    # NULL — системный контур/исторические строки.
+    company = models.ForeignKey(
+        'storage.Company',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='company_llm_calls',
+        verbose_name='Компания',
     )
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

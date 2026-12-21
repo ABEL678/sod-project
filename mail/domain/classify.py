@@ -410,7 +410,16 @@ def classify_email(
     provider — ``LLMProvider`` (тесты/команды передают fake); без него
     берётся локальный адаптер из настроек. Возвращает outcome; наружу
     исключения модели не идут (критерий P5: сбой не роняет обработку).
+
+    S-01/S-02: один ``correlation_id`` на операцию «письмо» (включая
+    ретраи), в журнал пишутся стоимость/статус цены и компания. При
+    нарушении лимита стоимости/длительности вызов не выполняется (или
+    результат не применяется), статус outcome — ``'stopped'``, запись
+    журнала — ``stopped`` с причиной; подсказка не ставится, письмо
+    остаётся человеку (ручная доработка/эскалация).
     """
+    from ai_checks.domain import llm_journal, llm_limits
+    from ai_checks.domain.models import LLMCallLog
     from mail.domain.services import (
         active_categories,
         record_mail_classification,
@@ -448,6 +457,42 @@ def classify_email(
     provider_name = getattr(provider, 'name', 'unknown')
     provider_model = getattr(provider, 'model', '') or 'unknown'
     messages = build_mail_classify_messages(email, categories)
+    company_id = email.company_id
+    # S-01: один correlation_id на операцию классификации письма (все
+    # попытки/записи журнала этой операции имеют один идентификатор).
+    correlation_id = llm_journal.new_correlation_id()
+
+    # S-02: лимиты стоимости/длительности — до вызова. Нарушение: вызов
+    # не выполняется, письмо без подсказки, запись stopped с причиной.
+    stop_violation = llm_limits.pre_call_violation(
+        provider=provider_name,
+        model=provider_model,
+        company_id=company_id,
+    )
+    if stop_violation is not None:
+        logger.warning(
+            'LLM-сортировка письма %s остановлена лимитом (%s): %s',
+            email_id, stop_violation.code, stop_violation.message,
+        )
+        run = record_mail_classification(
+            email,
+            provider=provider_name,
+            model=provider_model,
+            status=LLMCallLog.Status.STOPPED,
+            error_message=stop_violation.message,
+            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
+            user=user,
+            correlation_id=correlation_id,
+            company_id=company_id,
+            stop_reason=stop_violation.code,
+        )
+        return ClassificationOutcome(
+            email_id=email_id,
+            status='stopped',
+            run=run,
+            error=stop_violation.message,
+            extra={'stop_reason': stop_violation.code},
+        )
 
     # P-5h: одна повторная попытка при ReadTimeout/сбое связи. Каждая
     # неудачная попытка — отдельная запись журнала (попытки различаются),
@@ -471,7 +516,19 @@ def classify_email(
             )[:1000],
             prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
             user=user,
+            correlation_id=correlation_id,
+            company_id=company_id,
         )
+        # S-02: повторная попытка не выполняется, если лимит длительности
+        # уже превышен или суточный потолок компании исчерпан.
+        retry_stop = llm_limits.retry_violation(
+            provider=provider_name,
+            model=provider_model,
+            company_id=company_id,
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
+        if retry_stop is not None:
+            raise llm_limits.LLMLimitStop(retry_stop)
 
     started = time.monotonic()
     try:
@@ -480,6 +537,32 @@ def classify_email(
             messages,
             json_mode=True,
             on_attempt_error=_log_attempt_error,
+        )
+    except llm_limits.LLMLimitStop as stop:
+        stop_violation = stop.violation
+        logger.warning(
+            'LLM-сортировка письма %s остановлена лимитом (%s)',
+            email_id, stop_violation.code,
+        )
+        run = record_mail_classification(
+            email,
+            provider=provider_name,
+            model=provider_model,
+            latency_ms=int((time.monotonic() - started) * 1000),
+            status=LLMCallLog.Status.STOPPED,
+            error_message=stop_violation.message,
+            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
+            user=user,
+            correlation_id=correlation_id,
+            company_id=company_id,
+            stop_reason=stop_violation.code,
+        )
+        return ClassificationOutcome(
+            email_id=email_id,
+            status='stopped',
+            run=run,
+            error=stop_violation.message,
+            extra={'stop_reason': stop_violation.code},
         )
     except Exception as exc:  # noqa: BLE001 — сбой модели не роняет письмо
         latency_ms = int((time.monotonic() - started) * 1000)
@@ -500,6 +583,8 @@ def classify_email(
             )[:1000],
             prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
             user=user,
+            correlation_id=correlation_id,
+            company_id=company_id,
         )
         # P-5h: связь письма с журналом фиксируется и при ошибке, а не
         # только на успешном пути.
@@ -515,6 +600,9 @@ def classify_email(
     latency_ms = response.latency_ms
     if latency_ms is None:
         latency_ms = int((time.monotonic() - started) * 1000)
+    elapsed_ms = max(
+        int((time.monotonic() - started) * 1000), int(latency_ms or 0),
+    )
     run = record_mail_classification(
         email,
         provider=provider_name,
@@ -525,7 +613,30 @@ def classify_email(
         status='ok',
         prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
         user=user,
+        correlation_id=correlation_id,
+        company_id=company_id,
     )
+    # S-02: превышение лимита после вызова — подсказка не применяется,
+    # запись журнала переводится в stopped, письмо остаётся человеку.
+    violation = llm_journal.apply_post_call_limits(
+        run,
+        elapsed_ms=elapsed_ms,
+        provider=provider_name,
+        model=run.model,
+        company_id=company_id,
+    )
+    if violation is not None:
+        logger.warning(
+            'LLM-сортировка письма %s остановлена лимитом после вызова (%s)',
+            email_id, violation.code,
+        )
+        return ClassificationOutcome(
+            email_id=email_id,
+            status='stopped',
+            run=run,
+            error=violation.message,
+            extra={'stop_reason': violation.code},
+        )
 
     parsed = parse_mail_classify_output(response.text)
     raw_category = parsed['category'] if parsed else None

@@ -151,11 +151,24 @@ def get_llm_provider(model: str | None = None, company=None):
     LLM это ``AI_GIGACHAT_TIMEOUT``/``AI_GIGACHAT_VERIFY_SSL``). Сломанная
     конфигурация компании (ключ/`AI_SECRET_KEY`/обязательные поля) —
     ``AIProviderConfigError`` из резолвера, без отката на системный ключ.
+
+    S-02: если задан лимит длительности вызова
+    ``AI_LLM_MAX_CALL_DURATION_SECONDS`` (>0), таймаут дополнительно
+    ограничивается им: ``min(cfg.timeout, 12, лимит)`` — вызов не ждёт
+    дольше лимита (сигнатура фабрики при этом не меняется).
     """
     from ai_checks.domain.ai_settings import resolve_llm_config
 
     cfg = resolve_llm_config(company)
     timeout = min(float(cfg.timeout), 12.0)
+    try:
+        duration_cap = float(
+            getattr(settings, 'AI_LLM_MAX_CALL_DURATION_SECONDS', 0) or 0,
+        )
+    except (TypeError, ValueError):
+        duration_cap = 0.0
+    if duration_cap > 0:
+        timeout = min(timeout, duration_cap)
 
     if cfg.provider == 'openai_compatible':
         from ai_checks.adapters.llm_openai import OpenAICompatibleProvider
