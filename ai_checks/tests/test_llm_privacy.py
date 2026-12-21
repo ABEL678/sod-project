@@ -6,8 +6,15 @@
   correlation_id/провайдером/статусом) сохраняются;
 - после генерации отчёта в GeneratedReport.payload нет summary/
   llm_summary и текста модели; агрегаты и llm_call сохраняются;
-- история RAG (вьюха) и отчёт (вьюха/PDF/Word) не падают без сырого
-  текста и показывают честную пометку;
+- вариант A (M-1): резюме текущего запроса возвращается из сервиса
+  транзиентно и показывается в свежей карточке отчёта, но в БД не
+  попадает; при error/stopped резюме не сформировано (пусто) и карточка
+  показывает безопасный статус/причину (m-2), без сырого текста ошибки;
+- история отчёта, повторный просмотр и экспорт из БД показывают честную
+  пометку «резюме доступно только в момент формирования» и статус вызова;
+- история RAG (вьюха) и RAG-PDF не падают без сырого текста;
+- кортеж ключей сырого текста в замороженной миграции 0019 совпадает с
+  REPORT_LLM_TEXT_KEYS (early-warning);
 - миграция 0019 очищает ранее сохранённые тексты, идемпотентна,
   сохраняет записи, а schema downgrade возвращает колонку answer пустой
   (данные необратимы).
@@ -15,16 +22,23 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 from importlib import import_module
+from pathlib import Path
 from unittest import mock
 
 from django.apps import apps as django_apps
 from django.contrib.auth.models import User
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import (
+    SimpleTestCase,
+    TestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from django.urls import reverse
 from django.utils import timezone
 
@@ -39,6 +53,7 @@ from ai_checks.domain.models import (
 )
 from ai_checks.domain.privacy import (
     RAG_ANSWER_NOT_STORED_NOTICE,
+    REPORT_LLM_TEXT_KEYS,
     REPORT_SUMMARY_NOT_STORED_NOTICE,
 )
 from ai_checks.domain.services import generate_gip_report, rag_answer
@@ -59,6 +74,17 @@ from storage.domain.models import (
 
 RAW_RAG_MARKER = 'СЫРОЙ_ОТВЕТ_LLM_9f3a'
 RAW_REPORT_MARKER = 'СЫРОЕ_РЕЗЮМЕ_LLM_7c1d'
+RAW_PROVIDER_ERROR = 'SECRET_PROVIDER_BODY_5d2e'
+
+
+class BrokenSecretProvider:
+    """Провайдер, падающий с «сырым» текстом в исключении (тело ответа)."""
+
+    name = 'broken-privacy'
+    model = 'broken-model'
+
+    def complete(self, messages, *, model=None, json_mode=False):
+        raise RuntimeError(f'{RAW_PROVIDER_ERROR}: upstream response body')
 
 
 def _pdf_text(data: bytes) -> str:
@@ -193,10 +219,14 @@ class RawLlmTextNotStoredTests(TestCase):
             description='Замечание для отчёта', status='NEW',
         )
         today = timezone.localdate()
-        report = generate_gip_report(
+        result = generate_gip_report(
             self.project, today, today, self.user,
             llm_provider=FakeLLMProvider(text=RAW_REPORT_MARKER),
         )
+        report = result.report
+        # Вариант A: резюме текущего запроса возвращается в памяти…
+        self.assertEqual(result.summary_text, RAW_REPORT_MARKER)
+        # …но в БД не сохраняется.
         payload = report.payload
         # Детерминированные агрегаты сохранены.
         self.assertEqual(payload['total_issues'], 1)
@@ -233,10 +263,13 @@ class RawLlmTextNotStoredTests(TestCase):
     )
     def test_gip_report_stopped_by_limit_stores_no_raw_summary(self):
         today = timezone.localdate()
-        report = generate_gip_report(
+        result = generate_gip_report(
             self.project, today, today, self.user,
             llm_provider=FakeLLMProvider(text=RAW_REPORT_MARKER),
         )
+        report = result.report
+        # Останов по лимиту: результат потребителю не отдаётся.
+        self.assertEqual(result.summary_text, '')
         self.assertNotIn('summary', report.payload)
         self.assertNotIn(
             RAW_REPORT_MARKER,
@@ -336,7 +369,10 @@ class LlmPrivacyViewsTests(TestCase):
         'ai_checks.adapters.llm_http.get_llm_provider',
         return_value=FakeLLMProvider(text=RAW_REPORT_MARKER),
     )
-    def test_report_generate_view_shows_notice_and_no_raw_summary(self, _m):
+    def test_report_generate_view_shows_transient_summary_but_db_has_none(
+        self, _m,
+    ):
+        """M-1 (вариант A): свежая карточка показывает резюме, БД — нет."""
         today = timezone.localdate()
         response = self.client.post(
             reverse('ai_checks:report_generate', args=[self.project.pk]),
@@ -346,8 +382,10 @@ class LlmPrivacyViewsTests(TestCase):
             },
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, REPORT_SUMMARY_NOT_STORED_NOTICE)
-        self.assertNotContains(response, RAW_REPORT_MARKER)
+        # Свежий ответ: резюме модели видно в карточке + статус ok.
+        self.assertContains(response, RAW_REPORT_MARKER)
+        self.assertContains(response, 'id="aiReportSummary-')
+        self.assertContains(response, '>ok<')
         report = GeneratedReport.objects.get(project=self.project)
         self.assertNotIn('summary', report.payload)
         self.assertNotIn('llm_summary', report.payload)
@@ -356,6 +394,139 @@ class LlmPrivacyViewsTests(TestCase):
             json.dumps(report.payload, ensure_ascii=False),
         )
         self.assertIsNotNone(report.llm_call_id)
+        self.assertEqual(report.llm_call.status, LLMCallLog.Status.OK)
+        # Вся сохранённая строка отчёта и журнал вызова не содержат текста.
+        row = GeneratedReport.objects.filter(pk=report.pk).values().get()
+        self.assertNotIn(
+            RAW_REPORT_MARKER,
+            json.dumps(row, ensure_ascii=False, default=str),
+        )
+        log_row = LLMCallLog.objects.filter(
+            pk=report.llm_call_id,
+        ).values().get()
+        self.assertNotIn(
+            RAW_REPORT_MARKER,
+            json.dumps(log_row, ensure_ascii=False, default=str),
+        )
+        # История/повторный просмотр из БД: текст не воскресает, вместо
+        # него — честная пометка; «сформируйте заново» не обещается.
+        panel = self.client.get(
+            reverse('ai_checks:report_panel', args=[self.project.pk]),
+        )
+        self.assertEqual(panel.status_code, 200)
+        self.assertContains(panel, REPORT_SUMMARY_NOT_STORED_NOTICE)
+        self.assertNotContains(panel, RAW_REPORT_MARKER)
+        self.assertNotContains(panel, 'сформируйте отчёт заново')
+        self.assertContains(panel, '>ok<')
+
+    @mock.patch(
+        'ai_checks.adapters.llm_http.get_llm_provider',
+        return_value=BrokenSecretProvider(),
+    )
+    def test_report_generate_error_shows_status_and_reason_without_raw_error(
+        self, _m,
+    ):
+        """m-2: сбой LLM — карточка честно показывает error и причину."""
+        today = timezone.localdate()
+        response = self.client.post(
+            reverse('ai_checks:report_generate', args=[self.project.pk]),
+            {
+                'period_start': today.isoformat(),
+                'period_end': today.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '>error<')
+        self.assertContains(
+            response,
+            'Резюме модели не сформировано: ошибка вызова LLM',
+        )
+        # Сырой текст ошибки провайдера в UI не попадает (как в RAG).
+        self.assertNotContains(response, RAW_PROVIDER_ERROR)
+        self.assertNotContains(response, RAW_REPORT_MARKER)
+        report = GeneratedReport.objects.get(project=self.project)
+        self.assertEqual(report.llm_call.status, LLMCallLog.Status.ERROR)
+        self.assertIn(RAW_PROVIDER_ERROR, report.llm_call.error_message)
+        self.assertNotIn('summary', report.payload)
+        # История из БД: статус error виден, сырой текст ошибки — нет.
+        panel = self.client.get(
+            reverse('ai_checks:report_panel', args=[self.project.pk]),
+        )
+        self.assertContains(panel, '>error<')
+        self.assertNotContains(panel, RAW_PROVIDER_ERROR)
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE,
+        AI_LLM_MAX_CALL_COST_USD='1',
+    )
+    @mock.patch(
+        'ai_checks.adapters.llm_http.get_llm_provider',
+        return_value=FakeLLMProvider(text=RAW_REPORT_MARKER),
+    )
+    def test_report_generate_limit_stop_shows_reason_and_hides_model_text(
+        self, _m,
+    ):
+        """m-2: останов по лимиту — статус stopped, причина, без текста модели."""
+        today = timezone.localdate()
+        response = self.client.post(
+            reverse('ai_checks:report_generate', args=[self.project.pk]),
+            {
+                'period_start': today.isoformat(),
+                'period_end': today.isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '>stopped<')
+        self.assertContains(response, 'превышен лимит стоимости вызова')
+        self.assertContains(response, 'Резюме модели не сформировано')
+        self.assertNotContains(response, RAW_REPORT_MARKER)
+        report = GeneratedReport.objects.get(project=self.project)
+        self.assertEqual(report.llm_call.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(report.llm_call.stop_reason, llm_limits.COST_CALL)
+        row = GeneratedReport.objects.filter(pk=report.pk).values().get()
+        self.assertNotIn(
+            RAW_REPORT_MARKER,
+            json.dumps(row, ensure_ascii=False, default=str),
+        )
+        panel = self.client.get(
+            reverse('ai_checks:report_panel', args=[self.project.pk]),
+        )
+        self.assertContains(panel, '>stopped<')
+        self.assertContains(panel, 'превышен лимит стоимости вызова')
+        self.assertNotContains(panel, RAW_REPORT_MARKER)
+
+    @override_settings(
+        AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE,
+        AI_LLM_MAX_CALL_DURATION_SECONDS='inf',
+    )
+    @mock.patch(
+        'ai_checks.adapters.llm_http.get_llm_provider',
+        return_value=FakeLLMProvider(text='НЕ_ДОЛЖНО_ПОПАСТЬ_В_ОТВЕТ'),
+    )
+    def test_report_generate_invalid_limit_shows_status_and_reason(self, _m):
+        """m-2: некорректный лимит — статус invalid_limit и причина."""
+        today = timezone.localdate()
+        with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
+            response = self.client.post(
+                reverse('ai_checks:report_generate', args=[self.project.pk]),
+                {
+                    'period_start': today.isoformat(),
+                    'period_end': today.isoformat(),
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '>invalid_limit<')
+        self.assertContains(response, 'некорректный лимит в настройках')
+        self.assertContains(response, 'Резюме модели не сформировано')
+        self.assertNotContains(response, 'НЕ_ДОЛЖНО_ПОПАСТЬ_В_ОТВЕТ')
+        report = GeneratedReport.objects.get(project=self.project)
+        self.assertEqual(report.llm_call.status, LLMCallLog.Status.STOPPED)
+        self.assertEqual(report.llm_call.stop_reason, llm_limits.INVALID_LIMIT)
+        self.assertNotIn('summary', report.payload)
+        self.assertNotIn(
+            'НЕ_ДОЛЖНО_ПОПАСТЬ_В_ОТВЕТ',
+            json.dumps(report.payload, ensure_ascii=False),
+        )
 
     def test_report_pdf_and_docx_without_summary_do_not_fail(self):
         today = timezone.localdate()
@@ -512,3 +683,33 @@ class LlmPrivacyMigrationTests(TransactionTestCase):
         finally:
             executor = MigrationExecutor(connection)
             executor.migrate([self.AI_0019])
+
+
+class ReportLlmTextKeysTests(SimpleTestCase):
+    """m-4: замороженная копия ключей в миграции 0019 = REPORT_LLM_TEXT_KEYS.
+
+    Миграция не импортирует константу из приложения (замороженные миграции
+    не зависят от изменяемого кода), поэтому тест сверяет литерал кортежа
+    в её data-функции с early-warning константой privacy.py.
+    """
+
+    def test_migration_0019_cleanup_keys_match_privacy_constant(self):
+        migration_path = (
+            Path(__file__).resolve().parents[1]
+            / 'migrations' / '0019_stop_storing_raw_llm_text.py'
+        )
+        tree = ast.parse(migration_path.read_text(encoding='utf-8'))
+        func = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == 'clear_report_llm_text'
+        )
+        keys = []
+        for node in ast.walk(func):
+            if isinstance(node, ast.For) and isinstance(node.iter, ast.Tuple):
+                keys = [
+                    elt.value for elt in node.iter.elts
+                    if isinstance(elt, ast.Constant)
+                ]
+        self.assertEqual(REPORT_LLM_TEXT_KEYS, ('summary', 'llm_summary'))
+        self.assertEqual(tuple(keys), REPORT_LLM_TEXT_KEYS)

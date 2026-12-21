@@ -33,6 +33,7 @@ from ai_checks.domain.models import (
 from ai_checks.domain.privacy import (
     RAG_ANSWER_NOT_STORED_NOTICE,
     REPORT_SUMMARY_NOT_STORED_NOTICE,
+    report_llm_display,
 )
 from ai_checks.domain.services import (
     KB_CODE_PREFIX,
@@ -379,7 +380,10 @@ def report_delete(request, pk: int):
     return HttpResponse(
         loader.render_to_string(
             'ai_checks/_report_history.html',
-            {'reports': _gip_reports(report.project)},
+            {
+                'reports': _gip_reports(report.project),
+                'summary_notice': REPORT_SUMMARY_NOT_STORED_NOTICE,
+            },
         ),
     )
 
@@ -448,16 +452,29 @@ def report_panel(request, project_id: int):
         'default_start': (today - timedelta(days=30)).isoformat(),
         'default_end': today.isoformat(),
         'reports': _gip_reports(project),
+        'summary_notice': REPORT_SUMMARY_NOT_STORED_NOTICE,
     })
 
 
+def _annotate_report_llm(report):
+    """Безопасное представление статуса LLM-вызова для шаблонов отчёта."""
+    report.llm_display = report_llm_display(report.llm_call)
+    return report
+
+
 def _gip_reports(project):
-    """История отчётов ГИПа (треб. 13): последние 20 по дате."""
-    return (
+    """История отчётов ГИПа (треб. 13): последние 20 по дате.
+
+    Статус вызова LLM (ok/error/stopped/invalid_limit) и причина
+    останова — только безопасные подписи (report_llm_display), без
+    сырого error_message провайдера.
+    """
+    reports = list(
         GeneratedReport.objects
         .filter(project=project)
-        .select_related('created_by')[:20]
+        .select_related('created_by', 'llm_call')[:20]
     )
+    return [_annotate_report_llm(report) for report in reports]
 
 
 @login_required
@@ -468,6 +485,7 @@ def report_generate(request, project_id: int):
     project = _report_project(request, project_id)
     error = ''
     report = None
+    summary_text = ''
     try:
         period_start = date.fromisoformat(
             (request.POST.get('period_start') or '').strip(),
@@ -479,12 +497,17 @@ def report_generate(request, project_id: int):
         error = 'Укажите корректные даты периода.'
     else:
         try:
-            report = generate_gip_report(
+            result = generate_gip_report(
                 project, period_start, period_end, request.user,
                 model=_selected_model(request),
             )
         except ValueError as exc:
             error = str(exc)
+        else:
+            report = _annotate_report_llm(result.report)
+            # FR-9/S-03 (вариант A): резюме текущего запроса — только в
+            # ответе/шаблоне, в БД оно не сохраняется.
+            summary_text = result.summary_text
 
     # UX-аудит P0-3: человекочитаемый период формируется во вьюхе.
     # Раньше шаблон выводил report.period (ISO 'YYYY-MM-DD..YYYY-MM-DD'
@@ -496,6 +519,7 @@ def report_generate(request, project_id: int):
         'error': error,
         'reports': _gip_reports(project),
         'summary_notice': REPORT_SUMMARY_NOT_STORED_NOTICE,
+        'summary_text': summary_text,
         'period_label': (
             f'{period_start:%d.%m.%Y} — {period_end:%d.%m.%Y}'
             if report else ''

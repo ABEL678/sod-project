@@ -635,7 +635,8 @@ class GipReportAccountingIntegrationTests(TestCase):
     @override_settings(AI_LLM_PRICE_TABLE=FAKE_PRICE_TABLE)
     def test_report_known_price_records_cost_and_version(self):
         provider = FakeLLMProvider(text='Краткое резюме')
-        report = self._report(provider)
+        result = self._report(provider)
+        report = result.report
         self.assertEqual(provider.calls, 1)
         # S-03/FR-9: текст резюме модели в payload не сохраняется.
         self.assertNotIn('summary', report.payload)
@@ -643,6 +644,14 @@ class GipReportAccountingIntegrationTests(TestCase):
         self.assertNotIn(
             'Краткое резюме',
             json.dumps(report.payload, ensure_ascii=False),
+        )
+        # Вариант A: резюме текущего запроса возвращается вызывающему
+        # (показывается в карточке), но не попадает в строку БД.
+        self.assertEqual(result.summary_text, 'Краткое резюме')
+        row = GeneratedReport.objects.filter(pk=report.pk).values().get()
+        self.assertNotIn(
+            'Краткое резюме',
+            json.dumps(row, ensure_ascii=False, default=str),
         )
         log = report.llm_call
         self.assertEqual(log.purpose, LLMCallLog.Purpose.GIP_REPORT)
@@ -655,7 +664,7 @@ class GipReportAccountingIntegrationTests(TestCase):
 
     @override_settings(AI_LLM_PRICE_TABLE={})
     def test_report_unknown_price_is_explicit(self):
-        report = self._report(FakeLLMProvider())
+        report = self._report(FakeLLMProvider()).report
         self.assertIsNone(report.llm_call.cost_est)
         self.assertEqual(
             report.llm_call.cost_status, pricing.CostStatus.UNKNOWN,
@@ -676,7 +685,10 @@ class GipReportAccountingIntegrationTests(TestCase):
             latency_ms=10,
         )
         provider = FakeLLMProvider()
-        report = self._report(provider)
+        result = self._report(provider)
+        report = result.report
+        # Отказ до вызова: резюме не сформировано — потребителю пусто.
+        self.assertEqual(result.summary_text, '')
         self.assertEqual(provider.calls, 0)
         self.assertIsInstance(report, GeneratedReport)
         # S-03/FR-9: резюме в payload нет; причина останова — в журнале.
@@ -695,7 +707,8 @@ class GipReportAccountingIntegrationTests(TestCase):
     )
     def test_report_post_call_cost_stop_stores_no_summary(self):
         provider = FakeLLMProvider(text='Дорогое резюме')
-        report = self._report(provider)
+        result = self._report(provider)
+        report = result.report
         self.assertEqual(provider.calls, 1)
         # S-03/FR-9: даже при стопе после вызова текст модели не хранится.
         self.assertNotIn('summary', report.payload)
@@ -704,6 +717,9 @@ class GipReportAccountingIntegrationTests(TestCase):
             'Дорогое резюме',
             json.dumps(report.payload, ensure_ascii=False),
         )
+        # Останов по лимиту: результат потребителю не отдаётся — и в
+        # транзиентное резюме текст модели не попадает.
+        self.assertEqual(result.summary_text, '')
         self.assertEqual(report.llm_call.status, LLMCallLog.Status.STOPPED)
         self.assertEqual(report.llm_call.stop_reason, llm_limits.COST_CALL)
         self.assertIn('ручная доработка', report.llm_call.error_message)

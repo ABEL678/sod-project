@@ -577,7 +577,7 @@ class GenerateGipReportCompanyTests(CompanyFixturesMixin, TestCase):
             'user': self.user,
         }
         params.update(overrides)
-        return generate_gip_report(**params)
+        return generate_gip_report(**params).report
 
     def test_llm_factory_receives_project_company(self):
         spy = LLMFactorySpy(StubLLMProvider())

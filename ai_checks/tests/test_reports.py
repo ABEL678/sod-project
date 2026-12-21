@@ -89,13 +89,14 @@ class GipReportTests(TestCase):
         self._issue('REJECTED', description='Не принято')
         self._issue('NEW', description='Старое', age_days=60)
 
-        report = generate_gip_report(
+        result = generate_gip_report(
             self.project,
             today - timedelta(days=30),
             today,
             self.user,
             llm_provider=StubLLMProvider(),
         )
+        report = result.report
 
         payload = report.payload
         self.assertEqual(payload['total_issues'], 6)
@@ -114,6 +115,13 @@ class GipReportTests(TestCase):
         })
         self.assertNotIn('summary', payload)
         self.assertNotIn('llm_summary', payload)
+        # S-03 (вариант A): резюме текущего запроса возвращается в памяти
+        # (показывается в карточке), но в БД не сохраняется.
+        self.assertTrue(result.summary_text)
+        self.assertNotIn(
+            result.summary_text,
+            json.dumps(payload, ensure_ascii=False),
+        )
         self.assertEqual(
             report.llm_call.purpose, LLMCallLog.Purpose.GIP_REPORT,
         )
@@ -133,13 +141,17 @@ class GipReportTests(TestCase):
             def complete(self, messages, *, model=None, json_mode=False):
                 raise RuntimeError('нет сети')
 
-        report = generate_gip_report(
+        result = generate_gip_report(
             self.project,
             timezone.localdate(),
             timezone.localdate(),
             self.user,
             llm_provider=BrokenProvider(),
         )
+        report = result.report
+        # При ошибке LLM резюме не сформировано — пустая строка, причина
+        # в llm_call (наружу отдаётся безопасная подпись, не текст ошибки).
+        self.assertEqual(result.summary_text, '')
         self.assertNotIn('summary', report.payload)
         self.assertNotIn('llm_summary', report.payload)
         self.assertNotIn(
@@ -150,13 +162,14 @@ class GipReportTests(TestCase):
         self.assertIn('нет сети', report.llm_call.error_message)
 
     def test_no_issues_report(self):
-        report = generate_gip_report(
+        result = generate_gip_report(
             self.project,
             timezone.localdate(),
             timezone.localdate(),
             self.user,
             llm_provider=StubLLMProvider(),
         )
+        report = result.report
         self.assertEqual(report.payload['total_issues'], 0)
         self.assertEqual(report.payload['overdue_count'], 0)
         self.assertEqual(report.payload['top_issues'], [])
@@ -179,7 +192,7 @@ class GipReportTests(TestCase):
             timezone.localdate(),
             self.user,
             llm_provider=StubLLMProvider(),
-        )
+        ).report
 
     def test_export_pdf(self):
         report = self._sample_report()

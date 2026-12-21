@@ -77,12 +77,13 @@ class ModelSelectionServiceTests(TestCase):
         )
         spy = SpyLLMProvider()
         today = timezone.localdate()  # локальная дата — см. _report_issues
-        report = generate_gip_report(
+        result = generate_gip_report(
             self.project, today - timedelta(days=1), today,
             self.user,
             llm_provider=spy,
             model='GigaChat-2-Max',
         )
+        report = result.report
         self.assertEqual(len(spy.calls), 1)
         self.assertEqual(spy.calls[0]['model'], 'GigaChat-2-Max')
         # S-03/FR-9: ответ модели не сохраняется в payload отчёта.
@@ -91,6 +92,8 @@ class ModelSelectionServiceTests(TestCase):
             'Ответ выбранной модели',
             json.dumps(report.payload, ensure_ascii=False),
         )
+        # Вариант A: ответ модели возвращается в памяти (показ в карточке).
+        self.assertEqual(result.summary_text, 'Ответ выбранной модели')
         self.assertEqual(
             report.llm_call.model, 'GigaChat-2-Max',
         )

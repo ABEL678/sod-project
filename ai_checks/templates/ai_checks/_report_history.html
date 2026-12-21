@@ -13,6 +13,7 @@ _report_allowed). Включается в _report.html и обновляется
             <th style="min-width: 110px;">Дата</th>
             <th>Период</th>
             <th>Автор</th>
+            <th>Резюме LLM</th>
             <th class="text-end">Экспорт</th>
           </tr>
         </thead>
@@ -22,6 +23,14 @@ _report_allowed). Включается в _report.html и обновляется
               <td class="small text-muted text-nowrap">{{ report.created_at|date:"d.m.Y H:i" }}</td>
               <td class="small">{{ report.period }}</td>
               <td class="small">{{ report.created_by.get_full_name|default:report.created_by.username|default:'—' }}</td>
+              <td class="small">
+                {# FR-9/S-03: статус вызова LLM (ok/error/stopped/invalid_limit)
+                   и безопасная причина останова; сырой текст ошибки — нет. #}
+                <span class="badge text-bg-light border">{{ report.llm_display.code }}</span>
+                {% if report.llm_display.reason %}
+                  <span class="text-muted d-block">{{ report.llm_display.reason }}</span>
+                {% endif %}
+              </td>
               <td class="text-end text-nowrap">
                 <a class="btn btn-sm btn-outline-secondary py-0"
                    href="{% url 'ai_checks:report_pdf' report.pk %}"
@@ -46,6 +55,7 @@ _report_allowed). Включается в _report.html и обновляется
         </tbody>
       </table>
     </div>
+    <div class="small text-muted mt-1">{{ summary_notice }}</div>
   {% else %}
     <div class="alert alert-light border py-2 px-3 small mb-0">
       Отчётов ещё нет — сформируйте первый отчёт за период выше.

@@ -371,13 +371,17 @@ class GipReportInvalidLimitIntegrationTests(TestCase):
         provider = FakeLLMProvider(text='Не должно попасть в отчёт')
         today = timezone.localdate()
         with self.assertLogs('ai_checks.domain.llm_limits', level='ERROR'):
-            report = generate_gip_report(
+            result = generate_gip_report(
                 self.project, today, today, self.user,
                 llm_provider=provider,
             )
+        report = result.report
         self.assertEqual(provider.calls, 0)
         # S-03/FR-9: резюме модели (и заглушки) в payload не хранятся;
         # причина отказа — в метаданных журнала llm_call.
+        # Вариант A: при отказе резюме не сформировано — пустая строка
+        # (причина в llm_call, в UI — безопасная подпись invalid_limit).
+        self.assertEqual(result.summary_text, '')
         self.assertNotIn('summary', report.payload)
         self.assertNotIn('llm_summary', report.payload)
         self.assertNotIn(

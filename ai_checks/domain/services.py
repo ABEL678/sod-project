@@ -907,6 +907,20 @@ def _gip_report_context(project, period_start, period_end, aggregates) -> str:
     return '\n'.join(lines)
 
 
+@dataclass(frozen=True)
+class GipReportResult:
+    """Результат ``generate_gip_report``: сохранённый отчёт + транзиентное резюме.
+
+    ``summary_text`` — текст резюме модели ТЕКУЩЕГО вызова (только в
+    памяти, в БД/логи не пишется, FR-9). Пустая строка, если резюме не
+    сформировано (ошибка провайдера или останов по лимиту): причина —
+    в статусе ``report.llm_call``.
+    """
+
+    report: GeneratedReport
+    summary_text: str = ''
+
+
 def generate_gip_report(
     project,
     period_start,
@@ -914,15 +928,17 @@ def generate_gip_report(
     user,
     llm_provider=None,
     model: str | None = None,
-) -> GeneratedReport:
+) -> GipReportResult:
     """Сводка ЗАМЕЧАНИЙ проекта для ГИПа за период (Issue, не находки ИИ).
 
     payload: {total_issues, by_status (open/progress/review/closed),
     overdue_count, by_assignee, by_document, top_issues} — только
     детерминированные агрегаты. Вызов LLM ведёт журнал LLMCallLog
     (учёт/лимиты, llm_call), но текст его резюме не хранится (FR-9):
-    ключей summary/llm_summary в payload нет, для нового резюме отчёт
-    формируется заново. При сбое/останове вызова статус — в llm_call.
+    ключей summary/llm_summary в payload нет. Резюме возвращается
+    вызывающему как транзиентный ``summary_text`` текущего запроса
+    (вариант A S-03): при успешном вызове — текст модели, при
+    сбое/останове — пустая строка (причина — в llm_call).
     """
     if period_start > period_end:
         raise ValueError('Начало периода позже конца')
@@ -1030,13 +1046,26 @@ def generate_gip_report(
     # S-03/FR-9: сырой текст резюме модели в payload не сохраняется —
     # только детерминированные агрегаты; метаданные вызова — в llm_call.
     payload = dict(aggregates)
-    return GeneratedReport.objects.create(
+    report = GeneratedReport.objects.create(
         project=project,
         period=f'{period_start.isoformat()}..{period_end.isoformat()}',
         payload=payload,
         llm_call=llm_call,
         created_by=user,
     )
+    # Вариант A S-03: резюме текущего запроса отдаём вызывающему в памяти,
+    # но только при успешном вызове — при ошибке/останове по лимиту
+    # результат потребителю не отдаётся (см. complete_and_log).
+    summary_text = ''
+    if (
+        llm_call is not None
+        and llm_call.status == LLMCallLog.Status.OK
+        and limit_violation is None
+        and error is None
+        and response is not None
+    ):
+        summary_text = (getattr(response, 'text', '') or '').strip()
+    return GipReportResult(report=report, summary_text=summary_text)
 
 
 def _report_period(report) -> tuple:

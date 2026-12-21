@@ -68,8 +68,35 @@
       </div>
     {% endif %}
 
-    {# FR-9/S-03: сырой текст резюме LLM в payload не хранится. #}
-    <div class="alert alert-light border small mb-0 py-1 px-2">{{ summary_notice }}</div>
+    {# FR-9/S-03: статус вызова LLM — только безопасные подписи (без сырого
+       error_message провайдера), как в истории RAG. #}
+    <div class="small mb-2 d-flex flex-wrap align-items-center gap-2"
+         id="aiReportLlm-{{ report.pk }}">
+      <span class="text-muted">Резюме LLM:</span>
+      <span class="badge text-bg-light border">{{ report.llm_display.code }}</span>
+      <span class="text-muted">статус вызова: {{ report.llm_display.label }}</span>
+      {% if report.llm_display.reason %}
+        <span class="text-muted">· причина: {{ report.llm_display.reason }}</span>
+      {% endif %}
+    </div>
+    {% if summary_text %}
+      {# Вариант A S-03: резюме текущего запроса — только в ответе, не в БД. #}
+      <div class="mb-0">
+        <div class="small text-muted mb-1">
+          Резюме модели (показывается в момент формирования, в БД не сохраняется — FR-9):
+        </div>
+        <div class="border rounded p-2 bg-light small" id="aiReportSummary-{{ report.pk }}">{{ summary_text|linebreaksbr }}</div>
+      </div>
+    {% elif report.llm_display.failed_reason %}
+      <div class="alert alert-warning border small mb-0 py-1 px-2"
+           id="aiReportSummary-{{ report.pk }}">
+        Резюме модели не сформировано: {{ report.llm_display.failed_reason }}.
+      </div>
+    {% else %}
+      {# История/повторный просмотр из БД: резюме не хранится (FR-9). #}
+      <div class="alert alert-light border small mb-0 py-1 px-2"
+           id="aiReportSummary-{{ report.pk }}">{{ summary_notice }}</div>
+    {% endif %}
   </div>
 
   {# Треб. 13: после генерации история отчётов обновляется out-of-band. #}
