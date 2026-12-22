@@ -34,3 +34,25 @@ def redispatch_queued_review_tasks(limit: int = 100) -> dict:
 
     ids = redispatch(limit=limit)
     return {'redispatched': list(ids)}
+
+
+@shared_task(ignore_result=True, name='institute.run_skill_run')
+def run_skill_run(run_id: int) -> None:
+    """S-31a: продвинуть прогон скилла (Celery-адаптер тонкий)."""
+    from institute.domain.services.coordinator import process_skill_run
+
+    process_skill_run(run_id)
+
+
+@shared_task(ignore_result=True, name='institute.recover_stale_skill_runs')
+def recover_stale_skill_runs(limit: int = 100) -> dict:
+    """S-31a: восстановление прогонов по аренде S-14 (перехват/эскалация)."""
+    from institute.domain.services.coordinator import recover_stale_runs
+
+    report = recover_stale_runs(limit=limit)
+    return {
+        'requeued_tasks': list(report.requeued_tasks),
+        'failed_tasks': list(report.failed_tasks),
+        'requeued_runs': list(report.requeued_runs),
+        'failed_runs': list(report.failed_runs),
+    }

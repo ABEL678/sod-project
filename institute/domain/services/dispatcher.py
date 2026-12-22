@@ -469,6 +469,11 @@ def finish_failure(
             'status', 'manual_review_required', 'failure_reason', 'last_error',
             'finished_at', 'lease_expires_at', 'worker_id', 'updated_at',
         ])
+        # S-31a: терминальный стоп задачи останавливает и активный прогон скилла.
+        from institute.domain.services.coordinator import fail_runs_for_task
+        fail_runs_for_task(
+            task, reason=task.failure_reason, error=task.last_error, now=now,
+        )
         return task
     task.status = ReviewTaskStatus.QUEUED
     task.manual_review_required = False
@@ -579,15 +584,19 @@ def extend_lease(
     """Продлить аренду активной попытки (heartbeat для долгих шагов S-31a)."""
     now = now or timezone.now()
     lease_seconds = _lease_seconds(lease_seconds)
+    new_expiry = now + timedelta(seconds=lease_seconds)
     updated = ReviewTask.objects.filter(
         pk=task_id,
         status=ReviewTaskStatus.RUNNING,
         worker_id=worker_id,
         attempts=attempt,
     ).update(
-        lease_expires_at=now + timedelta(seconds=lease_seconds),
+        lease_expires_at=new_expiry,
         updated_at=now,
     )
+    if updated:
+        from institute.domain.services.coordinator import extend_run_lease
+        extend_run_lease(task_id, attempt=attempt, lease_expires_at=new_expiry)
     return bool(updated)
 
 
@@ -630,6 +639,9 @@ def cancel_review_task(
         'status', 'finished_at', 'lease_expires_at', 'worker_id',
         'manual_review_required', 'failure_reason', 'last_error', 'updated_at',
     ])
+    # S-31a: отмена задачи отменяет активный прогон скилла (шаги → canceled).
+    from institute.domain.services.coordinator import cancel_runs_for_task
+    cancel_runs_for_task(task, reason=note, by='')
     return task
 
 

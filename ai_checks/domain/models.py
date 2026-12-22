@@ -420,6 +420,9 @@ class LLMCallLog(models.Model):
         # В журнал пишутся только метаданные вызова (без текста ответа).
         FINDING_COLLECTOR = 'finding_collector', 'Сборщик находок'
         FINDING_VERIFIER = 'finding_verifier', 'Верификатор находок'
+        # S-31a: модельный шаг скилла в координаторе института (пишет
+        # llm_journal.complete_and_log; трасса шага — SkillRunStep.llm_call).
+        SKILL_STEP = 'skill_step', 'Шаг скилла (координатор)'
 
     class Status(models.TextChoices):
         OK = 'ok', 'Успешно'
