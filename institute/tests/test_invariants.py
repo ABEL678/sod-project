@@ -291,6 +291,57 @@ class InvariantI4Tests(SimpleTestCase):
         violations = validate_finding(draft)
         self.assertIn('execution_refs_incomplete', by_invariant(violations, 'I4'))
 
+    def test_finding_requires_verifier_position_and_model(self):
+        for overrides, code in (
+            (dict(verifier_position=''), 'verifier_position_missing'),
+            (dict(verifier_model=''), 'verifier_model_missing'),
+        ):
+            with self.subTest(code=code):
+                draft = builders.make_draft(**overrides)
+                # Автоматическое согласование не превращает проблемный черновик
+                # в confirmed: только insufficient_data.
+                self.assertEqual(
+                    invariants.reconcile_candidate(draft), 'insufficient_data',
+                )
+                # Явный confirmed отклоняется, и отказ виден без явного статуса.
+                for violations in (
+                    validate_finding(draft, CANDIDATE_CONFIRMED),
+                    validate_finding(draft),
+                ):
+                    self.assertIn(code, by_invariant(violations, 'I4'))
+
+    def test_verifier_position_and_model_must_differ_from_collector(self):
+        draft = builders.make_draft(
+            verifier_position='TEST-POS-01', verifier_model='test-model-primary',
+        )
+        self.assertEqual(
+            invariants.reconcile_candidate(draft), 'insufficient_data',
+        )
+        violations = validate_finding(draft)
+        self.assertIn('verifier_not_independent', by_invariant(violations, 'I2'))
+
+    def test_verifier_requirements_do_not_break_abstention(self):
+        # Верификатор не запускался / разошёлся — сохраняется как abstention.
+        abstentions = (
+            builders.make_draft(verifier_status=''),
+            builders.make_draft(
+                collector_status=CANDIDATE_NOT_CONFIRMED,
+                verifier_status=CANDIDATE_NOT_CONFIRMED,
+                verifier_position='', verifier_model='',
+            ),
+            builders.make_draft(
+                collector_status=CANDIDATE_CONFIRMED,
+                verifier_status=CANDIDATE_NOT_CONFIRMED,
+                verifier_position='', verifier_model='',
+            ),
+        )
+        for draft in abstentions:
+            with self.subTest(collector=draft.collector_status, verifier=draft.verifier_status):
+                self.assertEqual(
+                    invariants.reconcile_candidate(draft), 'insufficient_data',
+                )
+                self.assertEqual(validate_finding(draft), [])
+
     def test_approved_skill_without_eval_ref_is_rejected(self):
         skill = builders.make_skill(eval_ref='')
         self.assertIn('skill_eval_ref_missing', by_invariant(validate_skill(skill), 'I6'))
@@ -321,7 +372,7 @@ class InvariantI5Tests(SimpleTestCase):
 
     def test_unknown_outbound_kind_is_rejected(self):
         violations = validate_outbound(builders.make_outbound(kind='tweet'))
-        self.assertIn('outbound_kind_invalid', codes(violations))
+        self.assertIn('outbound_kind_invalid', by_invariant(violations, 'I5'))
 
 
 class InvariantI6Tests(SimpleTestCase):
@@ -543,3 +594,14 @@ class InvariantI8Tests(SimpleTestCase):
         submission = builders.make_submission(estimated_cost='много')
         violations = validate_task_submission(submission)
         self.assertIn('cost_estimate_invalid', by_invariant(violations, 'I8'))
+
+    def test_non_numeric_time_estimate_is_rejected(self):
+        for value in ('99999', None, 'много', True, -1, float('nan')):
+            with self.subTest(value=value):
+                submission = builders.make_submission(
+                    estimated_duration_seconds=value,
+                )
+                violations = validate_task_submission(submission)
+                self.assertIn('time_estimate_invalid', by_invariant(violations, 'I8'))
+        at_limit = builders.make_submission(estimated_duration_seconds=3600)
+        self.assertEqual(validate_task_submission(at_limit), [])

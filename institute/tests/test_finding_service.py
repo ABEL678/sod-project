@@ -8,7 +8,7 @@ from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from institute.domain.citation import compute_fragment_hash
 from institute.domain.invariants import InvariantViolation
@@ -17,6 +17,7 @@ from institute.domain.models import (
     Finding,
     ReviewTask,
     ReviewTaskStatus,
+    SkillGrant,
 )
 from institute.domain.services import FindingReferenceError, create_review_task, save_finding
 from institute.domain.services import registry
@@ -129,6 +130,26 @@ class ReviewTaskServiceTests(TestCase):
             self._task()
         self.assertIn('parallel_limit_exceeded', codes_of(ctx.exception))
         self.assertEqual(ReviewTask.objects.count(), 2)
+
+    def test_parallel_count_is_serialized_by_position_row_lock(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as captured:
+            self._task()
+        lock_queries = [
+            query['sql'] for query in captured.captured_queries
+            if 'institute_position' in query['sql'] and 'FOR UPDATE' in query['sql']
+        ]
+        self.assertTrue(lock_queries, 'нет SELECT ... FOR UPDATE по должности')
+
+    def test_non_numeric_time_estimate_is_rejected(self):
+        for value in ('99999', None, 'много', True, -1, float('nan')):
+            with self.subTest(value=value):
+                with self.assertRaises(InvariantViolation) as ctx:
+                    self._task(estimated_duration_seconds=value)
+                self.assertIn('time_estimate_invalid', codes_of(ctx.exception))
+        self.assertFalse(ReviewTask.objects.exists())
 
     def test_task_requires_position_primary_model(self):
         # Прямой ORM-обход: у должности стёрта основная модель.
@@ -370,34 +391,36 @@ class SaveFindingServiceTests(TestCase):
         self.assertEqual(Issue.objects.get(pk=self.issue.pk).status, 'NEW')
 
     def test_db_constraint_blocks_conclusive_finding_without_citation(self):
+        # DB-CHECK проверяется в обход модельного барьера (save_base): ORM
+        # create/save теперь валидирует и падает раньше (см. ModelBarrierTests).
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                Finding.objects.create(
+                Finding(
                     task=self.task, candidate_status='confirmed', quote='',
-                )
+                ).save_base(force_insert=True)
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                Finding.objects.create(
+                Finding(
                     task=self.task, candidate_status='not_confirmed',
                     quote='x', norm_document='d', norm_clause='c',
                     norm_revision='r', page_number=1, fragment_hash='h',
                     ocr_confidence=1.5,
-                )
+                ).save_base(force_insert=True)
 
     def test_db_constraints_on_statuses(self):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                Finding.objects.create(
+                Finding(
                     task=self.task, candidate_status='approved',
                     quote='x', norm_document='d', norm_clause='c',
                     norm_revision='r', page_number=1, fragment_hash='h',
-                )
+                ).save_base(force_insert=True)
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                Finding.objects.create(
+                Finding(
                     task=self.task, candidate_status='insufficient_data',
                     collector_status='ok',
-                )
+                ).save_base(force_insert=True)
 
     def test_finding_and_task_are_protected_from_delete(self):
         finding = save_finding(task=self.task, draft=self._draft())
@@ -415,6 +438,190 @@ class SaveFindingServiceTests(TestCase):
         self.assertEqual(finding.candidate_status, CandidateStatus.CONFIRMED)
         self.assertEqual(finding.fragment_hash, compute_fragment_hash(builders.QUOTE))
 
+    def test_empty_or_self_verifier_identity_is_rejected_not_saved(self):
+        cases = (
+            (dict(verifier_model=''), 'verifier_model_missing'),
+            (dict(verifier_position=''), 'verifier_position_missing'),
+            (
+                dict(verifier_position='TEST-POS-01', verifier_model='test-model-primary'),
+                'verifier_not_independent',
+            ),
+        )
+        for overrides, code in cases:
+            with self.subTest(code=code):
+                with self.assertRaises(InvariantViolation) as ctx:
+                    save_finding(task=self.task, draft=self._draft(**overrides))
+                self.assertIn(code, codes_of(ctx.exception))
+                self.assertFalse(Finding.objects.exists())
+
+    def test_not_confirmed_without_verifier_identity_abstains(self):
+        finding = save_finding(task=self.task, draft=self._draft(
+            collector_status='not_confirmed', verifier_status='not_confirmed',
+            verifier_position='', verifier_model='',
+        ))
+        self.assertEqual(finding.candidate_status, CandidateStatus.INSUFFICIENT_DATA)
+        self.assertIsNone(finding.verifier_position_id)
+        self.assertEqual(finding.verifier_model, '')
+        self.assertFalse(Finding.objects.filter(candidate_status='confirmed').exists())
+
+    def test_task_must_be_open_to_save_finding(self):
+        for status in (
+            ReviewTaskStatus.DONE, ReviewTaskStatus.FAILED, ReviewTaskStatus.CANCELED,
+        ):
+            with self.subTest(status=status):
+                self.task.status = status
+                self.task.save(update_fields=['status'])
+                with self.assertRaises(InvariantViolation) as ctx:
+                    save_finding(task=self.task, draft=self._draft())
+                self.assertIn('finding_task_not_open', codes_of(ctx.exception))
+        self.assertFalse(Finding.objects.exists())
+
+    def test_collector_must_match_task_position(self):
+        other = db_helpers.make_position(
+            code='TEST-POS-OTHER', primary_model='test-model-other',
+        )
+        db_helpers.make_active_grant(other, self.skill)
+        draft = self._draft(
+            collector_position='TEST-POS-OTHER', collector_model='test-model-other',
+        )
+        with self.assertRaises(InvariantViolation) as ctx:
+            save_finding(task=self.task, draft=draft)
+        self.assertIn('finding_task_position_mismatch', codes_of(ctx.exception))
+        self.assertFalse(Finding.objects.exists())
+
+    def test_collector_skill_must_match_task_skill(self):
+        db_helpers.make_approved_skill(
+            code='TEST-SKILL-ALT',
+            steps=[{
+                'step_id': 'a1', 'kind': 'llm',
+                'prompt_ref': 'TEST-SKILL-ALT/a1-v1',
+            }],
+        )
+        draft = self._draft(
+            collector_skill='TEST-SKILL-ALT@v1', collector_step='a1',
+        )
+        with self.assertRaises(InvariantViolation) as ctx:
+            save_finding(task=self.task, draft=draft)
+        self.assertIn('finding_task_skill_mismatch', codes_of(ctx.exception))
+        self.assertFalse(Finding.objects.exists())
+
+    def test_collector_model_must_be_a_task_position_route(self):
+        with self.assertRaises(InvariantViolation) as ctx:
+            save_finding(task=self.task, draft=self._draft(collector_model='test-model-alien'))
+        self.assertIn('collector_model_not_in_position_routes', codes_of(ctx.exception))
+        self.assertFalse(Finding.objects.exists())
+
+    def test_revoked_grants_block_new_findings(self):
+        verifier_grant = SkillGrant.objects.get(
+            position=self.verifier_position, skill=self.verifier_skill,
+        )
+        registry.revoke_grant(verifier_grant, by='Тестовый Администратор (фикстура)')
+        with self.assertRaises(InvariantViolation) as ctx:
+            save_finding(task=self.task, draft=self._draft())
+        self.assertIn('verifier_skill_not_granted', codes_of(ctx.exception))
+        self.assertFalse(Finding.objects.exists())
+
+        collector_grant = SkillGrant.objects.get(
+            position=self.position, skill=self.skill,
+        )
+        registry.revoke_grant(collector_grant, by='Тестовый Администратор (фикстура)')
+        with self.assertRaises(InvariantViolation) as ctx:
+            save_finding(task=self.task, draft=self._draft())
+        self.assertIn('collector_skill_not_granted', codes_of(ctx.exception))
+        self.assertFalse(Finding.objects.exists())
+
+
+class FindingModelBarrierTests(TestCase):
+    """M3: ORM-обход И2–И4 для Finding заблокирован моделью и QuerySet."""
+
+    def setUp(self):
+        self.position = db_helpers.make_position()
+        self.skill = db_helpers.make_approved_skill()
+        db_helpers.make_active_grant(self.position, self.skill)
+        self.verifier_skill = db_helpers.make_approved_skill(
+            code='TEST-SKILL-VERIFY',
+            title='Тестовый верификатор (фикстура)',
+            steps=[{
+                'step_id': 'v1', 'kind': 'llm',
+                'prompt_ref': 'TEST-SKILL-VERIFY/v1',
+            }],
+        )
+        self.verifier_position = db_helpers.make_position(
+            code='TEST-POS-VERIFY', primary_model='test-model-verify',
+            tools=['mcp-sod.read', 'mcp-norms.search'],
+        )
+        db_helpers.make_active_grant(self.verifier_position, self.verifier_skill)
+        self.document, self.version, self.user = db_helpers.make_document_fixture()
+        self.issue = db_helpers.make_issue(self.document, self.version, self.user)
+        self.task = create_review_task(
+            position=self.position,
+            document=self.document,
+            version=self.version,
+            skill=self.skill,
+            issue=self.issue,
+            tools=TASK_TOOLS,
+        )
+
+    def _raw_confirmed(self, **overrides):
+        data = dict(
+            task=self.task, candidate_status='confirmed', quote='x',
+            norm_document='d', norm_clause='c', norm_revision='r',
+            page_number=1, fragment_hash='h', ocr_confidence=0.97,
+            collector_status='confirmed', verifier_status='confirmed',
+        )
+        data.update(overrides)
+        return data
+
+    def test_direct_orm_create_of_invalid_confirmed_raises(self):
+        with self.assertRaises(ValidationError):
+            Finding.objects.create(**self._raw_confirmed())
+        self.assertFalse(Finding.objects.exists())
+
+    def test_direct_save_revalidates_and_does_not_persist_tampering(self):
+        finding = save_finding(task=self.task, draft=builders.make_draft())
+        before = Finding.objects.values().get(pk=finding.pk)
+
+        finding.candidate_status = 'insufficient_data'
+        with self.assertRaises(ValidationError):
+            finding.save()
+        self.assertEqual(Finding.objects.values().get(pk=finding.pk), before)
+
+        finding.refresh_from_db()
+        finding.verifier_model = ''
+        with self.assertRaises(ValidationError):
+            finding.save()
+        self.assertEqual(
+            Finding.objects.get(pk=finding.pk).verifier_model, 'test-model-verify',
+        )
+
+        finding.refresh_from_db()
+        finding.verifier_skill = self.skill
+        with self.assertRaises(ValidationError):
+            finding.save()
+        self.assertEqual(
+            Finding.objects.get(pk=finding.pk).verifier_skill_id, self.verifier_skill.pk,
+        )
+
+    def test_queryset_update_and_bulk_are_refused(self):
+        finding = save_finding(task=self.task, draft=builders.make_draft())
+        before = Finding.objects.values().get(pk=finding.pk)
+        with self.assertRaises(ValidationError):
+            Finding.objects.filter(pk=finding.pk).update(candidate_status='insufficient_data')
+        tampered = Finding.objects.get(pk=finding.pk)
+        tampered.candidate_status = 'insufficient_data'
+        with self.assertRaises(ValidationError):
+            Finding.objects.bulk_update([tampered], ['candidate_status'])
+        with self.assertRaises(ValidationError):
+            Finding.objects.bulk_create([Finding(**self._raw_confirmed())])
+        self.assertEqual(Finding.objects.values().get(pk=finding.pk), before)
+        self.assertEqual(Finding.objects.count(), 1)
+
+    def test_valid_service_save_still_works_and_passes_clean(self):
+        finding = save_finding(task=self.task, draft=builders.make_draft())
+        finding.full_clean()
+        self.assertEqual(Finding.objects.count(), 1)
+        self.assertEqual(finding.candidate_status, CandidateStatus.CONFIRMED)
+
 
 class FindingAdminTests(TestCase):
     def test_task_and_finding_admin_are_registered_read_only(self):
@@ -424,3 +631,60 @@ class FindingAdminTests(TestCase):
             self.assertFalse(model_admin.has_add_permission(None))
             self.assertFalse(model_admin.has_change_permission(None))
             self.assertFalse(model_admin.has_delete_permission(None, None))
+
+
+class ReviewTaskParallelRaceTests(TransactionTestCase):
+    """И8: конкурентная постановка задач не превышает parallel_tasks."""
+
+    def test_concurrent_task_creation_respects_parallel_limit(self):
+        import threading
+
+        from django.db import connections
+
+        position = db_helpers.make_position(parallel_tasks=2)
+        skill = db_helpers.make_approved_skill()
+        db_helpers.make_active_grant(position, skill)
+        document, version, user = db_helpers.make_document_fixture()
+        issue = db_helpers.make_issue(document, version, user)
+
+        workers = 4
+        barrier = threading.Barrier(workers)
+        lock = threading.Lock()
+        results: list[tuple[str, tuple]] = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=30)
+                create_review_task(
+                    position=position, document=document, version=version,
+                    skill=skill, issue=issue, tools=TASK_TOOLS,
+                )
+            except InvariantViolation as exc:
+                with lock:
+                    results.append(('rejected', tuple(exc.codes)))
+            except Exception as exc:  # noqa: BLE001 - поток обязан вернуть исход
+                with lock:
+                    results.append(('error', (repr(exc),)))
+            else:
+                with lock:
+                    results.append(('created', ()))
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=worker) for _ in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=120)
+
+        self.assertEqual(len(results), workers, results)
+        errors = [result for result in results if result[0] == 'error']
+        self.assertEqual(errors, [])
+        created = [result for result in results if result[0] == 'created']
+        rejected = [
+            result for result in results
+            if result[0] == 'rejected' and 'parallel_limit_exceeded' in result[1]
+        ]
+        self.assertEqual(len(created), 2, results)
+        self.assertEqual(len(rejected), 2, results)
+        self.assertEqual(ReviewTask.objects.count(), 2)

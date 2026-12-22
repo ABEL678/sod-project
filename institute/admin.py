@@ -4,6 +4,9 @@
 миграции от фича-флага сверки не зависят (FR-10, S-11). Утверждённые и
 выведенные версии скиллов в админке только для просмотра; действия —
 через сервисы ``approve_skill`` / ``retire_skill`` / ``new_skill_version``.
+Выдачи скиллов (``SkillGrantAdmin``) в админке только для просмотра:
+выдача/аттестация/отзыв — через сервисы ``issue_grant`` / ``attest_grant`` /
+``revoke_grant`` / ``archive_grant`` (история и аудит не обходятся).
 Записи реестров и доказательства не удаляются (архив/вывод из обращения).
 """
 
@@ -164,18 +167,28 @@ class SkillAdmin(admin.ModelAdmin):
 
 @admin.register(SkillGrant)
 class SkillGrantAdmin(admin.ModelAdmin):
+    """Выдачи скиллов — только просмотр; мутации идут через сервисы реестра."""
+
     list_display = (
         'position', 'skill', 'status', 'granted_by', 'attested_at',
         'attested_by', 'eval_ref',
     )
     list_filter = ('status',)
     search_fields = ('position__code', 'skill__code', 'granted_by')
-    readonly_fields = ('granted_at', 'updated_at')
+    readonly_fields = [field.name for field in SkillGrant._meta.fields]
     fields = (
         'position', 'skill', 'status', 'granted_by', 'attested_at',
         'attested_by', 'attestation_ref', 'eval_ref', 'revoked_at',
         'revoked_by', 'revoke_reason', 'granted_at', 'updated_at',
     )
+
+    def has_add_permission(self, request):
+        # Выдача создаётся сервисом issue_grant / seed-импортом.
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        # Правка (аттестация, замещение, отзыв) — только через сервисы.
+        return False
 
     def has_delete_permission(self, request, obj=None):
         # Выдача отзывается/архивируется статусом, журнал сохраняется.

@@ -25,6 +25,12 @@ from django.db import models
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 
+from institute.domain.model_guards import (
+    FindingQuerySet,
+    FindingValidationMixin,
+    ImmutableRegistryQuerySet,
+)
+
 
 class ImmutableSkillError(ValidationError):
     """Утверждённая/выведенная версия скилла неизменяема (правка — новой версией)."""
@@ -150,6 +156,8 @@ class SkillStatus(models.TextChoices):
 class Skill(models.Model):
     """Версия скилла-инструкции (FR-1/FR-18): одна запись = код + версия."""
 
+    objects = ImmutableRegistryQuerySet.as_manager()
+
     IMMUTABLE_FIELDS = (
         'code', 'version', 'title', 'owner', 'description', 'changelog',
         'eval_ref', 'inputs', 'outputs', 'acceptance_criteria',
@@ -263,6 +271,8 @@ class Skill(models.Model):
 class SkillStep(models.Model):
     """Шаг версии скилла: детерминированный (код) или модельный (LLM)."""
 
+    objects = ImmutableRegistryQuerySet.as_manager()
+
     class Kind(models.TextChoices):
         DETERMINISTIC = 'deterministic', 'Детерминированный шаг'
         LLM = 'llm', 'Модельный шаг'
@@ -350,6 +360,8 @@ class GrantStatus(models.TextChoices):
 
 class SkillGrant(models.Model):
     """Выдача версии скилла должности (FR-18): many-to-many с аттестацией."""
+
+    objects = ImmutableRegistryQuerySet.as_manager()
 
     position = models.ForeignKey(
         Position, on_delete=models.PROTECT, related_name='grants',
@@ -514,6 +526,10 @@ class ReviewTask(models.Model):
         'storage.DocumentVersion', on_delete=models.PROTECT,
         related_name='review_tasks', verbose_name='Версия документа',
     )
+    skill = models.ForeignKey(
+        Skill, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='review_tasks', verbose_name='Версия скилла задачи',
+    )
     status = models.CharField(
         max_length=16,
         choices=ReviewTaskStatus.choices,
@@ -565,14 +581,20 @@ class CandidateStatus(models.TextChoices):
     INSUFFICIENT_DATA = 'insufficient_data', 'Недостаточно данных'
 
 
-class Finding(models.Model):
+class Finding(FindingValidationMixin, models.Model):
     """Находка-кандидат машинного статуса (S-12, FR-3/FR-5, И2–И4).
 
     Не меняет ``Issue``/``Document``: ``issue`` — только ссылка на замечание-
     источник. Вывод (confirmed/not_confirmed) невозможен без полной цитаты
     (БД-констрейнт ``institute_finding_conclusive_requires_citation``) и без
     ссылок на сборщика и верификатора (проверка сервиса/валидатора И2–И4).
+    Модельный барьер: ``clean()`` прогоняет доменный ``validate_finding``
+    (включая ``reconcile_candidate``) по снимку полей, ``save()`` вызывает
+    ``full_clean()`` до записи; массовые ``update``/``bulk_*`` запрещены
+    кастомным QuerySet — обойти И2–И4 через ORM нельзя.
     """
+
+    objects = FindingQuerySet.as_manager()
 
     task = models.ForeignKey(
         ReviewTask, on_delete=models.PROTECT, related_name='findings',

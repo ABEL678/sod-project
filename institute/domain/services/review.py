@@ -119,6 +119,12 @@ def create_review_task(
     Задача создаётся только при действующей выдаче точной версии скилла
     должности и в пределах лимитов должности (И6–И8); лимиты копируются в
     задачу на момент постановки.
+
+    И8/параллелизм: строка должности блокируется ``SELECT ... FOR UPDATE``
+    до подсчёта queued/running-задач, поэтому параллельные постановки для
+    одной должности сериализуются и не превышают ``parallel_tasks``.
+    ``running_tasks``, переданный явно, используется как есть (для тестов и
+    внешнего диспетчера).
     """
     if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
         raise ValidationError('Лимит попыток должен быть целым числом >= 1.')
@@ -126,23 +132,25 @@ def create_review_task(
         raise ValidationError('Версия документа не принадлежит указанному документу.')
     if issue is not None and issue.document_id != document.pk:
         raise ValidationError('Замечание не принадлежит указанному документу.')
+    # И8: блокируем должность до подсчёта, чтобы count+create не гонялись.
+    locked_position = Position.objects.select_for_update().get(pk=position.pk)
     if running_tasks is None:
         running_tasks = ReviewTask.objects.filter(
-            position=position,
+            position=locked_position,
             status__in=[ReviewTaskStatus.QUEUED, ReviewTaskStatus.RUNNING],
         ).count()
     grant = (
         SkillGrant.objects.filter(
-            position=position, skill=skill, status=GrantStatus.ACTIVE,
+            position=locked_position, skill=skill, status=GrantStatus.ACTIVE,
         )
         .select_related('skill', 'position')
         .first()
     )
     submission = TaskSubmission(
-        position=position_config(position),
+        position=position_config(locked_position),
         skill=skill_config(skill),
         grant=grant_config(grant) if grant is not None else None,
-        model=position.primary_model,
+        model=locked_position.primary_model,
         tools=tuple(tools or ()),
         estimated_cost=estimated_cost,
         estimated_duration_seconds=estimated_duration_seconds,
@@ -150,16 +158,96 @@ def create_review_task(
     )
     ensure_valid(invariants.validate_task_submission(submission))
     return ReviewTask.objects.create(
-        position=position,
+        position=locked_position,
         issue=issue,
         document=document,
         version=version,
+        skill=skill,
         status=ReviewTaskStatus.QUEUED,
         attempts=0,
         max_attempts=max_attempts,
-        cost_limit=position.task_cost_limit,
-        time_limit_seconds=position.task_time_limit_seconds,
+        cost_limit=locked_position.task_cost_limit,
+        time_limit_seconds=locked_position.task_time_limit_seconds,
     )
+
+
+def _task_link_violations(task, collector, verifier, draft) -> list[Violation]:
+    """Соответствие находки своей задаче и выдачам (m5): task/issue/refs/grants."""
+    violations: list[Violation] = []
+    if task.status not in (ReviewTaskStatus.QUEUED, ReviewTaskStatus.RUNNING):
+        violations.append(Violation(
+            'finding_task_not_open', 'CONFIG',
+            f'Задача #{task.pk} в статусе {task.status!r}: находку можно '
+            'сохранить только по открытой задаче (queued/running).',
+            'task',
+        ))
+    if task.version_id and task.document_id and task.version.document_id != task.document_id:
+        violations.append(Violation(
+            'finding_task_document_mismatch', 'CONFIG',
+            'Версия документа в задаче не принадлежит документу задачи.', 'task',
+        ))
+    if task.issue_id and task.document_id and task.issue.document_id != task.document_id:
+        violations.append(Violation(
+            'finding_task_document_mismatch', 'CONFIG',
+            'Замечание задачи не принадлежит документу задачи.', 'task',
+        ))
+
+    task_position = task.position
+    task_skill = task.skill
+    if collector.position is not None:
+        if task_position is None or collector.position.pk != task_position.pk:
+            violations.append(Violation(
+                'finding_task_position_mismatch', 'I4',
+                'Должность сборщика не совпадает с должностью задачи (И4).',
+                'collector_position',
+            ))
+    collector_model = (draft.collector_model or '').strip()
+    if collector_model and task_position is not None:
+        routes = {
+            (task_position.primary_model or '').strip(),
+            (task_position.fallback_model or '').strip(),
+        } - {''}
+        if collector_model not in routes:
+            violations.append(Violation(
+                'collector_model_not_in_position_routes', 'I4',
+                f'Модель сборщика {collector_model!r} не назначена в карточке '
+                'должности задачи (основная/резерв) (И4).',
+                'collector_model',
+            ))
+    if collector.skill is not None:
+        if task_skill is None or collector.skill.pk != task_skill.pk:
+            violations.append(Violation(
+                'finding_task_skill_mismatch', 'I4',
+                'Версия скилла сборщика не совпадает с версией скилла задачи (И4).',
+                'collector_skill',
+            ))
+        if task.position_id and not SkillGrant.objects.filter(
+            position_id=task.position_id,
+            skill_id=collector.skill.pk,
+            status=GrantStatus.ACTIVE,
+        ).exists():
+            violations.append(Violation(
+                'collector_skill_not_granted', 'I6',
+                'У должности задачи нет действующей (active) выдачи скилла '
+                'сборщика (И6).',
+                'collector_skill',
+            ))
+    if (
+        verifier.position is not None
+        and verifier.skill is not None
+        and not SkillGrant.objects.filter(
+            position=verifier.position,
+            skill=verifier.skill,
+            status=GrantStatus.ACTIVE,
+        ).exists()
+    ):
+        violations.append(Violation(
+            'verifier_skill_not_granted', 'I6',
+            'У должности верификатора нет действующей (active) выдачи его '
+            'версии скилла (И6).',
+            'verifier_skill',
+        ))
+    return violations
 
 
 @transaction.atomic
@@ -189,6 +277,7 @@ def save_finding(*, task: ReviewTask, draft: FindingDraft) -> Finding:
                 f'{skill.code} v{skill.version} (И4).',
                 field_name,
             ))
+    violations.extend(_task_link_violations(task, collector, verifier, draft))
     ensure_valid(violations)
 
     citation = draft.citation

@@ -11,6 +11,9 @@ Finding — кандидат машинного статуса строго из
   insufficient_data → insufficient_data;
 - верификатор отсутствует, дал другое значение или insufficient_data →
   insufficient_data (расхождение сборщика и верификатора);
+- не зафиксировано отдельное исполнение верификатора (должность и модель
+  заполнены и пара «должность+модель» не совпадает со сборщиком) →
+  insufficient_data (независимость не доказана, И2/И4);
 - шумный OCR (уверенность известна и ниже порога) → insufficient_data;
 - вывод (confirmed/not_confirmed) без полной цитаты и целого хэша →
   insufficient_data.
@@ -103,8 +106,30 @@ def reconcile_candidate(draft: FindingDraft) -> str:
         # Верификатор не запускался (пусто), дал иной статус или отказался —
         # расхождение/отсутствие независимой проверки → отказ.
         return CANDIDATE_INSUFFICIENT
+    if not _verifier_identity_complete(draft):
+        # Вывод невозможен, пока верификатор не зафиксирован как отдельное
+        # исполнение (должность + модель, не совпадающие со сборщиком).
+        return CANDIDATE_INSUFFICIENT
     if ocr_is_noisy(draft.citation):
         return CANDIDATE_INSUFFICIENT
     if citation_problems(draft.citation):
         return CANDIDATE_INSUFFICIENT
     return collector
+
+
+def _verifier_identity_complete(draft: FindingDraft) -> bool:
+    """Должность и модель верификатора зафиксированы и не тривиальны (И2/И4)."""
+    verifier_position = (draft.verifier_position or '').strip()
+    verifier_model = (draft.verifier_model or '').strip()
+    if not verifier_position or not verifier_model:
+        return False
+    collector_position = (draft.collector_position or '').strip()
+    collector_model = (draft.collector_model or '').strip()
+    if (
+        collector_position
+        and collector_model
+        and collector_position == verifier_position
+        and collector_model == verifier_model
+    ):
+        return False
+    return True

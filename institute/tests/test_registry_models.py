@@ -201,6 +201,42 @@ class SkillModelTests(TestCase):
         step.description = 'Уточнено в черновике'
         step.save()
 
+    def test_approved_skill_cannot_be_changed_via_queryset_or_bulk(self):
+        skill = db_helpers.make_approved_skill()
+        before = db_helpers.skill_snapshot(skill.pk)
+        with self.assertRaises(ValidationError):
+            Skill.objects.filter(pk=skill.pk).update(title='Обход (фикстура)')
+        skill.title = 'Обход (фикстура)'
+        with self.assertRaises(ValidationError):
+            Skill.objects.bulk_update([skill], ['title'])
+        with self.assertRaises(ValidationError):
+            Skill.objects.bulk_create([Skill(
+                code='TEST-SKILL-BULK', version=1, title='x',
+                owner='Тестовый Владелец (фикстура)',
+                status=SkillStatus.APPROVED, eval_ref=db_helpers.EVAL_REF,
+            )])
+        self.assertEqual(db_helpers.skill_snapshot(skill.pk), before)
+        self.assertFalse(Skill.objects.filter(code='TEST-SKILL-BULK').exists())
+
+    def test_steps_of_approved_skill_cannot_be_changed_via_queryset_or_bulk(self):
+        skill = db_helpers.make_approved_skill()
+        step = skill.steps.get(step_id='s2')
+        with self.assertRaises(ValidationError):
+            SkillStep.objects.filter(pk=step.pk).update(
+                prompt_ref='TEST-SKILL-01/s2-v999',
+            )
+        step.prompt_ref = 'TEST-SKILL-01/s2-v999'
+        with self.assertRaises(ValidationError):
+            SkillStep.objects.bulk_update([step], ['prompt_ref'])
+        with self.assertRaises(ValidationError):
+            SkillStep.objects.bulk_create([SkillStep(
+                skill=skill, step_id='s9', kind='deterministic',
+                action='parse_section_index',
+            )])
+        step.refresh_from_db()
+        self.assertEqual(step.prompt_ref, 'TEST-SKILL-01/s2-v1')
+        self.assertFalse(SkillStep.objects.filter(skill=skill, step_id='s9').exists())
+
 
 class SkillGrantModelTests(TestCase):
     def setUp(self):
@@ -260,6 +296,35 @@ class SkillGrantModelTests(TestCase):
             self.position.delete()
         with self.assertRaises(ProtectedError):
             self.skill.delete()
+
+    def test_grant_cannot_be_changed_via_queryset_or_bulk(self):
+        grant = db_helpers.make_grant(self.position, self.skill)
+        before = db_helpers.grant_snapshot(grant.pk)
+        with self.assertRaises(ValidationError):
+            SkillGrant.objects.filter(pk=grant.pk).update(
+                status=GrantStatus.ACTIVE, attested_at=timezone.now(),
+                attested_by='Обход (фикстура)',
+                attestation_ref='attestation://bypass',
+                eval_ref=db_helpers.EVAL_REF,
+            )
+        grant.status = GrantStatus.ACTIVE
+        grant.attested_at = timezone.now()
+        grant.attested_by = 'Обход (фикстура)'
+        grant.attestation_ref = 'attestation://bypass'
+        grant.eval_ref = db_helpers.EVAL_REF
+        with self.assertRaises(ValidationError):
+            SkillGrant.objects.bulk_update(
+                [grant],
+                ['status', 'attested_at', 'attested_by', 'attestation_ref', 'eval_ref'],
+            )
+        with self.assertRaises(ValidationError):
+            SkillGrant.objects.bulk_create([SkillGrant(
+                position=self.position, skill=self.skill,
+                status=GrantStatus.PENDING,
+                granted_by='Тестовый Руководитель (фикстура)',
+            )])
+        self.assertEqual(db_helpers.grant_snapshot(grant.pk), before)
+        self.assertEqual(SkillGrant.objects.count(), 1)
 
 
 @override_settings(AI_CHECKS_ENABLED=False)
@@ -357,3 +422,17 @@ class InstituteAdminTests(TestCase):
         self.assertFalse(admin.site._registry[SkillGrant].has_delete_permission(request))
         self.assertIsInstance(admin.site._registry[Position], PositionAdmin)
         self.assertIsInstance(admin.site._registry[SkillGrant], SkillGrantAdmin)
+
+    def test_grant_admin_is_read_only(self):
+        model_admin = admin.site._registry[SkillGrant]
+        request = self._request()
+        self.assertFalse(model_admin.has_add_permission(request))
+        self.assertFalse(model_admin.has_change_permission(request))
+        self.assertFalse(model_admin.has_delete_permission(request))
+        readonly = model_admin.get_readonly_fields(request)
+        for name in (
+            'status', 'granted_by', 'attested_at', 'attested_by',
+            'attestation_ref', 'eval_ref', 'revoked_at', 'revoked_by',
+            'revoke_reason',
+        ):
+            self.assertIn(name, readonly)

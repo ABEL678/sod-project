@@ -391,12 +391,15 @@ class MatrixAndValidatorTests(TestCase):
         v2 = registry.new_skill_version(v1)
         registry.approve_skill(v2, eval_ref=EVAL_V2)
         pending_v2 = db_helpers.make_grant(position, v2)
-        # Обход сервиса прямым UPDATE (проходит DB-констрейнты, но ломает И6).
-        SkillGrant.objects.filter(pk=pending_v2.pk).update(
-            status=GrantStatus.ACTIVE, attested_at=timezone.now(),
-            attested_by='Обход (фикстура)', attestation_ref='attestation://bypass',
-            eval_ref=EVAL_V2,
-        )
+        # Обход сервиса/clean прямым UPDATE (save_base): DB-констрейнты
+        # проходят, но И6 (дубль active-версий) нарушается. QuerySet.update
+        # теперь запрещён модельным барьером (см. test_registry_models).
+        pending_v2.status = GrantStatus.ACTIVE
+        pending_v2.attested_at = timezone.now()
+        pending_v2.attested_by = 'Обход (фикстура)'
+        pending_v2.attestation_ref = 'attestation://bypass'
+        pending_v2.eval_ref = EVAL_V2
+        pending_v2.save_base()
         codes = {v.code for v in registry.validate_institute()}
         self.assertIn('grant_duplicate_active', codes)
 

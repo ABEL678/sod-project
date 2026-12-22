@@ -43,6 +43,7 @@ from institute.domain.citation import (
     ocr_is_noisy,
 )
 from institute.domain.findings import (
+    CANDIDATE_CONFIRMED,
     CANDIDATE_STATUSES,
     CONCLUSIVE_STATUSES,
     FindingDraft,
@@ -278,7 +279,7 @@ def validate_outbound(artifact: OutboundArtifact) -> list[Violation]:
     violations: list[Violation] = []
     if artifact.kind not in OUTBOUND_KINDS:
         violations.append(Violation(
-            'outbound_kind_invalid', 'CONFIG',
+            'outbound_kind_invalid', 'I5',
             f'Неизвестный вид исходящего артефакта: {artifact.kind!r}.', 'kind',
         ))
     if not _text(artifact.signed_by):
@@ -307,6 +308,38 @@ def _build_verification(draft: FindingDraft) -> VerificationConfig:
     )
 
 
+def _verifier_identity_violations(draft: FindingDraft) -> list[Violation]:
+    """И2/И4: независимый верификатор — должность и модель, отдельные от сборщика."""
+    violations: list[Violation] = []
+    verifier_position = _text(draft.verifier_position)
+    verifier_model = _text(draft.verifier_model)
+    if not verifier_position:
+        violations.append(Violation(
+            'verifier_position_missing', 'I4',
+            'Не зафиксирована должность верификатора (И4).',
+            'verifier_position',
+        ))
+    if not verifier_model:
+        violations.append(Violation(
+            'verifier_model_missing', 'I4',
+            'Не зафиксирована модель верификатора (И4).',
+            'verifier_model',
+        ))
+    if (
+        verifier_position
+        and verifier_model
+        and verifier_position == _text(draft.collector_position)
+        and verifier_model == _text(draft.collector_model)
+    ):
+        violations.append(Violation(
+            'verifier_not_independent', 'I2',
+            'Должность и модель верификатора совпадают со сборщиком — '
+            'независимая проверка не обеспечена (И2).',
+            'verifier',
+        ))
+    return violations
+
+
 def validate_finding(
     draft: FindingDraft,
     candidate_status: str | None = None,
@@ -331,6 +364,16 @@ def validate_finding(
             'candidate_status',
         ))
     if candidate_status not in CONCLUSIVE_STATUSES:
+        # Черновик с обоими сигналами «подтверждено» претендует на вывод:
+        # без должности/модели верификатора он отклоняется, а не сохраняется
+        # молча (независимость не доказана). Прочие abstention-исходы
+        # («не подтверждено» без верификатора, недостаточно данных) не
+        # ломаются требованиями к верификатору.
+        if (
+            _text(draft.collector_status) == CANDIDATE_CONFIRMED
+            and _text(draft.verifier_status) == CANDIDATE_CONFIRMED
+        ):
+            violations.extend(_verifier_identity_violations(draft))
         return violations
 
     # И3: полная дословная цитата + реквизиты НТД + место + целый хэш.
@@ -363,6 +406,7 @@ def validate_finding(
         ))
 
     # И2: отдельная инструкция/шаг верификатора, чистый контекст.
+    violations.extend(_verifier_identity_violations(draft))
     violations.extend(validate_verification(_build_verification(draft)))
 
     # И4: зафиксированы сборщик, верификатор, модель, скилл (с версией), шаг.

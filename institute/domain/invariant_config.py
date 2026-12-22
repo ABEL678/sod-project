@@ -113,7 +113,7 @@ class TaskSubmission:
     model: str = ''
     tools: tuple[str, ...] = ()
     estimated_cost: Decimal | int | float | str = Decimal('0')
-    estimated_duration_seconds: int = 0
+    estimated_duration_seconds: int | float | Decimal | str | None = 0
     running_tasks: int = 0
 
 
@@ -482,12 +482,28 @@ def validate_task_submission(submission: TaskSubmission) -> list[Violation]:
             ))
     duration = submission.estimated_duration_seconds
     limit_time = position.task_time_limit_seconds
+    duration_value = (
+        None
+        if isinstance(duration, bool)
+        or not isinstance(duration, (int, float, Decimal))
+        else _as_decimal(duration)
+    )
     if (
-        isinstance(duration, (int, float))
-        and not isinstance(duration, bool)
-        and limit_time is not None
+        duration_value is None
+        or not duration_value.is_finite()
+        or duration_value < 0
+    ):
+        violations.append(Violation(
+            'time_estimate_invalid', 'I8',
+            'Оценка длительности задачи не является неотрицательным числом (И8).',
+            'estimated_duration_seconds',
+        ))
+    elif (
+        limit_time is not None
         and isinstance(limit_time, int)
-        and duration > limit_time
+        and not isinstance(limit_time, bool)
+        and limit_time > 0
+        and duration_value > limit_time
     ):
         violations.append(Violation(
             'time_limit_exceeded', 'I8',

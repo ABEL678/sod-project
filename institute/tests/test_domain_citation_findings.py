@@ -171,6 +171,26 @@ class ReconcileCandidateTests(SimpleTestCase):
         draft = builders.make_draft(verifier_status='')
         self.assertEqual(reconcile_candidate(draft), CANDIDATE_INSUFFICIENT)
 
+    def test_missing_verifier_identity_means_insufficient_data(self):
+        for overrides in (
+            dict(verifier_position=''),
+            dict(verifier_model=''),
+            dict(verifier_position='', verifier_model=''),
+            dict(
+                verifier_position='TEST-POS-01', verifier_model='test-model-primary',
+            ),
+        ):
+            with self.subTest(overrides=overrides):
+                draft = builders.make_draft(**overrides)
+                self.assertEqual(reconcile_candidate(draft), CANDIDATE_INSUFFICIENT)
+                self.assertNotEqual(reconcile_candidate(draft), CANDIDATE_CONFIRMED)
+
+    def test_full_verifier_identity_still_confirms(self):
+        draft = builders.make_draft(
+            verifier_position='TEST-POS-VERIFY', verifier_model='test-model-verify',
+        )
+        self.assertEqual(reconcile_candidate(draft), CANDIDATE_CONFIRMED)
+
     def test_discrepancy_between_collector_and_verifier_means_insufficient(self):
         draft = builders.make_draft(
             collector_status=CANDIDATE_CONFIRMED,
