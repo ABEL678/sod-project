@@ -206,6 +206,8 @@ class SkillModelTests(TestCase):
         before = db_helpers.skill_snapshot(skill.pk)
         with self.assertRaises(ValidationError):
             Skill.objects.filter(pk=skill.pk).update(title='Обход (фикстура)')
+        with self.assertRaises(ValidationError):
+            Skill._base_manager.filter(pk=skill.pk).update(title='Обход (фикстура)')
         skill.title = 'Обход (фикстура)'
         with self.assertRaises(ValidationError):
             Skill.objects.bulk_update([skill], ['title'])
@@ -306,6 +308,10 @@ class SkillGrantModelTests(TestCase):
                 attested_by='Обход (фикстура)',
                 attestation_ref='attestation://bypass',
                 eval_ref=db_helpers.EVAL_REF,
+            )
+        with self.assertRaises(ValidationError):
+            SkillGrant._base_manager.filter(pk=grant.pk).update(
+                status=GrantStatus.ACTIVE,
             )
         grant.status = GrantStatus.ACTIVE
         grant.attested_at = timezone.now()

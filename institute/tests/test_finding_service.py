@@ -607,6 +607,10 @@ class FindingModelBarrierTests(TestCase):
         before = Finding.objects.values().get(pk=finding.pk)
         with self.assertRaises(ValidationError):
             Finding.objects.filter(pk=finding.pk).update(candidate_status='insufficient_data')
+        with self.assertRaises(ValidationError):
+            Finding._base_manager.filter(pk=finding.pk).update(
+                candidate_status='insufficient_data',
+            )
         tampered = Finding.objects.get(pk=finding.pk)
         tampered.candidate_status = 'insufficient_data'
         with self.assertRaises(ValidationError):

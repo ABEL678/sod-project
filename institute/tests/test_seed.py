@@ -75,6 +75,28 @@ class SeedImportTests(TestCase):
         self.assertEqual(Skill.objects.count(), 1)
         self.assertEqual(SkillGrant.objects.count(), 1)
 
+    def test_active_grant_without_attestation_date_is_rejected(self):
+        # Дата аттестации — факт протокола: seed не подставляет «сегодня».
+        data = load_fixture()
+        data['grants'][0].pop('attested_at')
+        with self.assertRaises(SeedError) as ctx:
+            import_seed(data)
+        self.assertIn('attested_at', str(ctx.exception))
+        self.assertEqual(Position.objects.count(), 0)
+        self.assertEqual(Skill.objects.count(), 0)
+        self.assertEqual(SkillGrant.objects.count(), 0)
+
+    def test_pending_grant_needs_no_attestation_date(self):
+        data = load_fixture()
+        data['grants'][0]['status'] = 'pending'
+        for key in ('attested_at', 'attested_by', 'attestation_ref'):
+            data['grants'][0].pop(key, None)
+        result = import_seed(data)
+        self.assertEqual(result.grants_created, 1)
+        grant = SkillGrant.objects.get()
+        self.assertEqual(grant.status, GrantStatus.PENDING)
+        self.assertIsNone(grant.attested_at)
+
     def test_dry_run_rolls_back_everything(self):
         result = import_seed_file(FIXTURE, dry_run=True)
         self.assertEqual(result.positions_created, 1)

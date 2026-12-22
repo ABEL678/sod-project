@@ -293,10 +293,18 @@ def _import_grant(entry: dict, result: ImportResult) -> None:
     attestation_ref = str(entry.get('attestation_ref', '') or '')
     eval_ref = str(entry.get('eval_ref', '') or '')
     if status == GrantStatus.ACTIVE and not eval_ref:
+        # Аттестация всегда ссылается на eval_ref этой версии скилла (И6);
+        # пустой eval_ref в seed означает «взять eval_ref версии» — то же
+        # значение по умолчанию использует сервис attest_grant.
         eval_ref = skill.eval_ref or ''
     attested_at = _parse_dt(entry.get('attested_at'))
     if status == GrantStatus.ACTIVE and attested_at is None:
-        attested_at = timezone.now()
+        # Дата аттестации — факт протокола, а не «сегодня»: не выдумываем её.
+        raise SeedError(
+            f'Выдача {position_code} × {skill_code} v{version}: активная выдача '
+            'требует дату аттестации (attested_at); автоматическая подстановка '
+            'даты запрещена.'
+        )
     existing = SkillGrant.objects.filter(position=position, skill=skill).first()
     if existing is not None:
         same = (

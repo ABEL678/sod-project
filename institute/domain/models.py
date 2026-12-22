@@ -202,6 +202,7 @@ class Skill(models.Model):
         verbose_name = 'Версия скилла'
         verbose_name_plural = 'Версии скиллов'
         ordering = ['code', 'version']
+        base_manager_name = 'objects'
         constraints = [
             models.UniqueConstraint(
                 fields=['code', 'version'],
@@ -306,6 +307,7 @@ class SkillStep(models.Model):
         verbose_name = 'Шаг скилла'
         verbose_name_plural = 'Шаги скиллов'
         ordering = ['skill', 'order', 'step_id']
+        base_manager_name = 'objects'
         constraints = [
             models.UniqueConstraint(
                 fields=['skill', 'step_id'],
@@ -404,6 +406,7 @@ class SkillGrant(models.Model):
         verbose_name = 'Выдача скилла'
         verbose_name_plural = 'Выдачи скиллов'
         ordering = ['position__code', 'skill__code', 'skill__version']
+        base_manager_name = 'objects'
         constraints = [
             models.UniqueConstraint(
                 fields=['position', 'skill'],
@@ -684,6 +687,7 @@ class Finding(FindingValidationMixin, models.Model):
         verbose_name = 'Находка'
         verbose_name_plural = 'Находки'
         ordering = ['-created_at']
+        base_manager_name = 'objects'
         indexes = [
             models.Index(
                 fields=['task', 'candidate_status'],
