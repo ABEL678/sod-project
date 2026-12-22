@@ -191,6 +191,10 @@ class SkillRunStep(models.Model):
         'ai_checks.LLMCallLog', on_delete=models.SET_NULL, null=True, blank=True,
         related_name='+', verbose_name='Запись журнала LLM',
     )
+    llm_invocation_started_at = models.DateTimeField(
+        null=True, blank=True,
+        verbose_name='Намерение вызвать LLM зафиксировано (at-most-once)',
+    )
     correlation_id = models.CharField(
         max_length=64, blank=True, default='', db_index=True,
         verbose_name='Идентификатор корреляции прогона',

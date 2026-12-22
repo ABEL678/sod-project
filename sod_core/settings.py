@@ -571,6 +571,9 @@ INSTITUTE_COORDINATOR_ENABLED = env_bool('INSTITUTE_COORDINATOR_ENABLED', False)
 # жёсткого прерывания синхронного обработчика в процессе нет — см. отчёт).
 INSTITUTE_COORDINATOR_STEP_MAX_ATTEMPTS = env_int('INSTITUTE_COORDINATOR_STEP_MAX_ATTEMPTS', 3)
 INSTITUTE_COORDINATOR_STEP_TIMEOUT_SECONDS = env_int('INSTITUTE_COORDINATOR_STEP_TIMEOUT_SECONDS', 300)
+# Heartbeat аренды во время исполнения шага (S-31a): интервал в секундах;
+# 0 — авто (треть срока аренды захвата). Продлеваются ReviewTask/SkillRun/шаги.
+INSTITUTE_COORDINATOR_HEARTBEAT_INTERVAL_SECONDS = env_int('INSTITUTE_COORDINATOR_HEARTBEAT_INTERVAL_SECONDS', 0)
 # Dotted path фабрики LLMProvider(model=..., company=...) для тестов/адаптеров;
 # пусто — штатная ai_checks.adapters.llm_http.get_llm_provider (S-01).
 INSTITUTE_LLM_PROVIDER_FACTORY = os.environ.get('INSTITUTE_LLM_PROVIDER_FACTORY', '')
