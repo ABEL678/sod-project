@@ -1,5 +1,14 @@
 """Сервисный слой института: публичный API доменных сервисов (S-11…S-14)."""
 
+from institute.domain.services.coordinator import (
+    CoordinatorDenied,
+    RunRecoveryReport,
+    build_step_context,
+    cancel_skill_run,
+    coordinator_executor,
+    process_skill_run,
+    recover_stale_runs,
+)
 from institute.domain.services.dispatcher import (
     DispatchError,
     DispatchRejected,
@@ -48,17 +57,22 @@ from institute.domain.services.review import (
 __all__ = [
     'DispatchError',
     'DispatchRejected',
+    'CoordinatorDenied',
     'FindingReferenceError',
     'NonRetryableReviewError',
     'RecoveryReport',
     'ReviewExecutionError',
+    'RunRecoveryReport',
     'TaskStateError',
     'approve_skill',
+    'build_step_context',
     'archive_grant',
     'attest_grant',
     'cancel_review_task',
+    'cancel_skill_run',
     'claim_review_task',
     'collect_completeness_violations',
+    'coordinator_executor',
     'create_position',
     'create_review_task',
     'create_skill_version',
@@ -75,6 +89,8 @@ __all__ = [
     'pending_grants',
     'placeholder_executor',
     'process_review_task',
+    'process_skill_run',
+    'recover_stale_runs',
     'redispatch_queued_review_tasks',
     'recover_stale_tasks',
     'retire_skill',

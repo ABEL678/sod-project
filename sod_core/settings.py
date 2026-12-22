@@ -555,7 +555,25 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'institute.redispatch_queued_review_tasks',
         'schedule': 120.0,
     },
+    # S-31a: восстановление прогонов скиллов по аренде S-14 (running с
+    # истёкшей арендой → повтор с pending-шагов или failed + ручная проверка).
+    'institute-recover-stale-skill-runs': {
+        'task': 'institute.recover_stale_skill_runs',
+        'schedule': 300.0,
+    },
 }
+
+# S-31a (координатор MVP, Django/Celery): выбор executor для S-14.
+# False (по умолчанию) — прежняя заглушка S-14; True при пустом
+# INSTITUTE_REVIEW_EXECUTOR — coordinator_executor (FSM/очередь/трассы).
+INSTITUTE_COORDINATOR_ENABLED = env_bool('INSTITUTE_COORDINATOR_ENABLED', False)
+# Лимит попыток шага прогона и таймаут шага (проверяется до/после шага;
+# жёсткого прерывания синхронного обработчика в процессе нет — см. отчёт).
+INSTITUTE_COORDINATOR_STEP_MAX_ATTEMPTS = env_int('INSTITUTE_COORDINATOR_STEP_MAX_ATTEMPTS', 3)
+INSTITUTE_COORDINATOR_STEP_TIMEOUT_SECONDS = env_int('INSTITUTE_COORDINATOR_STEP_TIMEOUT_SECONDS', 300)
+# Dotted path фабрики LLMProvider(model=..., company=...) для тестов/адаптеров;
+# пусто — штатная ai_checks.adapters.llm_http.get_llm_provider (S-01).
+INSTITUTE_LLM_PROVIDER_FACTORY = os.environ.get('INSTITUTE_LLM_PROVIDER_FACTORY', '')
 
 USE_I18N = True
 
