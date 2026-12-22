@@ -576,7 +576,11 @@ def validate_grant(
             'grant_skill_version_mismatch', 'I6',
             'Выдача ссылается на другую версию/код скилла (И6).', 'skill',
         ))
-    if skill.status != 'approved' or not _text(skill.eval_ref):
+    # Отозванные/архивные выдачи — история: они не дают допуска и могут
+    # ссылаться на выведенную версию скилла. Открытая выдача (pending/active)
+    # возможна только на утверждённую версию с eval_ref.
+    open_grant = grant.status in ('pending', 'active')
+    if open_grant and (skill.status != 'approved' or not _text(skill.eval_ref)):
         violations.append(Violation(
             'grant_skill_not_approved', 'I6',
             f'Выдача возможна только на утверждённую версию скилла с eval_ref; '

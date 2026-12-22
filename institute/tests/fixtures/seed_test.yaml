@@ -1,0 +1,51 @@
+# ТЕСТОВАЯ ФИКСТУРА импорта реестров института (S-11).
+# Все коды, владельцы, аттестаторы и eval_ref — вымышленные тестовые данные.
+# Не является наполнением пилота: реальные владельцы/эксперты/eval_ref ждут D-08/S-43a.
+meta:
+  note: "test fixture only; not pilot registry data"
+positions:
+  - code: TEST-POS-01
+    title: Тестовая должность (фикстура)
+    department: TEST-DEPT
+    status: active
+    primary_model: test-model-primary
+    fallback_model: test-model-fallback
+    propose_artifacts: [review_findings]
+    tools: [mcp-sod.read, mcp-norms.search]
+    task_cost_limit: 100
+    task_time_limit_seconds: 3600
+    parallel_tasks: 2
+skills:
+  - code: TEST-SKILL-01
+    title: Тестовый скилл (фикстура)
+    version: 1
+    status: approved
+    owner: Тестовый Владелец (фикстура)
+    eval_ref: eval://test-fixture/v1
+    changelog: "v1: тестовая фикстура"
+    inputs: [document_version, issue]
+    outputs: [finding_candidates]
+    acceptance_criteria: [citation_full]
+    citation_rules:
+      mode: verbatim
+    abstention_rules:
+      default: insufficient_data
+    steps:
+      - step_id: s1
+        kind: deterministic
+        action: parse_section_index
+      - step_id: s2
+        kind: llm
+        prompt_ref: TEST-SKILL-01/s2-v1
+        tools: [mcp-norms.search]
+        requires_citations: true
+grants:
+  - position: TEST-POS-01
+    skill: TEST-SKILL-01
+    version: 1
+    status: active
+    granted_by: Тестовый Руководитель (фикстура)
+    attested_at: 2026-12-01
+    attested_by: Тестовый Аттестатор (фикстура)
+    attestation_ref: attestation://test-fixture/v1
+    eval_ref: eval://test-fixture/v1

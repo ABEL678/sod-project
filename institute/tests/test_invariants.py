@@ -356,6 +356,18 @@ class InvariantI6Tests(SimpleTestCase):
                 violations = validate_grant(grant, skill, builders.make_position())
                 self.assertIn('grant_skill_not_approved', by_invariant(violations, 'I6'))
 
+    def test_closed_grant_to_retired_version_is_history_and_allowed(self):
+        skill = builders.make_skill(status='retired')
+        for status in ('revoked', 'archived'):
+            with self.subTest(status=status):
+                grant = builders.make_grant(
+                    status=status, attested_at=None, attested_by='',
+                    attestation_ref='', eval_ref='',
+                )
+                self.assertEqual(
+                    validate_grant(grant, skill, builders.make_position()), [],
+                )
+
     def test_grant_attestation_must_reference_skill_eval(self):
         grant = builders.make_grant(eval_ref='eval://other-set/v9')
         violations = validate_grant(

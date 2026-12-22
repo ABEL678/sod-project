@@ -1,0 +1,180 @@
+"""Админка института (S-11…S-13): UI реестров, задач и находок.
+
+Доступна независимо от ``AI_CHECKS_ENABLED``: реестры института и их
+миграции от фича-флага сверки не зависят (FR-10, S-11). Утверждённые и
+выведенные версии скиллов в админке только для просмотра; действия —
+через сервисы ``approve_skill`` / ``retire_skill`` / ``new_skill_version``.
+Записи реестров и доказательства не удаляются (архив/вывод из обращения).
+"""
+
+from django.contrib import admin, messages
+from django.core.exceptions import ValidationError
+
+from institute.domain.invariants import InvariantViolation
+from institute.domain.models import (
+    Position,
+    Skill,
+    SkillGrant,
+    SkillStatus,
+    SkillStep,
+)
+from institute.domain.services import registry
+
+
+class SkillStepInline(admin.TabularInline):
+    model = SkillStep
+    extra = 0
+    fields = (
+        'step_id', 'order', 'kind', 'action', 'prompt_ref', 'tools',
+        'requires_citations', 'description',
+    )
+    ordering = ('order', 'step_id')
+
+    def has_add_permission(self, request, obj=None):
+        if obj is not None and obj.status != SkillStatus.DRAFT:
+            return False
+        return super().has_add_permission(request, obj)
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.status != SkillStatus.DRAFT:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.status != SkillStatus.DRAFT:
+            return False
+        return super().has_delete_permission(request, obj)
+
+
+@admin.register(Position)
+class PositionAdmin(admin.ModelAdmin):
+    list_display = (
+        'code', 'title', 'department', 'status', 'primary_model',
+        'fallback_model', 'parallel_tasks',
+    )
+    list_filter = ('status', 'department')
+    search_fields = ('code', 'title', 'department', 'primary_model')
+    readonly_fields = ('change_status', 'created_at', 'updated_at')
+    fieldsets = (
+        (None, {'fields': ('code', 'title', 'department', 'status')}),
+        ('Модели (параметр должности, не инструкция)', {
+            'fields': ('primary_model', 'fallback_model'),
+        }),
+        ('Полномочия и инструменты', {
+            'fields': ('change_status', 'propose_artifacts', 'tools'),
+        }),
+        ('Лимиты (И8)', {
+            'fields': (
+                'task_cost_limit', 'task_time_limit_seconds', 'parallel_tasks',
+            ),
+        }),
+        ('Память', {'fields': ('memory_personal', 'memory_department', 'notes')}),
+        ('Служебное', {'fields': ('created_at', 'updated_at')}),
+    )
+
+    def has_delete_permission(self, request, obj=None):
+        # Должность выводится в архив статусом, а не удаляется.
+        return False
+
+
+@admin.register(Skill)
+class SkillAdmin(admin.ModelAdmin):
+    list_display = ('code', 'version', 'title', 'status', 'owner', 'eval_ref')
+    list_filter = ('status',)
+    search_fields = ('code', 'title', 'owner')
+    inlines = (SkillStepInline,)
+    readonly_fields = ('code', 'version', 'status', 'created_at', 'updated_at')
+    fieldsets = (
+        (None, {'fields': ('code', 'version', 'title', 'status', 'owner', 'eval_ref')}),
+        ('Содержание', {
+            'fields': (
+                'description', 'changelog', 'inputs', 'outputs',
+                'acceptance_criteria', 'citation_rules', 'abstention_rules',
+            ),
+        }),
+        ('Служебное', {'fields': ('created_at', 'updated_at')}),
+    )
+    actions = ('approve_selected', 'retire_selected', 'create_next_version')
+
+    def get_readonly_fields(self, request, obj=None):
+        if obj is not None and obj.status != SkillStatus.DRAFT:
+            return [field.name for field in Skill._meta.fields]
+        return super().get_readonly_fields(request, obj)
+
+    def has_add_permission(self, request):
+        # Первая версия — через сервис/seed-импорт; новые версии — действием.
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.status != SkillStatus.DRAFT:
+            return False
+        return super().has_change_permission(request, obj)
+
+    @admin.action(description='Утвердить выбранные черновики (нужен eval_ref и владелец)')
+    def approve_selected(self, request, queryset):
+        for skill in queryset:
+            try:
+                registry.approve_skill(skill)
+            except (ValidationError, InvariantViolation) as exc:
+                self.message_user(
+                    request, f'{skill.code} v{skill.version}: {exc}', messages.ERROR,
+                )
+            else:
+                self.message_user(
+                    request, f'{skill.code} v{skill.version}: утверждён.',
+                    messages.SUCCESS,
+                )
+
+    @admin.action(description='Вывести из обращения (retired); открытые выдачи отзываются')
+    def retire_selected(self, request, queryset):
+        for skill in queryset:
+            try:
+                registry.retire_skill(skill, by=request.user.get_username())
+            except (ValidationError, InvariantViolation) as exc:
+                self.message_user(
+                    request, f'{skill.code} v{skill.version}: {exc}', messages.ERROR,
+                )
+            else:
+                self.message_user(
+                    request, f'{skill.code} v{skill.version}: выведен из обращения.',
+                    messages.SUCCESS,
+                )
+
+    @admin.action(description='Создать следующий черновик версии (копия этой версии)')
+    def create_next_version(self, request, queryset):
+        for skill in queryset:
+            try:
+                new_skill = registry.new_skill_version(skill)
+            except (ValidationError, InvariantViolation) as exc:
+                self.message_user(
+                    request, f'{skill.code} v{skill.version}: {exc}', messages.ERROR,
+                )
+            else:
+                self.message_user(
+                    request,
+                    f'{skill.code}: создан черновик v{new_skill.version}.',
+                    messages.SUCCESS,
+                )
+
+
+@admin.register(SkillGrant)
+class SkillGrantAdmin(admin.ModelAdmin):
+    list_display = (
+        'position', 'skill', 'status', 'granted_by', 'attested_at',
+        'attested_by', 'eval_ref',
+    )
+    list_filter = ('status',)
+    search_fields = ('position__code', 'skill__code', 'granted_by')
+    readonly_fields = ('granted_at', 'updated_at')
+    fields = (
+        'position', 'skill', 'status', 'granted_by', 'attested_at',
+        'attested_by', 'attestation_ref', 'eval_ref', 'revoked_at',
+        'revoked_by', 'revoke_reason', 'granted_at', 'updated_at',
+    )
+
+    def has_delete_permission(self, request, obj=None):
+        # Выдача отзывается/архивируется статусом, журнал сохраняется.
+        return False
