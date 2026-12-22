@@ -311,4 +311,7 @@ def save_finding(*, task: ReviewTask, draft: FindingDraft) -> Finding:
         verifier_skill=verifier.skill,
         verifier_step=verifier.step,
         verifier_instruction_ref=(draft.verifier_instruction_ref or '').strip(),
+        collector_correlation_id=(draft.collector_correlation_id or '').strip()[:64],
+        verifier_correlation_id=(draft.verifier_correlation_id or '').strip()[:64],
+        abstention_reason=(draft.abstention_reason or '').strip()[:255],
     )

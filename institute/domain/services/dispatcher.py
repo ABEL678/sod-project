@@ -138,6 +138,16 @@ class NonRetryableReviewError(ReviewExecutionError):
     """Ошибка исполнения без повтора: задача сразу на проверку человеку."""
 
 
+class ManualReviewRequired(ReviewExecutionError):
+    """Шаг исполнен, но результат требует проверки человеком (S-16).
+
+    Исполнитель сохраняет находку-кандидата (``insufficient_data``) и
+    поднимает это исключение: задача переходит в ``failed`` с
+    ``manual_review_required=True``, ``failure_reason='manual_review'``,
+    без повторов. И1 не нарушается — Issue/Document не меняются.
+    """
+
+
 @dataclass(frozen=True)
 class RecoveryReport:
     """Итог восстановления зависших running-задач."""
@@ -510,6 +520,14 @@ def process_review_task(
     claimed_by = task.worker_id
     try:
         run(task)
+    except ManualReviewRequired as exc:
+        logger.warning('ReviewTask #%s: требуется проверка человеком: %s', task_id, exc)
+        return finish_failure(
+            task_id, worker_id=claimed_by, attempt=attempt,
+            error=f'{type(exc).__name__}: {exc}',
+            retryable=False,
+            failure_reason=ReviewTaskFailureReason.MANUAL_REVIEW,
+        )
     except NonRetryableReviewError as exc:
         logger.warning('ReviewTask #%s: неисправимая ошибка исполнения: %s', task_id, exc)
         return finish_failure(

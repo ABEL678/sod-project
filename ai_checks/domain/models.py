@@ -416,6 +416,10 @@ class LLMCallLog(models.Model):
         # record_mail_classification); raw-вывод модели в БД не хранится
         # (правило приватности — см. docstring класса).
         MAIL_CLASSIFY = 'mail_classify', 'Сортировка почты'
+        # S-15/S-16: сборщик и независимый верификатор находок института.
+        # В журнал пишутся только метаданные вызова (без текста ответа).
+        FINDING_COLLECTOR = 'finding_collector', 'Сборщик находок'
+        FINDING_VERIFIER = 'finding_verifier', 'Верификатор находок'
 
     class Status(models.TextChoices):
         OK = 'ok', 'Успешно'

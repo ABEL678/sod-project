@@ -521,6 +521,7 @@ class ReviewTaskFailureReason(models.TextChoices):
     LEASE_EXPIRED = 'lease_expired', 'Аренда истекла — возврат в очередь'
     ENQUEUE_FAILED = 'enqueue_failed', 'Не удалось отправить в очередь'
     CANCELED = 'canceled', 'Отменена'
+    MANUAL_REVIEW = 'manual_review', 'Требуется проверка человеком'
 
 
 class ReviewTask(models.Model):
@@ -738,6 +739,9 @@ class Finding(FindingValidationMixin, models.Model):
         max_length=128, blank=True, default='',
         verbose_name='Отдельная инструкция верификатора (И2)',
     )
+    collector_correlation_id = models.CharField(max_length=64, blank=True, default='', verbose_name='Корреляция LLM-вызова сборщика (S-15)')
+    verifier_correlation_id = models.CharField(max_length=64, blank=True, default='', verbose_name='Корреляция LLM-вызова верификатора (S-16)')
+    abstention_reason = models.CharField(max_length=255, blank=True, default='', verbose_name='Причина абстенции/ручной проверки (код)')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

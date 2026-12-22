@@ -86,6 +86,11 @@ class FindingDraft:
     verifier_step: str = ''
     verifier_instruction_ref: str = ''
     verifier_context_inherits_draft: bool = False
+    #: S-15/S-16: корреляции LLM-вызовов сборщика и верификатора (журнал).
+    collector_correlation_id: str = ''
+    verifier_correlation_id: str = ''
+    #: Машинный код причины абстенции (пусто — вывод согласован).
+    abstention_reason: str = ''
 
     def collector_instruction_ref(self) -> str:
         """Идентификатор инструкции сборщика: ``CODE@vN#step``."""

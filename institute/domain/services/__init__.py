@@ -3,6 +3,7 @@
 from institute.domain.services.dispatcher import (
     DispatchError,
     DispatchRejected,
+    ManualReviewRequired,
     NonRetryableReviewError,
     RecoveryReport,
     ReviewExecutionError,
@@ -22,6 +23,12 @@ from institute.domain.services.dispatcher import (
     redispatch_queued_review_tasks,
     recover_stale_tasks,
     validate_review_task,
+)
+from institute.domain.services.pipeline import (
+    ReviewOutcome,
+    collect_finding,
+    requires_manual_review,
+    review_executor,
 )
 from institute.domain.services.registry import (
     approve_skill,
@@ -49,8 +56,10 @@ __all__ = [
     'DispatchError',
     'DispatchRejected',
     'FindingReferenceError',
+    'ManualReviewRequired',
     'NonRetryableReviewError',
     'RecoveryReport',
+    'ReviewOutcome',
     'ReviewExecutionError',
     'TaskStateError',
     'approve_skill',
@@ -58,6 +67,7 @@ __all__ = [
     'attest_grant',
     'cancel_review_task',
     'claim_review_task',
+    'collect_finding',
     'collect_completeness_violations',
     'create_position',
     'create_review_task',
@@ -77,6 +87,8 @@ __all__ = [
     'process_review_task',
     'redispatch_queued_review_tasks',
     'recover_stale_tasks',
+    'requires_manual_review',
+    'review_executor',
     'retire_skill',
     'revoke_grant',
     'save_finding',

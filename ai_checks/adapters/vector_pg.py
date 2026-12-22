@@ -145,6 +145,12 @@ class ProjectChunkVectorBackend:
             document__project_id=project_id,
             document__is_deleted=False,
         )
+        document_id = filters.get('document_id')
+        if document_id:
+            queryset = queryset.filter(document_id=document_id)
+        version_id = filters.get('version_id')
+        if version_id:
+            queryset = queryset.filter(version_id=version_id)
         section_code = filters.get('section_code')
         if section_code:
             queryset = queryset.filter(section__code=section_code)
