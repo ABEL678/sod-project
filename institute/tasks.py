@@ -23,3 +23,14 @@ def recover_stale_review_tasks(limit: int = 100) -> dict:
 
     report = recover_stale_tasks(limit=limit)
     return {'requeued': list(report.requeued), 'failed': list(report.failed)}
+
+
+@shared_task(ignore_result=True, name='institute.redispatch_queued_review_tasks')
+def redispatch_queued_review_tasks(limit: int = 100) -> dict:
+    """Beat: повторно отправить queued-задачи, застрявшие с ``enqueue_failed``."""
+    from institute.domain.services.dispatcher import (
+        redispatch_queued_review_tasks as redispatch,
+    )
+
+    ids = redispatch(limit=limit)
+    return {'redispatched': list(ids)}

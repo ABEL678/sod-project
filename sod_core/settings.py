@@ -548,6 +548,13 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'institute.recover_stale_review_tasks',
         'schedule': 300.0,
     },
+    # S-14: повторная отправка queued-задач, застрявших после сбоя брокера
+    # (failure_reason='enqueue_failed'). Идемпотентно (claim под блокировкой),
+    # не более 100 задач за тик; обычные queued-задачи не переотправляются.
+    'institute-redispatch-queued-review-tasks': {
+        'task': 'institute.redispatch_queued_review_tasks',
+        'schedule': 120.0,
+    },
 }
 
 USE_I18N = True

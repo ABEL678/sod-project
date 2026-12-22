@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -55,9 +55,6 @@ from institute.domain.models import (
     ReviewTaskStatus,
 )
 from institute.domain.services.dispatch_checks import (
-    DEFAULT_LEASE_SECONDS,
-    DEFAULT_MAX_ATTEMPTS,
-    DEFAULT_PLACEHOLDER_EXECUTOR,
     OPEN_ISSUE_STATUSES,
     _default_max_attempts,
     _declared_tools,
@@ -65,9 +62,12 @@ from institute.domain.services.dispatch_checks import (
     _lease_seconds,
     _new_worker_id,
     collect_completeness_violations,
+    dispatch_target_violations,
     get_executor,
-    placeholder_executor,
     validate_review_task,
+)
+from institute.domain.services.dispatch_checks import (  # noqa: F401 — реэкспорт API
+    placeholder_executor,
 )
 from institute.domain.services.review import create_review_task
 
@@ -174,6 +174,9 @@ def enqueue_review_task(
     транзакции задача отправляется в Celery (``institute.run_review_task``).
     """
     ensure_valid(invariants.validate_agent_action('create_review_task'))
+    targets = dispatch_target_violations(position, skill)
+    if targets:
+        raise DispatchRejected(targets)
     completeness = collect_completeness_violations(
         document=document, version=version, issue=issue,
     )
@@ -183,7 +186,14 @@ def enqueue_review_task(
     if tools is None:
         tools = _declared_tools(skill)
     with transaction.atomic():
-        locked_position = Position.objects.select_for_update().get(pk=position.pk)
+        locked_position = (
+            Position.objects.select_for_update().filter(pk=position.pk).first()
+        )
+        if locked_position is None:
+            raise DispatchRejected([Violation(
+                'position_missing', 'COMPLETENESS',
+                f'Должность #{position.pk} не найдена.', 'position',
+            )])
         duplicate = ReviewTask.objects.filter(
             position=locked_position,
             document_id=document.pk,
@@ -241,6 +251,9 @@ def dispatch_document_review(
             'document_missing', 'COMPLETENESS',
             'Документ не указан или не сохранён.', 'document',
         )])
+    target_violations = dispatch_target_violations(position, skill)
+    if target_violations:
+        raise DispatchRejected(target_violations)
     if issues is None:
         issue_list = list(
             document.issues.filter(status__in=OPEN_ISSUE_STATUSES).order_by('pk')
@@ -474,13 +487,25 @@ def process_review_task(
     Вход Celery-задачи ``institute.run_review_task``. Исполнитель вызывается
     вне транзакции захвата; любое исключение (кроме ``NonRetryableReviewError``)
     считается повторяемой ошибкой и обрабатывается ``finish_failure``.
+    Исполнитель разрешается до ``claim``: ошибка настройки
+    (``ImproperlyConfigured``) переводит queued-задачу в ``failed`` +
+    ``manual_review_required`` без списания попытки (``attempts`` не растёт).
     """
+    if executor is None:
+        try:
+            executor = get_executor()
+        except ImproperlyConfigured as exc:
+            logger.error(
+                'ReviewTask #%s: исполнитель не настроен (%s) — ручная проверка.',
+                task_id, exc,
+            )
+            return _fail_unconfigured_executor(task_id, exc, now=now)
     task = claim_review_task(
         task_id, worker_id=worker_id, lease_seconds=lease_seconds, now=now,
     )
     if task is None or task.status != ReviewTaskStatus.RUNNING:
         return task
-    run = executor or get_executor()
+    run = executor
     attempt = task.attempts
     claimed_by = task.worker_id
     try:
@@ -502,6 +527,27 @@ def process_review_task(
             failure_reason=ReviewTaskFailureReason.EXECUTION_ERROR,
         )
     return finish_success(task_id, worker_id=claimed_by, attempt=attempt)
+
+
+def _fail_unconfigured_executor(task_id: int, exc: Exception, *, now=None) -> ReviewTask | None:
+    """Ошибка настройки исполнителя до захвата: failed + ручная проверка."""
+    now = now or timezone.now()
+    with transaction.atomic():
+        task = ReviewTask.objects.select_for_update().filter(pk=task_id).first()
+        if task is None or task.status != ReviewTaskStatus.QUEUED:
+            return None
+        task.status = ReviewTaskStatus.FAILED
+        task.manual_review_required = True
+        task.failure_reason = ReviewTaskFailureReason.EXECUTION_ERROR
+        task.last_error = f'ImproperlyConfigured: {exc}'
+        task.finished_at = now
+        task.lease_expires_at = None
+        task.worker_id = ''
+        task.save(update_fields=[
+            'status', 'manual_review_required', 'failure_reason', 'last_error',
+            'finished_at', 'lease_expires_at', 'worker_id', 'updated_at',
+        ])
+        return task
 
 
 def extend_lease(
@@ -658,8 +704,40 @@ def dispatch_queued_tasks(*, limit: int = 100) -> tuple[int, ...]:
     return ids
 
 
-def _schedule_run(task_id: int) -> None:
-    """Отправить queued-задачу в Celery; ошибка брокера фиксируется в задаче."""
+def redispatch_queued_review_tasks(*, limit: int = 100) -> tuple[int, ...]:
+    """Beat: повторно отправить queued-задачи, застрявшие с ``enqueue_failed``.
+
+    Берёт только ``status=queued`` и ``failure_reason='enqueue_failed'``
+    (обычные queued-задачи не трогает), не более ``limit`` за вызов. Повторная
+    ошибка брокера остаётся в задаче (``enqueue_failed`` + ``last_error``);
+    успешная отправка снимает причину. Дубли сообщений безопасны: ``claim``
+    захватывает строку под блокировкой и второй воркер получает ``None``.
+    Частоту ограничивают расписание beat (120 с) и ``limit`` — без шторма.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValidationError('limit должен быть целым числом >= 1.')
+    ids = tuple(
+        ReviewTask.objects.filter(
+            status=ReviewTaskStatus.QUEUED,
+            failure_reason=ReviewTaskFailureReason.ENQUEUE_FAILED,
+        )
+        .order_by('created_at', 'pk')
+        .values_list('pk', flat=True)[:limit]
+    )
+    redispatched: list[int] = []
+    for task_id in ids:
+        if _schedule_run(task_id):
+            redispatched.append(task_id)
+    return tuple(redispatched)
+
+
+def _schedule_run(task_id: int) -> bool:
+    """Отправить queued-задачу в Celery; ошибка брокера фиксируется в задаче.
+
+    Возвращает ``True`` при успешной отправке; тогда же снимается прежняя
+    причина ``enqueue_failed`` у всё ещё queued-задачи (в eager-режиме задача
+    могла уже завершиться — её статус не трогаем).
+    """
     from institute.tasks import run_review_task
 
     try:
@@ -673,3 +751,14 @@ def _schedule_run(task_id: int) -> None:
             last_error=f'{type(exc).__name__}: {exc}',
             updated_at=timezone.now(),
         )
+        return False
+    ReviewTask.objects.filter(
+        pk=task_id,
+        status=ReviewTaskStatus.QUEUED,
+        failure_reason=ReviewTaskFailureReason.ENQUEUE_FAILED,
+    ).update(
+        failure_reason='',
+        last_error='',
+        updated_at=timezone.now(),
+    )
+    return True

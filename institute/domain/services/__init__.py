@@ -19,6 +19,7 @@ from institute.domain.services.dispatcher import (
     get_executor,
     placeholder_executor,
     process_review_task,
+    redispatch_queued_review_tasks,
     recover_stale_tasks,
     validate_review_task,
 )
@@ -74,6 +75,7 @@ __all__ = [
     'pending_grants',
     'placeholder_executor',
     'process_review_task',
+    'redispatch_queued_review_tasks',
     'recover_stale_tasks',
     'retire_skill',
     'revoke_grant',

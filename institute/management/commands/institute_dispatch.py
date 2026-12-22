@@ -68,6 +68,9 @@ class Command(BaseCommand):
                     f'run-task #{options["run_task"]}: не захвачена (нет задачи или не queued).'
                 )
             else:
+                # Eager-режим: вложенный повтор в on_commit мог изменить статус
+                # после возврата process_review_task — печатаем фактическое состояние.
+                task.refresh_from_db()
                 self.stdout.write(
                     f'run-task #{task.pk}: status={task.status} attempts={task.attempts} '
                     f'manual_review_required={task.manual_review_required} '

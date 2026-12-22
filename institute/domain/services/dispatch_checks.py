@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import socket
 import uuid
-from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -138,6 +137,32 @@ def _fresh(model_object):
 # Комплектность и валидатор S-13
 # --------------------------------------------------------------------------
 
+def dispatch_target_violations(position, skill) -> list[Violation]:
+    """Должность/скилл для постановки: None или несохранённые — машинный код."""
+    violations: list[Violation] = []
+    if position is None:
+        violations.append(Violation(
+            'position_missing', 'COMPLETENESS',
+            'Должность-исполнитель не указана.', 'position',
+        ))
+    elif not getattr(position, 'pk', None):
+        violations.append(Violation(
+            'unsaved', 'COMPLETENESS',
+            'Должность-исполнитель не сохранена (нет pk).', 'position',
+        ))
+    if skill is None:
+        violations.append(Violation(
+            'skill_missing', 'COMPLETENESS',
+            'Версия скилла не указана.', 'skill',
+        ))
+    elif not getattr(skill, 'pk', None):
+        violations.append(Violation(
+            'unsaved', 'COMPLETENESS',
+            'Версия скилла не сохранена (нет pk).', 'skill',
+        ))
+    return violations
+
+
 def collect_completeness_violations(*, document, version, issue) -> list[Violation]:
     """Комплектность пары «документ + его открытое замечание» (S-14).
 
@@ -221,10 +246,16 @@ def validate_review_task(
     """Хук S-13 перед стартом задачи: конфигурация + И1, И4, И6–И8.
 
     Собирает актуальный ``TaskSubmission`` из БД (должность, версия скилла,
-    действующая выдача, инструменты шагов, лимиты) и вызывает
-    ``invariants.validate_task_submission``. ``running_tasks`` по умолчанию —
-    число прочих queued/running задач должности (задача сама готовится
-    стать running).
+    действующая выдача, инструменты шагов, актуальные лимиты, сохранённые
+    оценки ``task.estimated_cost``/``task.estimated_duration_seconds``) и
+    вызывает ``invariants.validate_task_submission``. Оценка ``0`` —
+    «неизвестна/не задана»: она не обходит проверку лимитов (наличие и
+    положительность лимитов проверяются всегда), но ветки превышения
+    срабатывают только для положительной оценки. Дополнительно снимки
+    ``task.cost_limit``/``task.time_limit_seconds`` сверяются с текущими
+    лимитами должности: снижение лимита ниже снимка — ``cost_limit_exceeded``
+    / ``time_limit_exceeded``. ``running_tasks`` по умолчанию — число прочих
+    queued/running задач должности (задача сама готовится стать running).
     """
     violations = list(invariants.validate_agent_action('create_review_task'))
     if not task.position_id:
@@ -277,9 +308,62 @@ def validate_review_task(
         grant=grant_config(grant) if grant is not None else None,
         model=position.primary_model,
         tools=_declared_tools(skill),
-        estimated_cost=Decimal('0'),
-        estimated_duration_seconds=0,
+        estimated_cost=task.estimated_cost,
+        estimated_duration_seconds=task.estimated_duration_seconds,
         running_tasks=running_tasks,
     )
     violations.extend(invariants.validate_task_submission(submission))
+    violations.extend(_snapshot_limit_violations(task, position, violations))
+    return violations
+
+
+def _snapshot_limit_violations(task, position, existing) -> list[Violation]:
+    """И8 на старте: оценка и снимок лимита задачи против лимитов должности.
+
+    ``validate_task_submission`` уже сравнил оценку с текущими лимитами
+    должности. Здесь — снимок ``task.cost_limit``/``task.time_limit_seconds``:
+    оценка выше снимка либо должность урезана ниже снимка → нарушение
+    (код уже выставленного нарушения не дублируется).
+    """
+    codes = {violation.code for violation in existing}
+    violations: list[Violation] = []
+    snapshot_cost = task.cost_limit
+    current_cost = position.task_cost_limit
+    estimate_cost = task.estimated_cost
+    if 'cost_limit_exceeded' not in codes and snapshot_cost is not None and snapshot_cost > 0:
+        if estimate_cost is not None and estimate_cost > snapshot_cost:
+            violations.append(Violation(
+                'cost_limit_exceeded', 'I8',
+                f'Оценка стоимости задачи {estimate_cost} превышает снимок '
+                f'лимита {snapshot_cost} (И8).',
+                'estimated_cost',
+            ))
+        elif current_cost is not None and 0 < current_cost < snapshot_cost:
+            violations.append(Violation(
+                'cost_limit_exceeded', 'I8',
+                f'Лимит стоимости должности снижен с {snapshot_cost} (снимок '
+                f'задачи) до {current_cost} — задача превышает действующий лимит (И8).',
+                'task_cost_limit',
+            ))
+    snapshot_time = task.time_limit_seconds
+    current_time = position.task_time_limit_seconds
+    estimate_time = task.estimated_duration_seconds
+    if 'time_limit_exceeded' not in codes and snapshot_time is not None:
+        if estimate_time is not None and estimate_time > snapshot_time:
+            violations.append(Violation(
+                'time_limit_exceeded', 'I8',
+                f'Оценка длительности задачи {estimate_time} с превышает снимок '
+                f'лимита {snapshot_time} с (И8).',
+                'estimated_duration_seconds',
+            ))
+        elif (
+            isinstance(current_time, int) and not isinstance(current_time, bool)
+            and 0 < current_time < snapshot_time
+        ):
+            violations.append(Violation(
+                'time_limit_exceeded', 'I8',
+                f'Лимит длительности должности снижен с {snapshot_time} с (снимок '
+                f'задачи) до {current_time} с — задача превышает действующий лимит (И8).',
+                'task_time_limit_seconds',
+            ))
     return violations
