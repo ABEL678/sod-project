@@ -30,10 +30,10 @@ from ._knowledge import (
     remove_knowledge_document,
     upload_knowledge_document,
 )
-from ._rag import (
+from ._rag import rag_answer
+from ._rag_facts import (
     RAG_MATRIX_TASK_LINE_LIMIT,
     _matrix_task_lines_text,
-    rag_answer,
 )
 from ._rag_sections import (
     RAG_NO_INFO_ANSWER,

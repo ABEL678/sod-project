@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import re
 
-from django.db import models as db_models
-
+from ai_checks.domain.rag_numbers import (
+    unverified_numbers_answer,
+    verify_numeric_claims,
+)
 from ai_checks.domain.models import (
     InternalChunk,
     LLMCallLog,
@@ -17,55 +19,19 @@ from ai_checks.domain.models import (
     RagQuery,
 )
 from ai_checks.ports.embedding import EmbeddingService
-from storage.domain.models import DesignTask, Document, Project
+from storage.domain.models import Document, Project
 
 from ._common import logger
+from ._rag_facts import (
+    build_matrix_facts,
+    render_matrix_facts_block,
+)
 from ._rag_sections import (
     RAG_NO_INFO_ANSWER,
     RAG_PROMPT_VERSION,
     parse_rag_sections,
 )
 from ._reports import LLM_ERROR_SUMMARY
-
-# M6.1 (решение Управляющего): построчный список заданий в блоке
-# автосводки матрицы — модель отвечает о конкретных заданиях, а не
-# только об агрегатах («2 задачи, 1 в работе»).
-RAG_MATRIX_TASK_LINE_LIMIT = 30
-
-
-def _matrix_task_lines_text(project) -> str:
-    """Построчный список заданий проекта для блока автосводки (M6.1).
-
-    Одна строка на задание — «источник → цель — статус» (лейбл Status).
-    Универсум — как у агрегатов матрицы: CANCELLED вне решётки
-    (non_cancelled), диагональ и пары с COMMON в решётку не попадают
-    (tasks_matrix_for_project) — те же фильтры, чтобы строки сходились
-    с числами агрегатов. Порядок по id — детерминированный. Больше
-    30 строк — первые 30 и «…и ещё N».
-    """
-    tasks = (
-        DesignTask.objects.filter(project=project)
-        .exclude(status=DesignTask.Status.CANCELLED)
-        .exclude(source_section=db_models.F('target_section'))
-        .exclude(source_section__code='COMMON')
-        .exclude(target_section__code='COMMON')
-        .order_by('id')
-        .select_related('source_section', 'target_section')
-    )
-    total = tasks.count()
-    if total == 0:
-        return ''
-    status_labels = dict(DesignTask.Status.choices)
-    lines = [
-        f'- {task.source_section.code} → {task.target_section.code}'
-        f' — {status_labels.get(task.status, task.status)}'
-        for task in tasks[:RAG_MATRIX_TASK_LINE_LIMIT]
-    ]
-    hidden = total - len(lines)
-    if hidden:
-        lines.append(f'…и ещё {hidden}')
-    return '\n'.join(['Задания:'] + lines)
-
 
 # top_k=4 (было 5) — замер бюджета контекста: фрагмент теперь уходит до
 # модели целиком (до 1400 символов против прежних 600), поэтому четыре
@@ -252,33 +218,34 @@ def rag_answer(
     # Регрессия 0951fd8: при пустом списке источников used_model не был
     # определён — RagQuery.objects.create падал с NameError. Инициализируем
     # до ветки LLM-синтеза.
-    # M6 (план :283, решение Координатора 1): автосводка «Матрицы заданий»
-    # встраивается в контекст ИИ-поиска на лету — строится из
-    # tasks_matrix_for_project, ноль новых SQL/моделей, без эндпоинта,
-    # кнопок и триггера. В sources не попадает (схема ответа и UI
-    # сохранены); в контексте LLM несёт свой номер [N] для цитат.
-    matrix_summary_text = ''
-    matrix_task_lines_text = ''
+    # S-23 (FR-11): «Матрица заданий» встраивается в контекст ИИ-поиска на
+    # лету, но не свободным текстом автосводки, а типизированными фактами
+    # {id, label, value, unit, source}: числа ответа модели сверяются с
+    # полями value этих фактов (rag_numbers). В sources не попадает
+    # (схема ответа и UI сохранены); блок фактов в контексте LLM несёт
+    # свой номер [N] для цитат.
+    matrix_facts: list[dict] = []
     if project_id is not None and source_type in (None, 'project'):
-        from storage.domain.services import tasks_matrix_for_project
-        from storage.domain.tasks_matrix import build_ai_summary
-
         project_row = Project.objects.filter(pk=project_id).first()
         if project_row is not None:
-            matrix_summary_text = build_ai_summary(
-                tasks_matrix_for_project(project_row),
-            )
-            # M6.1: построчный список заданий после агрегатов —
-            # «источник → цель — статус», лимит 30 + «…и ещё N».
-            if matrix_summary_text:
-                matrix_task_lines_text = _matrix_task_lines_text(project_row)
+            matrix_facts = build_matrix_facts(project_row)
+    matrix_facts_text = render_matrix_facts_block(matrix_facts)
 
     answer = RAG_NO_INFO_ANSWER
     used_model = model or ''
     # S-03: ссылка на журнал вызова (метаданные) для истории; сам текст
     # ответа модели в БД не сохраняется (FR-9).
     call_log = None
-    if sources or matrix_summary_text:
+    facts_index = None
+    number_check = {
+        'policy': 'strict',
+        'ok': None,
+        'status': 'not_run',
+        'checked': 0,
+        'claims': [],
+        'violations': [],
+    }
+    if sources or matrix_facts_text:
         # Формируем контекст для LLM-синтеза.
         source_lines = []
         for index, source in enumerate(sources, start=1):
@@ -296,17 +263,11 @@ def rag_answer(
                 f'[{index}] {source["document_title"]}{meta}:\n'
                 f'{source["text"][:1400]}'
             )
-        if matrix_summary_text:
-            matrix_block = (
-                f'[{len(source_lines) + 1}] Матрица заданий (автосводка):\n'
-                f'{matrix_summary_text[:1200]}'
+        if matrix_facts_text:
+            facts_index = len(source_lines) + 1
+            source_lines.append(
+                f'[{facts_index}] {matrix_facts_text}'
             )
-            if matrix_task_lines_text:
-                # M6.1: список добавляется после агрегатов целиком;
-                # его длину ограничивает 30-строчный отбор, срез [:1200]
-                # агрегатов не трогаем.
-                matrix_block += '\n' + matrix_task_lines_text
-            source_lines.append(matrix_block)
         context_text = '\n\n'.join(source_lines)
 
         # LLM-синтез ответа с цитатами (модель выбирается в UI, треб. 14).
@@ -344,9 +305,14 @@ def rag_answer(
                     'ответа не содержат, кратко укажи, что найдено и чего '
                     'не хватает, прежде чем писать «Нет информации». '
                     'Если в контексте есть блок «Матрица заданий '
-                    '(автосводка)», используй его числа для вопросов '
-                    'о заданиях, парах и статусах — они актуальны на '
-                    'момент запроса. '
+                    '(структурированные факты)», числа о заданиях, парах '
+                    'и статусах бери ТОЛЬКО из поля "value" его фактов '
+                    '(они актуальны на момент запроса) и ссылайся на id '
+                    'факта в квадратных скобках, например '
+                    '[matrix.tasks.total]. Не складывай, не вычитай и не '
+                    'пересчитывай числа самостоятельно. Любое число в '
+                    'ответе должно присутствовать в value факта или в '
+                    'тексте цитируемого фрагмента; иначе не приводи его. '
                     'Если ответа нет во фрагментах — в поле ОТВЕТ '
                     'напиши ровно: «Нет информации в предоставленных '
                     'источниках».'
@@ -389,6 +355,26 @@ def rag_answer(
         else:
             answer = re.sub(r'<[^>]+>', '', response.text)
             used_model = response.model or model or ''
+            # S-23 (FR-11): числовые утверждения модели сверяются с
+            # типизированными фактами «Матрицы заданий» и цитатами
+            # источников. Неподтверждённый ответ не отдаётся как
+            # подтверждённый: явное предупреждение + запись в лог
+            # (сырой текст ответа в лог и БД не пишется, FR-9).
+            number_check = verify_numeric_claims(
+                answer,
+                sources=sources,
+                facts=matrix_facts,
+                question=question,
+                facts_index=facts_index,
+            )
+            if not number_check['ok']:
+                logger.warning(
+                    'RAG-ответ не подтверждён: неподтверждённых чисел — %d',
+                    len(number_check['violations']),
+                )
+                answer = unverified_numbers_answer(
+                    number_check['violations'],
+                )
 
     # Треб. 6/9: запрос попадает в историю (RagQuery) — её видят все
     # участники проекта; пользователь может быть анонимным (API) → null.
@@ -433,4 +419,8 @@ def rag_answer(
         'query_id': query_record.pk,
         # UI-аудит (треб. 6.2): ответ, разобранный на блоки справки.
         'sections': parse_rag_sections(answer),
+        # S-23 (FR-11): вердикт детерминированной сверки чисел ответа
+        # (policy/ok/status/checked/claims/violations) — в БД не
+        # сохраняется, как и сам текст ответа модели (FR-9).
+        'number_check': number_check,
     }

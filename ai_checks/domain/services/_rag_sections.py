@@ -6,7 +6,7 @@ ai_checks.domain.services.
 
 from __future__ import annotations
 
-RAG_PROMPT_VERSION = 'rag-answer@2'
+RAG_PROMPT_VERSION = 'rag-answer@3'
 
 # UI-аудит (треб. 6.1): фраза при отсутствии информации в источниках.
 RAG_NO_INFO_ANSWER = 'Нет информации в предоставленных источниках'
