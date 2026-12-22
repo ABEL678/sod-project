@@ -416,6 +416,9 @@ class LLMCallLog(models.Model):
         # record_mail_classification); raw-вывод модели в БД не хранится
         # (правило приватности — см. docstring класса).
         MAIL_CLASSIFY = 'mail_classify', 'Сортировка почты'
+        # S-31a: модельный шаг скилла в координаторе института (пишет
+        # llm_journal.complete_and_log; трасса шага — SkillRunStep.llm_call).
+        SKILL_STEP = 'skill_step', 'Шаг скилла (координатор)'
 
     class Status(models.TextChoices):
         OK = 'ok', 'Успешно'

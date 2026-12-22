@@ -14,6 +14,12 @@ from institute.domain.models import (
     SkillStatus,
     SkillStep,
 )
+from institute.domain.coordinator_models import (
+    SkillRun,
+    SkillRunStatus,
+    SkillRunStep,
+    SkillRunStepStatus,
+)
 
 __all__ = [
     'CandidateStatus',
@@ -26,6 +32,10 @@ __all__ = [
     'ReviewTaskStatus',
     'Skill',
     'SkillGrant',
+    'SkillRun',
+    'SkillRunStatus',
+    'SkillRunStep',
+    'SkillRunStepStatus',
     'SkillStatus',
     'SkillStep',
 ]
