@@ -172,7 +172,15 @@ class RagAnswerTests(TestCase):
             status=DesignTask.Status.IN_PROGRESS,
         )
 
-        llm = MockLLMProvider()
+        from ai_checks.ports.llm import LLMResponse
+        llm = MockLLMProvider(responses=[LLMResponse(
+            text=(
+                'ОТВЕТ: Задач всего: 1 [matrix.tasks.total], '
+                'в работе: 1 [matrix.tasks.in_progress].'
+            ),
+            model='mock-model', prompt_tokens=10, completion_tokens=5,
+            latency_ms=1,
+        )])
         result = rag_answer(
             self.question,
             project_id=self.project_a.pk,
@@ -241,7 +249,12 @@ class RagAnswerTests(TestCase):
         _task(section_ar, section_common, 'Вне осей',
               DesignTask.Status.IN_PROGRESS)
 
-        llm = MockLLMProvider()
+        from ai_checks.ports.llm import LLMResponse
+        llm = MockLLMProvider(responses=[LLMResponse(
+            text='ОТВЕТ: Задач всего: 31 [matrix.tasks.total].',
+            model='mock-model', prompt_tokens=10, completion_tokens=5,
+            latency_ms=1,
+        )])
         result = rag_answer(
             self.question,
             project_id=self.project_a.pk,

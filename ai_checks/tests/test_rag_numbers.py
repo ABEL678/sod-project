@@ -7,6 +7,8 @@
   или из цитаты источника принимается, ответ без чисел не ломается.
 """
 
+from datetime import timedelta
+
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
@@ -116,23 +118,200 @@ class NumericClaimsParserTests(SimpleTestCase):
             'единица числа не совпадает с источником',
         )
 
-    def test_verify_fact_value_and_question_allowed(self):
+    def test_verify_fact_requires_id_and_question_is_not_evidence(self):
         facts = [{
             'id': 'matrix.tasks.total', 'label': 'Задач всего',
             'value': 3, 'unit': 'задач',
             'source': 'tasks_matrix_for_project', 'kind': 'count',
         }]
-        ok = verify_numeric_claims('Всего задач 3.', facts=facts)
+        ok = verify_numeric_claims(
+            'Всего задач: 3 [matrix.tasks.total].', facts=facts,
+        )
         self.assertTrue(ok['ok'])
         self.assertEqual(ok['claims'][0]['matched'],
                          ['fact:matrix.tasks.total'])
-        # Число из вопроса пользователя — не выдумка модели.
-        question_ok = verify_numeric_claims(
+        self.assertEqual(ok['claims'][0]['fact_refs'],
+                         ['matrix.tasks.total'])
+        # B-1: без ссылки [id] число не подтверждается даже при совпадении.
+        no_ref = verify_numeric_claims('Всего задач: 3.', facts=facts)
+        self.assertFalse(no_ref['ok'])
+        self.assertEqual(
+            no_ref['violations'][0]['reason'],
+            'число не привязано к факту или источнику',
+        )
+        # M-2: текст вопроса пользователя — не доказательство.
+        question_only = verify_numeric_claims(
             'Рабочая температура 20 °C.',
             sources=[{'text': 'документ'}],
             question='Какая температура при 20 °C?',
         )
-        self.assertTrue(question_ok['ok'])
+        self.assertFalse(question_only['ok'])
+        self.assertEqual(question_only['claims'][0]['matched'], [])
+
+    def test_references_and_years_are_not_numeric_claims(self):
+        self.assertEqual(
+            extract_numeric_claims(
+                'См. п. 5.1, пп. 2.3, рис. 3, табл. 2, разд. 4, '
+                'гл. 2, стр. 12, лист 7, прил. 2, № 5, '
+                'ГОСТ 21.101-2026, СП 20.13330.2016, 2026 г., '
+                '5.1.2, а также 2026.',
+            ),
+            [],
+        )
+        claims = extract_numeric_claims(
+            'Нагрузка 250 кВт, 30%, 5 задач, диапазон 10–15 мм.',
+        )
+        self.assertEqual(
+            [(c.value, c.unit) for c in claims],
+            [('250', 'квт'), ('30', '%'), ('5', 'задач'),
+             ('10', ''), ('15', 'мм')],
+        )
+        # Полный ответ с нормативными ссылками и верными числами не ломается.
+        result = verify_numeric_claims(
+            'Согласно п. 5.1 и рис. 3 нагрузка 250 кВт [1].',
+            sources=[{'text': 'Нагрузка 250 кВт.'}],
+        )
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['status'], 'verified')
+
+    def test_fact_binding_rejects_swapped_equal_values(self):
+        facts = [
+            {'id': 'matrix.tasks.total', 'label': 'Задач всего',
+             'value': 5, 'unit': 'задач', 'kind': 'count'},
+            {'id': 'matrix.tasks.overdue', 'label': 'Задач просрочено',
+             'value': 5, 'unit': 'задач', 'kind': 'count'},
+            {'id': 'matrix.tasks.in_progress', 'label': 'Задач в работе',
+             'value': 3, 'unit': 'задач', 'kind': 'count'},
+        ]
+        ok = verify_numeric_claims(
+            'Всего задач: 5 [matrix.tasks.total]. '
+            'Просрочено: 5 [matrix.tasks.overdue]. '
+            'В работе: 3 [matrix.tasks.in_progress].',
+            facts=facts,
+        )
+        self.assertTrue(ok['ok'])
+        self.assertEqual(
+            [claim['matched'] for claim in ok['claims']],
+            [['fact:matrix.tasks.total'], ['fact:matrix.tasks.overdue'],
+             ['fact:matrix.tasks.in_progress']],
+        )
+        # Значение 5 есть, но id чужой (total=overdue=5) — отклонено.
+        swapped = verify_numeric_claims(
+            'Всего задач: 5 [matrix.tasks.overdue].', facts=facts,
+        )
+        self.assertFalse(swapped['ok'])
+        self.assertEqual(
+            swapped['violations'][0]['reason'],
+            'утверждение не соответствует указанному факту',
+        )
+        swapped_back = verify_numeric_claims(
+            'Просрочено: 5 [matrix.tasks.total].', facts=facts,
+        )
+        self.assertFalse(swapped_back['ok'])
+        # Без id даже верное число и субъект — не подтверждено.
+        no_id = verify_numeric_claims('Всего задач: 5.', facts=facts)
+        self.assertFalse(no_id['ok'])
+        # Несуществующий id.
+        unknown = verify_numeric_claims(
+            'Всего задач: 5 [matrix.tasks.missing].', facts=facts,
+        )
+        self.assertFalse(unknown['ok'])
+        self.assertEqual(
+            unknown['violations'][0]['reason'],
+            'ссылка на несуществующий факт',
+        )
+        # Число и id есть, а значение — другое.
+        wrong_value = verify_numeric_claims(
+            'Всего задач: 2 [matrix.tasks.total].', facts=facts,
+        )
+        self.assertFalse(wrong_value['ok'])
+        self.assertEqual(
+            wrong_value['violations'][0]['reason'],
+            'значение не совпадает с указанным фактом',
+        )
+
+    def test_fact_units_are_strict(self):
+        facts = [{
+            'id': 'f.unit', 'label': 'Нагрузка', 'value': 250,
+            'unit': 'кВт', 'source': 'calc', 'kind': 'count',
+        }]
+        ok = verify_numeric_claims(
+            'Нагрузка 250 кВт [f.unit].', facts=facts,
+        )
+        self.assertTrue(ok['ok'])
+        wrong_unit = verify_numeric_claims(
+            'Нагрузка 250 МВт [f.unit].', facts=facts,
+        )
+        self.assertFalse(wrong_unit['ok'])
+        self.assertEqual(
+            wrong_unit['violations'][0]['reason'],
+            'единица числа не совпадает с фактом',
+        )
+        # Размерный факт не подтверждает число без единицы.
+        no_unit = verify_numeric_claims(
+            'Нагрузка 250 [f.unit].', facts=facts,
+        )
+        self.assertFalse(no_unit['ok'])
+        # Факт без единицы не подтверждает число с единицей.
+        unitless = [{
+            'id': 'f.nounit', 'label': 'Нагрузка', 'value': 250,
+            'unit': '', 'source': 'calc', 'kind': 'count',
+        }]
+        self.assertFalse(verify_numeric_claims(
+            'Нагрузка 250 кВт [f.nounit].', facts=unitless,
+        )['ok'])
+        self.assertTrue(verify_numeric_claims(
+            'Нагрузка 250 [f.nounit].', facts=unitless,
+        )['ok'])
+
+    def test_page_metadata_does_not_confirm_unit_quantity(self):
+        sources = [{
+            'text': 'Общая нагрузка 250 кВт.',
+            'page': 350,
+            'document_title': '350 кВт',
+            'section_code': '350',
+        }]
+        page = verify_numeric_claims(
+            'Нагрузка 350 кВт [1].', sources=sources,
+        )
+        self.assertFalse(page['ok'])
+        self.assertEqual(
+            page['violations'][0]['reason'],
+            'число не найдено в цитируемом источнике',
+        )
+        ok = verify_numeric_claims(
+            'Нагрузка 250 кВт [1].', sources=sources,
+        )
+        self.assertTrue(ok['ok'])
+        self.assertEqual(ok['claims'][0]['matched'], ['source:1'])
+
+    def test_text_kind_fact_is_not_numeric_evidence(self):
+        facts = [{
+            'id': 'report.issue.a', 'label': 'Основная проблема',
+            'value': '99 критичных замечаний', 'unit': '',
+            'kind': 'text',
+        }]
+        result = verify_numeric_claims(
+            'Всего замечаний: 99 [report.issue.a].', facts=facts,
+        )
+        self.assertFalse(result['ok'])
+        self.assertEqual(
+            result['violations'][0]['reason'],
+            'ссылка на факт без числового значения',
+        )
+
+    def test_question_echo_in_answer_is_ignored(self):
+        facts = [{
+            'id': 'matrix.tasks.total', 'label': 'Задач всего',
+            'value': 2, 'unit': 'задач', 'kind': 'count',
+        }]
+        result = verify_numeric_claims(
+            'ВОПРОС: Всего задач 5?\n'
+            'ОТВЕТ: Задач всего: 2 [matrix.tasks.total].',
+            facts=facts,
+        )
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['checked'], 1)
 
     def test_verify_no_numbers_is_ok(self):
         result = verify_numeric_claims('Нет информации в источниках.')
@@ -233,7 +412,7 @@ class RagNumbersIntegrationTests(TestCase):
         self.assertEqual(check['violations'][0]['token'], '2')
         self.assertEqual(
             check['violations'][0]['reason'],
-            'число отсутствует в фактах и источниках',
+            'число не привязано к факту или источнику',
         )
         # В историю (как и раньше) идёт запрос, а не текст ответа.
         self.assertEqual(result['sources'], [])
@@ -243,7 +422,8 @@ class RagNumbersIntegrationTests(TestCase):
         self._add_task()
         question = 'Сколько всего заданий в матрице?'
         raw = (
-            'ОТВЕТ: Задач всего: 1, в работе: 1 [matrix.tasks.total].'
+            'ОТВЕТ: Задач всего: 1 [matrix.tasks.total], '
+            'в работе: 1 [matrix.tasks.in_progress].'
         )
         result = self._ask(question, self._llm(raw))
 
@@ -273,8 +453,59 @@ class RagNumbersIntegrationTests(TestCase):
         self.assertEqual(check['violations'][0]['citations'], [1])
         self.assertEqual(
             check['violations'][0]['reason'],
-            'число не найдено в цитируемом источнике',
+            'ссылка на блок фактов без id факта',
         )
+
+    def test_matrix_fact_swap_same_value_is_rejected(self):
+        """B-1/M-4: total=5, overdue=1 — «всего» со ссылкой на overdue."""
+        for _ in range(4):
+            self._add_task(status=DesignTask.Status.IN_PROGRESS)
+        overdue_task = self._add_task(status=DesignTask.Status.IN_PROGRESS)
+        overdue_task.due_date = timezone.localdate() - timedelta(days=1)
+        overdue_task.save(update_fields=['due_date'])
+        raw = 'ОТВЕТ: Всего задач: 1 [matrix.tasks.overdue].'
+        result = self._ask('Сколько всего заданий?', self._llm(raw))
+        check = result['number_check']
+        self.assertFalse(check['ok'])
+        self.assertNotEqual(result['answer'], raw)
+        self.assertIn(RAG_UNVERIFIED_NUMBERS_NOTICE, result['answer'])
+        self.assertEqual(
+            check['violations'][0]['reason'],
+            'утверждение не соответствует указанному факту',
+        )
+        good = self._ask(
+            'Сколько всего заданий?',
+            self._llm(
+                'ОТВЕТ: Всего задач: 5 [matrix.tasks.total], '
+                'просрочено: 1 [matrix.tasks.overdue].',
+            ),
+        )
+        self.assertTrue(good['number_check']['ok'])
+        self.assertEqual(
+            [claim['matched'] for claim in good['number_check']['claims']],
+            [['fact:matrix.tasks.total'], ['fact:matrix.tasks.overdue']],
+        )
+
+    def test_matrix_number_without_fact_id_is_rejected(self):
+        self._add_task()
+        raw = 'ОТВЕТ: Задач всего: 1.'
+        result = self._ask('Сколько всего заданий?', self._llm(raw))
+        self.assertIn(RAG_UNVERIFIED_NUMBERS_NOTICE, result['answer'])
+        self.assertFalse(result['number_check']['ok'])
+        self.assertEqual(
+            result['number_check']['violations'][0]['reason'],
+            'число не привязано к факту или источнику',
+        )
+
+    def test_question_number_is_not_evidence(self):
+        """M-2: число есть только в вопросе, в фактах другое."""
+        self._add_task()
+        raw = 'ОТВЕТ: Задач всего: 5.'
+        result = self._ask('Всего задач 5?', self._llm(raw))
+        check = result['number_check']
+        self.assertFalse(check['ok'])
+        self.assertIn(RAG_UNVERIFIED_NUMBERS_NOTICE, result['answer'])
+        self.assertEqual(check['violations'][0]['matched'], [])
 
     def test_prompt_has_typed_facts_with_id_and_source(self):
         """В промпте — типизированные факты, а не свободный текст автосводки."""
@@ -288,6 +519,9 @@ class RagNumbersIntegrationTests(TestCase):
         self.assertIn('"source": "tasks_matrix_for_project"', user_message)
         self.assertNotIn('Матрица заданий (автосводка)', user_message)
         self.assertNotIn('Задач всего: 1;', user_message)
+        system_message = llm.calls[0]['messages'][0]['content']
+        self.assertIn('[matrix.tasks.total]', system_message)
+        self.assertIn('КАЖДОГО', system_message)
 
     # ── tests: source chunks ─────────────────────────────────────────────
     def test_number_from_source_chunk_with_unit_is_accepted(self):
@@ -306,6 +540,17 @@ class RagNumbersIntegrationTests(TestCase):
         self.assertEqual(check['claims'][0]['value'], '250')
         self.assertEqual(check['claims'][0]['unit'], 'квт')
         self.assertIn('source:1', check['claims'][0]['matched'])
+
+    def test_number_without_source_citation_is_rejected(self):
+        """B-1: число из текста источника без [N] не подтверждается."""
+        self._add_chunk('Общая нагрузка составляет 250 кВт.')
+        raw = 'ОТВЕТ: Общая нагрузка составляет 250 кВт.'
+        result = self._ask('Какая общая нагрузка?', self._llm(raw))
+        self.assertIn(RAG_UNVERIFIED_NUMBERS_NOTICE, result['answer'])
+        self.assertEqual(
+            result['number_check']['violations'][0]['reason'],
+            'число не привязано к факту или источнику',
+        )
 
     def test_substituted_source_number_and_unit_mismatch_rejected(self):
         self._add_chunk(
@@ -404,7 +649,11 @@ class GipReportNumbersTests(TestCase):
         self.assertNotIn('Всего замечаний: 1', prompt)
 
     def test_report_fact_number_is_accepted(self):
-        raw = 'Всего замечаний: 1. Просрочено: 0. Открыто: 1.'
+        raw = (
+            'Всего замечаний: 1 [report.total_issues]. '
+            'Просрочено: 0 [report.overdue_count]. '
+            'Открыто: 1 [report.status.open].'
+        )
         result, _llm = self._report(raw)
         self.assertEqual(result.summary_text, raw)
         self.assertTrue(result.number_check['ok'])
@@ -412,6 +661,17 @@ class GipReportNumbersTests(TestCase):
         self.assertIn(
             'fact:report.total_issues',
             result.number_check['claims'][0]['matched'],
+        )
+
+    def test_report_number_without_id_is_rejected(self):
+        raw = 'Всего замечаний: 1. Просрочено: 0. Открыто: 1.'
+        result, _llm = self._report(raw)
+        self.assertNotEqual(result.summary_text, raw)
+        self.assertIn(RAG_UNVERIFIED_NUMBERS_NOTICE, result.summary_text)
+        self.assertFalse(result.number_check['ok'])
+        self.assertEqual(
+            result.number_check['violations'][0]['reason'],
+            'число не привязано к факту или источнику',
         )
 
     def test_report_summary_without_numbers_is_not_broken(self):
