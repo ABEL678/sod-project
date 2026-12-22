@@ -46,7 +46,9 @@ def _format_xlsx_value(value, data_type: str | None = None) -> tuple[str, str] |
         if isinstance(value, float) and value.is_integer() and abs(value) < 1e16:
             return (str(int(value)), 'number')
         if isinstance(value, float):
-            return (format(value, '.15g'), 'number')
+            # repr даёт кратчайшую запись с round-trip точностью double —
+            # без потери значащих цифр исходного числа из книги.
+            return (repr(value), 'number')
         return (str(value), 'number')
     if isinstance(value, str):
         if value == '':

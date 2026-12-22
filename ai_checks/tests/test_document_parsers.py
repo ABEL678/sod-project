@@ -521,3 +521,14 @@ class ParserSecurityTests(SimpleTestCase):
         data = _rebuild_zip_with_extra(_make_docx(), '/abs/evil.txt', b'evil')
         with self.assertRaises(UnsafeDocumentError):
             parse_document(data, filename='evil.docx')
+
+
+# Регрессии по ревью (w:sdt, лимиты ZIP, точность XLSX, шифрование) —
+# импортируются, чтобы запуск ai_checks.tests.test_document_parsers покрывал их.
+from ai_checks.tests.test_document_parsers_hardening import (  # noqa: E402,F401
+    DocxWrapperTests,
+    EncryptedOoxmlTests,
+    PdfNoPagesTests,
+    XlsxPrecisionAndCacheTests,
+    ZipLimitTests,
+)

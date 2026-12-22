@@ -20,6 +20,13 @@ from ._types import (
 _W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 _W_P = _W + 'p'
 _W_TBL = _W + 'tbl'
+_W_SDT = _W + 'sdt'
+_W_SDT_CONTENT = _W + 'sdtContent'
+_W_CUSTOM_XML = _W + 'customXml'
+_W_SMART_TAG = _W + 'smartTag'
+# Блоковые обёртки WordprocessingML: их содержимое (p/tbl/вложенные обёртки)
+# должно оставаться в обходе тела в исходном порядке.
+_BLOCK_WRAPPERS = frozenset({_W_CUSTOM_XML, _W_SMART_TAG, _W_SDT_CONTENT})
 _W_PPR = _W + 'pPr'
 _W_T = _W + 't'
 _W_TAB = _W + 'tab'
@@ -42,6 +49,26 @@ _DOCX_SKIP_TAGS = frozenset({
     _W + 'annotationRef', _W + 'commentReference',
 })
 _HEADING_RE = re.compile(r'^heading\s*([1-9])$', re.IGNORECASE)
+
+
+def _iter_block_elements(parent):
+    """Порождает блоковые ``w:p``/``w:tbl`` по порядку, разворачивая обёртки.
+
+    ``w:sdt`` (content control, оглавление Word) раскрывается только через
+    ``w:sdtContent``; ``w:customXml``/``w:smartTag``/``w:sdtContent`` — по
+    детям. Вложенные обёртки обходятся рекурсивно; в ``w:p``/``w:tbl``
+    функция не заходит. Пустой ``w:sdt`` (без ``w:sdtContent`` или с пустым
+    содержимым) ничего не добавляет.
+    """
+    for child in parent.iterchildren():
+        if child.tag in (_W_P, _W_TBL):
+            yield child
+        elif child.tag == _W_SDT:
+            content = child.find(_W_SDT_CONTENT)
+            if content is not None:
+                yield from _iter_block_elements(content)
+        elif child.tag in _BLOCK_WRAPPERS:
+            yield from _iter_block_elements(child)
 
 
 def _walk_paragraph(element, out: list[tuple[str, str]]) -> None:
@@ -113,7 +140,14 @@ def _page_break_before(paragraph) -> bool:
 
 
 def _cell_text(cell) -> str:
-    parts = [p.text.strip() for p in cell.paragraphs]
+    from docx.text.paragraph import Paragraph
+    parts = []
+    for element in _iter_block_elements(cell._tc):
+        if element.tag != _W_P:
+            continue
+        text = Paragraph(element, cell).text.strip()
+        if text:
+            parts.append(text)
     return '\n'.join(part for part in parts if part)
 
 
@@ -154,7 +188,7 @@ def parse_docx(data: bytes, metadata: DocumentMetadata) -> ExtractedDocument:
     raw: list[tuple] = []
     has_breaks = False
     try:
-        for child in document.element.body.iterchildren():
+        for child in _iter_block_elements(document.element.body):
             if child.tag == _W_P:
                 paragraph = Paragraph(child, document)
                 parts: list[tuple[str, str]] = []

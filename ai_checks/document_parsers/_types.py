@@ -8,8 +8,8 @@ from enum import Enum
 # --- предохранители безопасности -------------------------------------------
 MAX_FILE_SIZE = 50 * 1024 * 1024            # 50 МиБ — сырой файл
 MAX_ZIP_ENTRIES = 4096                        # записей в OPC-контейнере
-MAX_ZIP_UNCOMPRESSED_SIZE = 256 * 1024 * 1024  # 256 МиБ — суммарно после распаковки
-MAX_ZIP_ENTRY_SIZE = 128 * 1024 * 1024        # 128 МиБ — одна запись
+MAX_ZIP_UNCOMPRESSED_SIZE = 128 * 1024 * 1024  # 128 МиБ — суммарно после распаковки
+MAX_ZIP_ENTRY_SIZE = 64 * 1024 * 1024          # 64 МиБ — одна запись
 MAX_ZIP_COMPRESSION_RATIO = 200               # для записей >= ZIP_RATIO_MIN_SIZE
 ZIP_RATIO_MIN_SIZE = 1024 * 1024              # 1 МиБ — порог проверки ratio
 MAX_ZIP_NAME_LENGTH = 512

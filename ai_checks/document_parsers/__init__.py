@@ -49,12 +49,24 @@
 ``status=INSUFFICIENT_DATA``; ``require_text(result)`` превращает его в
 ``InsufficientTextError`` для вызывающих, которым нужен только успешный текст.
 
-Ограничения: DOCX — только тело документа (колонтитулы, сноски, надписи,
-вложенные таблицы не обходятся), нумерация страниц только по маркерам
-разрывов (``w:br type=page``, ``w:pageBreakBefore``, ``w:lastRenderedPageBreak``),
-без разрывов страницы не вычисляются (``page=None``); XLSX — только
+Ограничения: DOCX — только тело документа; блоковые обёртки ``w:sdt``
+(content control/оглавление Word, через ``w:sdtContent``), ``w:customXml`` и
+``w:smartTag`` разворачиваются рекурсивно (порядок абзацев/таблиц сохраняется,
+включая содержимое ячеек); колонтитулы, сноски, надписи, вложенные таблицы не
+обходятся. Нумерация страниц только по маркерам разрывов
+(``w:br type=page``, ``w:pageBreakBefore``, ``w:lastRenderedPageBreak``); без
+разрывов ``pages=()``, ``page=None``; ``reason_code='no_pages'`` — только для
+PDF из 0 страниц, для DOCX без текста — ``'no_text'``. XLSX — только
 worksheet-листы (диаграммы не представлены), без вычисления формул. Сканы и
 изображения без текстового слоя не распознаются — явный ``INSUFFICIENT_DATA``.
+Зашифрованный OOXML (OLE/CFB-контейнер ``EncryptedPackage``) даёт
+``EncryptedDocumentError``, а не ``CorruptDocumentError``.
+
+Безопасность памяти: ZIP-контейнер проверяется до и во время чтения
+(потоковое контрольное чтение записей чанками, фактические размеры), лимиты
+— число записей, размер одной записи 64 МиБ, суммарный распакованный размер
+128 МиБ, коэффициент сжатия ≤200:1 для записей ≥1 МиБ; файлы не
+разворачиваются в память целиком.
 """
 
 from __future__ import annotations
@@ -103,6 +115,10 @@ from ._types import (
     UnsupportedFormatError,
 )
 from ._xlsx import parse_xlsx as _parse_xlsx
+
+_OLE_SIGNATURE = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
+_OOXML_SUFFIXES = frozenset({'.docx', '.xlsx'})
+_ZIP_READ_CHUNK = 64 * 1024
 
 __all__ = [
     'MAX_FILE_SIZE',
@@ -171,10 +187,23 @@ def _read_source(source) -> tuple[bytes, str | None]:
 def _detect_format(data: bytes, filename: str | None) -> str:
     if b'%PDF-' in data[:1024]:  # PDF допускает мусор/пробелы до заголовка
         return 'pdf'
+    if data.startswith(_OLE_SIGNATURE):
+        suffix = Path(filename).suffix.lower() if filename else ''
+        if suffix in _OOXML_SUFFIXES:
+            raise EncryptedDocumentError(
+                'Документ защищён паролем (зашифрованный OOXML-контейнер '
+                'EncryptedPackage) — чтение без пароля невозможно',
+            )
     if data.startswith(b'PK\x03\x04') or data.startswith(b'PK\x05\x06'):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                names = set(archive.namelist())
+                infos = archive.infolist()
+                if len(infos) > MAX_ZIP_ENTRIES:
+                    raise DocumentTooLargeError(
+                        f'ZIP-контейнер содержит {len(infos)} записей '
+                        f'(лимит {MAX_ZIP_ENTRIES})',
+                    )
+                names = {info.filename for info in infos}
         except zipfile.BadZipFile as exc:
             raise CorruptDocumentError(f'Повреждённый ZIP-контейнер: {exc}') from exc
         if 'word/document.xml' in names:
@@ -213,7 +242,12 @@ def _validate_hints(format: str, filename: str | None, mime_type: str | None) ->
 
 
 def _preflight_zip(data: bytes, *, required_part: str) -> None:
-    """Проверки OPC-контейнера до передачи в python-docx/openpyxl."""
+    """Проверки OPC-контейнера до передачи в python-docx/openpyxl.
+
+    Сначала проверяются заявленные в заголовках размеры (быстрый отказ), затем
+    каждая запись читается потоково чанками и учитываются фактические байты:
+    заголовок ZIP не является единственным источником доверия.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             infos = archive.infolist()
@@ -256,6 +290,45 @@ def _preflight_zip(data: bytes, *, required_part: str) -> None:
                 raise CorruptDocumentError(
                     f'В ZIP-контейнере отсутствует обязательная часть {required_part}',
                 )
+            total_actual = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                actual = 0
+                try:
+                    with archive.open(info) as entry:
+                        while True:
+                            chunk = entry.read(_ZIP_READ_CHUNK)
+                            if not chunk:
+                                break
+                            actual += len(chunk)
+                            total_actual += len(chunk)
+                            if actual > MAX_ZIP_ENTRY_SIZE:
+                                raise DocumentTooLargeError(
+                                    f'Запись {info.filename!r} больше лимита '
+                                    f'{MAX_ZIP_ENTRY_SIZE} байт',
+                                )
+                            if total_actual > MAX_ZIP_UNCOMPRESSED_SIZE:
+                                raise DocumentTooLargeError(
+                                    'Суммарный распакованный размер ZIP-контейнера '
+                                    f'больше лимита {MAX_ZIP_UNCOMPRESSED_SIZE} байт',
+                                )
+                            if (
+                                actual >= ZIP_RATIO_MIN_SIZE
+                                and actual / max(info.compress_size, 1)
+                                > MAX_ZIP_COMPRESSION_RATIO
+                            ):
+                                raise UnsafeDocumentError(
+                                    f'Подозрительное сжатие записи {info.filename!r}: '
+                                    f'{actual / max(info.compress_size, 1):.0f}:1 '
+                                    f'(лимит {MAX_ZIP_COMPRESSION_RATIO}:1)',
+                                )
+                except DocumentParseError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — библиотека -> typed ошибка
+                    raise CorruptDocumentError(
+                        f'Повреждённая запись {info.filename!r}: {exc}',
+                    ) from exc
     except zipfile.BadZipFile as exc:
         raise CorruptDocumentError(f'Повреждённый ZIP-контейнер: {exc}') from exc
 
