@@ -476,3 +476,230 @@ def _protect_approved_step_delete(sender, instance, **kwargs):
         raise ImmutableSkillError(
             'Шаги утверждённой/выведенной версии скилла удалять нельзя.'
         )
+
+
+# --------------------------------------------------------------------------
+# S-12: контракт задачи сверки и находки
+# --------------------------------------------------------------------------
+
+class ReviewTaskStatus(models.TextChoices):
+    QUEUED = 'queued', 'В очереди'
+    RUNNING = 'running', 'Выполняется'
+    DONE = 'done', 'Готово'
+    FAILED = 'failed', 'Ошибка'
+    CANCELED = 'canceled', 'Отменена'
+
+
+class ReviewTask(models.Model):
+    """Задача сверки (S-12 — минимальный контракт; диспетчер — S-14).
+
+    Очередь/повторы/статусы и лимиты — поля; сам диспетчер (Celery) в пакет
+    S-12 не входит. Задача создаётся сервисом ``create_review_task`` только
+    при действующей выдаче скилла должности-исполнителю и в пределах лимитов.
+    """
+
+    position = models.ForeignKey(
+        Position, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='review_tasks', verbose_name='Должность-исполнитель',
+    )
+    issue = models.ForeignKey(
+        'issues.Issue', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='review_tasks', verbose_name='Замечание-источник',
+    )
+    document = models.ForeignKey(
+        'storage.Document', on_delete=models.PROTECT,
+        related_name='review_tasks', verbose_name='Документ',
+    )
+    version = models.ForeignKey(
+        'storage.DocumentVersion', on_delete=models.PROTECT,
+        related_name='review_tasks', verbose_name='Версия документа',
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=ReviewTaskStatus.choices,
+        default=ReviewTaskStatus.QUEUED,
+        verbose_name='Статус задачи',
+    )
+    attempts = models.PositiveSmallIntegerField(default=0, verbose_name='Попыток выполнено')
+    max_attempts = models.PositiveSmallIntegerField(default=3, verbose_name='Лимит попыток')
+    cost_limit = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True,
+        verbose_name='Лимит стоимости задачи',
+    )
+    time_limit_seconds = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name='Лимит длительности задачи, с',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Задача сверки'
+        verbose_name_plural = 'Задачи сверки'
+        ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=[
+                    'queued', 'running', 'done', 'failed', 'canceled',
+                ]),
+                name='institute_reviewtask_status_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(max_attempts__gte=1),
+                name='institute_reviewtask_max_attempts_positive',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempts__lte=models.F('max_attempts')),
+                name='institute_reviewtask_attempts_within_limit',
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f'ReviewTask #{self.pk} [{self.status}]'
+
+
+class CandidateStatus(models.TextChoices):
+    """Кандидат машинного статуса находки — строго три значения (FR-3/FR-5)."""
+
+    CONFIRMED = 'confirmed', 'Подтверждено'
+    NOT_CONFIRMED = 'not_confirmed', 'Не подтверждено'
+    INSUFFICIENT_DATA = 'insufficient_data', 'Недостаточно данных'
+
+
+class Finding(models.Model):
+    """Находка-кандидат машинного статуса (S-12, FR-3/FR-5, И2–И4).
+
+    Не меняет ``Issue``/``Document``: ``issue`` — только ссылка на замечание-
+    источник. Вывод (confirmed/not_confirmed) невозможен без полной цитаты
+    (БД-констрейнт ``institute_finding_conclusive_requires_citation``) и без
+    ссылок на сборщика и верификатора (проверка сервиса/валидатора И2–И4).
+    """
+
+    task = models.ForeignKey(
+        ReviewTask, on_delete=models.PROTECT, related_name='findings',
+        verbose_name='Задача сверки',
+    )
+    issue = models.ForeignKey(
+        'issues.Issue', on_delete=models.PROTECT, null=True, blank=True,
+        related_name='institute_findings',
+        verbose_name='Замечание-источник (только ссылка, статус не меняется)',
+    )
+    candidate_status = models.CharField(
+        max_length=20, choices=CandidateStatus.choices,
+        verbose_name='Кандидат машинного статуса',
+    )
+    collector_status = models.CharField(
+        max_length=20, choices=CandidateStatus.choices, blank=True, default='',
+        verbose_name='Сырой сигнал сборщика',
+    )
+    verifier_status = models.CharField(
+        max_length=20, choices=CandidateStatus.choices, blank=True, default='',
+        verbose_name='Сырой сигнал верификатора',
+    )
+    quote = models.TextField(blank=True, default='', verbose_name='Дословная цитата')
+    norm_document = models.CharField(
+        max_length=255, blank=True, default='', verbose_name='Документ НТД',
+    )
+    norm_clause = models.CharField(
+        max_length=128, blank=True, default='', verbose_name='Пункт НТД',
+    )
+    norm_revision = models.CharField(
+        max_length=128, blank=True, default='', verbose_name='Редакция НТД',
+    )
+    page_number = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name='Страница',
+    )
+    section = models.CharField(
+        max_length=255, blank=True, default='', verbose_name='Раздел',
+    )
+    fragment_hash = models.CharField(
+        max_length=64, blank=True, default='', verbose_name='SHA-256 канонической цитаты',
+    )
+    ocr_confidence = models.FloatField(
+        null=True, blank=True,
+        verbose_name='Уверенность OCR (NULL = нет данных)',
+    )
+    conflicts = models.JSONField(
+        default=list, blank=True, verbose_name='Конфликты источников',
+    )
+    collector_position = models.ForeignKey(
+        Position, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='collector_findings', verbose_name='Должность сборщика',
+    )
+    collector_model = models.CharField(
+        max_length=128, blank=True, default='', verbose_name='Модель сборщика',
+    )
+    collector_skill = models.ForeignKey(
+        Skill, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='collector_findings', verbose_name='Версия скилла сборщика',
+    )
+    collector_step = models.ForeignKey(
+        SkillStep, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='collector_findings', verbose_name='Шаг сборщика',
+    )
+    verifier_position = models.ForeignKey(
+        Position, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='verifier_findings', verbose_name='Должность верификатора',
+    )
+    verifier_model = models.CharField(
+        max_length=128, blank=True, default='', verbose_name='Модель верификатора',
+    )
+    verifier_skill = models.ForeignKey(
+        Skill, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='verifier_findings', verbose_name='Версия скилла верификатора',
+    )
+    verifier_step = models.ForeignKey(
+        SkillStep, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='verifier_findings', verbose_name='Шаг верификатора',
+    )
+    verifier_instruction_ref = models.CharField(
+        max_length=128, blank=True, default='',
+        verbose_name='Отдельная инструкция верификатора (И2)',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'Находка'
+        verbose_name_plural = 'Находки'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['task', 'candidate_status'],
+                name='institute_finding_task_idx',
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(candidate_status__in=[
+                    'confirmed', 'not_confirmed', 'insufficient_data',
+                ]),
+                name='institute_finding_candidate_status_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(collector_status__in=[
+                    '', 'confirmed', 'not_confirmed', 'insufficient_data',
+                ]) & models.Q(verifier_status__in=[
+                    '', 'confirmed', 'not_confirmed', 'insufficient_data',
+                ]),
+                name='institute_finding_raw_status_valid',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ocr_confidence__isnull=True)
+                | (models.Q(ocr_confidence__gte=0) & models.Q(ocr_confidence__lte=1)),
+                name='institute_finding_ocr_confidence_range',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(candidate_status='insufficient_data') | (
+                    models.Q(quote__gt='')
+                    & models.Q(norm_document__gt='')
+                    & models.Q(norm_clause__gt='')
+                    & models.Q(norm_revision__gt='')
+                    & (models.Q(page_number__isnull=False) | models.Q(section__gt=''))
+                    & models.Q(fragment_hash__gt='')
+                ),
+                name='institute_finding_conclusive_requires_citation',
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f'Finding #{self.pk} [{self.candidate_status}]'

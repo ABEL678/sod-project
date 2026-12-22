@@ -12,7 +12,9 @@ from django.core.exceptions import ValidationError
 
 from institute.domain.invariants import InvariantViolation
 from institute.domain.models import (
+    Finding,
     Position,
+    ReviewTask,
     Skill,
     SkillGrant,
     SkillStatus,
@@ -177,4 +179,48 @@ class SkillGrantAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         # Выдача отзывается/архивируется статусом, журнал сохраняется.
+        return False
+
+
+@admin.register(ReviewTask)
+class ReviewTaskAdmin(admin.ModelAdmin):
+    """Задачи сверки — только просмотр (создаёт/ведёт диспетчер, S-14)."""
+
+    list_display = (
+        'id', 'position', 'issue', 'document', 'version', 'status',
+        'attempts', 'max_attempts', 'created_at',
+    )
+    list_filter = ('status',)
+    search_fields = ('position__code', 'document__code')
+    readonly_fields = [field.name for field in ReviewTask._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Finding)
+class FindingAdmin(admin.ModelAdmin):
+    """Находки — только просмотр; человеческие решения — S-17 (не этот пакет)."""
+
+    list_display = (
+        'id', 'task', 'issue', 'candidate_status', 'norm_document',
+        'norm_clause', 'page_number', 'ocr_confidence', 'created_at',
+    )
+    list_filter = ('candidate_status',)
+    search_fields = ('norm_document', 'norm_clause', 'quote')
+    readonly_fields = [field.name for field in Finding._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
         return False

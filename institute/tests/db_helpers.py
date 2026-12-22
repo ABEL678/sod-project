@@ -126,3 +126,53 @@ def grant_snapshot(grant_id: int) -> dict:
         'attestation_ref': grant.attestation_ref,
         'eval_ref': grant.eval_ref,
     }
+
+
+def make_document_fixture():
+    """Минимальная пара «документ + версия» и автор (для ReviewTask/Finding)."""
+    import uuid
+
+    from django.contrib.auth import get_user_model
+
+    from storage.domain.models import (
+        Company,
+        Document,
+        DocumentVersion,
+        Project,
+        Section,
+    )
+
+    suffix = uuid.uuid4().hex[:10]
+    user_model = get_user_model()
+    company = Company.objects.create(name=f'Тестовая компания (фикстура) {suffix}')
+    user = user_model.objects.create_user(
+        f'institute-fixture-author-{suffix}', password='test-only',
+    )
+    project = Project.objects.create(
+        company=company, code=f'P-W1-{suffix}', name='Тестовый проект (фикстура)',
+        status='active', created_by=user,
+    )
+    section = Section.objects.create(
+        project=project, code='W1SEC', name='Тестовый раздел (фикстура)', order=1,
+    )
+    document = Document.objects.create(
+        project=project, section=section, code=f'W1-DOC-{suffix}',
+        name='Тестовый документ (фикстура)', doc_type='report', created_by=user,
+    )
+    version = DocumentVersion.objects.create(
+        document=document, version_number=1,
+        file='documents/institute-test/fixture.pdf', file_size=1,
+        file_hash='', comment='', uploaded_by=user,
+    )
+    return document, version, user
+
+
+def make_issue(document, version, author, **overrides):
+    from issues.models import Issue
+
+    data = dict(
+        document=document, version=version, author=author,
+        description='Тестовое замечание (фикстура).',
+    )
+    data.update(overrides)
+    return Issue.objects.create(**data)
