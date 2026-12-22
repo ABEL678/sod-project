@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -520,7 +521,6 @@ class ReviewTaskFailureReason(models.TextChoices):
     LEASE_EXPIRED = 'lease_expired', 'Аренда истекла — возврат в очередь'
     ENQUEUE_FAILED = 'enqueue_failed', 'Не удалось отправить в очередь'
     CANCELED = 'canceled', 'Отменена'
-    DISPATCH_ERROR = 'dispatch_error', 'Ошибка диспетчера'
 
 
 class ReviewTask(models.Model):
@@ -532,6 +532,11 @@ class ReviewTask(models.Model):
     ``lease_expires_at`` — аренда попытки, по истечении которой
     ``recover_stale_tasks`` возвращает running-задачу в очередь (пока есть
     попытки) или переводит в ``failed`` + ``manual_review_required``.
+    ``estimated_cost``/``estimated_duration_seconds`` — оценки, переданные
+    при постановке (S-31a/S-15); ``0`` означает «оценка неизвестна/не
+    задана» и не обходит проверку лимитов: она всё равно выполняется, а
+    ветки превышения срабатывают для положительной оценки. Снимки лимитов
+    ``cost_limit``/``time_limit_seconds`` фиксируются на момент постановки.
     ``Issue``/``Document`` задача только читает: их статусы не меняются.
     """
 
@@ -569,6 +574,13 @@ class ReviewTask(models.Model):
     )
     time_limit_seconds = models.PositiveIntegerField(
         null=True, blank=True, verbose_name='Лимит длительности задачи, с',
+    )
+    estimated_cost = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal('0'),
+        verbose_name='Оценка стоимости задачи',
+    )
+    estimated_duration_seconds = models.PositiveIntegerField(
+        default=0, verbose_name='Оценка длительности задачи, с',
     )
     manual_review_required = models.BooleanField(
         default=False, verbose_name='Требует проверки человеком',

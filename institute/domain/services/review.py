@@ -118,7 +118,10 @@ def create_review_task(
 
     Задача создаётся только при действующей выдаче точной версии скилла
     должности и в пределах лимитов должности (И6–И8); лимиты копируются в
-    задачу на момент постановки.
+    задачу на момент постановки (снимки ``cost_limit``/``time_limit_seconds``),
+    оценки ``estimated_cost``/``estimated_duration_seconds`` сохраняются в
+    задаче и повторно проверяются на старте (``validate_review_task``). ``0``
+    в оценке — «неизвестна/не задана»: лимиты всё равно проверяются.
 
     И8/параллелизм: строка должности блокируется ``SELECT ... FOR UPDATE``
     до подсчёта queued/running-задач, поэтому параллельные постановки для
@@ -168,6 +171,8 @@ def create_review_task(
         max_attempts=max_attempts,
         cost_limit=locked_position.task_cost_limit,
         time_limit_seconds=locked_position.task_time_limit_seconds,
+        estimated_cost=estimated_cost,
+        estimated_duration_seconds=estimated_duration_seconds,
     )
 
 

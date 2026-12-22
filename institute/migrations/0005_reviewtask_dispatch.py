@@ -13,7 +13,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='reviewtask',
             name='failure_reason',
-            field=models.CharField(blank=True, choices=[('execution_error', 'Ошибка исполнения'), ('attempts_exhausted', 'Лимит попыток исчерпан'), ('invariant_violation', 'Нарушение инвариантов'), ('completeness_lost', 'Комплектность утрачена'), ('lease_expired', 'Аренда истекла — возврат в очередь'), ('enqueue_failed', 'Не удалось отправить в очередь'), ('canceled', 'Отменена'), ('dispatch_error', 'Ошибка диспетчера')], default='', max_length=32, verbose_name='Причина остановки (код)'),
+            field=models.CharField(blank=True, choices=[('execution_error', 'Ошибка исполнения'), ('attempts_exhausted', 'Лимит попыток исчерпан'), ('invariant_violation', 'Нарушение инвариантов'), ('completeness_lost', 'Комплектность утрачена'), ('lease_expired', 'Аренда истекла — возврат в очередь'), ('enqueue_failed', 'Не удалось отправить в очередь'), ('canceled', 'Отменена')], default='', max_length=32, verbose_name='Причина остановки (код)'),
         ),
         migrations.AddField(
             model_name='reviewtask',
