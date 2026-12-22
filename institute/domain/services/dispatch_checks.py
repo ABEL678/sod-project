@@ -66,9 +66,20 @@ def placeholder_executor(task) -> None:
     return None
 
 
+COORDINATOR_EXECUTOR_PATH = 'institute.domain.services.coordinator.coordinator_executor'
+
+
 def get_executor():
-    """Исполнитель шага: ``INSTITUTE_REVIEW_EXECUTOR`` или заглушка S-14."""
+    """Исполнитель шага: ``INSTITUTE_REVIEW_EXECUTOR``, координатор S-31a или заглушка S-14.
+
+    Явный ``INSTITUTE_REVIEW_EXECUTOR`` имеет приоритет. Если он пуст, а
+    ``INSTITUTE_COORDINATOR_ENABLED=True`` — возвращается executor
+    координатора (``coordinator_executor``); по умолчанию (флаг False) —
+    прежняя заглушка S-14 (существующие тесты не меняются).
+    """
     raw = getattr(settings, 'INSTITUTE_REVIEW_EXECUTOR', '')
+    if isinstance(raw, str) and not raw.strip() and bool(getattr(settings, 'INSTITUTE_COORDINATOR_ENABLED', False)):
+        raw = COORDINATOR_EXECUTOR_PATH
     path = (raw.strip() or DEFAULT_PLACEHOLDER_EXECUTOR) if isinstance(raw, str) else raw
     if not isinstance(path, str) or not path:
         raise ImproperlyConfigured(
