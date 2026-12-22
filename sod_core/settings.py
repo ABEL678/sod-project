@@ -541,6 +541,13 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mail.tasks.poll_mailboxes',
         'schedule': crontab(minute='*/1'),
     },
+    # S-14: восстановление зависших ReviewTask (аренда истекла — возврат в
+    # очередь или failed + ручная проверка при исчерпании попыток).
+    # Идемпотентно; без запущенных/просроченных задач — no-op.
+    'institute-recover-stale-review-tasks': {
+        'task': 'institute.recover_stale_review_tasks',
+        'schedule': 300.0,
+    },
 }
 
 USE_I18N = True

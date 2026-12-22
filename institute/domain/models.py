@@ -505,12 +505,34 @@ class ReviewTaskStatus(models.TextChoices):
     CANCELED = 'canceled', 'Отменена'
 
 
-class ReviewTask(models.Model):
-    """Задача сверки (S-12 — минимальный контракт; диспетчер — S-14).
+class ReviewTaskFailureReason(models.TextChoices):
+    """Машинная причина остановки/ошибки задачи сверки (S-14).
 
-    Очередь/повторы/статусы и лимиты — поля; сам диспетчер (Celery) в пакет
-    S-12 не входит. Задача создаётся сервисом ``create_review_task`` только
-    при действующей выдаче скилла должности-исполнителю и в пределах лимитов.
+    Не статус: ``failed`` с ``manual_review_required=True`` — задача ушла
+    на проверку человеку; ``queued`` с ``lease_expired`` — возвращена в
+    очередь после падения воркера.
+    """
+
+    EXECUTION_ERROR = 'execution_error', 'Ошибка исполнения'
+    ATTEMPTS_EXHAUSTED = 'attempts_exhausted', 'Лимит попыток исчерпан'
+    INVARIANT_VIOLATION = 'invariant_violation', 'Нарушение инвариантов'
+    COMPLETENESS_LOST = 'completeness_lost', 'Комплектность утрачена'
+    LEASE_EXPIRED = 'lease_expired', 'Аренда истекла — возврат в очередь'
+    ENQUEUE_FAILED = 'enqueue_failed', 'Не удалось отправить в очередь'
+    CANCELED = 'canceled', 'Отменена'
+    DISPATCH_ERROR = 'dispatch_error', 'Ошибка диспетчера'
+
+
+class ReviewTask(models.Model):
+    """Задача сверки (S-12 — контракт; S-14 — диспетчер статусов/повторов).
+
+    Переходы статусов, захват (аренда), повторы, отмена и восстановление
+    после падения воркера — ``institute.domain.services.dispatcher``.
+    ``attempts`` растёт в момент захвата (claim) до запуска исполнителя;
+    ``lease_expires_at`` — аренда попытки, по истечении которой
+    ``recover_stale_tasks`` возвращает running-задачу в очередь (пока есть
+    попытки) или переводит в ``failed`` + ``manual_review_required``.
+    ``Issue``/``Document`` задача только читает: их статусы не меняются.
     """
 
     position = models.ForeignKey(
@@ -547,6 +569,30 @@ class ReviewTask(models.Model):
     )
     time_limit_seconds = models.PositiveIntegerField(
         null=True, blank=True, verbose_name='Лимит длительности задачи, с',
+    )
+    manual_review_required = models.BooleanField(
+        default=False, verbose_name='Требует проверки человеком',
+    )
+    failure_reason = models.CharField(
+        max_length=32, blank=True, default='',
+        choices=ReviewTaskFailureReason.choices,
+        verbose_name='Причина остановки (код)',
+    )
+    last_error = models.TextField(
+        blank=True, default='', verbose_name='Последняя ошибка/причина',
+    )
+    worker_id = models.CharField(
+        max_length=128, blank=True, default='',
+        verbose_name='Воркер последней попытки',
+    )
+    lease_expires_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Аренда задачи до',
+    )
+    started_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Начата',
+    )
+    finished_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Завершена',
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
