@@ -68,6 +68,14 @@ from institute.domain.services.dispatch_checks import (
     validate_review_task,
 )
 from institute.domain.services.handlers import get_handler
+from institute.domain.services.coordinator_heartbeat import (
+    LeaseHeartbeat,
+    heartbeat_interval_seconds,
+)
+from institute.domain.services.coordinator_llm_policy import (
+    mark_llm_invocation_started,
+    reconcile_stale_llm_step,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +94,15 @@ def _step_timeout_seconds() -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return DEFAULT_STEP_TIMEOUT_SECONDS
     return value
+
+
+def _prompt_version_for_log(prompt_ref: str) -> str:
+    """Версия промпта в LLMCallLog (≤50): длинный ref — префикс + sha256, без молчаливого слияния."""
+    ref = prompt_ref or ''
+    if len(ref) <= 50:
+        return ref
+    digest = hashlib.sha256(ref.encode('utf-8')).hexdigest()[:16]
+    return f'{ref[:33]}:{digest}'
 
 
 
@@ -120,33 +137,48 @@ def _fail_run_in_tx(run: SkillRun, reason: str, error: str, now) -> None:
 
 
 def _reset_running_steps(run: SkillRun, now) -> bool:
-    """Сбросить шаги, оставшиеся running после падения воркера (внутри транзакции)."""
+    """Сбросить шаги, оставшиеся running после падения воркера (внутри транзакции).
+
+    Модельный шаг, для которого зафиксировано намерение вызвать LLM
+    (``llm_invocation_started_at``), не переисполняется: at-most-once →
+    ``failed`` + ручная проверка, журнал вызова (если есть) учитывается один раз.
+    """
     steps = list(
         SkillRunStep.objects.select_for_update().filter(
             run=run, status=SkillRunStepStatus.RUNNING,
         ).order_by('order', 'pk')
     )
-    exhausted = None
+    fatal: tuple[str, str] | None = None
     for step in steps:
         step.worker_id = ''
         step.lease_expires_at = None
+        if step.kind == SkillRunStep.Kind.LLM and step.llm_invocation_started_at is not None:
+            reason, error = reconcile_stale_llm_step(run, step)
+            step.status = SkillRunStepStatus.FAILED
+            step.finished_at = now
+            step.stop_reason = reason
+            step.error = error[:2000]
+            step.save()
+            if fatal is None:
+                fatal = (reason, f'Шаг {step.step_id}: {error}')
+            continue
         if step.attempts >= step.max_attempts:
             step.status = SkillRunStepStatus.FAILED
             step.finished_at = now
             step.stop_reason = 'worker_lost'
             step.error = step.error or 'Попытка шага прервана (потеря воркера), лимит попыток исчерпан.'
-            exhausted = step
+            if fatal is None:
+                fatal = (
+                    'step_attempts_exhausted',
+                    f'Шаг {step.step_id}: попытки исчерпаны после потери воркера — требуется проверка человеком.',
+                )
         else:
             step.status = SkillRunStepStatus.PENDING
             step.started_at = None
             step.finished_at = None
         step.save()
-    if exhausted is not None:
-        _fail_run_in_tx(
-            run, 'step_attempts_exhausted',
-            f'Шаг {exhausted.step_id}: попытки исчерпаны после потери воркера — требуется проверка человеком.',
-            now,
-        )
+    if fatal is not None:
+        _fail_run_in_tx(run, fatal[0], fatal[1], now)
         return False
     return True
 
@@ -340,7 +372,9 @@ def _build_messages(ctx: dict) -> list[dict]:
     ]
 
 
-def _execute_deterministic(run, step, worker, attempt, ctx, now_fn, step_timeout):
+def _execute_deterministic(run, step, worker, attempt, ctx, now_fn, step_timeout, heartbeat=None):
+    if heartbeat is not None and heartbeat.lost:
+        return None  # владение потеряно — не начинаем и не пишем результат
     handler = get_handler(step.action)
     if handler is None:
         return _record_step_fail(
@@ -359,11 +393,15 @@ def _execute_deterministic(run, step, worker, attempt, ctx, now_fn, step_timeout
     try:
         result = handler(ctx)
     except Exception as exc:  # noqa: BLE001 — ошибка handler фиксируется в трассе шага
+        if heartbeat is not None and not heartbeat.confirm_alive():
+            return None
         logger.exception('SkillRun #%s: handler шага %s упал', run.pk, step.step_id)
         return _record_step_fail(
             run.pk, step.pk, worker, attempt, now=now_fn(), retryable=True,
             reason='handler_error', error=f'{type(exc).__name__}: {exc}',
         )
+    if heartbeat is not None and not heartbeat.confirm_alive():
+        return None  # результат не фиксируем: аренда/владение потеряны
     if result is None:
         result = {}
     valid = isinstance(result, dict)
@@ -380,6 +418,8 @@ def _execute_deterministic(run, step, worker, attempt, ctx, now_fn, step_timeout
         )
     now = now_fn()
     elapsed = (now - step.started_at).total_seconds() if step.started_at else 0.0
+    if heartbeat is not None and not heartbeat.confirm_alive():
+        return None
     return _complete_step_ok(
         run.pk, step.pk, worker, attempt, now=now,
         fields={'latency_ms': max(int(elapsed * 1000), 0)},
@@ -387,10 +427,12 @@ def _execute_deterministic(run, step, worker, attempt, ctx, now_fn, step_timeout
     )
 
 
-def _execute_llm(run, step, worker, attempt, ctx, now_fn, step_timeout):
+def _execute_llm(run, step, worker, attempt, ctx, now_fn, step_timeout, heartbeat=None):
     from ai_checks.domain import llm_journal
     from ai_checks.domain.models import LLMCallLog
 
+    if heartbeat is not None and heartbeat.lost:
+        return None
     expected = (ctx.get('model') or '').strip()
     if not expected:
         return _record_step_fail(
@@ -425,15 +467,23 @@ def _execute_llm(run, step, worker, attempt, ctx, now_fn, step_timeout):
             reason='model_mismatch',
             error=f'Провайдер {getattr(provider, "name", "?")!r} вернёт модель {provider_model!r} вместо назначенной {expected!r} — подмена модели запрещена.',
         )
+    # At-most-once: durable-намерение ДО обращения к провайдеру. Если маркер
+    # не записан (владение потеряно/вызов уже начинался) — провайдер не зовём.
+    if heartbeat is not None and heartbeat.lost:
+        return None
+    if not mark_llm_invocation_started(run, step, worker, attempt, now_fn()):
+        return None
     log, response, violation, error = llm_journal.complete_and_log(
         provider,
         _build_messages(ctx),
         purpose=LLMCallLog.Purpose.SKILL_STEP,
-        prompt_version=(step.prompt_ref or '')[:50],
+        prompt_version=_prompt_version_for_log(step.prompt_ref),
         model_arg=expected,
         company_id=company_id,
         correlation_id=run.correlation_id,
     )
+    if heartbeat is not None and not heartbeat.confirm_alive():
+        return None  # результат отброшен; намерение в БД → recovery не повторит вызов
     now = now_fn()
     elapsed = (now - step.started_at).total_seconds() if step.started_at else 0.0
     base = _llm_step_fields(log)
@@ -449,14 +499,19 @@ def _execute_llm(run, step, worker, attempt, ctx, now_fn, step_timeout):
         fields = dict(base)
         fields['error'] = f'{type(error).__name__}: {error}'[:1000]
         fields['stop_reason'] = 'provider_error'
+        # Вызов уже ушёл провайдеру: исход неопределён/ошибка → только ручная
+        # проверка, без автоматического повторного платного вызова.
         return _record_step_fail(
-            run.pk, step.pk, worker, attempt, now=now, retryable=True,
+            run.pk, step.pk, worker, attempt, now=now, retryable=False,
             reason='provider_error', error=fields['error'], fields=fields, charge=log,
         )
     actual = (getattr(response, 'model', '') or '').strip()
-    if actual and actual != expected:
+    if actual != expected:
         fields = dict(base)
-        fields['error'] = f'Ответ получен от модели {actual!r} вместо назначенной {expected!r} — подмена запрещена.'
+        if actual:
+            fields['error'] = f'Ответ получен от модели {actual!r} вместо назначенной {expected!r} — подмена запрещена.'
+        else:
+            fields['error'] = f'Ответ получен без указания модели (пусто) вместо назначенной {expected!r} — подмена/непрозрачный ответ запрещены.'
         fields['stop_reason'] = 'model_mismatch'
         return _record_step_fail(
             run.pk, step.pk, worker, attempt, now=now, retryable=False,
@@ -468,19 +523,6 @@ def _execute_llm(run, step, worker, attempt, ctx, now_fn, step_timeout):
         run.pk, step.pk, worker, attempt, now=now, fields=base, output=output,
         charge=log, timeout_exceeded=elapsed > step_timeout,
     )
-
-
-def _run_limit_before_step(run, now) -> tuple[str, str] | None:
-    if run.cost_limit is not None:
-        if run.cost_unknown:
-            return 'cost_unknown', 'Цена вызова неизвестна при лимите стоимости — остановка (И8).'
-        if run.cost_spent is not None and run.cost_spent > run.cost_limit:
-            return 'cost_limit_exceeded', f'Израсходовано {run.cost_spent} USD > лимита {run.cost_limit} USD — остановка (И8).'
-    if run.time_limit_seconds and run.started_at:
-        elapsed = (now - run.started_at).total_seconds()
-        if elapsed > run.time_limit_seconds:
-            return 'time_limit_exceeded', f'Длительность прогона {elapsed:.1f} с > лимита {run.time_limit_seconds} с — остановка (И8).'
-    return None
 
 
 def _finish_run_success(run_id: int, worker: str, attempt: int, now_fn) -> SkillRun:
@@ -530,7 +572,7 @@ def _finish_run_success(run_id: int, worker: str, attempt: int, now_fn) -> Skill
 
 def process_skill_run(
     run_id: int, *, worker_id: str | None = None, lease_seconds: int | None = None,
-    lease_expires_at=None, now_fn=None,
+    lease_expires_at=None, now_fn=None, task_claim: tuple[int, str, int] | None = None,
 ) -> SkillRun | None:
     """Одна попытка продвинуть прогон: захват → шаги по порядку → итог.
 
@@ -538,6 +580,11 @@ def process_skill_run(
     исполнения нет); просроченная аренда running-прогона → перехват с
     повторным исполнением только незавершённых шагов. ``lease_expires_at``
     (аренда ReviewTask) зеркалится в аренду прогона/шагов.
+
+    Пока исполняется handler/LLM-шаг, фоновый ``LeaseHeartbeat`` продлевает
+    аренду прогона/шагов, а при ``task_claim=(task_id, worker_id, attempt)``
+    также аренду ``ReviewTask``. Потеря владения (``lost``) останавливает
+    исполнение без записи результата; поток всегда останавливается в ``finally``.
     """
     now_fn = now_fn or timezone.now
     lease = _lease_seconds(lease_seconds)
@@ -549,64 +596,83 @@ def process_skill_run(
         return run
     attempt = run.attempts
     step_timeout = _step_timeout_seconds()
-    while True:
-        run = SkillRun.objects.filter(pk=run_id).first()
-        if run is None or not _owned(run, worker, attempt):
-            return run
-        now = now_fn()
-        reason = _run_limit_before_step(run, now)
-        if reason is not None:
-            with transaction.atomic():
-                locked = SkillRun.objects.select_for_update().get(pk=run_id)
-                if _owned(locked, worker, attempt):
-                    _fail_run_in_tx(locked, reason[0], reason[1], now)
-                    return locked
-            continue
-        step = (
-            SkillRunStep.objects.filter(run=run, status=SkillRunStepStatus.PENDING)
-            .select_related('skill_step').order_by('order', 'pk').first()
-        )
-        if step is None:
-            return _finish_run_success(run_id, worker, attempt, now_fn)
-        claimed = _claim_step(run, step, worker, lease_until, now)
-        if claimed is None:
-            continue
-        try:
-            violations = validate_review_task(run.task)
-        except Exception as exc:  # noqa: BLE001 — сбой проверки = стоп, не исполняем шаг
-            logger.exception('SkillRun #%s: проверка инвариантов перед шагом %s упала', run_id, step.step_id)
-            _record_step_fail(
-                run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
-                reason='internal_error', error=f'{type(exc).__name__}: {exc}',
+    lease_ttl = float(lease)
+    if lease_expires_at is not None:
+        lease_ttl = max((lease_expires_at - now).total_seconds(), 1.0)
+    heartbeat = LeaseHeartbeat(
+        run_id=run.pk, run_worker=worker, run_attempt=attempt,
+        lease_seconds=lease_ttl, interval_seconds=heartbeat_interval_seconds(lease_ttl),
+        task_claim=task_claim,
+    ).start()
+    try:
+        while True:
+            run = SkillRun.objects.filter(pk=run_id).first()
+            if run is None or not _owned(run, worker, attempt) or heartbeat.lost:
+                return run
+            now = now_fn()
+            reason = _limit_reason(run, now)
+            if reason is not None:
+                with transaction.atomic():
+                    locked = SkillRun.objects.select_for_update().get(pk=run_id)
+                    if _owned(locked, worker, attempt):
+                        _fail_run_in_tx(locked, reason[0], reason[1], now)
+                        return locked
+                continue
+            step = (
+                SkillRunStep.objects.filter(run=run, status=SkillRunStepStatus.PENDING)
+                .select_related('skill_step').order_by('order', 'pk').first()
             )
-            continue
-        if violations:
-            _record_step_fail(
-                run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
-                reason='invariant_violation', error=_format_violations(violations),
-            )
-            continue
-        try:
-            ctx = build_step_context(run, claimed.step_id)
-        except CoordinatorDenied as exc:
-            _record_step_fail(
-                run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
-                reason='denied', error=f'{exc.code}: {exc.message}',
-            )
-            continue
-        ctx['previous_outputs'] = {
-            s.step_id: s.output
-            for s in SkillRunStep.objects.filter(run=run, status=SkillRunStepStatus.DONE).order_by('order', 'pk')
-        }
-        if claimed.kind == SkillRunStep.Kind.DETERMINISTIC:
-            _execute_deterministic(run, claimed, worker, attempt, ctx, now_fn, step_timeout)
-        elif claimed.kind == SkillRunStep.Kind.LLM:
-            _execute_llm(run, claimed, worker, attempt, ctx, now_fn, step_timeout)
-        else:
-            _record_step_fail(
-                run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
-                reason='denied', error=f'Неизвестный вид шага {claimed.kind!r} — deny.',
-            )
+            if step is None:
+                return _finish_run_success(run_id, worker, attempt, now_fn)
+            lease_until = now + timedelta(seconds=lease_ttl)
+            claimed = _claim_step(run, step, worker, lease_until, now)
+            if claimed is None:
+                continue
+            try:
+                violations = validate_review_task(run.task)
+            except Exception as exc:  # noqa: BLE001 — сбой проверки = стоп, не исполняем шаг
+                logger.exception('SkillRun #%s: проверка инвариантов перед шагом %s упала', run_id, step.step_id)
+                if not heartbeat.lost:
+                    _record_step_fail(
+                        run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
+                        reason='internal_error', error=f'{type(exc).__name__}: {exc}',
+                    )
+                continue
+            if violations:
+                _record_step_fail(
+                    run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
+                    reason='invariant_violation', error=_format_violations(violations),
+                )
+                continue
+            try:
+                ctx = build_step_context(run, claimed.step_id)
+            except CoordinatorDenied as exc:
+                _record_step_fail(
+                    run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
+                    reason='denied', error=f'{exc.code}: {exc.message}',
+                )
+                continue
+            ctx['previous_outputs'] = {
+                s.step_id: s.output
+                for s in SkillRunStep.objects.filter(run=run, status=SkillRunStepStatus.DONE).order_by('order', 'pk')
+            }
+            if claimed.kind == SkillRunStep.Kind.DETERMINISTIC:
+                _execute_deterministic(
+                    run, claimed, worker, attempt, ctx, now_fn, step_timeout, heartbeat=heartbeat,
+                )
+            elif claimed.kind == SkillRunStep.Kind.LLM:
+                _execute_llm(
+                    run, claimed, worker, attempt, ctx, now_fn, step_timeout, heartbeat=heartbeat,
+                )
+            else:
+                _record_step_fail(
+                    run_id, claimed.pk, worker, attempt, now=now_fn(), retryable=False,
+                    reason='denied', error=f'Неизвестный вид шага {claimed.kind!r} — deny.',
+                )
+            if heartbeat.lost:
+                return SkillRun.objects.filter(pk=run_id).first()
+    finally:
+        heartbeat.stop()
 
 
 # --------------------------------------------------------------------------
@@ -682,8 +748,10 @@ def coordinator_executor(task: ReviewTask) -> None:
             f'SkillRun #{run.pk} уже остановлен ({run.status}: {run.failure_reason}) — требуется проверка человеком.'
         )
     worker = f'task:{task.pk}:attempt:{task.attempts}'[:128]
+    task_claim = (task.pk, task.worker_id, task.attempts) if task.worker_id else None
     result = process_skill_run(
         run.pk, worker_id=worker, lease_expires_at=getattr(task, 'lease_expires_at', None),
+        task_claim=task_claim,
     )
     if result is None:
         raise ReviewExecutionError('SkillRun уже исполняется другим воркером (аренда жива).')

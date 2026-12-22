@@ -494,50 +494,33 @@ class RetryAndFailureTests(CoordinatorTestBase):
         self.assertEqual(run.steps.get(step_id='s2').status, SkillRunStepStatus.CANCELED)
         self.assertEqual(self.provider.calls, [])
 
-    def test_provider_error_retried_then_success(self):
-        self.provider.outcomes = [RuntimeError('временный сбой провайдера (фикстура)'), llm_response(100, 50)]
+    def test_provider_error_stops_manual_without_second_paid_call(self):
+        # At-most-once: вызов уже ушёл провайдеру → сбой не ретраится автоматически.
+        self.provider.outcomes = [
+            RuntimeError('временный сбой провайдера (фикстура)'), llm_response(100, 50),
+        ]
         task = self._enqueue(enqueue=True)
-        task.refresh_from_db()
-        self.assertEqual(task.status, ReviewTaskStatus.DONE)
-        self.assertEqual(task.attempts, 1)
-        run = SkillRun.objects.get(task=task)
-        self.assertEqual(run.status, SkillRunStatus.DONE)
-        self.assertEqual(run.attempts, 1)
-        s2 = run.steps.get(step_id='s2')
-        self.assertEqual(s2.attempts, 2)
-        self.assertEqual(s2.status, SkillRunStepStatus.DONE)
-        self.assertEqual(len(self.provider.calls), 2)
-        logs = list(LLMCallLog.objects.filter(correlation_id=run.correlation_id).order_by('pk'))
-        self.assertEqual([log.status for log in logs], ['error', 'ok'])
-        self.assertEqual(s2.llm_call_id, logs[1].pk)
-        self.assertIn('временный сбой провайдера', logs[0].error_message)
-        self.assertEqual(run.prompt_tokens, 100)
-        self.assertEqual(run.completion_tokens, 50)
-
-    def test_provider_error_exhausted_stops_manual(self):
-        self.provider.outcomes = [RuntimeError('сбой-1 (фикстура)'), RuntimeError('сбой-2 (фикстура)')]
-        with self.settings(INSTITUTE_COORDINATOR_STEP_MAX_ATTEMPTS=2):
-            task = self._enqueue(enqueue=True)
         task.refresh_from_db()
         self.assertEqual(task.status, ReviewTaskStatus.FAILED)
         self.assertTrue(task.manual_review_required)
+        self.assertEqual(task.attempts, 1)
         run = SkillRun.objects.get(task=task)
         self.assertEqual(run.status, SkillRunStatus.FAILED)
         self.assertTrue(run.manual_review_required)
         self.assertEqual(run.failure_reason, 'provider_error')
-        s1 = run.steps.get(step_id='s1')
+        self.assertEqual(run.attempts, 1)
         s2 = run.steps.get(step_id='s2')
-        self.assertEqual(s1.status, SkillRunStepStatus.DONE)
-        self.assertEqual(s1.attempts, 1)
         self.assertEqual(s2.status, SkillRunStepStatus.FAILED)
-        self.assertEqual(s2.attempts, 2)
+        self.assertEqual(s2.attempts, 1)
         self.assertEqual(s2.stop_reason, 'provider_error')
-        self.assertIn('сбой-2', s2.error)
-        self.assertEqual(len(self.provider.calls), 2)
-        logs = list(LLMCallLog.objects.filter(correlation_id=run.correlation_id).order_by('pk'))
-        self.assertEqual([log.status for log in logs], ['error', 'error'])
-        self.assertEqual(len({log.correlation_id for log in logs}), 1)
-        self.assertTrue(all(log.purpose == 'skill_step' for log in logs))
+        self.assertIn('временный сбой провайдера', s2.error)
+        self.assertIsNotNone(s2.llm_invocation_started_at)
+        self.assertEqual(len(self.provider.calls), 1)
+        logs = list(LLMCallLog.objects.filter(correlation_id=run.correlation_id))
+        self.assertEqual([log.status for log in logs], ['error'])
+        self.assertEqual(s2.llm_call_id, logs[0].pk)
+        self.assertEqual(run.prompt_tokens, 0)
+        self.assertEqual(run.cost_spent, Decimal('0'))
 
     def test_handler_returning_non_json_is_denied(self):
         def bad_handler(context):
@@ -688,6 +671,23 @@ class CostAndLimitTests(CoordinatorTestBase):
         self.assertEqual(run.cost_unknown, True)  # тариф другой модели неизвестен
         self.assertEqual(s2.attempts, 1)
 
+    def test_response_without_model_is_mismatch_not_success(self):
+        self.provider.outcomes = [llm_response(model='')]
+        task = self._enqueue(enqueue=True)
+        task.refresh_from_db()
+        self.assertEqual(task.status, ReviewTaskStatus.FAILED)
+        self.assertTrue(task.manual_review_required)
+        run = SkillRun.objects.get(task=task)
+        self.assertEqual(run.status, SkillRunStatus.FAILED)
+        self.assertTrue(run.manual_review_required)
+        self.assertEqual(run.failure_reason, 'model_mismatch')
+        s2 = run.steps.get(step_id='s2')
+        self.assertEqual(s2.status, SkillRunStepStatus.FAILED)
+        self.assertEqual(s2.stop_reason, 'model_mismatch')
+        self.assertIn('без указания модели', s2.error)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual(LLMCallLog.objects.get(correlation_id=run.correlation_id).model, 'unknown')
+
 
 class CancellationTests(CoordinatorTestBase):
     def test_cancel_review_task_cancels_run_and_steps(self):
@@ -767,3 +767,16 @@ class ExecutorSelectionTests(SimpleTestCase):
         self.assertEqual(entry['task'], 'institute.recover_stale_skill_runs')
         self.assertEqual(entry['schedule'], 300.0)
         self.assertFalse(settings.INSTITUTE_COORDINATOR_ENABLED)
+
+    def test_long_prompt_ref_is_hashed_not_silently_truncated(self):
+        from institute.domain.services.coordinator import _prompt_version_for_log
+
+        prefix = 'P' * 60
+        first = _prompt_version_for_log(prefix + '-variant-a')
+        second = _prompt_version_for_log(prefix + '-variant-b')
+        self.assertEqual(len(first), 50)
+        self.assertEqual(len(second), 50)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first.split(':')[1], second.split(':')[1])
+        self.assertEqual(_prompt_version_for_log('short/ref'), 'short/ref')
+        self.assertEqual(_prompt_version_for_log(''), '')
