@@ -10,9 +10,11 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     # Интеграция wave2b: ревизия перенесена 0007→0008 после 0007 сборщика/верификатора
-    # (S-15/S-16); зависимость от ai_checks — на объединённый head 0021.
+    # (S-15/S-16). Зависимость от ai_checks оставлена на 0019 (как в исходной 0007):
+    # таблица журнала нужна для FK, а AlterField purpose (0020/0021) — только choices,
+    # поэтому откат новых ревизий ai_checks не должен сносить таблицы координатора.
     dependencies = [
-        ('ai_checks', '0021_alter_llmcalllog_purpose_skill_step'),
+        ('ai_checks', '0019_stop_storing_raw_llm_text'),
         ('institute', '0007_finding_collector_verifier_fields'),
     ]
 
