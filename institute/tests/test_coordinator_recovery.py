@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import timedelta
+from decimal import Decimal
+from unittest import mock
 
 from django.test import override_settings
 from django.utils import timezone
@@ -14,9 +18,13 @@ from institute.domain.coordinator_models import (
     SkillRunStep,
     SkillRunStepStatus,
 )
-from institute.domain.models import ReviewTaskStatus
+from institute.domain.models import ReviewTask, ReviewTaskStatus
+from institute.domain.services import coordinator as coordinator_module
+from institute.domain.services import dispatcher as dispatcher_module
 from institute.domain.services.coordinator import (
+    _claim_run,
     _get_or_create_run,
+    cancel_skill_run,
     process_skill_run,
     recover_stale_runs,
 )
@@ -267,3 +275,274 @@ class RecoveryTests(CoordinatorTestBase):
         self.assertEqual(HANDLER_STATE['calls'], [])
         self.assertEqual(SkillRunStep.objects.filter(run=run, status='done').count(), 2)
         self.assertEqual(SkillRun.objects.filter(task=task).count(), 1)
+
+    def _heartbeat_threads(self, run):
+        return [t for t in threading.enumerate() if t.name == f'skill-run-heartbeat-{run.pk}']
+
+    def test_executor_heartbeat_keeps_task_run_and_step_lease_alive_during_long_handler(self):
+        task = self._enqueue(enqueue=False)
+        observed = {}
+
+        def slow_handler(context):
+            time.sleep(2.5)  # дольше короткой аренды 2 с — без heartbeat она бы истекла
+            observed['task'] = ReviewTask.objects.get(pk=task.pk)
+            observed['run'] = SkillRun.objects.get(task_id=task.pk)
+            observed['step'] = SkillRunStep.objects.get(run_id=observed['run'].pk, step_id='s1')
+            observed['recovery'] = recover_stale_runs(enqueue=False)
+            observed['second_claim'] = claim_review_task(task.pk, worker_id='second-worker', lease_seconds=60)
+            observed['intruder'] = process_skill_run(observed['run'].pk, worker_id='intruder-worker')
+            return {'slow': True}
+
+        HANDLER_STATE['callback'] = slow_handler
+        before = timezone.now()
+        result = process_review_task(task.pk, lease_seconds=2)
+        deadline = before + timedelta(seconds=2)
+        self.assertEqual(result.status, ReviewTaskStatus.DONE)
+        self.assertEqual(result.attempts, 1)
+        self.assertGreater(observed['task'].lease_expires_at, deadline)
+        self.assertGreater(observed['run'].lease_expires_at, deadline)
+        self.assertGreater(observed['step'].lease_expires_at, deadline)
+        self.assertEqual(observed['step'].status, SkillRunStepStatus.RUNNING)
+        self.assertEqual(observed['recovery'].requeued_tasks, ())
+        self.assertEqual(observed['recovery'].failed_tasks, ())
+        self.assertIsNone(observed['second_claim'])
+        self.assertIsNone(observed['intruder'])
+        self.assertEqual(len(self.provider.calls), 1)  # единственный платный вызов
+        run = SkillRun.objects.get(task=task)
+        self.assertEqual(run.status, SkillRunStatus.DONE)
+        self.assertEqual(run.attempts, 1)
+        self.assertIsNone(run.lease_expires_at)
+        task.refresh_from_db()
+        self.assertIsNone(task.lease_expires_at)
+        self.assertEqual(self._heartbeat_threads(run), [])  # поток остановлен в finally
+        time.sleep(1.0)  # > интервала heartbeat: после терминального статуса аренда не продлевается
+        run.refresh_from_db()
+        task.refresh_from_db()
+        self.assertIsNone(run.lease_expires_at)
+        self.assertIsNone(task.lease_expires_at)
+        self.assertEqual(self._heartbeat_threads(run), [])
+
+    def test_heartbeat_does_not_extend_after_cancel_or_terminal_run(self):
+        task = self._enqueue(enqueue=False)
+        observed = {}
+
+        def cancel_then_wait(context):
+            cancel_skill_run(context['run_id'], reason='отмена во время долгого handler')
+            observed['lease_at_cancel'] = ReviewTask.objects.get(pk=task.pk).lease_expires_at
+            time.sleep(1.4)
+            return {'canceled': True}
+
+        HANDLER_STATE['callback'] = cancel_then_wait
+        claimed = claim_review_task(task.pk, worker_id='worker-A', lease_seconds=2)
+        run = _get_or_create_run(claimed)
+        worker = f'task:{task.pk}:attempt:{claimed.attempts}'
+        result = process_skill_run(
+            run.pk, worker_id=worker, lease_expires_at=claimed.lease_expires_at,
+            task_claim=(task.pk, claimed.worker_id, claimed.attempts),
+        )
+        result.refresh_from_db()
+        self.assertEqual(result.status, SkillRunStatus.CANCELED)
+        self.assertEqual(result.steps.get(step_id='s1').status, SkillRunStepStatus.CANCELED)
+        self.assertIsNone(result.lease_expires_at)
+        self.assertEqual(len(HANDLER_STATE['calls']), 1)
+        task.refresh_from_db()
+        self.assertEqual(task.status, ReviewTaskStatus.RUNNING)  # отменён только прогон
+        self.assertEqual(task.lease_expires_at, observed['lease_at_cancel'])
+        self.assertEqual(self._heartbeat_threads(run), [])
+        time.sleep(0.9)
+        task.refresh_from_db()
+        result.refresh_from_db()
+        self.assertEqual(task.lease_expires_at, observed['lease_at_cancel'])
+        self.assertIsNone(result.lease_expires_at)
+        self.assertIsNone(result.steps.get(step_id='s2').lease_expires_at)
+
+    def test_interleaving_new_claim_new_lease_survives_old_normalization(self):
+        task = self._enqueue(enqueue=False)
+        run = self._crash_state(task)
+        original = dispatcher_module.recover_stale_tasks
+        captured = {}
+
+        def recover_then_new_worker(**kwargs):
+            report = original(**kwargs)
+            captured['report'] = report
+            claimed = claim_review_task(task.pk, worker_id='new-worker', lease_seconds=600)
+            captured['claimed'] = claimed
+            new_worker = f'task:{task.pk}:attempt:{claimed.attempts}'
+            captured['new_worker'] = new_worker
+            captured['reclaimed'] = _claim_run(
+                run.pk, new_worker, claimed.lease_expires_at, timezone.now(),
+            )
+            return report
+
+        with mock.patch.object(
+            dispatcher_module, 'recover_stale_tasks', side_effect=recover_then_new_worker,
+        ):
+            report = recover_stale_runs(enqueue=False)
+        self.assertEqual(captured['report'].requeued, (task.pk,))
+        self.assertEqual(captured['claimed'].status, ReviewTaskStatus.RUNNING)
+        self.assertEqual(captured['claimed'].attempts, 2)
+        self.assertEqual(captured['reclaimed'].status, SkillRunStatus.RUNNING)
+        self.assertEqual(report.requeued_tasks, (task.pk,))
+        self.assertEqual(report.requeued_runs, ())
+        self.assertEqual(report.failed_runs, ())
+        task.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual(task.status, ReviewTaskStatus.RUNNING)
+        self.assertEqual(task.attempts, 2)
+        self.assertEqual(task.worker_id, 'new-worker')
+        self.assertEqual(run.status, SkillRunStatus.RUNNING)
+        self.assertEqual(run.attempts, 2)
+        self.assertEqual(run.worker_id, captured['new_worker'])
+        self.assertEqual(run.lease_expires_at, captured['claimed'].lease_expires_at)
+        s2 = run.steps.get(step_id='s2')
+        self.assertEqual(s2.status, SkillRunStepStatus.PENDING)  # сброшен новым claim, не старым recovery
+        self.assertEqual(s2.attempts, 1)
+        self.assertEqual(s2.worker_id, '')
+        # Повторный recovery идемпотентен: свежая аренда не тронута, провайдер не вызывался.
+        again = recover_stale_runs(enqueue=False)
+        self.assertEqual(again.requeued_tasks, ())
+        self.assertEqual(again.failed_tasks, ())
+        self.assertEqual(again.requeued_runs, ())
+        self.assertEqual(again.failed_runs, ())
+        run.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(run.status, SkillRunStatus.RUNNING)
+        self.assertEqual(run.attempts, 2)
+        self.assertEqual(run.worker_id, captured['new_worker'])
+        self.assertEqual(run.lease_expires_at, captured['claimed'].lease_expires_at)
+        self.assertEqual(task.attempts, 2)
+        self.assertEqual(task.status, ReviewTaskStatus.RUNNING)
+        self.assertEqual(self.provider.calls, [])
+
+    def test_recovery_does_not_reset_running_with_fresh_lease(self):
+        task = self._enqueue(enqueue=False)
+        run = self._crash_state(task)
+        fresh = timezone.now() + timedelta(minutes=10)
+        SkillRun.objects.filter(pk=run.pk).update(lease_expires_at=fresh)
+        report = recover_stale_runs(enqueue=False)
+        self.assertEqual(report.requeued_tasks, (task.pk,))
+        self.assertEqual(report.requeued_runs, ())
+        run.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(run.status, SkillRunStatus.RUNNING)
+        self.assertEqual(run.attempts, 1)
+        self.assertEqual(run.worker_id, f'task:{task.pk}:attempt:1')
+        self.assertEqual(run.lease_expires_at, fresh)
+        self.assertEqual(run.steps.get(step_id='s2').status, SkillRunStepStatus.RUNNING)
+        self.assertEqual(task.status, ReviewTaskStatus.QUEUED)
+        self.assertEqual(self.provider.calls, [])
+
+    def _crash_after_llm_log(self, *, before_call=False):
+        task = self._enqueue(enqueue=False)
+        claimed = claim_review_task(task.pk, worker_id='worker-A', lease_seconds=60)
+        run = _get_or_create_run(claimed)
+        worker = f'task:{task.pk}:attempt:{claimed.attempts}'
+        s2_pk = run.steps.get(step_id='s2').pk
+        real_complete = coordinator_module._complete_step_ok
+
+        def crash_after_log(*args, **kwargs):
+            step_pk = args[1] if len(args) > 1 else kwargs.get('step_pk')
+            if step_pk == s2_pk:
+                raise RuntimeError('сбой воркера после LLMCallLog до SkillRunStep.done')
+            return real_complete(*args, **kwargs)
+
+        with mock.patch.object(coordinator_module, '_complete_step_ok', side_effect=crash_after_log):
+            if before_call:
+                from ai_checks.domain import llm_journal
+
+                def crash_inside_call(*args, **kwargs):
+                    raise RuntimeError('обрыв до записи журнала')
+
+                with mock.patch.object(llm_journal, 'complete_and_log', side_effect=crash_inside_call):
+                    with self.assertRaises(RuntimeError):
+                        process_skill_run(
+                            run.pk, worker_id=worker, lease_expires_at=claimed.lease_expires_at,
+                        )
+            else:
+                with self.assertRaises(RuntimeError):
+                    process_skill_run(
+                        run.pk, worker_id=worker, lease_expires_at=claimed.lease_expires_at,
+                    )
+        return task, claimed, run, s2_pk
+
+    def _expire_all_leases(self, task, run, step_pk):
+        past = timezone.now() - timedelta(minutes=5)
+        ReviewTask.objects.filter(pk=task.pk).update(lease_expires_at=past)
+        SkillRun.objects.filter(pk=run.pk).update(lease_expires_at=past)
+        SkillRunStep.objects.filter(pk=step_pk).update(lease_expires_at=past)
+
+    def test_crash_after_llm_log_is_manual_no_second_call_and_cost_once(self):
+        task, claimed, run, s2_pk = self._crash_after_llm_log()
+        s2 = SkillRunStep.objects.get(pk=s2_pk)
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual(s2.status, SkillRunStepStatus.RUNNING)
+        self.assertEqual(s2.attempts, 1)
+        self.assertIsNotNone(s2.llm_invocation_started_at)  # намерение durable ДО вызова
+        self.assertIsNone(s2.llm_call_id)
+        logs = list(LLMCallLog.objects.filter(correlation_id=run.correlation_id))
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].status, LLMCallLog.Status.OK)
+        run.refresh_from_db()
+        self.assertEqual(run.cost_spent, Decimal('0'))  # шаг ещё не завершён
+        self.assertEqual(self._heartbeat_threads(run), [])
+        self._expire_all_leases(task, run, s2_pk)
+
+        report = recover_stale_runs()  # eager: recovery + повторная отправка S-14
+        self.assertEqual(report.requeued_tasks, (task.pk,))
+        self.assertEqual(report.requeued_runs, ())
+        self.assertEqual(report.failed_runs, (run.pk,))
+        task.refresh_from_db()
+        run.refresh_from_db()
+        s2.refresh_from_db()
+        self.assertEqual(task.status, ReviewTaskStatus.FAILED)
+        self.assertTrue(task.manual_review_required)
+        self.assertEqual(task.attempts, 2)  # S-14 переотправил, но провайдер не вызывался
+        self.assertEqual(run.status, SkillRunStatus.FAILED)
+        self.assertTrue(run.manual_review_required)
+        self.assertEqual(run.failure_reason, 'llm_result_lost')
+        self.assertIn('at-most-once', run.last_error)
+        self.assertEqual(run.attempts, 1)
+        self.assertEqual(run.cost_spent, Decimal('2.0000'))  # первая попытка учтена ровно один раз
+        self.assertEqual(run.prompt_tokens, 1000)
+        self.assertEqual(run.completion_tokens, 500)
+        self.assertEqual(s2.status, SkillRunStepStatus.FAILED)
+        self.assertEqual(s2.attempts, 1)  # повторной попытки шага не было
+        self.assertEqual(s2.stop_reason, 'llm_result_lost')
+        self.assertIn('at-most-once', s2.error)
+        self.assertEqual(s2.llm_call_id, logs[0].pk)
+        self.assertEqual(s2.cost_est, Decimal('2.0000'))
+        self.assertEqual(len(self.provider.calls), 1)  # второй платный вызов НЕ сделан
+        self.assertEqual(LLMCallLog.objects.filter(correlation_id=run.correlation_id).count(), 1)
+        self.assertEqual(len(HANDLER_STATE['calls']), 1)  # s1 не переисполнялся
+        # Повторный recovery идемпотентен: стоимость и журнал не дублируются.
+        again = recover_stale_runs()
+        self.assertEqual(again.requeued_tasks, ())
+        self.assertEqual(again.failed_tasks, ())
+        self.assertEqual(again.failed_runs, ())
+        run.refresh_from_db()
+        self.assertEqual(run.cost_spent, Decimal('2.0000'))
+        self.assertEqual(len(self.provider.calls), 1)
+        self.assertEqual(LLMCallLog.objects.filter(correlation_id=run.correlation_id).count(), 1)
+
+    def test_crash_during_provider_call_without_journal_is_outcome_unknown_manual(self):
+        task, claimed, run, s2_pk = self._crash_after_llm_log(before_call=True)
+        s2 = SkillRunStep.objects.get(pk=s2_pk)
+        self.assertIsNotNone(s2.llm_invocation_started_at)
+        self.assertEqual(s2.status, SkillRunStepStatus.RUNNING)
+        self.assertEqual(self.provider.calls, [])  # до провайдера не дошло
+        self.assertEqual(LLMCallLog.objects.filter(correlation_id=run.correlation_id).count(), 0)
+        self._expire_all_leases(task, run, s2_pk)
+        report = recover_stale_runs(enqueue=False)
+        self.assertEqual(report.failed_runs, (run.pk,))
+        run.refresh_from_db()
+        s2.refresh_from_db()
+        self.assertEqual(run.status, SkillRunStatus.FAILED)
+        self.assertTrue(run.manual_review_required)
+        self.assertEqual(run.failure_reason, 'llm_outcome_unknown')
+        self.assertIn('исход неизвестен', run.last_error.lower())
+        self.assertEqual(run.cost_spent, Decimal('0'))
+        self.assertEqual(s2.status, SkillRunStepStatus.FAILED)
+        self.assertEqual(s2.attempts, 1)
+        self.assertEqual(s2.stop_reason, 'llm_outcome_unknown')
+        self.assertEqual(self.provider.calls, [])  # неопределённость → без автоповтора
+        self.assertEqual(LLMCallLog.objects.filter(correlation_id=run.correlation_id).count(), 0)
