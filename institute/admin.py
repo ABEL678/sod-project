@@ -23,7 +23,7 @@ from institute.domain.models import (
     SkillStatus,
     SkillStep,
 )
-from institute.domain.services import registry
+from institute.domain.services import dispatcher, registry
 
 
 class SkillStepInline(admin.TabularInline):
@@ -197,15 +197,23 @@ class SkillGrantAdmin(admin.ModelAdmin):
 
 @admin.register(ReviewTask)
 class ReviewTaskAdmin(admin.ModelAdmin):
-    """Задачи сверки — только просмотр (создаёт/ведёт диспетчер, S-14)."""
+    """Задачи сверки — только просмотр (создаёт/ведёт диспетчер, S-14).
+
+    Действия — только вызовы сервисов диспетчера: отмена queued/running
+    задачи и восстановление зависших running-задач (истёкшая аренда).
+    Создание задач, ручные переводы статусов и правка полей в админке
+    закрыты. Это служебный список, а не человеческая панель находок (S-17).
+    """
 
     list_display = (
         'id', 'position', 'issue', 'document', 'version', 'status',
-        'attempts', 'max_attempts', 'created_at',
+        'attempts', 'max_attempts', 'manual_review_required',
+        'failure_reason', 'lease_expires_at', 'created_at',
     )
-    list_filter = ('status',)
+    list_filter = ('status', 'manual_review_required', 'failure_reason')
     search_fields = ('position__code', 'document__code')
     readonly_fields = [field.name for field in ReviewTask._meta.fields]
+    actions = ('cancel_selected', 'recover_stale')
 
     def has_add_permission(self, request):
         return False
@@ -215,6 +223,34 @@ class ReviewTaskAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    @admin.action(description='Отменить выбранные queued/running задачи (→ canceled)')
+    def cancel_selected(self, request, queryset):
+        for task in queryset:
+            try:
+                dispatcher.cancel_review_task(
+                    task.pk,
+                    reason='Отменено через служебный список ReviewTask.',
+                    by=str(getattr(request, 'user', '')),
+                )
+            except (ValidationError, InvariantViolation) as exc:
+                self.message_user(request, f'#{task.pk}: {exc}', messages.ERROR)
+            else:
+                self.message_user(request, f'#{task.pk}: отменена.', messages.SUCCESS)
+
+    @admin.action(description='Восстановить running-задачи с истёкшей арендой')
+    def recover_stale(self, request, queryset):
+        try:
+            report = dispatcher.recover_stale_tasks()
+        except (ValidationError, InvariantViolation) as exc:
+            self.message_user(request, str(exc), messages.ERROR)
+        else:
+            self.message_user(
+                request,
+                f'Возвращено в очередь: {len(report.requeued)}; '
+                f'на проверку человеку (лимит попыток): {len(report.failed)}.',
+                messages.SUCCESS,
+            )
 
 
 @admin.register(Finding)
