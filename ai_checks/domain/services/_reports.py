@@ -20,7 +20,7 @@ from ai_checks.domain.rag_numbers import (
 from ._common import logger
 from ._rag_facts import _alpha_index
 
-GIP_REPORT_PROMPT_VERSION = 'gip-report@3'
+GIP_REPORT_PROMPT_VERSION = 'gip-report@4'
 GIP_REPORT_FACTS_HEADER = 'Отчёт ГИПа: структурированные факты'
 
 
@@ -254,13 +254,19 @@ def generate_gip_report(
                 'Ты — помощник ГИПа. Составь краткое деловое резюме для '
                 'ГИПа по замечаниям проекта за период, используя только '
                 'переданные типизированные факты (JSON: id, label, value, '
-                'unit, source). Начни со строк: «Всего замечаний: X. '
-                'Просрочено: Y. В работе: Z.» — числа X, Y, Z бери ТОЛЬКО '
+                'unit, source). Начни со строк: «Всего замечаний: X '
+                '[report.total_issues]. Просрочено: Y '
+                '[report.overdue_count]. В работе: Z '
+                '[report.status.progress].» — числа X, Y, Z бери ТОЛЬКО '
                 'из value фактов report.total_issues, '
-                'report.overdue_count и report.status.progress; '
-                'перечисли основные проблемы по фактам report.issue.*. '
-                'Не складывай, не вычитай и не пересчитывай числа: любое '
-                'число резюме должно быть value факта. Без выдумок.'
+                'report.overdue_count и report.status.progress. Для '
+                'КАЖДОГО числа указывай id факта в квадратных скобках '
+                'сразу после числа; число без [id], с несуществующим id '
+                'или с id другого факта считается неподтверждённым. '
+                'Перечисли основные проблемы по фактам report.issue.* без '
+                'чисел из свободного текста. Не складывай, не вычитай и '
+                'не пересчитывай числа: любое число резюме должно быть '
+                'value факта со ссылкой на его id. Без выдумок.'
             ),
         },
         {'role': 'user', 'content': context_text},
