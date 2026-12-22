@@ -11,10 +11,17 @@ from dataclasses import dataclass
 from django.utils import timezone
 
 from ai_checks.domain.models import GeneratedReport, LLMCallLog
+from ai_checks.domain.rag_numbers import (
+    render_facts_block,
+    unverified_numbers_answer,
+    verify_numeric_claims,
+)
 
 from ._common import logger
+from ._rag_facts import _alpha_index
 
-GIP_REPORT_PROMPT_VERSION = 'gip-report@2'
+GIP_REPORT_PROMPT_VERSION = 'gip-report@4'
+GIP_REPORT_FACTS_HEADER = 'Отчёт ГИПа: структурированные факты'
 
 
 # Группировка статусов замечаний (Issue) для отчёта ГИПу.
@@ -74,30 +81,64 @@ def _report_issues(project, period_start, period_end) -> list:
 
 
 def _gip_report_context(project, period_start, period_end, aggregates) -> str:
-    lines = [
-        f'Проект: {project.name} ({project.code})',
-        f'Период: {period_start.isoformat()} — {period_end.isoformat()}',
-        f'Всего замечаний: {aggregates["total_issues"]}',
-        f'Просрочено: {aggregates["overdue_count"]}',
-        'По статусам:',
-    ]
+    """Контекст отчёта — типизированные факты (S-23), не свободный текст."""
+    return render_facts_block(
+        GIP_REPORT_FACTS_HEADER,
+        _report_facts(project, period_start, period_end, aggregates),
+    )
+
+
+def _report_facts(project, period_start, period_end, aggregates) -> list[dict]:
+    """Типизированные факты отчёта: те же детерминированные агрегаты.
+
+    Значения (value) — ровно то, что раньше шло в текст промпта; теперь
+    каждое число — value факта с id/источником, и резюме модели сверяется
+    с этими фактами (rag_numbers.verify_numeric_claims).
+    """
+    facts: list[dict] = []
+
+    def fact(fid, label, value, unit='', source='generate_gip_report',
+             kind='count'):
+        facts.append({
+            'id': fid, 'label': label, 'value': value, 'unit': unit,
+            'source': source, 'kind': kind,
+        })
+
+    fact('report.project', 'Проект',
+         f'{project.name} ({project.code})', '', 'storage.Project', 'text')
+    fact('report.period', 'Период отчёта',
+         f'{period_start.isoformat()} — {period_end.isoformat()}',
+         '', 'generate_gip_report', 'text')
+    fact('report.total_issues', 'Всего замечаний',
+         aggregates['total_issues'], 'замечаний')
+    fact('report.overdue_count', 'Просрочено замечаний',
+         aggregates['overdue_count'], 'замечаний')
     for group in ISSUE_GROUP_ORDER:
-        count = aggregates['by_status'].get(group, 0)
-        if count:
-            lines.append(f'- {ISSUE_GROUP_LABELS[group]}: {count}')
-    if aggregates['by_assignee']:
-        lines.append('По ответственным:')
-        for name, count in list(aggregates['by_assignee'].items())[:15]:
-            lines.append(f'- {name}: {count}')
-    if aggregates['top_issues']:
-        lines.append('Основные проблемы:')
-        for issue in aggregates['top_issues']:
-            lines.append(
-                f'- [{issue["document"]}; {issue["status"]}'
-                f'{"; срок " + issue["due_date"] if issue["due_date"] else ""}] '
-                f'{issue["message"][:200]}'
-            )
-    return '\n'.join(lines)
+        fact(
+            f'report.status.{group}',
+            f'Замечаний в группе «{ISSUE_GROUP_LABELS[group]}»',
+            aggregates['by_status'].get(group, 0),
+            'замечаний',
+        )
+    for position, (name, count) in enumerate(
+        list(aggregates['by_assignee'].items())[:15],
+    ):
+        fact(
+            f'report.assignee.{_alpha_index(position)}',
+            f'Замечаний у ответственного {name}',
+            count, 'замечаний', 'Issue',
+        )
+    for position, issue in enumerate(aggregates['top_issues']):
+        parts = [issue['document'], issue['status']]
+        if issue.get('due_date'):
+            parts.append(f'срок {issue["due_date"]}')
+        fact(
+            f'report.issue.{_alpha_index(position)}',
+            'Основная проблема',
+            '; '.join(parts) + f': {issue["message"][:200]}',
+            '', 'Issue', 'text',
+        )
+    return facts
 
 
 @dataclass(frozen=True)
@@ -112,6 +153,9 @@ class GipReportResult:
 
     report: GeneratedReport
     summary_text: str = ''
+    # S-23 (FR-11): вердикт детерминированной сверки чисел резюме
+    # (policy/ok/status/checked/claims/violations) — в БД не хранится.
+    number_check: dict | None = None
 
 
 def generate_gip_report(
@@ -201,18 +245,28 @@ def generate_gip_report(
             model=model, company=project.company,
         )
 
-    context_text = _gip_report_context(
-        project, period_start, period_end, aggregates,
-    )
+    report_facts = _report_facts(project, period_start, period_end, aggregates)
+    context_text = render_facts_block(GIP_REPORT_FACTS_HEADER, report_facts)
     messages = [
         {
             'role': 'system',
             'content': (
                 'Ты — помощник ГИПа. Составь краткое деловое резюме для '
                 'ГИПа по замечаниям проекта за период, используя только '
-                'переданные данные. Начни со строк: «Всего замечаний: X. '
-                'Просрочено: Y. В работе: Z.» и перечисли основные '
-                'проблемы. Без выдумок.'
+                'переданные типизированные факты (JSON: id, label, value, '
+                'unit, source). Начни со строк: «Всего замечаний: X '
+                '[report.total_issues]. Просрочено: Y '
+                '[report.overdue_count]. В работе: Z '
+                '[report.status.progress].» — числа X, Y, Z бери ТОЛЬКО '
+                'из value фактов report.total_issues, '
+                'report.overdue_count и report.status.progress. Для '
+                'КАЖДОГО числа указывай id факта в квадратных скобках '
+                'сразу после числа; число без [id], с несуществующим id '
+                'или с id другого факта считается неподтверждённым. '
+                'Перечисли основные проблемы по фактам report.issue.* без '
+                'чисел из свободного текста. Не складывай, не вычитай и '
+                'не пересчитывай числа: любое число резюме должно быть '
+                'value факта со ссылкой на его id. Без выдумок.'
             ),
         },
         {'role': 'user', 'content': context_text},
@@ -250,6 +304,7 @@ def generate_gip_report(
     # но только при успешном вызове — при ошибке/останове по лимиту
     # результат потребителю не отдаётся (см. complete_and_log).
     summary_text = ''
+    number_check = None
     if (
         llm_call is not None
         and llm_call.status == LLMCallLog.Status.OK
@@ -258,7 +313,23 @@ def generate_gip_report(
         and response is not None
     ):
         summary_text = (getattr(response, 'text', '') or '').strip()
-    return GipReportResult(report=report, summary_text=summary_text)
+        # S-23 (FR-11): числа резюме модели сверяются с типизированными
+        # фактами отчёта; неподтверждённое резюме не отдаётся как
+        # подтверждённое — явное предупреждение + запись в лог.
+        number_check = verify_numeric_claims(summary_text, facts=report_facts)
+        if not number_check['ok']:
+            logger.warning(
+                'Резюме отчёта ГИПа не подтверждено: '
+                'неподтверждённых чисел — %d',
+                len(number_check['violations']),
+            )
+            summary_text = unverified_numbers_answer(
+                number_check['violations'],
+            )
+    return GipReportResult(
+        report=report, summary_text=summary_text,
+        number_check=number_check,
+    )
 
 
 def _report_period(report) -> tuple:

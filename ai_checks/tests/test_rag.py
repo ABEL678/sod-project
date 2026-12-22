@@ -143,13 +143,15 @@ class RagAnswerTests(TestCase):
         self.assertEqual(result['sources'], [])
 
     def test_matrix_summary_injected_into_context(self):
-        """M6: автосводка «Матрицы заданий» встраивается в контекст RAG.
+        """S-23: «Матрица заданий» встраивается типизированными фактами.
 
         Проект с заданиями, но без проиндексированных PDF: векторный поиск
-        пуст, ответ всё равно синтезируется — сводка матрицы попадает в
-        контекст LLM (строится на лету из tasks_matrix_for_project,
-        ноль новых SQL/моделей, без триггера). В sources сводка не
-        попадает — схема ответа и UI не меняются.
+        пуст, ответ всё равно синтезируется — факты матрицы попадают в
+        контекст LLM (строятся детерминированно из tasks_matrix_for_project,
+        ноль новых моделей/миграций). Свободного текста «автосводки» в
+        промпте больше нет: только JSON фактов с id и источником. В sources
+        блок не попадает — схема ответа и UI не меняются. Числа в ответе
+        модели сверяются с value фактов (number_check).
         """
         from ai_checks.domain.services import RAG_NO_INFO_ANSWER
         from ai_checks.tests.mocks import MockLLMProvider
@@ -170,7 +172,15 @@ class RagAnswerTests(TestCase):
             status=DesignTask.Status.IN_PROGRESS,
         )
 
-        llm = MockLLMProvider()
+        from ai_checks.ports.llm import LLMResponse
+        llm = MockLLMProvider(responses=[LLMResponse(
+            text=(
+                'ОТВЕТ: Задач всего: 1 [matrix.tasks.total], '
+                'в работе: 1 [matrix.tasks.in_progress].'
+            ),
+            model='mock-model', prompt_tokens=10, completion_tokens=5,
+            latency_ms=1,
+        )])
         result = rag_answer(
             self.question,
             project_id=self.project_a.pk,
@@ -182,15 +192,29 @@ class RagAnswerTests(TestCase):
         self.assertNotEqual(result['answer'], RAG_NO_INFO_ANSWER)
         self.assertEqual(result['sources'], [])
         user_message = llm.calls[0]['messages'][-1]['content']
-        self.assertIn('Матрица заданий (автосводка)', user_message)
-        self.assertIn('Задач всего: 1', user_message)
+        self.assertIn(
+            'Матрица заданий (структурированные факты):', user_message,
+        )
+        self.assertIn(
+            '{"id": "matrix.tasks.total", "label": "Задач всего", '
+            '"value": 1, "unit": "задач", '
+            '"source": "tasks_matrix_for_project", "kind": "count"}',
+            user_message,
+        )
+        self.assertNotIn('Матрица заданий (автосводка)', user_message)
+        self.assertNotIn('Задач всего: 1', user_message)
+        system_message = llm.calls[0]['messages'][0]['content']
+        self.assertIn('"value" его фактов', system_message)
+        self.assertIn('[matrix.tasks.total]', system_message)
+        self.assertEqual(result['number_check']['status'], 'verified')
+        self.assertTrue(result['number_check']['ok'])
 
     def test_matrix_summary_task_lines_in_context(self):
-        """M6.1: построчный список заданий после агрегатов автосводки.
+        """S-23/M6.1: построчный список заданий — типизированные факты.
 
-        Формат строки «источник → цель — статус»; CANCELLED и пара с
-        COMMON вне универсума (как в агрегатах); больше 30 строк —
-        первые 30 и «…и ещё N».
+        Значение строки «источник → цель — статус» (kind=text); CANCELLED и
+        пара с COMMON вне универсума (как в агрегатах); больше 30 строк —
+        первые 30 фактов и отдельный факт matrix.rows.hidden.
         """
         from ai_checks.tests.mocks import MockLLMProvider
         from storage.domain.models import DesignTask, Section
@@ -225,7 +249,12 @@ class RagAnswerTests(TestCase):
         _task(section_ar, section_common, 'Вне осей',
               DesignTask.Status.IN_PROGRESS)
 
-        llm = MockLLMProvider()
+        from ai_checks.ports.llm import LLMResponse
+        llm = MockLLMProvider(responses=[LLMResponse(
+            text='ОТВЕТ: Задач всего: 31 [matrix.tasks.total].',
+            model='mock-model', prompt_tokens=10, completion_tokens=5,
+            latency_ms=1,
+        )])
         result = rag_answer(
             self.question,
             project_id=self.project_a.pk,
@@ -236,18 +265,39 @@ class RagAnswerTests(TestCase):
 
         self.assertEqual(result['sources'], [])
         user_message = llm.calls[0]['messages'][-1]['content']
-        # Список — после агрегатов, формат строки «источник → цель — статус».
+        # Агрегаты — раньше построчных фактов.
         self.assertLess(
-            user_message.index('Задач всего'),
-            user_message.index('Задания:'),
+            user_message.index('"id": "matrix.tasks.total"'),
+            user_message.index('"id": "matrix.row.a"'),
         )
-        self.assertIn('- АР → КР — В работе', user_message)
-        self.assertIn('Задач всего: 31', user_message)
+        self.assertIn(
+            '{"id": "matrix.tasks.total", "label": "Задач всего", '
+            '"value": 31, "unit": "задач", '
+            '"source": "tasks_matrix_for_project", "kind": "count"}',
+            user_message,
+        )
+        self.assertEqual(
+            user_message.count('"id": "matrix.row.'), 30,
+        )
+        self.assertIn(
+            '"label": "Задание АР → КР", "value": "АР → КР — В работе", '
+            '"unit": "", "source": "DesignTask", "kind": "text"',
+            user_message,
+        )
         # 31-е задание за лимитом; CANCELLED и пара с COMMON — вне списка.
-        self.assertIn('…и ещё 1', user_message)
-        self.assertNotIn('- КР → АР — Черновик', user_message)
+        self.assertIn(
+            '{"id": "matrix.rows.hidden", '
+            '"label": "Заданий сверх лимита списка", "value": 1, '
+            '"unit": "заданий", '
+            '"source": "tasks_matrix_for_project", "kind": "count"}',
+            user_message,
+        )
+        self.assertNotIn('КР → АР', user_message)
         self.assertNotIn('Отменено', user_message)
-        self.assertNotIn('АР → COMMON', user_message)
+        self.assertNotIn('COMMON', user_message)
+        self.assertNotIn('…и ещё', user_message)
+        self.assertEqual(result['number_check']['status'], 'verified')
+        self.assertTrue(result['number_check']['ok'])
 
     def test_project_scope_requires_project_context(self):
         internal = self._internal_doc(
