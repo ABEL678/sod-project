@@ -3,10 +3,18 @@
 ``collect_finding(task)`` — единственная точка записи:
 - идемпотентность: если по задаче уже есть Finding, повторный запуск
   возвращает его без новых LLM-вызовов и без дублей (стратегия «одна задача →
-  одна находка», проверка ``Finding.objects.filter(task=task)``);
-- сборщик (``collector.collect_evidence``) → при отказе/абстенции Finding с
-  кандидатом ``insufficient_data`` и машинной причиной, верификатор не
-  вызывается (положительный вывод уже невозможен);
+  одна находка», проверка ``Finding.objects.filter(task=task)``); идемпотентность
+  относится к сохранённым кандидатам, а не к инфраструктурным сбоям;
+- сборщик (``collector.collect_evidence``) → при отказе/абстенции по существу
+  Finding с кандидатом ``insufficient_data`` и машинной причиной, верификатор
+  не вызывается (положительный вывод уже невозможен);
+- инфраструктурный сбой (``llm_error``, ``retrieval_failed``,
+  ``llm_limit_stopped`` — у сборщика или верификатора) Finding НЕ создаёт:
+  временный сбой → ``FindingInfrastructureError`` (повторяемая ошибка для S-14:
+  ``queued`` до ``max_attempts``, затем ``failed`` + ``manual_review_required``
+  + ``attempts_exhausted``), срабатывание лимита S-02 → ``ManualReviewRequired``
+  сразу (``failed`` + ``manual_review``), LLM не повторяется. Журнал LLMCallLog
+  хранит причину (``stopped``/``error``);
 - при выводе сборщика ищется независимый верификатор (``resolve_verifier``):
   нет утверждённой выдачи/должности/скилла → ``insufficient_data`` +
   ``verifier_unavailable`` + ручная проверка; расхождение/абстенция
@@ -36,6 +44,7 @@ from institute.domain.services.collector import (
 from institute.domain.services.dispatcher import (
     ManualReviewRequired,
     NonRetryableReviewError,
+    ReviewExecutionError,
 )
 from institute.domain.services.review import save_finding
 from institute.domain.services.verifier import (
@@ -47,7 +56,52 @@ from institute.domain.services.verifier import (
 logger = logging.getLogger(__name__)
 
 #: Причины, требующие явной передачи человеку (ручная проверка).
-MANUAL_REVIEW_EXACT = ('task_budget_exceeded', 'task_time_exceeded')
+#: Инфраструктурные коды (``llm_error``/``retrieval_failed``/``llm_limit_stopped``)
+#: в новых Finding не пишутся, но старые записи с ними не должны закрывать
+#: задачу тихим ``done`` — требуют ручной проверки.
+MANUAL_REVIEW_EXACT = (
+    'task_budget_exceeded',
+    'task_time_exceeded',
+    'llm_limit_stopped',
+    'llm_error',
+    'retrieval_failed',
+)
+
+#: Инфраструктурные причины: временный сбой — повтор по S-14 (Finding не создаётся).
+INFRA_RETRYABLE = ('llm_error', 'retrieval_failed')
+#: Срабатывание лимита S-02: немедленная ручная доработка, LLM не повторяется.
+INFRA_MANUAL_REVIEW = ('llm_limit_stopped',)
+
+
+class FindingInfrastructureError(ReviewExecutionError):
+    """Временный инфраструктурный сбой сбора/проверки: Finding не создан.
+
+    S-14 трактует как повторяемую ошибку: задача возвращается в ``queued``,
+    пока ``attempts < max_attempts``; при исчерпании — ``failed`` +
+    ``manual_review_required=True`` + ``failure_reason='attempts_exhausted'``.
+    """
+
+    def __init__(self, reason: str, *, stage: str = 'collector'):
+        self.reason = reason
+        self.stage = stage
+        super().__init__(
+            f'Инфраструктурный сбой ({stage}): {reason}; Finding не создан, '
+            'требуется повтор после восстановления.'
+        )
+
+
+def _raise_infrastructure_failure(reason: str, *, stage: str) -> None:
+    """Инфраструктурный сбой не сохраняет Finding и не закрывает задачу как done."""
+    code = (reason or '').strip()
+    if code in INFRA_MANUAL_REVIEW:
+        raise ManualReviewRequired(
+            f'Сработал лимит S-02 ({stage}: {code}) — требуется ручная доработка; '
+            'Finding не создан, LLM не повторяется.'
+        )
+    # Временные инфраструктурные коды (INFRA_RETRYABLE) и неизвестный сбой —
+    # повторяемая ошибка S-14 (Finding не создан).
+    retryable = code if code in INFRA_RETRYABLE else (code or 'infrastructure_error')
+    raise FindingInfrastructureError(retryable, stage=stage)
 
 
 def requires_manual_review(reason: str) -> bool:
@@ -155,6 +209,9 @@ def collect_finding(
         now=now,
     )
 
+    if collector_result.infra_failure:
+        _raise_infrastructure_failure(collector_result.infra_failure, stage='collector')
+
     if collector_result.status == CANDIDATE_INSUFFICIENT:
         reason = collector_result.abstention_reason or 'insufficient_data'
         draft = _build_draft(collector_result, None, reason)
@@ -195,6 +252,8 @@ def collect_finding(
         llm_provider=verifier_provider,
         now=now,
     )
+    if verifier_result.infra_failure:
+        _raise_infrastructure_failure(verifier_result.infra_failure, stage='verifier')
     if (
         verifier_result.status != collector_result.status
         or verifier_result.status == CANDIDATE_INSUFFICIENT
@@ -269,7 +328,10 @@ def review_executor(
 
 
 __all__ = [
+    'INFRA_MANUAL_REVIEW',
+    'INFRA_RETRYABLE',
     'MANUAL_REVIEW_EXACT',
+    'FindingInfrastructureError',
     'ReviewOutcome',
     'collect_finding',
     'requires_manual_review',

@@ -187,6 +187,11 @@ def lexical_retrieve_fragments(task, question: str, top_k: int = DEFAULT_TOP_K) 
       ``visibility_filter`` (global + своя компания + свой проект);
     - релевантность — пересечение токенов вопроса и текста фрагмента;
       нет пересечений — фрагмент не попадает в контекст.
+
+    Пул кандидатов не обрезается до ранжирования: проектные чанки берутся все
+    в границах документа+версии задачи, внутренние — по SQL-префильтру «любой
+    токен вопроса» (надмножество релевантных), без среза токенов и строк.
+    Ограничение до ``top_k`` применяется только после точной оценки.
     """
     from ai_checks.adapters.vector_pg import visibility_filter
     from ai_checks.domain.models import InternalChunk, ProjectDocumentChunk
@@ -205,16 +210,15 @@ def lexical_retrieve_fragments(task, question: str, top_k: int = DEFAULT_TOP_K) 
             document__is_deleted=False,
         )
         .select_related('document', 'version', 'section')
-        .order_by('seq')[:500]
+        .order_by('seq')
     )
     for chunk in project_chunks:
         score = _overlap_score(tokens, chunk.text)
         if score > 0:
             scored.append((score, 0, _fragment_from_project_chunk(chunk, 0, score)))
 
-    token_list = sorted(tokens)[:12]
     text_filter = Q()
-    for token in token_list:
+    for token in sorted(tokens):
         text_filter |= Q(text__icontains=token)
     internal_qs = (
         InternalChunk.objects
@@ -224,7 +228,7 @@ def lexical_retrieve_fragments(task, question: str, top_k: int = DEFAULT_TOP_K) 
         }))
         .filter(text_filter)
         .select_related('document')
-        .order_by('document_id', 'seq')[:200]
+        .order_by('document_id', 'seq')
     )
     for chunk in internal_qs:
         score = _overlap_score(tokens, chunk.text)
@@ -529,6 +533,10 @@ def evaluate_verdict(
     фрагменте, однозначно привязана к месту, хэш/реквизиты полны, OCR не
     шумный и нет конфликта. Иначе — ``insufficient_data`` с машинным кодом
     причины (``abstention_reason``).
+
+    Для проектного фрагмента ``parsed_text`` обязателен: без разобранного
+    текста версии нельзя подтвердить, что цитата есть в документе, — это
+    отдельная абстенция ``parsed_text_missing`` (консервативно, без вывода).
     """
     fragments = tuple(fragments)
     if verdict.status == 'invalid':
@@ -574,7 +582,11 @@ def evaluate_verdict(
         )
     fragment = resolution.matches[0]
     citation = build_citation(quote, fragment)
-    if fragment.source_type == 'project' and parsed_text is not None:
+    if fragment.source_type == 'project':
+        if parsed_text is None:
+            return VerdictEvaluation(
+                CANDIDATE_INSUFFICIENT, citation, (), 'parsed_text_missing',
+            )
         if quote not in parsed_text:
             return VerdictEvaluation(
                 CANDIDATE_INSUFFICIENT, citation, (), 'quote_not_in_parsed_version',

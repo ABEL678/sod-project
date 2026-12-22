@@ -22,6 +22,12 @@
    фрагментах, реквизиты/страница/раздел/хэш строятся заново из чанка
    (``evidence.evaluate_verdict``). Любой дефект → ``insufficient_data``.
 
+Инфраструктурный сбой (``retrieval_failed``, ``llm_error``, ``llm_limit_stopped``)
+— НЕ абстенция по существу: результат помечается ``infra_failure``, и
+``pipeline.collect_finding`` не сохраняет по нему Finding (чтобы повтор после
+восстановления мог завершиться успешно). Временные сбои повторяются по
+политике S-14, срабатывание лимита S-02 — немедленная ручная доработка.
+
 Модуль не пишет в Issue/Document/DocumentVersion и не меняет статусы: создание
 Finding выполняет ``institute.domain.services.pipeline.collect_finding`` через
 валидатор S-12/S-13 (``review.save_finding``).
@@ -44,6 +50,7 @@ from institute.domain.findings import (
     CANDIDATE_INSUFFICIENT,
     CANDIDATE_NOT_CONFIRMED,
 )
+from institute.domain.invariants import ensure_agent_action_allowed
 from institute.domain.models import (
     GrantStatus,
     Position,
@@ -132,6 +139,8 @@ class CollectorResult:
     call_log_id: int | None = None
     fragments: tuple[SourceFragment, ...] = ()
     parsed_text: str | None = None
+    #: Код инфраструктурного сбоя (не абстенция по существу) или ''.
+    infra_failure: str = ''
 
 
 def _correlation_ids(task) -> tuple[str, str]:
@@ -296,9 +305,9 @@ def collect_evidence(
             )
         else:
             fragments = lexical_retrieve_fragments(task, ctx.question, limit)
-    except Exception as exc:  # noqa: BLE001 — поиск не удался: честная абстенция
+    except Exception as exc:  # noqa: BLE001 — поиск не удался: инфраструктурный сбой
         logger.warning('S-15: поиск фрагментов задачи #%s не удался: %s', task.pk, exc)
-        return _abstain(result, 'retrieval_failed')
+        return _abstain(result, 'retrieval_failed', infra_failure='retrieval_failed')
     result.fragments = tuple(fragments)
     if not fragments:
         return _abstain(result, 'no_relevant_fragment')
@@ -308,6 +317,8 @@ def collect_evidence(
     if task_time_exceeded(task, now=now):
         return _abstain(result, 'task_time_exceeded')
 
+    # S-13 (И1): хук агентского действия до вызова LLM/провайдера.
+    ensure_agent_action_allowed('use_llm')
     provider = llm_provider
     if provider is None:
         from ai_checks.adapters.llm_http import get_llm_provider
@@ -326,9 +337,9 @@ def collect_evidence(
     )
     result.call_log_id = log.pk if log is not None else None
     if violation is not None:
-        return _abstain(result, 'llm_limit_stopped')
+        return _abstain(result, 'llm_limit_stopped', infra_failure='llm_limit_stopped')
     if error is not None or response is None:
-        return _abstain(result, 'llm_error')
+        return _abstain(result, 'llm_error', infra_failure='llm_error')
     if task_budget_exceeded(task):
         return _abstain(result, 'task_budget_exceeded')
 
