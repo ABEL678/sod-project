@@ -27,7 +27,13 @@ from institute.domain.services.evidence import (
     SourceFragment,
     lexical_retrieve_fragments,
 )
-from institute.domain.services.pipeline import collect_finding
+from institute.domain.services.dispatcher import ManualReviewRequired
+from institute.domain.services.pipeline import (
+    FindingInfrastructureError,
+    collect_finding,
+    requires_manual_review,
+    review_executor,
+)
 from institute.domain.services.verifier import VERIFIER_INSTRUCTION_REF
 from institute.tests import db_helpers
 from institute.tests.collector_fixtures import (
@@ -490,30 +496,133 @@ class CollectorLimitsTests(CollectorBase):
         self.assertEqual(LLMCallLog.objects.count(), 1)
 
     @override_settings(AI_LLM_MAX_CALL_COST_USD=-1)
-    def test_global_limit_stops_before_provider_call(self):
+    def test_global_limit_stops_before_provider_call_to_manual_review(self):
         collector = ScriptedProvider([confirmed(self.quote)])
-        outcome = collect_finding(self.task, collector_provider=collector)
-        finding = outcome.finding
-        self.assertEqual(finding.abstention_reason, 'llm_limit_stopped')
-        self.assertEqual(finding.candidate_status, CANDIDATE_INSUFFICIENT)
+        with self.assertRaises(ManualReviewRequired) as ctx:
+            collect_finding(self.task, collector_provider=collector)
+        self.assertIn('llm_limit_stopped', str(ctx.exception))
         self.assertEqual(collector.calls, [])
+        # Инфраструктурный стоп не фиксирует insufficient_data в Finding.
+        self.assertFalse(Finding.objects.exists())
         log = LLMCallLog.objects.get()
         self.assertEqual(log.status, 'stopped')
         self.assertEqual(log.stop_reason, 'invalid_limit')
         self.assertEqual(log.correlation_id, f'review-{self.task.pk}-collector')
         self.assertEqual(log.purpose, 'finding_collector')
-        self.assertFalse(outcome.manual_review_required)
+        # Причина лимита остаётся ручной проверкой и для старых Finding с ней.
+        self.assertTrue(requires_manual_review('llm_limit_stopped'))
+        self.assertTrue(requires_manual_review('llm_error'))
+        self.assertTrue(requires_manual_review('retrieval_failed'))
 
-    def test_provider_error_is_logged_and_abstains(self):
+    def test_provider_error_is_not_final_and_retry_after_recovery_succeeds(self):
         collector = ScriptedProvider([RuntimeError('сбой провайдера (фикстура)')])
-        outcome = collect_finding(self.task, collector_provider=collector)
-        self.assertEqual(outcome.finding.abstention_reason, 'llm_error')
-        self.assertEqual(outcome.finding.candidate_status, CANDIDATE_INSUFFICIENT)
+        with self.assertRaises(FindingInfrastructureError) as ctx:
+            collect_finding(self.task, collector_provider=collector)
+        self.assertEqual(ctx.exception.reason, 'llm_error')
+        self.assertEqual(ctx.exception.stage, 'collector')
+        self.assertFalse(Finding.objects.exists())
         self.assertEqual(len(collector.calls), 1)
         log = LLMCallLog.objects.get()
         self.assertEqual(log.status, 'error')
         self.assertEqual(log.purpose, 'finding_collector')
         self.assertIn('сбой провайдера', log.error_message)
+        # Провайдер восстановился — повтор по той же задаче создаёт результат:
+        # идемпотентность не заморожена инфраструктурным сбоем.
+        self.make_verifier_registry()
+        recovered = ScriptedProvider([confirmed(self.quote)])
+        verifier = ScriptedProvider([confirmed(self.quote)], model='test-model-verify')
+        outcome = collect_finding(
+            self.task, collector_provider=recovered, verifier_provider=verifier,
+        )
+        self.assertFalse(outcome.manual_review_required)
+        self.assertEqual(outcome.finding.candidate_status, 'confirmed')
+        self.assertEqual(Finding.objects.filter(task=self.task).count(), 1)
+
+    def test_provider_timeout_is_infrastructure_error_not_final(self):
+        collector = ScriptedProvider([TimeoutError('превышен таймаут провайдера')])
+        direct = collect_evidence(
+            self.task, llm_provider=ScriptedProvider([TimeoutError('таймаут')]),
+        )
+        self.assertEqual(direct.status, CANDIDATE_INSUFFICIENT)
+        self.assertEqual(direct.abstention_reason, 'llm_error')
+        self.assertEqual(direct.infra_failure, 'llm_error')
+        with self.assertRaises(FindingInfrastructureError) as ctx:
+            collect_finding(self.task, collector_provider=collector)
+        self.assertEqual(ctx.exception.reason, 'llm_error')
+        self.assertFalse(Finding.objects.exists())
+        logs = list(LLMCallLog.objects.order_by('pk'))
+        self.assertEqual(len(logs), 2)
+        for log in logs:
+            self.assertEqual(log.status, 'error')
+            self.assertEqual(log.purpose, 'finding_collector')
+        self.assertIn('таймаут', logs[1].error_message)
+
+    def test_retrieval_failure_is_infrastructure_not_final(self):
+        def broken_retriever(**kwargs):
+            raise RuntimeError('поиск недоступен (фикстура)')
+
+        collector = ScriptedProvider([confirmed(self.quote)])
+        result = collect_evidence(
+            self.task, llm_provider=collector, retriever=broken_retriever,
+        )
+        self.assertEqual(result.status, CANDIDATE_INSUFFICIENT)
+        self.assertEqual(result.abstention_reason, 'retrieval_failed')
+        self.assertEqual(result.infra_failure, 'retrieval_failed')
+        self.assertEqual(collector.calls, [])
+        with self.assertRaises(FindingInfrastructureError) as ctx:
+            collect_finding(
+                self.task, collector_provider=collector, retriever=broken_retriever,
+            )
+        self.assertEqual(ctx.exception.reason, 'retrieval_failed')
+        self.assertFalse(Finding.objects.exists())
+        self.assertEqual(LLMCallLog.objects.count(), 0)
+        # Поиск восстановлен — повтор по той же задаче успешен.
+        self.make_verifier_registry()
+        verifier = ScriptedProvider([confirmed(self.quote)], model='test-model-verify')
+        outcome = collect_finding(
+            self.task, collector_provider=collector, verifier_provider=verifier,
+        )
+        self.assertFalse(outcome.manual_review_required)
+        self.assertEqual(outcome.finding.candidate_status, 'confirmed')
+
+    def test_task_time_exceeded_is_manual_and_llm_not_repeated(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        self.make_verifier_registry()
+        self.task.time_limit_seconds = 1
+        self.task.started_at = timezone.now() - timedelta(seconds=30)
+        self.task.save(update_fields=['time_limit_seconds', 'started_at'])
+        collector = ScriptedProvider([confirmed(self.quote)])
+        outcome = collect_finding(self.task, collector_provider=collector)
+        finding = outcome.finding
+        self.assertEqual(finding.abstention_reason, 'task_time_exceeded')
+        self.assertEqual(finding.candidate_status, CANDIDATE_INSUFFICIENT)
+        self.assertTrue(outcome.manual_review_required)
+        self.assertEqual(collector.calls, [])
+        self.assertFalse(LLMCallLog.objects.exists())
+        # Повтор не вызывает LLM: Finding уже сохранён и помечен ручной проверкой.
+        again = collect_finding(self.task, collector_provider=collector)
+        self.assertTrue(again.manual_review_required)
+        self.assertEqual(again.finding.pk, finding.pk)
+        self.assertEqual(collector.calls, [])
+        with self.assertRaises(ManualReviewRequired):
+            review_executor(self.task, collector_provider=collector)
+        self.assertEqual(collector.calls, [])
+        self.assertEqual(Finding.objects.filter(task=self.task).count(), 1)
+
+    def test_task_budget_exceeded_still_raises_manual_review_from_executor(self):
+        LLMCallLog.objects.create(
+            provider='scripted', model='test-model-primary', purpose='rag_answer',
+            cost_est=Decimal('200.00'), cost_status='priced',
+            correlation_id=f'review-{self.task.pk}-collector',
+            company_id=self.document.project.company_id,
+        )
+        collector = ScriptedProvider([confirmed(self.quote)])
+        with self.assertRaises(ManualReviewRequired):
+            review_executor(self.task, collector_provider=collector)
+        self.assertEqual(collector.calls, [])
 
 
 __all__ = ['CollectorPositiveTests', 'CollectorAbstentionTests', 'CollectorCitationTests']
