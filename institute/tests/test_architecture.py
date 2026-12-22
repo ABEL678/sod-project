@@ -43,6 +43,14 @@ BANNED_MUTATING_METHODS = frozenset({
     'update_or_create', 'get_or_create',
 })
 BANNED_MODULES = frozenset({'subprocess'})
+#: Корни модулей проектных данных: их импорт в institute запрещён как класс.
+BANNED_IMPORT_ROOTS = frozenset({'issues', 'storage'})
+#: Последние сегменты переменных-ссылок на проектные данные (включая
+#: отношения вида ``task.issue``/``task.document``).
+BANNED_MUTATION_LEAVES = frozenset({
+    'issue', 'issues', 'document', 'documents', 'document_version', 'doc',
+})
+GETATTR_FUNCS = frozenset({'getattr', 'setattr', 'delattr'})
 
 PURE_DOMAIN_FILES = (
     'institute/domain/__init__.py',
@@ -54,64 +62,189 @@ PURE_DOMAIN_FILES = (
 )
 
 
-def _dotted(node) -> str:
-    parts: list[str] = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        parts.append(node.id)
-        return '.'.join(reversed(parts))
-    return ''
+def _is_project_data_base(name: str) -> bool:
+    """Имя/цепочка ссылается на проектные данные (Issue/Document) или их части."""
+    if not name:
+        return False
+    if name in BANNED_MUTATION_BASES:
+        return True
+    return name.rsplit('.', 1)[-1] in BANNED_MUTATION_LEAVES
 
 
 def scan_source(source: str, rel: str) -> list[str]:
-    """Вернуть список нарушений барьера И1 для исходника ``source``."""
+    """Вернуть список нарушений барьера И1 для исходника ``source``.
+
+    Сканер строит таблицу связывания имён (``import ... as``,
+    ``from ... import ... as``, локальные алиасы-присваивания) и разворачивает
+    цепочки атрибутов/вызовов, поэтому обход через ``as``-алиасы, модульные
+    алиасы, ``getattr``/``setattr``, ``apps.get_model`` и
+    ``importlib.import_module`` детектируется. Чтение через разрешённые
+    отношения (``task.issue.status``) и ORM института не блокируется.
+    """
     tree = ast.parse(source)
     violations: list[str] = []
-    for node in ast.walk(tree):
+    scopes: list[dict[str, str]] = [{}]
+
+    def add(message: str) -> None:
+        violations.append(f'{rel}:{message}')
+
+    def lookup(name: str) -> str:
+        for scope in reversed(scopes):
+            if name in scope:
+                return scope[name]
+        return name
+
+    def resolve(node) -> str:
+        if isinstance(node, ast.Name):
+            return lookup(node.id)
+        if isinstance(node, ast.Attribute):
+            base = resolve(node.value)
+            return f'{base}.{node.attr}' if base else ''
         if isinstance(node, ast.Call):
-            name = _dotted(node.func)
-            leaf = name.rsplit('.', 1)[-1] if name else (
-                node.func.id if isinstance(node.func, ast.Name) else ''
+            base = resolve(node.func)
+            return f'{base}()' if base else ''
+        return ''
+
+    def tail(name: str) -> str:
+        return name.rsplit('.', 1)[-1] if name else ''
+
+    def visit_import(node: ast.Import) -> None:
+        for alias in node.names:
+            root = alias.name.split('.')[0]
+            bound = alias.asname or root
+            scopes[-1][bound] = alias.name if alias.asname else root
+            if root in BANNED_MODULES:
+                add(f'{node.lineno}: импорт {alias.name}')
+            if root in BANNED_IMPORT_ROOTS:
+                add(f'{node.lineno}: импорт модуля проектных данных {alias.name}')
+
+    def visit_import_from(node: ast.ImportFrom) -> None:
+        module = node.module or ''
+        root = module.split('.')[0]
+        if root in BANNED_MODULES:
+            add(f'{node.lineno}: импорт из {module}')
+        if root in BANNED_IMPORT_ROOTS:
+            add(f'{node.lineno}: импорт из модуля проектных данных {module}')
+        for alias in node.names:
+            if alias.name == '*':
+                continue
+            full = f'{module}.{alias.name}' if module and not node.level else alias.name
+            bound = alias.asname or alias.name
+            scopes[-1][bound] = full
+
+    def visit_call(node: ast.Call) -> None:
+        name = resolve(node.func)
+        leaf = tail(name)
+        base = name.rsplit('.', 1)[0] if '.' in name else ''
+        is_bare = isinstance(node.func, ast.Name)
+        if leaf in BANNED_CALL_NAMES and leaf not in (
+            'eval', 'exec', 'compile', '__import__',
+        ):
+            add(f'{node.lineno}: запрещённый вызов {name or leaf}()')
+        elif leaf in ('eval', 'exec', 'compile', '__import__') and (
+            base in ('', 'builtins') or (is_bare and name == leaf)
+        ):
+            add(f'{node.lineno}: запрещённый вызов {name or leaf}()')
+        if name in BANNED_ATTRIBUTE_CALLS:
+            add(f'{node.lineno}: запрещённый вызов {name}()')
+        if leaf == 'import_module' and base in ('importlib', ''):
+            add(f'{node.lineno}: динамический импорт {name}()')
+        if leaf == 'get_model':
+            # apps.get_model('issues', 'Issue') и прочие динамические резолвы.
+            add(f'{node.lineno}: динамический доступ к модели {name or leaf}()')
+        if leaf in GETATTR_FUNCS and base in ('', 'builtins'):
+            target = node.args[0] if node.args else None
+            attr_node = node.args[1] if len(node.args) > 1 else None
+            target_name = resolve(target) if target is not None else ''
+            attr = (
+                attr_node.value
+                if isinstance(attr_node, ast.Constant) and isinstance(attr_node.value, str)
+                else None
             )
-            is_bare = isinstance(node.func, ast.Name)
-            if leaf in BANNED_CALL_NAMES and leaf not in ('eval', 'exec', 'compile', '__import__'):
-                violations.append(f'{rel}:{node.lineno}: запрещённый вызов {name or leaf}()')
-            elif is_bare and leaf in ('eval', 'exec', 'compile', '__import__'):
-                violations.append(f'{rel}:{node.lineno}: запрещённый вызов {leaf}()')
-            elif name.startswith('builtins.') and leaf in ('eval', 'exec', 'compile', '__import__'):
-                violations.append(f'{rel}:{node.lineno}: запрещённый вызов {name}()')
-            if name in BANNED_ATTRIBUTE_CALLS:
-                violations.append(f'{rel}:{node.lineno}: запрещённый вызов {name}()')
-            if isinstance(node.func, ast.Attribute) and node.func.attr in BANNED_MUTATING_METHODS:
-                base = _dotted(node.func.value)
-                if base in BANNED_MUTATION_BASES:
-                    violations.append(
-                        f'{rel}:{node.lineno}: мутация проектных данных {base}.{node.func.attr}()'
-                    )
-        elif isinstance(node, ast.Attribute) and node.attr == 'objects':
-            base = _dotted(node.value)
-            if base in BANNED_ORM_OBJECTS:
-                violations.append(f'{rel}:{node.lineno}: прямой ORM-доступ {base}.objects')
+            suspicious = False
+            if target_name:
+                if tail(target_name) in BANNED_ORM_OBJECTS:
+                    suspicious = True
+                if target_name.split('.')[0] in BANNED_IMPORT_ROOTS and isinstance(
+                    target, (ast.Name, ast.Attribute),
+                ):
+                    suspicious = True
+                if _is_project_data_base(target_name) and (
+                    attr is None
+                    or attr in BANNED_MUTATING_METHODS
+                    or attr == 'objects'
+                ):
+                    suspicious = True
+                if leaf in ('setattr', 'delattr') and _is_project_data_base(target_name):
+                    suspicious = True
+                if '.objects' in target_name and (
+                    attr is None or attr in BANNED_MUTATING_METHODS
+                ):
+                    suspicious = True
+            elif leaf == 'getattr':
+                suspicious = True
+            if suspicious:
+                add(f'{node.lineno}: динамический доступ/мутация {name or leaf}(...)')
+        if isinstance(node.func, ast.Attribute) and node.func.attr in BANNED_MUTATING_METHODS:
+            mbase = resolve(node.func.value)
+            if _is_project_data_base(mbase):
+                add(
+                    f'{node.lineno}: мутация проектных данных '
+                    f'{mbase}.{node.func.attr}()'
+                )
+
+    def walk(node) -> None:
+        if isinstance(node, ast.Import):
+            visit_import(node)
+            return
+        if isinstance(node, ast.ImportFrom):
+            visit_import_from(node)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for sub in getattr(node, 'decorator_list', []):
+                walk(sub)
+            if isinstance(node, ast.ClassDef):
+                for sub in node.bases:
+                    walk(sub)
+            args = getattr(node, 'args', None)
+            if args is not None:
+                for default in list(args.defaults) + [
+                    d for d in args.kw_defaults if d is not None
+                ]:
+                    walk(default)
+            scopes.append({})
+            for stmt in node.body:
+                walk(stmt)
+            scopes.pop()
+            return
+        if isinstance(node, ast.Call):
+            visit_call(node)
+        elif isinstance(node, ast.Attribute):
+            if node.attr == 'objects':
+                base = resolve(node.value)
+                if tail(base) in BANNED_ORM_OBJECTS:
+                    add(f'{node.lineno}: прямой ORM-доступ {base}.objects')
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
-                if not isinstance(target, ast.Attribute):
-                    continue
-                base = _dotted(target.value)
-                if base in BANNED_MUTATION_BASES:
-                    violations.append(
-                        f'{rel}:{node.lineno}: присваивание {base}.{target.attr}'
-                    )
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split('.')[0] in BANNED_MODULES:
-                    violations.append(f'{rel}:{node.lineno}: импорт {alias.name}')
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ''
-            if module.split('.')[0] in BANNED_MODULES:
-                violations.append(f'{rel}:{node.lineno}: импорт из {module}')
+                if isinstance(target, ast.Attribute):
+                    base = resolve(target.value)
+                    if _is_project_data_base(base):
+                        add(f'{node.lineno}: присваивание {base}.{target.attr}')
+            value = getattr(node, 'value', None)
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(value, (ast.Name, ast.Attribute))
+            ):
+                resolved = resolve(value)
+                if resolved:
+                    scopes[-1][node.targets[0].id] = resolved
+        for child in ast.iter_child_nodes(node):
+            walk(child)
+
+    walk(tree)
     return violations
 
 
@@ -198,13 +331,111 @@ class InvariantI1ArchitectureTests(SimpleTestCase):
         found = scan_source(source, 'institute/domain/synthetic.py')
         self.assertTrue(any('subprocess' in item for item in found), found)
 
+    def test_scanner_detects_import_alias_of_issue_service(self):
+        source = '\n'.join([
+            'from issues.domain.services import update_issue_status as u',
+            'def f(issue):',
+            "    u(None, issue, 'CLOSED')",
+        ])
+        found = scan_source(source, 'institute/domain/synthetic.py')
+        joined = '\n'.join(found)
+        self.assertIn('update_issue_status', joined)
+        self.assertIn('импорт', joined)
+
+    def test_scanner_detects_module_alias_orm_writes(self):
+        source = '\n'.join([
+            'import issues.models as m',
+            'def f(issue):',
+            "    m.Issue.objects.filter(pk=issue.pk).update(status='CLOSED')",
+            "    m.Issue.objects.create(description='x')",
+            '    m.Issue.objects.filter(pk=issue.pk).delete()',
+            '    return m.Issue.objects.none()',
+        ])
+        found = scan_source(source, 'institute/domain/synthetic.py')
+        joined = '\n'.join(found)
+        self.assertIn('issues.models.Issue.objects', joined)
+        self.assertIn('импорт', joined)
+
+    def test_scanner_detects_from_import_alias_and_chain(self):
+        source = '\n'.join([
+            'from storage.domain.models import Document as D',
+            'from issues.domain import services as s',
+            'def f(document):',
+            "    D.objects.filter(pk=document.pk).update(status='DONE')",
+            "    s.update_issue_status(None, document, 'CLOSED')",
+        ])
+        found = scan_source(source, 'institute/domain/synthetic.py')
+        joined = '\n'.join(found)
+        self.assertIn('storage.domain.models.Document.objects', joined)
+        self.assertIn('issues.domain.services.update_issue_status', joined)
+
+    def test_scanner_detects_local_alias_assignment(self):
+        source = '\n'.join([
+            'from issues.models import Issue as I',
+            'def f(issue):',
+            '    alias = I',
+            "    alias.objects.filter(pk=issue.pk).update(status='CLOSED')",
+        ])
+        found = scan_source(source, 'institute/domain/synthetic.py')
+        self.assertTrue(any('objects' in item for item in found), found)
+
+    def test_scanner_detects_dynamic_getattr_get_model_importlib(self):
+        source = '\n'.join([
+            'from django.apps import apps',
+            'import importlib',
+            'def f(issue):',
+            "    getattr(Issue, 'objects').filter(pk=1).update(status='CLOSED')",
+            "    getattr(issue, 'save')()",
+            "    setattr(issue, 'status', 'CLOSED')",
+            "    apps.get_model('issues', 'Issue')",
+            "    importlib.import_module('issues.domain.services')",
+        ])
+        found = scan_source(source, 'institute/domain/synthetic.py')
+        joined = '\n'.join(found)
+        self.assertIn('getattr', joined)
+        self.assertIn('setattr', joined)
+        self.assertIn('get_model', joined)
+        self.assertIn('import_module', joined)
+
+    def test_scanner_detects_aliased_os_system(self):
+        for source in (
+            "import os as o\no.system('echo hi')\n",
+            "from os import system as run\nrun('echo hi')\n",
+            "from subprocess import run as r\nr(['cmd'])\n",
+        ):
+            with self.subTest(source=source):
+                found = scan_source(source, 'institute/domain/synthetic.py')
+                self.assertTrue(found, source)
+
+    def test_scanner_allows_read_only_queries_and_institute_orm(self):
+        source = '\n'.join([
+            'from institute.domain.models import ReviewTask as RT, SkillGrant as G',
+            'def ok(task, skill):',
+            "    tasks = RT.objects.filter(status='running').values_list('issue_id', flat=True)",
+            "    grants = G.objects.filter(skill=skill, status='active')",
+            "    issue_status = task.issue.status",
+            "    rows = RT.objects.filter(pk=task.pk).count()",
+            '    return tasks, grants, issue_status, rows',
+        ])
+        self.assertEqual(scan_source(source, 'institute/domain/synthetic.py'), [])
+
     def test_no_direct_issue_module_orm_in_institute(self):
-        # Ни один модуль института не обращается к Issue/Document через ORM
-        # (только строковые FK и чтение через сервисы/связи).
+        # Ни один модуль института не импортирует issues.*/storage.* (ни
+        # буквально, ни через алиас): только строковые FK и чтение через связи.
         for path, rel in _institute_files():
             text = path.read_text(encoding='utf-8')
-            self.assertNotIn('from issues.models import', text, rel)
-            self.assertNotIn('from storage.domain.models import', text, rel)
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn(
+                            alias.name.split('.')[0], BANNED_IMPORT_ROOTS,
+                            f'{rel}:{node.lineno}: {alias.name}',
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    self.assertNotIn(
+                        (node.module or '').split('.')[0], BANNED_IMPORT_ROOTS,
+                        f'{rel}:{node.lineno}: {node.module}',
+                    )
 
 
 class PureDomainArchitectureTests(SimpleTestCase):
