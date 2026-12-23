@@ -20,9 +20,17 @@ from institute.domain.coordinator_models import (
     SkillRunStep,
     SkillRunStepStatus,
 )
+from institute.domain.eval_models import (
+    EvalCaseResult,
+    EvalRun,
+    EvalRunStatus,
+)
 
 __all__ = [
     'CandidateStatus',
+    'EvalCaseResult',
+    'EvalRun',
+    'EvalRunStatus',
     'Finding',
     'GrantStatus',
     'ImmutableSkillError',

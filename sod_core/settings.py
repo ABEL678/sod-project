@@ -577,6 +577,9 @@ INSTITUTE_COORDINATOR_HEARTBEAT_INTERVAL_SECONDS = env_int('INSTITUTE_COORDINATO
 # Dotted path фабрики LLMProvider(model=..., company=...) для тестов/адаптеров;
 # пусто — штатная ai_checks.adapters.llm_http.get_llm_provider (S-01).
 INSTITUTE_LLM_PROVIDER_FACTORY = os.environ.get('INSTITUTE_LLM_PROVIDER_FACTORY', '')
+# S-35a: каталог замороженных eval-наборов (подкаталог на eval_ref).
+# Пусто — наборы не сконфигурированы, harness отвечает blocked.
+INSTITUTE_EVAL_CATALOG_DIR = os.environ.get('INSTITUTE_EVAL_CATALOG_DIR', '')
 
 USE_I18N = True
 

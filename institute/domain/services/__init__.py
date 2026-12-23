@@ -60,12 +60,27 @@ from institute.domain.services.review import (
     create_review_task,
     save_finding,
 )
+from institute.domain.services.eval_harness import (
+    CallableEvaluator,
+    EvalEvaluator,
+    EvalOutcome,
+    EvaluatorBlocked,
+    HandlerEvaluator,
+    admission_status,
+    run_eval,
+    verify_eval_run,
+)
 
 __all__ = [
+    'CallableEvaluator',
     'DispatchError',
     'DispatchRejected',
     'CoordinatorDenied',
+    'EvalEvaluator',
+    'EvalOutcome',
+    'EvaluatorBlocked',
     'FindingReferenceError',
+    'HandlerEvaluator',
     'ManualReviewRequired',
     'NonRetryableReviewError',
     'RecoveryReport',
@@ -77,6 +92,7 @@ __all__ = [
     'build_step_context',
     'archive_grant',
     'attest_grant',
+    'admission_status',
     'cancel_review_task',
     'cancel_skill_run',
     'claim_review_task',
@@ -107,9 +123,11 @@ __all__ = [
     'review_executor',
     'retire_skill',
     'revoke_grant',
+    'run_eval',
     'save_finding',
     'update_position',
     'update_skill_draft',
     'validate_institute',
     'validate_review_task',
+    'verify_eval_run',
 ]
