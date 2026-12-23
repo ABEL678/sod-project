@@ -46,21 +46,30 @@ def route_mail_classify(*, company_id=None):
 
     Провайдер фиксирован ``local-vllm``: данные писем не покидают контур
     (ПП № 614), модель — ``MAIL_CLASSIFY_LLM_MODEL``. Возвращает
-    ``RouteDecision``; ``RouteDenied`` поднимается вызывающему до вызова
-    провайдера (письмо остаётся человеку, журнал LLMCallLog не пишется).
+    ``(RouteDecision | None, dict | None)``: решение либо отказ
+    ``{'code','message','reasons'}`` (``RouteDenied`` не поднимается наружу:
+    письмо остаётся человеку, журнал LLMCallLog не пишется).
     """
     model = str(
         getattr(settings, 'MAIL_CLASSIFY_LLM_MODEL', '') or MAIL_CLASSIFY_DEFAULT_MODEL
     ).strip()
+    from institute.domain.llm_routing import RouteDenied
     from institute.domain.services.llm_routing_gate import route_for_plain_call
 
-    return route_for_plain_call(
-        purpose='mail_classification',
-        primary_model=model,
-        fallback_model='',
-        company_id=company_id,
-        provider=MAIL_CLASSIFY_PROVIDER,
-    )
+    try:
+        decision = route_for_plain_call(
+            purpose='mail_classification',
+            primary_model=model,
+            fallback_model='',
+            company_id=company_id,
+            provider=MAIL_CLASSIFY_PROVIDER,
+        )
+    except RouteDenied as exc:
+        return None, {
+            'code': exc.code, 'message': exc.message,
+            'reasons': list(exc.reasons),
+        }
+    return decision, None
 
 
 class MailClassifyLLMError(RuntimeError):

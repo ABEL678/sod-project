@@ -435,28 +435,19 @@ def classify_email(
         logger.warning('LLM-сортировка: письмо %s не найдено', email_id)
         return ClassificationOutcome(email_id=email_id, status='missing')
 
-    # S-33: production-путь (provider не передан) идёт через routed-слой —
-    # РФ-only, локальный контур local-vllm, модель из MAIL_CLASSIFY_LLM_MODEL.
-    # Отказ маршрута — до вызова провайдера: письмо остаётся человеку,
-    # журнал LLMCallLog не пишется.
+    # S-33: production-путь (provider не передан) — через routed-слой
+    # (РФ-only, local-vllm); отказ — до провайдера, письмо остаётся человеку.
     route = None
     if provider is None:
-        from institute.domain.llm_routing import RouteDenied
         from mail.adapters.classify_llm import route_mail_classify
 
-        try:
-            route = route_mail_classify(company_id=email.company_id)
-        except RouteDenied as exc:
-            logger.warning(
-                'LLM-сортировка письма %s остановлена маршрутом (%s): '
-                'требуется ручная проверка',
-                email_id, exc.code,
-            )
+        route, denied = route_mail_classify(company_id=email.company_id)
+        if denied is not None:
+            logger.warning('LLM-сортировка письма %s остановлена маршрутом (%s): '
+                           'требуется ручная проверка', email_id, denied['code'])
             return ClassificationOutcome(
-                email_id=email_id,
-                status='route_denied',
-                error=exc.message[:500],
-                extra={'route_reason': exc.code, 'reasons': list(exc.reasons)},
+                email_id=email_id, status='route_denied', error=denied['message'][:500],
+                extra={'route_reason': denied['code'], 'reasons': denied['reasons']},
             )
 
     if provider is None:
