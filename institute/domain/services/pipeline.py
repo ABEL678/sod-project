@@ -40,6 +40,7 @@ from institute.domain.services.collector import (
     CollectorRefusedError,
     CollectorResult,
     collect_evidence,
+    store_collector_result_cache,
 )
 from institute.domain.services.dispatcher import (
     ManualReviewRequired,
@@ -207,6 +208,9 @@ def collect_finding(
         vector_backend=vector_backend,
         top_k=top_k,
         now=now,
+        # S-32: сборщик пишется в кэш только после успеха всей сверки
+        # (сборщик + верификатор согласны, ручная проверка не нужна).
+        cache_write=False,
     )
 
     if collector_result.infra_failure:
@@ -275,6 +279,9 @@ def collect_finding(
 
     draft = _build_draft(collector_result, verifier_result, '')
     finding = save_finding(task=task, draft=draft)
+    # S-32: кэшируем успешный результат сборщика (тот же ключ, что проверялся
+    # на чтение); неуспешные/ручные/абстенции не кэшируются.
+    store_collector_result_cache(collector_result, task, now=now)
     return ReviewOutcome(
         finding=finding,
         manual_review_required=False,

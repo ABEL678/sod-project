@@ -71,6 +71,13 @@ from institute.domain.services.evidence import (
     task_scope,
     vector_retrieve_fragments,
 )
+from institute.domain.services.cache import (
+    build_collector_cache_inputs,
+    canonical_cache_key,
+    get_cached,
+    sha256_text,
+    store_cached,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +148,127 @@ class CollectorResult:
     parsed_text: str | None = None
     #: Код инфраструктурного сбоя (не абстенция по существу) или ''.
     infra_failure: str = ''
+    #: S-32: результат получен из кэша (LLM не вызывался) и ключ/область кэша.
+    cache_hit: bool = False
+    cache_key: str = ''
+    cache_scope: str = ''
+    company_id: int | None = None
+    project_id: int | None = None
+
+
+_CACHEABLE_STATUSES = (CANDIDATE_CONFIRMED, CANDIDATE_NOT_CONFIRMED)
+
+
+def _citation_payload(citation: Citation) -> dict:
+    return {
+        'quote': citation.quote or '',
+        'norm_document': citation.norm_document or '',
+        'norm_clause': citation.norm_clause or '',
+        'norm_revision': citation.norm_revision or '',
+        'page_number': citation.page_number,
+        'section': citation.section or '',
+        'fragment_hash': citation.fragment_hash or '',
+        'ocr_confidence': citation.ocr_confidence,
+    }
+
+
+def _collector_cache_payload(result: CollectorResult) -> dict:
+    """Безопасный payload кэша сборщика: только статус/цитата/реквизиты/ссылки.
+
+    Сырой ответ LLM, промпт, фрагменты корпуса, ПД и task-специфичные
+    correlation_id/call_log_id сюда НЕ попадают (FR-9).
+    """
+    return {
+        'schema': 'collector.v1',
+        'status': result.status,
+        'citation': _citation_payload(result.citation),
+        'conflicts': list(result.conflicts or ()),
+        'abstention_reason': result.abstention_reason or '',
+        'position_code': result.position_code or '',
+        'model': result.model or '',
+        'skill_ref': result.skill_ref or '',
+        'step_id': result.step_id or '',
+    }
+
+
+def is_cacheable_collector_result(result: CollectorResult) -> bool:
+    """Кэшируется только успешный доказательный результат (не абстенция/сбой)."""
+    return bool(
+        result.status in _CACHEABLE_STATUSES
+        and not result.infra_failure
+        and not result.abstention_reason
+        and not result.conflicts
+        and result.citation.quote
+    )
+
+
+def _collector_result_from_cache(payload, template: CollectorResult) -> CollectorResult | None:
+    """Восстановить результат из безопасного payload; шаблон даёт task-контекст."""
+    if not isinstance(payload, dict) or payload.get('schema') != 'collector.v1':
+        return None
+    status = payload.get('status')
+    if status not in _CACHEABLE_STATUSES:
+        return None
+    data = payload.get('citation')
+    if not isinstance(data, dict):
+        return None
+    try:
+        citation = Citation(
+            quote=str(data.get('quote') or ''),
+            norm_document=str(data.get('norm_document') or ''),
+            norm_clause=str(data.get('norm_clause') or ''),
+            norm_revision=str(data.get('norm_revision') or ''),
+            page_number=data.get('page_number'),
+            section=str(data.get('section') or ''),
+            fragment_hash=str(data.get('fragment_hash') or ''),
+            ocr_confidence=data.get('ocr_confidence'),
+        )
+    except (TypeError, ValueError):
+        return None
+    if not citation.quote:
+        return None
+    return CollectorResult(
+        status=status,
+        citation=citation,
+        conflicts=tuple(str(item) for item in (payload.get('conflicts') or ())),
+        abstention_reason=str(payload.get('abstention_reason') or ''),
+        position_code=str(payload.get('position_code') or template.position_code),
+        model=str(payload.get('model') or template.model),
+        skill_ref=str(payload.get('skill_ref') or template.skill_ref),
+        step_id=str(payload.get('step_id') or template.step_id),
+        correlation_id=template.correlation_id,
+        call_log_id=None,
+        fragments=template.fragments,
+        parsed_text=template.parsed_text,
+        infra_failure='',
+        cache_hit=True,
+        cache_key=template.cache_key,
+        cache_scope=template.cache_scope,
+        company_id=template.company_id,
+        project_id=template.project_id,
+    )
+
+
+def store_collector_result_cache(
+    result: CollectorResult, task, *, ttl_seconds: int | None = None, now=None,
+) -> bool:
+    """Записать успешный результат сборщика в кэш (вызывает pipeline после успеха)."""
+    if not is_cacheable_collector_result(result):
+        return False
+    if not result.cache_key or result.cache_hit:
+        return False
+    try:
+        store_cached(
+            result.cache_key, _collector_cache_payload(result), kind='collector',
+            company_id=result.company_id, project_id=result.project_id,
+            document_id=task.document_id, issue_id=task.issue_id,
+            skill_id=task.skill_id, position_id=task.position_id,
+            access_scope=result.cache_scope, ttl_seconds=ttl_seconds, now=now,
+        )
+        return True
+    except Exception:  # noqa: BLE001 — сбой записи кэша не ломает сверку
+        logger.warning('S-32: не удалось записать кэш сборщика задачи #%s', task.pk, exc_info=True)
+        return False
 
 
 def _correlation_ids(task) -> tuple[str, str]:
@@ -272,6 +400,7 @@ def collect_evidence(
     vector_backend=None,
     top_k: int | None = None,
     now=None,
+    cache_write: bool = True,
 ) -> CollectorResult:
     """Собрать кандидата по задаче: реестр → парсер → корпус → LLM → цитата."""
     ctx = authorize_collector(task)
@@ -283,6 +412,8 @@ def collect_evidence(
         skill_ref=ctx.skill_ref,
         step_id=ctx.step.step_id,
         correlation_id=collector_corr,
+        company_id=ctx.company_id,
+        project_id=ctx.project_id,
     )
 
     parsed, parse_reason = parse_version_document(task, parser)
@@ -319,6 +450,31 @@ def collect_evidence(
 
     # S-13 (И1): хук агентского действия до вызова LLM/провайдера.
     ensure_agent_action_allowed('use_llm')
+    # S-32: ключ кэша строится из фактических входов (вопрос, фрагменты,
+    # снимок версии/скилла, модель, версия промпта, права, поколения).
+    cache_inputs = build_collector_cache_inputs(
+        task, position=ctx.position, skill=ctx.skill, step=ctx.step,
+        model=ctx.model, company_id=ctx.company_id, project_id=ctx.project_id,
+        user=ctx.user, fragments=fragments, parsed_text=result.parsed_text,
+        prompt_version=COLLECTOR_PROMPT_VERSION,
+        prompt_hash=sha256_text(COLLECTOR_SYSTEM_PROMPT),
+    )
+    cache_key = canonical_cache_key(cache_inputs)
+    result.cache_key = cache_key
+    result.cache_scope = cache_inputs.access_scope
+    cached = get_cached(cache_key, now=now)
+    if cached is not None:
+        restored = _collector_result_from_cache(cached, result)
+        if restored is not None:
+            logger.info(
+                'S-32: кэш-хит сборщика задачи #%s (ключ %s…), LLM не вызывается',
+                task.pk, cache_key[:12],
+            )
+            return restored
+        logger.warning(
+            'S-32: некорректная запись кэша сборщика %s… проигнорирована',
+            cache_key[:12],
+        )
     provider = llm_provider
     if provider is None:
         from ai_checks.adapters.llm_http import get_llm_provider
@@ -351,6 +507,8 @@ def collect_evidence(
     result.citation = evaluation.citation
     result.conflicts = evaluation.conflicts
     result.abstention_reason = evaluation.abstention_reason
+    if cache_write:
+        store_collector_result_cache(result, task, now=now)
     return result
 
 
@@ -363,6 +521,8 @@ __all__ = [
     'authorize_collector',
     'build_collector_messages',
     'collect_evidence',
+    'is_cacheable_collector_result',
+    'store_collector_result_cache',
     'task_budget_exceeded',
     'task_spent_cost',
     'task_time_exceeded',
