@@ -22,7 +22,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db.models import Prefetch
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_POST
@@ -34,6 +34,11 @@ from institute.domain.models import CandidateStatus, ReviewTaskStatus
 from institute.domain.services.decisions import (
     get_finding_decisions,
     record_finding_decision,
+)
+from institute.domain.services.report import (
+    REPORT_FORMATS,
+    build_review_report,
+    export_report,
 )
 
 PAGE_SIZE = 20
@@ -294,3 +299,44 @@ def finding_decision(request, pk: int):
     return redirect(
         f"{reverse('institute:finding_detail', args=[finding.pk])}#decisions",
     )
+
+
+# --------------------------------------------------------------------------
+# Экспорт ведомости сверки (S-34, FR-15): DOCX/XLSX/PDF
+# --------------------------------------------------------------------------
+
+REPORT_SCOPES = ('task', 'document', 'project')
+
+
+@_gated
+@require_GET
+def report_download(request, pk: int, fmt: str, scope: str = 'task'):
+    """Скачать ведомость сверки (DOCX/XLSX/PDF) по задаче/документу/проекту.
+
+    GET-only (ничего не пишет, CSRF не нужен); при выключенном
+    ``AI_CHECKS_ENABLED`` — 404 до аутентификации (``_gated``); доступ —
+    S-19 (чужая задача/документ/проект → 404, пользователь без компании →
+    403); ``Content-Disposition`` — безопасное ASCII-имя файла.
+    """
+    access.ensure_panel_access(request.user)
+    if fmt not in REPORT_FORMATS or scope not in REPORT_SCOPES:
+        raise Http404('Формат или область ведомости не поддерживаются.')
+    if scope == 'task':
+        report = build_review_report(pk, request.user, 'task')
+    elif scope == 'document':
+        report = build_review_report(
+            user=request.user, scope='document', document_id=pk,
+        )
+    else:
+        report = build_review_report(
+            user=request.user, scope='project', project_id=pk,
+        )
+    exported = export_report(report, fmt)
+    response = HttpResponse(
+        exported.content, content_type=exported.content_type,
+    )
+    response['Content-Disposition'] = (
+        f'attachment; filename="{exported.filename}"'
+    )
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response
