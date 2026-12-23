@@ -30,6 +30,8 @@ from storage.domain.models import Document
 MIGRATION = ('institute', '0010_findinghumandecision')
 #: S-35a: eval-миграция перенумерована в 0011 и зависит от 0010 (единый head).
 EVAL_MIGRATION = ('institute', '0011_evalrun_evalcaseresult')
+#: S-32: кэш сверки (CacheGeneration/VerificationCacheEntry) — 0012, head один.
+CACHE_MIGRATION = ('institute', '0012_verification_cache')
 
 
 @override_settings(AI_CHECKS_ENABLED=False)
@@ -100,15 +102,19 @@ class FeatureFlagOffTests(InstituteDataTestCase):
         loader = MigrationLoader(connection, ignore_no_migrations=True)
         self.assertIn(MIGRATION, loader.disk_migrations)
         self.assertIn(EVAL_MIGRATION, loader.disk_migrations)
-        self.assertEqual(loader.graph.leaf_nodes('institute'), [EVAL_MIGRATION])
+        self.assertIn(CACHE_MIGRATION, loader.disk_migrations)
+        self.assertEqual(loader.graph.leaf_nodes('institute'), [CACHE_MIGRATION])
         applied = MigrationRecorder(connection).applied_migrations()
         self.assertIn(MIGRATION, applied)
         self.assertIn(EVAL_MIGRATION, applied)
+        self.assertIn(CACHE_MIGRATION, applied)
         tables = connection.introspection.table_names()
         for table in (
             'institute_findinghumandecision',
             'institute_evalrun',
             'institute_evalcaseresult',
+            'institute_cachegeneration',
+            'institute_verificationcacheentry',
         ):
             self.assertIn(table, tables)
         # Схема/слой данных от фича-флага не зависит: запись сервисом (не

@@ -29,8 +29,13 @@ from institute.domain.eval_models import (
     EvalRun,
     EvalRunStatus,
 )
+from institute.domain.cache_models import (
+    CacheGeneration,
+    VerificationCacheEntry,
+)
 
 __all__ = [
+    'CacheGeneration',
     'CandidateStatus',
     'EvalCaseResult',
     'EvalRun',
@@ -52,4 +57,5 @@ __all__ = [
     'SkillRunStepStatus',
     'SkillStatus',
     'SkillStep',
+    'VerificationCacheEntry',
 ]
