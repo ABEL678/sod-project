@@ -14,6 +14,8 @@ durable фиксируется намерение вызвать модель (�
 
 from __future__ import annotations
 
+import hashlib
+
 from django.db import transaction
 
 from institute.domain.coordinator_models import (
@@ -25,6 +27,31 @@ from institute.domain.coordinator_models import (
 
 LLM_RESULT_LOST = 'llm_result_lost'
 LLM_OUTCOME_UNKNOWN = 'llm_outcome_unknown'
+
+
+def prompt_version_for_log(prompt_ref: str) -> str:
+    """Версия промпта в LLMCallLog (≤50): длинный ref — префикс + sha256."""
+    ref = prompt_ref or ''
+    if len(ref) <= 50:
+        return ref
+    digest = hashlib.sha256(ref.encode('utf-8')).hexdigest()[:16]
+    return f'{ref[:33]}:{digest}'
+
+
+def llm_step_fields(log) -> dict:
+    """Поля трассы шага из записи LLMCallLog (S-01/S-02)."""
+    if log is None:
+        return {}
+    return {
+        'model': (getattr(log, 'model', '') or '')[:128],
+        'provider': (getattr(log, 'provider', '') or '')[:50],
+        'prompt_tokens': int(getattr(log, 'prompt_tokens', 0) or 0),
+        'completion_tokens': int(getattr(log, 'completion_tokens', 0) or 0),
+        'cost_est': getattr(log, 'cost_est', None),
+        'cost_status': getattr(log, 'cost_status', '') or '',
+        'latency_ms': getattr(log, 'latency_ms', None),
+        'llm_call': log,
+    }
 
 
 def mark_llm_invocation_started(run, step, worker_id: str, attempt: int, now) -> bool:
@@ -77,11 +104,11 @@ def reconcile_stale_llm_step(run, step) -> tuple[str, str]:
     сохранение выполняет вызывающий код в своей транзакции.
     """
     from ai_checks.domain.models import LLMCallLog
-    from institute.domain.services.coordinator import _charge_run, _llm_step_fields
+    from institute.domain.services.coordinator import _charge_run
 
     log = _find_invocation_log(run, step)
     if log is not None:
-        for name, value in _llm_step_fields(log).items():
+        for name, value in llm_step_fields(log).items():
             setattr(step, name, value)
         _charge_run(run, log)
         if getattr(log, 'status', '') in (LLMCallLog.Status.OK, LLMCallLog.Status.STOPPED):

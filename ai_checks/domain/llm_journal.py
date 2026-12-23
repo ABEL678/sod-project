@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     'apply_post_call_limits',
     'complete_and_log',
+    'complete_routed',
     'guard_call',
     'new_correlation_id',
     'record_call',
@@ -260,3 +261,35 @@ def complete_and_log(
         company_id=company_id,
     )
     return log, response, violation, None
+
+
+def complete_routed(
+    provider_factory,
+    messages: list[dict],
+    *,
+    route,
+    purpose: str,
+    prompt_version: str,
+    user=None,
+    company_id=None,
+    correlation_id: str = '',
+):
+    """S-33: хук routed-вызова для путей вне института (RAG/отчёты/почта).
+
+    ``route`` — решение маршрутизатора (``RouteDecision``: ``model``,
+    ``provider``) либо исключение маршрутизации (``RouteDenied``) — оно
+    поднимается ДО вызова провайдера. Фабрика провайдера получает выбранную
+    модель; далее — обычный ``complete_and_log`` (guard лимитов S-02 →
+    complete → LLMCallLog → пост-лимиты), без обхода журнала/лимитов.
+    """
+    provider = provider_factory(model=route.model, company=company_id)
+    return complete_and_log(
+        provider,
+        messages,
+        purpose=purpose,
+        prompt_version=prompt_version,
+        model_arg=route.model,
+        user=user,
+        company_id=company_id,
+        correlation_id=correlation_id,
+    )

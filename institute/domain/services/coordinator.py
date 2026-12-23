@@ -73,7 +73,9 @@ from institute.domain.services.coordinator_heartbeat import (
     heartbeat_interval_seconds,
 )
 from institute.domain.services.coordinator_llm_policy import (
+    llm_step_fields as _llm_step_fields,
     mark_llm_invocation_started,
+    prompt_version_for_log as _prompt_version_for_log,
     reconcile_stale_llm_step,
 )
 
@@ -94,16 +96,6 @@ def _step_timeout_seconds() -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return DEFAULT_STEP_TIMEOUT_SECONDS
     return value
-
-
-def _prompt_version_for_log(prompt_ref: str) -> str:
-    """Версия промпта в LLMCallLog (≤50): длинный ref — префикс + sha256, без молчаливого слияния."""
-    ref = prompt_ref or ''
-    if len(ref) <= 50:
-        return ref
-    digest = hashlib.sha256(ref.encode('utf-8')).hexdigest()[:16]
-    return f'{ref[:33]}:{digest}'
-
 
 
 # --------------------------------------------------------------------------
@@ -331,21 +323,6 @@ def _record_step_fail(
 # Исполнение шагов
 # --------------------------------------------------------------------------
 
-def _llm_step_fields(log) -> dict:
-    if log is None:
-        return {}
-    return {
-        'model': (getattr(log, 'model', '') or '')[:128],
-        'provider': (getattr(log, 'provider', '') or '')[:50],
-        'prompt_tokens': int(getattr(log, 'prompt_tokens', 0) or 0),
-        'completion_tokens': int(getattr(log, 'completion_tokens', 0) or 0),
-        'cost_est': getattr(log, 'cost_est', None),
-        'cost_status': getattr(log, 'cost_status', '') or '',
-        'latency_ms': getattr(log, 'latency_ms', None),
-        'llm_call': log,
-    }
-
-
 def _resolve_provider(expected_model: str, company_id):
     """LLMProvider: фабрика из настройки (тесты/адаптеры) или штатная S-01."""
     path = getattr(settings, 'INSTITUTE_LLM_PROVIDER_FACTORY', '')
@@ -448,6 +425,23 @@ def _execute_llm(run, step, worker, attempt, ctx, now_fn, step_timeout, heartbea
         )
     task = ReviewTask.objects.select_related('document__project').get(pk=run.task_id)
     company_id = task.document.project.company_id if task.version_id else None
+    # S-33: маршрут по задаче и классу данных (РФ-only, fallback того же
+    # класса, аттестация S-35a) — до намерения и вызова провайдера.
+    from institute.domain.llm_routing import RouteDenied
+    from institute.domain.services.llm_routing_gate import route_for_task
+
+    try:
+        decision = route_for_task(
+            task, purpose='skill_step', position=run.position,
+            skill=run.skill, grant=run.grant,
+        )
+    except RouteDenied as exc:
+        return _record_step_fail(
+            run.pk, step.pk, worker, attempt, now=now_fn(), retryable=False,
+            reason='llm_route_denied',
+            error=f'S-33: маршрут LLM отклонён ({exc.code}): {exc.message}'[:2000],
+        )
+    expected = decision.model
     try:
         provider = _resolve_provider(expected, company_id)
     except Exception as exc:  # noqa: BLE001 — конфигурация провайдера

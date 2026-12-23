@@ -587,6 +587,36 @@ INSTITUTE_EVAL_CATALOG_DIR = os.environ.get('INSTITUTE_EVAL_CATALOG_DIR', '')
 # в этот маршрут (нет маршрута → стоп + ручная проверка, без fallback).
 INSTITUTE_ROUTE_ENFORCEMENT = env_bool('INSTITUTE_ROUTE_ENFORCEMENT', False)
 
+# S-33 (FR-13/FR-22): реестр допустимых LLM-маршрутов (РФ-only по классу
+# данных). Сердце политики — institute.domain.llm_routing (чистая функция
+# select_route): запись реестра = провайдер + модель + контур резидентности
+# ('rf' | 'local' | 'foreign') + допустимые классы данных (светофор ГИП:
+# green/yellow/red) + необязательные назначения (purposes). Неизвестные
+# провайдер/модель/класс/резидентность/назначение → deny (fail-closed).
+# Дефолт консервативный: только GigaChat (РФ) для всех классов; внешние
+# openai_compatible-эндпоинты НЕ разрешены, пока владелец явно не внесёт
+# РФ-резидентную модель в реестр. Расширение — только правкой этой
+# настройки (или переопределением в конкретном окружении).
+AI_LLM_ROUTING_REGISTRY = [
+    {'provider': 'gigachat', 'model': 'GigaChat-2', 'residency': 'rf',
+     'data_classes': ['green', 'yellow', 'red']},
+    {'provider': 'gigachat', 'model': 'GigaChat-2-Max', 'residency': 'rf',
+     'data_classes': ['green', 'yellow', 'red']},
+    {'provider': 'gigachat', 'model': 'GigaChat-3-Pro', 'residency': 'rf',
+     'data_classes': ['green', 'yellow', 'red']},
+]
+# Объявленные назначения (purpose) маршрутизации; неизвестное — deny.
+AI_LLM_ROUTING_PURPOSES = (
+    'skill_step', 'finding_collector', 'finding_verifier',
+    'rag_answer', 'report_generation', 'mail_classification',
+)
+# Класс данных проекта по умолчанию (консервативно red: пока класс не задан
+# явно через Project.data_security_level ГИП или переопределение, допустимы
+# только РФ/локальные эндпоинты класса red). Неизвестное значение → deny.
+INSTITUTE_LLM_DEFAULT_DATA_CLASS = os.environ.get(
+    'INSTITUTE_LLM_DEFAULT_DATA_CLASS', 'red',
+)
+
 USE_I18N = True
 
 USE_TZ = True

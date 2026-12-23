@@ -483,6 +483,19 @@ def verify_evidence(
     # S-13 (И1): агентские действия до вызова LLM — проверка вывода и сам вызов.
     ensure_agent_action_allowed('verify_finding')
     ensure_agent_action_allowed('use_llm')
+    # S-33: маршрут верификатора по задаче и классу данных (РФ-only,
+    # fallback того же класса, аттестация S-35a) — до кэша и провайдера.
+    # Отказ → ``RouteDenied`` (ручная проверка), провайдер не вызывается.
+    from dataclasses import replace
+
+    from institute.domain.services.llm_routing_gate import route_for_task
+
+    decision = route_for_task(
+        task, purpose='finding_verifier',
+        position=config.position, skill=config.skill,
+    )
+    config = replace(config, model=decision.model)
+    result.model = decision.model
     # S-32: ключ кэша верификатора — чистый контекст (вопрос + источники),
     # отдельная инструкция, модель/должность/скилл/шаг, права, поколения.
     cache_inputs = build_verifier_cache_inputs(

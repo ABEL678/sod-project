@@ -450,11 +450,21 @@ def collect_evidence(
 
     # S-13 (И1): хук агентского действия до вызова LLM/провайдера.
     ensure_agent_action_allowed('use_llm')
+    # S-33: маршрут по задаче и классу данных (РФ-only, fallback того же
+    # класса, аттестация S-35a) — до кэша и до вызова провайдера. Отказ →
+    # ``RouteDenied`` (ручная проверка), провайдер не вызывается.
+    from institute.domain.services.llm_routing_gate import route_for_task
+
+    decision = route_for_task(
+        task, purpose='finding_collector', position=ctx.position, skill=ctx.skill,
+    )
+    routed_model = decision.model
+    result.model = routed_model
     # S-32: ключ кэша строится из фактических входов (вопрос, фрагменты,
     # снимок версии/скилла, модель, версия промпта, права, поколения).
     cache_inputs = build_collector_cache_inputs(
         task, position=ctx.position, skill=ctx.skill, step=ctx.step,
-        model=ctx.model, company_id=ctx.company_id, project_id=ctx.project_id,
+        model=routed_model, company_id=ctx.company_id, project_id=ctx.project_id,
         user=ctx.user, fragments=fragments, parsed_text=result.parsed_text,
         prompt_version=COLLECTOR_PROMPT_VERSION,
         prompt_hash=sha256_text(COLLECTOR_SYSTEM_PROMPT),
@@ -479,14 +489,14 @@ def collect_evidence(
     if provider is None:
         from ai_checks.adapters.llm_http import get_llm_provider
 
-        provider = get_llm_provider(model=ctx.model, company=ctx.company_id)
+        provider = get_llm_provider(model=routed_model, company=ctx.company_id)
     messages = build_collector_messages(ctx.question, fragments)
     log, response, violation, error = llm_journal.complete_and_log(
         provider,
         messages,
         purpose=LLMCallLog.Purpose.FINDING_COLLECTOR,
         prompt_version=COLLECTOR_PROMPT_VERSION,
-        model_arg=ctx.model,
+        model_arg=routed_model,
         user=ctx.user,
         company_id=ctx.company_id,
         correlation_id=collector_corr,

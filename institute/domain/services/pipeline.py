@@ -35,6 +35,7 @@ import logging
 from dataclasses import dataclass
 
 from institute.domain.findings import CANDIDATE_INSUFFICIENT, FindingDraft
+from institute.domain.llm_routing import RouteDenied
 from institute.domain.models import Finding, Position, Skill
 from institute.domain.services.collector import (
     CollectorRefusedError,
@@ -198,20 +199,27 @@ def collect_finding(
                     task.pk, existing.pk)
         return _outcome_for_existing(existing)
 
-    collector_result = collect_evidence(
-        task,
-        llm_provider=collector_provider,
-        retriever=retriever,
-        parser=parser,
-        embedding_service=embedding_service,
-        project_backend=project_backend,
-        vector_backend=vector_backend,
-        top_k=top_k,
-        now=now,
-        # S-32: сборщик пишется в кэш только после успеха всей сверки
-        # (сборщик + верификатор согласны, ручная проверка не нужна).
-        cache_write=False,
-    )
+    try:
+        collector_result = collect_evidence(
+            task,
+            llm_provider=collector_provider,
+            retriever=retriever,
+            parser=parser,
+            embedding_service=embedding_service,
+            project_backend=project_backend,
+            vector_backend=vector_backend,
+            top_k=top_k,
+            now=now,
+            # S-32: сборщик пишется в кэш только после успеха всей сверки
+            # (сборщик + верификатор согласны, ручная проверка не нужна).
+            cache_write=False,
+        )
+    except RouteDenied as exc:
+        # S-33: маршрут LLM по классу данных не разрешён — провайдер не
+        # вызывался, Finding не создаётся, задача сразу на ручную проверку.
+        raise ManualReviewRequired(
+            f'S-33: маршрут LLM отклонён ({exc.code}): {exc.message}'
+        ) from exc
 
     if collector_result.infra_failure:
         _raise_infrastructure_failure(collector_result.infra_failure, stage='collector')
@@ -248,14 +256,21 @@ def collect_finding(
                      'проверка человеком.'),
         )
 
-    verifier_result = verify_evidence(
-        task,
-        collector_result.fragments,
-        collector_result.parsed_text,
-        config=config,
-        llm_provider=verifier_provider,
-        now=now,
-    )
+    try:
+        verifier_result = verify_evidence(
+            task,
+            collector_result.fragments,
+            collector_result.parsed_text,
+            config=config,
+            llm_provider=verifier_provider,
+            now=now,
+        )
+    except RouteDenied as exc:
+        # S-33: маршрут верификатора не разрешён — провайдер не вызывался,
+        # ручная проверка (не тихий вердикт и не повтор оплаченного вызова).
+        raise ManualReviewRequired(
+            f'S-33: маршрут LLM верификатора отклонён ({exc.code}): {exc.message}'
+        ) from exc
     if verifier_result.infra_failure:
         _raise_infrastructure_failure(verifier_result.infra_failure, stage='verifier')
     if (
