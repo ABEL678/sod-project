@@ -14,6 +14,10 @@
   точная верхняя граница;
 - для медианной экономии времени — процентильный bootstrap пар с
   зафиксированным seed; отрицательные значения не отбрасываются.
+  T6 (``median_time_saving``) принимает ``t1`` только из доверенного
+  измерения ``case['trusted_timing']`` (контракт
+  ``mpi.eval_timed_measurement.v1``, см. ``eval_timing``), а не из выхода
+  оценщика; при нехватке валидных пар/покрытия метрика invalid.
 
 Сырые ответы/разметка не подставляются: все значения выводятся из
 фактических результатов исполнения (``result``) и эталона (``reference``).
@@ -28,6 +32,13 @@ import random
 import threading
 from decimal import Decimal
 
+from institute.domain.eval_timing import (
+    TIMED_MEASUREMENT_SCHEMA,
+    MetricConfigError,
+    time_limits,
+    trusted_timing_error,
+)
+
 SUPPORTED_COMPARATORS = frozenset({'eq', 'gte', 'lte', 'within_limit'})
 DEFAULT_CONFIDENCE = 0.95
 DEFAULT_BOOTSTRAP_RESAMPLES = 10000
@@ -37,10 +48,6 @@ VERDICT_NOT_CONFIRMED = 'not_confirmed'
 VERDICT_INSUFFICIENT = 'insufficient_data'
 VERDICTS = frozenset({VERDICT_CONFIRMED, VERDICT_NOT_CONFIRMED, VERDICT_INSUFFICIENT})
 CONCLUSIVE = frozenset({VERDICT_CONFIRMED, VERDICT_NOT_CONFIRMED})
-
-
-class MetricConfigError(ValueError):
-    """Конфигурация метрики некорректна (неизвестная метрика/компаратор/порог)."""
 
 
 def canonical_json(obj) -> str:
@@ -233,7 +240,8 @@ def _machine_status(case: dict) -> str:
     if result is None:
         return ''
     status = result.get('candidate_status')
-    return status if isinstance(status, str) else ''
+    # Неизвестный статус (опечатка/другой регистр) — не вердикт: пустая строка.
+    return status if isinstance(status, str) and status in VERDICTS else ''
 
 
 def quote_is_valid(quote) -> bool:
@@ -354,43 +362,98 @@ def _metric_insufficient_data_share(spec: dict, cases: list[dict], confidence: f
 
 
 def _metric_median_time_saving(spec: dict, cases: list[dict], confidence: float) -> dict:
+    """Медианная экономия времени T6 по доверенным измерениям ``t1``.
+
+    ``t1_seconds`` из выхода оценщика (``result``) НЕ используется: время
+    принимается только из ``case['trusted_timing']`` по контракту
+    ``mpi.eval_timed_measurement.v1`` (журнал хронометража пилота /
+    baseline-меры, ``timing_source`` = measured|baseline, обязательные
+    ``measured_at``/``measurement_id``/``evidence_sha256``, ``t1`` — конечное
+    число > 0 и не ниже ``params.min_t1_seconds``, если порог задан).
+    Пара валидна, если ``t0`` эталона — конечное число > 0 и запись времени
+    прошла контракт; иначе кейс в ``missing_time_cases``/``time_exclusions``.
+
+    Знаменатель — все оцениваемые holdout-кейсы, числитель — валидные пары.
+    T6 выполнена только при ``n_pairs >= params.min_pairs`` (по умолчанию 2)
+    и ``coverage >= params.min_coverage`` (по умолчанию 0.8); иначе метрика
+    помечается ``invalid_reason``/``force_unmet`` → ``met=False``, pass
+    невозможен (harness переводит прогон в ``invalid``).
+    """
     params = spec.get('params') or {}
     t0_field = params.get('baseline_field', 't0_seconds')
-    t1_field = params.get('result_field', 't1_seconds')
+    min_pairs, min_coverage, min_t1 = time_limits(params)
     savings: list[float] = []
     t0_values: list[float] = []
     t1_values: list[float] = []
+    paired_ids: list[str] = []
+    exclusions: dict[str, str] = {}
     for case in cases:
+        case_id = str(case.get('case_id', ''))
         t0 = to_float(_reference(case).get(t0_field))
-        result = _result(case)
-        t1 = to_float(result.get(t1_field)) if result is not None else None
-        if t0 is None or t1 is None or t0 <= 0 or t1 < 0:
+        if t0 is None or t0 <= 0:
+            exclusions[case_id] = 't0_not_positive'
             continue
+        if _result(case) is None:
+            exclusions[case_id] = 'result_missing'
+            continue
+        timing = case.get('trusted_timing')
+        reason = trusted_timing_error(
+            timing, case_id=case.get('case_id'), eval_ref=case.get('eval_ref'),
+            min_t1_seconds=min_t1,
+        )
+        if reason:
+            exclusions[case_id] = reason
+            continue
+        t1 = to_float(timing.get('t1_seconds'))
         t0_values.append(t0)
         t1_values.append(t1)
         savings.append((t0 - t1) / t0)
+        paired_ids.append(case_id)
+    expected = len(cases)
+    n_pairs = len(savings)
+    coverage = (n_pairs / expected) if expected else 0.0
+    reasons: list[str] = []
+    if expected == 0:
+        reasons.append('no_cases')
+    if n_pairs < min_pairs:
+        reasons.append('insufficient_pairs')
+    if coverage < min_coverage:
+        reasons.append('insufficient_coverage')
+    detail: dict = {
+        'pairs': n_pairs, 'n_pairs': n_pairs, 'expected_cases': expected,
+        'coverage': coverage, 'min_pairs': min_pairs, 'min_coverage': min_coverage,
+        'paired_case_ids': paired_ids, 'missing_time_cases': list(exclusions),
+        'time_exclusions': exclusions, 'timing_contract': TIMED_MEASUREMENT_SCHEMA,
+        'timing_field': 'trusted_timing', 'evaluator_t1_ignored': True,
+    }
+    if min_t1 is not None:
+        detail['min_t1_seconds'] = min_t1
+    base: dict = {
+        'value': None, 'numerator': n_pairs, 'denominator': expected, 'unit': 'ratio',
+        'zero_denominator': n_pairs == 0, 'ci_low': None, 'ci_high': None,
+        'ci_method': None, 'extra': detail,
+    }
+    if reasons:
+        base['force_unmet'] = True
+        base['invalid_reason'] = ','.join(reasons)
     if not savings:
-        return {
-            'value': None, 'numerator': 0, 'denominator': 0, 'unit': 'ratio',
-            'zero_denominator': True, 'ci_low': None, 'ci_high': None, 'ci_method': None,
-            'extra': {'pairs': 0},
-        }
+        return base
     resamples = spec.get('_bootstrap_resamples', DEFAULT_BOOTSTRAP_RESAMPLES)
     seed = spec.get('_seed', 0)
     stats = bootstrap_median_ci(savings, resamples=resamples, seed=seed, confidence=confidence)
-    return {
-        'value': stats['median'], 'numerator': len(savings), 'denominator': len(savings),
-        'unit': 'ratio', 'zero_denominator': False,
-        'ci_low': stats['ci_low'], 'ci_high': stats['ci_high'], 'ci_method': 'percentile_bootstrap',
-        'extra': {
-            'pairs': len(savings), 'median_t0': _median(t0_values),
-            'median_t1': _median(t1_values), 'iqr_t0': [_percentile(sorted(t0_values), 0.25),
-                                                        _percentile(sorted(t0_values), 0.75)],
-            'iqr_t1': [_percentile(sorted(t1_values), 0.25), _percentile(sorted(t1_values), 0.75)],
-            'iqr_saving': [stats['iqr_low'], stats['iqr_high']],
-            'resamples': resamples, 'seed': seed,
-        },
-    }
+    detail.update({
+        'median_t0': _median(t0_values), 'median_t1': _median(t1_values),
+        'iqr_t0': [_percentile(sorted(t0_values), 0.25), _percentile(sorted(t0_values), 0.75)],
+        'iqr_t1': [_percentile(sorted(t1_values), 0.25), _percentile(sorted(t1_values), 0.75)],
+        'iqr_saving': [stats['iqr_low'], stats['iqr_high']],
+        'resamples': resamples, 'seed': seed,
+    })
+    base.update({
+        'value': stats['median'], 'zero_denominator': False,
+        'ci_low': stats['ci_low'], 'ci_high': stats['ci_high'],
+        'ci_method': 'percentile_bootstrap',
+    })
+    return base
 
 
 def _metric_accepted_without_edit(spec: dict, cases: list[dict], confidence: float) -> dict:
@@ -408,7 +471,14 @@ def _metric_accepted_without_edit(spec: dict, cases: list[dict], confidence: flo
 def _metric_task_cost_within_limit(spec: dict, cases: list[dict], confidence: float) -> dict:
     params = spec.get('params') or {}
     cost_fields = list(params.get('cost_fields') or ['llm_cost_est', 'ocr_cost_est'])
-    limit = to_float(params.get('limit', spec.get('threshold')))
+    # Лимит стоимости L_task — только явный params.limit; порог-доля threshold
+    # (для компаратора within_limit) денежным лимитом не является.
+    limit = to_float(params.get('limit'))
+    if limit is None or limit < 0:
+        raise MetricConfigError(
+            'task_cost_within_limit: params.limit обязателен и должен быть числом >= 0 '
+            '(порог threshold лимитом стоимости не подменяется).'
+        )
     support_minutes_field = params.get('support_minutes_field', 'support_minutes')
     support_rate = to_float(params.get('support_rate', 0))
     within = 0
@@ -658,7 +728,7 @@ def _compare(value, comparator: str, threshold: float) -> bool:
     if comparator == 'lte':
         return value <= threshold
     if comparator == 'within_limit':
-        return value >= 1.0
+        return value >= threshold
     return False
 
 
@@ -691,6 +761,9 @@ def evaluate_metrics(
             met = False
         if computed.get('zero_denominator'):
             met = False
+        invalid_reason = computed.get('invalid_reason') or ''
+        if invalid_reason:
+            met = False
         entry = {
             'id': spec['id'], 'metric': spec['metric'], 'comparator': spec['comparator'],
             'threshold': spec['threshold'], 'unit': computed.get('unit', spec.get('unit', '')),
@@ -701,6 +774,11 @@ def evaluate_metrics(
             'ci_low': computed.get('ci_low'), 'ci_high': computed.get('ci_high'),
             'ci_method': computed.get('ci_method'), 'met': bool(met),
         }
+        if computed.get('force_unmet'):
+            entry['force_unmet'] = True
+        if invalid_reason:
+            entry['invalid'] = True
+            entry['invalid_reason'] = invalid_reason
         if computed.get('extra') is not None:
             entry['detail'] = computed['extra']
         if computed.get('error'):

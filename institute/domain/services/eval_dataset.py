@@ -259,8 +259,13 @@ def load_dataset(eval_ref, catalog_dir=None) -> FrozenDataset:
     holdout_doc = _read_json(paths['holdout'], 'holdout')
     if not isinstance(holdout_doc, dict):
         raise EvalIntegrityError('holdout_invalid', 'holdout_manifest.json — не объект.')
-    if holdout_doc.get('schema') not in (None, HOLDOUT_SCHEMA):
-        raise EvalIntegrityError('holdout_invalid', 'Неизвестная схема holdout.')
+    if holdout_doc.get('schema') != HOLDOUT_SCHEMA:
+        raise EvalIntegrityError(
+            'holdout_invalid', f'Схема holdout обязательна ({HOLDOUT_SCHEMA}), получено '
+                               f'{holdout_doc.get("schema")!r}.'
+        )
+    if holdout_doc.get('eval_ref') != ref:
+        raise EvalIntegrityError('holdout_invalid', 'eval_ref holdout_manifest не совпадает с набором.')
     if holdout_doc.get('used_for_tuning') is not False:
         raise EvalIntegrityError(
             'holdout_used_for_tuning',
@@ -288,11 +293,14 @@ def load_dataset(eval_ref, catalog_dir=None) -> FrozenDataset:
     thresholds = _read_json(paths['thresholds'], 'thresholds')
     if not isinstance(thresholds, dict):
         raise EvalIntegrityError('thresholds_invalid', 'thresholds.json — не объект.')
-    if thresholds.get('schema') not in (None, THRESHOLDS_SCHEMA):
-        raise EvalIntegrityError('thresholds_invalid', 'Неизвестная схема thresholds.')
-    if thresholds.get('eval_ref') not in (None, ref):
+    if thresholds.get('schema') != THRESHOLDS_SCHEMA:
+        raise EvalIntegrityError(
+            'thresholds_invalid', f'Схема thresholds обязательна ({THRESHOLDS_SCHEMA}), получено '
+                                  f'{thresholds.get("schema")!r}.'
+        )
+    if thresholds.get('eval_ref') != ref:
         raise EvalIntegrityError('thresholds_invalid', 'eval_ref конфигурации порогов не совпадает с набором.')
-    if thresholds.get('status') not in (None, 'registered'):
+    if thresholds.get('status') != 'registered':
         raise EvalIntegrityError(
             'thresholds_not_registered',
             f'Пороги не в статусе registered (status={thresholds.get("status")!r}).',

@@ -21,6 +21,13 @@ invalid/blocked. ``access_allowed`` — структурированный вх�
 красный статус и блокировка допуска/выдачи. Персистентность — ``EvalRun`` и
 ``EvalCaseResult``; ``verify_eval_run`` ловит смену порогов/набора после
 прогона и переводит прогон в ``invalid`` с закрытием допуска.
+
+Доверенный хронометраж T6: ``t1_seconds`` из выхода оценщика игнорируется.
+Время принимается только из отдельного журнала измерений, переданного в
+``run_eval(trusted_timings={case_id: timed_measurement})`` по контракту
+``mpi.eval_timed_measurement.v1`` (см. ``institute.domain.eval_timing``).
+Без доверенных измерений или при недоборе ``min_pairs``/``min_coverage`` T6
+становится ``invalid`` (``met=False``, ``access_allowed=False``).
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from django.utils import timezone
 from institute.domain.eval_metrics import (
     DEFAULT_BOOTSTRAP_RESAMPLES,
     DEFAULT_CONFIDENCE,
+    VERDICTS,
     MetricConfigError,
     canonical_json,
     evaluate_metrics,
@@ -317,10 +325,12 @@ def _prior_pass_exists(eval_ref: str, skill) -> bool:
 
 
 def _evaluate_cases(dataset, evaluator: EvalEvaluator, seed: int, confidence: float,
-                    bootstrap_resamples: int) -> tuple[list[dict], list[dict], list[dict], str, str]:
+                    bootstrap_resamples: int,
+                    trusted_timings: dict | None = None) -> tuple[list[dict], list[dict], list[dict], str, str]:
     """Вернуть (case_results, metric_cases, metric_results, blocked_code, blocked_msg)."""
     case_results: list[dict] = []
     metric_cases: list[dict] = []
+    timings = trusted_timings if isinstance(trusted_timings, dict) else {}
     for case in dataset.holdout_cases:
         case_id = case['case_id']
         reference = dataset.reference.get(case_id) or {}
@@ -334,8 +344,13 @@ def _evaluate_cases(dataset, evaluator: EvalEvaluator, seed: int, confidence: fl
             if not isinstance(output, dict):
                 raise ValueError('Результат кейса должен быть JSON-объектом (dict).')
             json.dumps(output, allow_nan=False)
+            raw_status = output.get('candidate_status')
+            if raw_status not in (None, '') and (
+                not isinstance(raw_status, str) or raw_status not in VERDICTS
+            ):
+                raise ValueError(f'invalid_candidate_status: {raw_status!r}')
             entry['output'] = output
-            status = output.get('candidate_status')
+            status = raw_status
             entry['machine_status'] = status if isinstance(status, str) else ''
             usage = _usage_of(output)
             entry['usage'] = {
@@ -354,9 +369,12 @@ def _evaluate_cases(dataset, evaluator: EvalEvaluator, seed: int, confidence: fl
             entry['error'] = f'{type(exc).__name__}: {exc}'[:1000]
         case_results.append(entry)
         metric_cases.append({
-            'case_id': case_id, 'reference': reference,
+            'case_id': case_id, 'eval_ref': dataset.eval_ref, 'reference': reference,
             'result': entry['output'] if entry['status'] == 'ok' else None,
             'error': entry['error'],
+            # Доверенный хронометраж приходит только из журнала измерений
+            # (аргумент run_eval), никогда из выхода оценщика.
+            'trusted_timing': timings.get(case_id) if entry['status'] == 'ok' else None,
         })
         if blocked_code:
             return case_results, metric_cases, [], blocked_code, blocked_msg
@@ -394,10 +412,19 @@ def run_eval(
     catalog_dir=None,
     seed: int = 0,
     persist: bool = True,
+    trusted_timings: dict | None = None,
 ) -> EvalOutcome:
-    """Прогнать оценку по замороженному набору и вернуть структурированный итог."""
+    """Прогнать оценку по замороженному набору и вернуть структурированный итог.
+
+    ``trusted_timings`` — словарь ``case_id -> timed_measurement`` из журнала
+    хронометража пилота / baseline-мер (контракт
+    ``mpi.eval_timed_measurement.v1``). ``t1_seconds`` в выходе оценщика не
+    используется для T6: без доверенных записей T6 invalid и допуск закрыт.
+    """
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise ValueError('seed должен быть целым числом.')
+    if trusted_timings is not None and not isinstance(trusted_timings, dict):
+        raise ValueError('trusted_timings должен быть словарём case_id -> timed_measurement.')
     if not isinstance(evaluator, EvalEvaluator) and not (
         hasattr(evaluator, 'evaluate') and hasattr(evaluator, 'validate')
     ):
@@ -477,7 +504,7 @@ def run_eval(
 
     try:
         case_results, _metric_cases, metrics, bcode, bmsg = _evaluate_cases(
-            dataset, evaluator, seed, float(confidence), resamples,
+            dataset, evaluator, seed, float(confidence), resamples, trusted_timings,
         )
     except MetricConfigError as exc:
         outcome = invalid('metric_config_invalid', str(exc))
@@ -491,7 +518,17 @@ def run_eval(
     passed = not failed
     status = EvalRunStatus.PASS if passed else EvalRunStatus.FAIL
     degraded = False
-    if not passed and persist and _prior_pass_exists(dataset.eval_ref, skill):
+    invalid_metrics = [m for m in metrics if m.get('invalid')]
+    invalid_reason = ''
+    if invalid_metrics:
+        # Недостаточное покрытие/пары T6 или иная структурно невалидная
+        # метрика — прогон invalid, допуск закрыт (не fail/degraded/pass).
+        passed = False
+        status = EvalRunStatus.INVALID
+        invalid_reason = 'metric_invalid: ' + '; '.join(
+            f"{m['id']}:{m.get('invalid_reason') or 'invalid'}" for m in invalid_metrics
+        )
+    elif not passed and persist and _prior_pass_exists(dataset.eval_ref, skill):
         status = EvalRunStatus.DEGRADED
         degraded = True
 
@@ -511,7 +548,7 @@ def run_eval(
         'status': status,
         'access_allowed': passed,
         'degraded': degraded,
-        'invalid_reason': '',
+        'invalid_reason': invalid_reason,
         'identity': {
             'skill': _skill_identity(skill),
             'model': model,
@@ -535,7 +572,7 @@ def run_eval(
     })
     _finish_report(report)
     outcome = EvalOutcome(status=status, access_allowed=passed, degraded=degraded,
-                          invalid_reason='', report=report)
+                          invalid_reason=invalid_reason, report=report)
     return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
 
 
@@ -600,10 +637,22 @@ def admission_status(eval_ref, *, skill=None, model: str = '', catalog_dir=None)
     Допуск открыт только если последний прогон — ``pass`` с целой заморозкой.
     ``fail``/``degraded``/``invalid``/``blocked`` или отсутствие прогона →
     ``allowed=False`` (блокировка допуска/выдачи).
+
+    ``skill`` обязателен: без него статус ``blocked/skill_not_specified``
+    (нельзя вернуть pass чужого скилла). Скилл должен быть утверждён и его
+    ``eval_ref`` совпадать с запрошенным; иначе ``blocked`` с причиной.
     """
-    qs = EvalRun.objects.filter(eval_ref=str(eval_ref or ''))
-    if skill is not None:
-        qs = qs.filter(skill=skill)
+    ref = str(eval_ref or '')
+    if skill is None:
+        return {'allowed': False, 'status': 'blocked', 'reason': 'skill_not_specified',
+                'run_id': None, 'degraded': False}
+    if skill.status != SkillStatus.APPROVED:
+        return {'allowed': False, 'status': 'blocked', 'reason': 'skill_not_approved',
+                'run_id': None, 'degraded': False}
+    if (skill.eval_ref or '') != ref:
+        return {'allowed': False, 'status': 'blocked', 'reason': 'skill_eval_ref_mismatch',
+                'run_id': None, 'degraded': False}
+    qs = EvalRun.objects.filter(eval_ref=ref, skill=skill)
     if model:
         qs = qs.filter(model_name=model)
     run = qs.order_by('-created_at', '-pk').first()
