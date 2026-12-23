@@ -24,9 +24,17 @@ from institute.domain.decision_models import (
     FindingDecision,
     FindingHumanDecision,
 )
+from institute.domain.eval_models import (
+    EvalCaseResult,
+    EvalRun,
+    EvalRunStatus,
+)
 
 __all__ = [
     'CandidateStatus',
+    'EvalCaseResult',
+    'EvalRun',
+    'EvalRunStatus',
     'Finding',
     'FindingDecision',
     'FindingHumanDecision',
