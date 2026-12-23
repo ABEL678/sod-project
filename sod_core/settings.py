@@ -604,6 +604,14 @@ AI_LLM_ROUTING_REGISTRY = [
      'data_classes': ['green', 'yellow', 'red']},
     {'provider': 'gigachat', 'model': 'GigaChat-3-Pro', 'residency': 'rf',
      'data_classes': ['green', 'yellow', 'red']},
+    # S-33 (MAJOR-1): локальная классификация почты — только local-контур
+    # (ПП № 614); модель — настроенная MAIL_CLASSIFY_LLM_MODEL (локальный
+    # адаптер). Назначение ограничено mail_classification; иной провайдер/
+    # модель для почты в реестре не появляется (fail-closed).
+    {'provider': 'local-vllm',
+     'model': MAIL_CLASSIFY_LLM_MODEL or 'qwen2.5-7b-instruct',
+     'residency': 'local', 'data_classes': ['green', 'yellow', 'red'],
+     'purposes': ['mail_classification']},
 ]
 # Объявленные назначения (purpose) маршрутизации; неизвестное — deny.
 AI_LLM_ROUTING_PURPOSES = (

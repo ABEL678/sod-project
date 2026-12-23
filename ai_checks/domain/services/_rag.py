@@ -224,11 +224,14 @@ def rag_answer(
     # полями value этих фактов (rag_numbers). В sources не попадает
     # (схема ответа и UI сохранены); блок фактов в контексте LLM несёт
     # свой номер [N] для цитат.
-    matrix_facts: list[dict] = []
-    if project_id is not None and source_type in (None, 'project'):
+    # Проект нужен и для матрицы фактов, и для класса данных S-33 (если
+    # вызов LLM пойдёт production-путём через routed-слой).
+    project_row = None
+    if project_id is not None and (source_type in (None, 'project') or llm_provider is None):
         project_row = Project.objects.filter(pk=project_id).first()
-        if project_row is not None:
-            matrix_facts = build_matrix_facts(project_row)
+    matrix_facts: list[dict] = []
+    if project_row is not None and source_type in (None, 'project'):
+        matrix_facts = build_matrix_facts(project_row)
     matrix_facts_text = render_matrix_facts_block(matrix_facts)
 
     answer = RAG_NO_INFO_ANSWER
@@ -271,12 +274,28 @@ def rag_answer(
         context_text = '\n\n'.join(source_lines)
 
         # LLM-синтез ответа с цитатами (модель выбирается в UI, треб. 14).
+        # S-33: production-путь (llm_provider не передан) идёт через
+        # routed-слой — РФ-only, класс данных проекта, реестр моделей и
+        # настроенный провайдер. Явный llm_provider — DI-шов тестов/команд.
         from ai_checks.domain import llm_journal
 
+        route = None
+        route_denied = None
         if llm_provider is None:
-            from ai_checks.adapters.llm_http import get_llm_provider
+            from institute.domain.llm_routing import RouteDenied
+            from institute.domain.services.llm_routing_gate import (
+                route_for_plain_call,
+            )
 
-            llm_provider = get_llm_provider(model=model, company=company_id)
+            try:
+                route = route_for_plain_call(
+                    purpose='rag_answer',
+                    primary_model=model or '',
+                    company_id=company_id,
+                    project=project_row,
+                )
+            except RouteDenied as exc:
+                route_denied = exc
         messages = [
             {
                 'role': 'system',
@@ -337,54 +356,79 @@ def rag_answer(
         ]
         # S-01/S-02: один correlation_id на операцию «RAG-ответ»; guard
         # лимитов до вызова, журнал стоимости/токенов/latency и стоп после
-        # превышения — единый конвейер llm_journal.complete_and_log.
-        call_log, response, limit_violation, error = (
-            llm_journal.complete_and_log(
-                llm_provider,
-                messages,
-                purpose=LLMCallLog.Purpose.RAG_ANSWER,
-                prompt_version=RAG_PROMPT_VERSION,
-                model_arg=model,
-                user=user,
-                company_id=company_id,
+        # превышения — единый конвейер llm_journal.complete_routed.
+        if route_denied is not None:
+            # S-33: провайдер не вызывается, журнал LLMCallLog не пишется;
+            # ответ — понятный отказ с ручной проверкой.
+            used_model = ''
+            answer = (
+                'Ответ ИИ остановлен: маршрут LLM не разрешён '
+                f'({route_denied.code}); требуется ручная проверка.'
             )
-        )
-        if limit_violation is not None:
-            used_model = (
-                getattr(llm_provider, 'model', '') or model or 'unknown'
-            )
-            answer = f'Ответ ИИ остановлен: {limit_violation.message}'
             logger.warning(
-                'RAG-ответ остановлен лимитом (%s)',
-                limit_violation.code,
+                'RAG-ответ остановлен маршрутом LLM (%s): %s',
+                route_denied.code, ', '.join(route_denied.reasons),
             )
-        elif error is not None:
-            used_model = model or getattr(llm_provider, 'model', '') or ''
-            answer = LLM_ERROR_SUMMARY
         else:
-            answer = re.sub(r'<[^>]+>', '', response.text)
-            used_model = response.model or model or ''
-            # S-23 (FR-11): числовые утверждения модели сверяются с
-            # типизированными фактами «Матрицы заданий» и цитатами
-            # источников. Неподтверждённый ответ не отдаётся как
-            # подтверждённый: явное предупреждение + запись в лог
-            # (сырой текст ответа в лог и БД не пишется, FR-9).
-            # M-2: текст вопроса пользователя в проверку не передаётся
-            # (доказательство — только факты/источники).
-            number_check = verify_numeric_claims(
-                answer,
-                sources=sources,
-                facts=matrix_facts,
-                facts_index=facts_index,
+            get_provider = None
+            if route is not None:
+                from ai_checks.adapters.llm_http import get_llm_provider
+
+                get_provider = get_llm_provider
+            call_log, response, limit_violation, error = (
+                llm_journal.complete_routed(
+                    get_provider,
+                    messages,
+                    route=route,
+                    provider=llm_provider,
+                    purpose=LLMCallLog.Purpose.RAG_ANSWER,
+                    prompt_version=RAG_PROMPT_VERSION,
+                    model_arg=model,
+                    user=user,
+                    company_id=company_id,
+                )
             )
-            if not number_check['ok']:
+            routed_model = route.model if route is not None else ''
+            if limit_violation is not None:
+                used_model = (
+                    routed_model
+                    or getattr(llm_provider, 'model', '') or model or 'unknown'
+                )
+                answer = f'Ответ ИИ остановлен: {limit_violation.message}'
                 logger.warning(
-                    'RAG-ответ не подтверждён: неподтверждённых чисел — %d',
-                    len(number_check['violations']),
+                    'RAG-ответ остановлен лимитом (%s)',
+                    limit_violation.code,
                 )
-                answer = unverified_numbers_answer(
-                    number_check['violations'],
+            elif error is not None:
+                used_model = (
+                    routed_model
+                    or model or getattr(llm_provider, 'model', '') or ''
                 )
+                answer = LLM_ERROR_SUMMARY
+            else:
+                answer = re.sub(r'<[^>]+>', '', response.text)
+                used_model = response.model or routed_model or model or ''
+                # S-23 (FR-11): числовые утверждения модели сверяются с
+                # типизированными фактами «Матрицы заданий» и цитатами
+                # источников. Неподтверждённый ответ не отдаётся как
+                # подтверждённый: явное предупреждение + запись в лог
+                # (сырой текст ответа в лог и БД не пишется, FR-9).
+                # M-2: текст вопроса пользователя в проверку не передаётся
+                # (доказательство — только факты/источники).
+                number_check = verify_numeric_claims(
+                    answer,
+                    sources=sources,
+                    facts=matrix_facts,
+                    facts_index=facts_index,
+                )
+                if not number_check['ok']:
+                    logger.warning(
+                        'RAG-ответ не подтверждён: неподтверждённых чисел — %d',
+                        len(number_check['violations']),
+                    )
+                    answer = unverified_numbers_answer(
+                        number_check['violations'],
+                    )
 
     # Треб. 6/9: запрос попадает в историю (RagQuery) — её видят все
     # участники проекта; пользователь может быть анонимным (API) → null.

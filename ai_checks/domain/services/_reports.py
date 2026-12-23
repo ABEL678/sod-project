@@ -238,12 +238,27 @@ def generate_gip_report(
 
     from ai_checks.domain import llm_journal
 
+    company_id = project.company_id
+    # S-33: production-путь (llm_provider не передан) идёт через routed-слой —
+    # РФ-only, класс данных проекта, реестр моделей и настроенный провайдер.
+    # Явный llm_provider — DI-шов тестов/команд.
+    route = None
+    route_denied = None
     if llm_provider is None:
-        from ai_checks.adapters.llm_http import get_llm_provider
-
-        llm_provider = get_llm_provider(
-            model=model, company=project.company,
+        from institute.domain.llm_routing import RouteDenied
+        from institute.domain.services.llm_routing_gate import (
+            route_for_plain_call,
         )
+
+        try:
+            route = route_for_plain_call(
+                purpose='report_generation',
+                primary_model=model or '',
+                company_id=company_id,
+                project=project,
+            )
+        except RouteDenied as exc:
+            route_denied = exc
 
     report_facts = _report_facts(project, period_start, period_end, aggregates)
     context_text = render_facts_block(GIP_REPORT_FACTS_HEADER, report_facts)
@@ -271,24 +286,43 @@ def generate_gip_report(
         },
         {'role': 'user', 'content': context_text},
     ]
-    company_id = project.company_id
     # S-01/S-02: единый конвейер guard → вызов → журнал → лимиты; один
     # correlation_id на операцию «отчёт ГИПу».
-    llm_call, response, limit_violation, error = (
-        llm_journal.complete_and_log(
-            llm_provider,
-            messages,
-            purpose=LLMCallLog.Purpose.GIP_REPORT,
-            prompt_version=GIP_REPORT_PROMPT_VERSION,
-            model_arg=model,
-            user=user,
-            company_id=company_id,
-        )
-    )
-    if limit_violation is not None:
+    llm_call = None
+    response = None
+    limit_violation = None
+    error = None
+    if route_denied is not None:
+        # S-33: провайдер не вызывается, LLMCallLog не пишется; отчёт с
+        # детерминированными агрегатами сохраняется, резюме — отказ/manual.
         logger.warning(
-            'Отчёт ГИПа остановлен лимитом (%s)', limit_violation.code,
+            'Отчёт ГИПа: резюме LLM остановлено маршрутом (%s): %s',
+            route_denied.code, ', '.join(route_denied.reasons),
         )
+    else:
+        get_provider = None
+        if route is not None:
+            from ai_checks.adapters.llm_http import get_llm_provider
+
+            get_provider = get_llm_provider
+        llm_call, response, limit_violation, error = (
+            llm_journal.complete_routed(
+                get_provider,
+                messages,
+                route=route,
+                provider=llm_provider,
+                purpose=LLMCallLog.Purpose.GIP_REPORT,
+                prompt_version=GIP_REPORT_PROMPT_VERSION,
+                model_arg=model,
+                user=user,
+                company_id=company_id,
+                company=project.company,
+            )
+        )
+        if limit_violation is not None:
+            logger.warning(
+                'Отчёт ГИПа остановлен лимитом (%s)', limit_violation.code,
+            )
 
     # S-03/FR-9: сырой текст резюме модели в payload не сохраняется —
     # только детерминированные агрегаты; метаданные вызова — в llm_call.
@@ -305,7 +339,12 @@ def generate_gip_report(
     # результат потребителю не отдаётся (см. complete_and_log).
     summary_text = ''
     number_check = None
-    if (
+    if route_denied is not None:
+        summary_text = (
+            'Формирование ИИ-резюме остановлено: маршрут LLM не разрешён '
+            f'({route_denied.code}); требуется ручная проверка.'
+        )
+    elif (
         llm_call is not None
         and llm_call.status == LLMCallLog.Status.OK
         and limit_violation is None

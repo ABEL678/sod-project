@@ -36,6 +36,32 @@ MAIL_CLASSIFY_RETRY_DELAY = 2.5
 # Ошибки транспорта, при которых имеет смысл ровно один повтор.
 RETRYABLE_LLM_ERRORS = (httpx.TimeoutException, httpx.TransportError)
 
+#: S-33: имя провайдера локального контура в реестре маршрутизации.
+MAIL_CLASSIFY_PROVIDER = 'local-vllm'
+MAIL_CLASSIFY_DEFAULT_MODEL = 'qwen2.5-7b-instruct'
+
+
+def route_mail_classify(*, company_id=None):
+    """S-33: маршрут локальной классификации письма (РФ-only, local-контур).
+
+    Провайдер фиксирован ``local-vllm``: данные писем не покидают контур
+    (ПП № 614), модель — ``MAIL_CLASSIFY_LLM_MODEL``. Возвращает
+    ``RouteDecision``; ``RouteDenied`` поднимается вызывающему до вызова
+    провайдера (письмо остаётся человеку, журнал LLMCallLog не пишется).
+    """
+    model = str(
+        getattr(settings, 'MAIL_CLASSIFY_LLM_MODEL', '') or MAIL_CLASSIFY_DEFAULT_MODEL
+    ).strip()
+    from institute.domain.services.llm_routing_gate import route_for_plain_call
+
+    return route_for_plain_call(
+        purpose='mail_classification',
+        primary_model=model,
+        fallback_model='',
+        company_id=company_id,
+        provider=MAIL_CLASSIFY_PROVIDER,
+    )
+
 
 class MailClassifyLLMError(RuntimeError):
     """Сбой локальной модели с признаком «можно повторить»."""

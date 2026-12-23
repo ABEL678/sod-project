@@ -497,13 +497,23 @@ class RagAnswerCompanySpaceTests(CompanyFixturesMixin, TestCase):
             [{'model': 'GigaChat-2-Max', 'company': self.company.pk}],
         )
 
-    @override_settings(AI_SECRET_KEY=TEST_AI_SECRET_KEY)
+    @override_settings(
+        AI_SECRET_KEY=TEST_AI_SECRET_KEY,
+        # S-33: openai_compatible допускается только явной записью реестра;
+        # здесь endpoint компании — РФ/локальный контур (residency='local').
+        AI_LLM_ROUTING_REGISTRY=[
+            {'provider': 'openai_compatible', 'model': 'company-llm',
+             'residency': 'local', 'data_classes': ['green', 'yellow', 'red']},
+        ],
+    )
     def test_selected_model_does_not_break_openai_provider(self):
         """UI-модель (``_selected_model``) не ломает провайдера компании.
 
         Через настоящую LLM-фабрику: компания настроена на
         ``openai_compatible``; аргумент ``model`` из UI (allowlist GigaChat)
-        фабрика игнорирует — вызов уходит с моделью компании (R10).
+        фабрика игнорирует — вызов уходит с моделью компании (R10). S-33:
+        маршрут выбирает фактическую модель компании (реестр — явная
+        локальная запись openai_compatible), в вызов и журнал идёт routed-модель.
         """
         save_company_ai_settings(
             self.company,
@@ -544,7 +554,7 @@ class RagAnswerCompanySpaceTests(CompanyFixturesMixin, TestCase):
             )
 
         self.assertEqual(result['answer'], 'Ответ модели компании')
-        self.assertEqual(captured['model_arg'], 'GigaChat-3-Pro')
+        self.assertEqual(captured['model_arg'], 'company-llm')
         self.assertEqual(captured['provider_model'], 'company-llm')
         log = LLMCallLog.objects.filter(
             purpose=LLMCallLog.Purpose.RAG_ANSWER,

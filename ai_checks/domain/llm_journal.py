@@ -267,22 +267,53 @@ def complete_routed(
     provider_factory,
     messages: list[dict],
     *,
-    route,
+    route=None,
+    provider=None,
     purpose: str,
     prompt_version: str,
+    model_arg: str | None = None,
     user=None,
     company_id=None,
+    company=None,
     correlation_id: str = '',
 ):
-    """S-33: хук routed-вызова для путей вне института (RAG/отчёты/почта).
+    """S-33: routed-вызов для путей вне института (RAG/отчёты/почта).
 
-    ``route`` — решение маршрутизатора (``RouteDecision``: ``model``,
-    ``provider``) либо исключение маршрутизации (``RouteDenied``) — оно
-    поднимается ДО вызова провайдера. Фабрика провайдера получает выбранную
-    модель; далее — обычный ``complete_and_log`` (guard лимитов S-02 →
-    complete → LLMCallLog → пост-лимиты), без обхода журнала/лимитов.
+    Два режима (``complete_and_log`` остаётся единственным исполнителем):
+
+    - production: ``route`` — решение ``route_for_plain_call`` (``RouteDecision``:
+      ``model``/``provider``); отказ маршрута (``RouteDenied``) поднимается
+      вызывающим ДО вызова провайдера. Фабрика провайдера получает выбранную
+      модель (``company`` — аргумент фабрики, по умолчанию ``company_id``);
+      далее — guard лимитов S-02 → complete → LLMCallLog → пост-лимиты.
+    - DI-шов (тесты/команды): ``route=None`` и явно переданный ``provider`` —
+      адаптер выбран вызывающим кодом, маршрутизация не применяется; журнал и
+      лимиты те же. ``route`` и ``provider`` взаимоисключающие; без обоих —
+      ``ValueError`` (тихого выбора провайдера нет).
     """
-    provider = provider_factory(model=route.model, company=company_id)
+    if route is None:
+        if provider is None:
+            raise ValueError(
+                'complete_routed: нужен route (маршрут S-33) или явный provider (DI).'
+            )
+        return complete_and_log(
+            provider,
+            messages,
+            purpose=purpose,
+            prompt_version=prompt_version,
+            model_arg=model_arg,
+            user=user,
+            company_id=company_id,
+            correlation_id=correlation_id,
+        )
+    if provider is not None:
+        raise ValueError(
+            'complete_routed: route и явный provider взаимоисключающие.'
+        )
+    provider = provider_factory(
+        model=route.model,
+        company=company_id if company is None else company,
+    )
     return complete_and_log(
         provider,
         messages,

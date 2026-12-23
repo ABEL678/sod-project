@@ -435,6 +435,30 @@ def classify_email(
         logger.warning('LLM-сортировка: письмо %s не найдено', email_id)
         return ClassificationOutcome(email_id=email_id, status='missing')
 
+    # S-33: production-путь (provider не передан) идёт через routed-слой —
+    # РФ-only, локальный контур local-vllm, модель из MAIL_CLASSIFY_LLM_MODEL.
+    # Отказ маршрута — до вызова провайдера: письмо остаётся человеку,
+    # журнал LLMCallLog не пишется.
+    route = None
+    if provider is None:
+        from institute.domain.llm_routing import RouteDenied
+        from mail.adapters.classify_llm import route_mail_classify
+
+        try:
+            route = route_mail_classify(company_id=email.company_id)
+        except RouteDenied as exc:
+            logger.warning(
+                'LLM-сортировка письма %s остановлена маршрутом (%s): '
+                'требуется ручная проверка',
+                email_id, exc.code,
+            )
+            return ClassificationOutcome(
+                email_id=email_id,
+                status='route_denied',
+                error=exc.message[:500],
+                extra={'route_reason': exc.code, 'reasons': list(exc.reasons)},
+            )
+
     if provider is None:
         from mail.adapters.classify_llm import get_mail_classify_provider
 
@@ -455,7 +479,10 @@ def classify_email(
     codes = _category_codes(categories)
 
     provider_name = getattr(provider, 'name', 'unknown')
-    provider_model = getattr(provider, 'model', '') or 'unknown'
+    provider_model = (
+        route.model if route is not None
+        else getattr(provider, 'model', '')
+    ) or 'unknown'
     messages = build_mail_classify_messages(email, categories)
     company_id = email.company_id
     # S-01: один correlation_id на операцию классификации письма (все
@@ -832,8 +859,9 @@ def classify_queued_email_now(email_id: int, *, provider=None) -> dict:
     - ``hinted``/``low_confidence``/``unknown_code``/``no_category`` —
       модель ответила, отметка очереди снята (письмо может остаться без
       подсказки — это штатный результат);
-    - ``error``/``no_provider`` — модель недоступна/ошибка: письмо
-      остаётся без подсказки и возвращается в очередь (``requeue``).
+    - ``error``/``no_provider``/``route_denied`` — модель недоступна/ошибка/
+      маршрут S-33 не разрешён: письмо остаётся без подсказки и возвращается
+      в очередь (``requeue``).
 
     LLM-вызов не выполняется синхронно в сборе: функция вызывается
     Celery-задачей/командой/тестом.
@@ -862,7 +890,7 @@ def classify_queued_email_now(email_id: int, *, provider=None) -> dict:
         return {'email_id': email_id, 'status': 'deferred', 'retry': False}
 
     outcome = classify_email(email_id, provider=provider)
-    if outcome.status in ('no_provider', 'error'):
+    if outcome.status in ('no_provider', 'error', 'route_denied'):
         logger.warning(
             'LLM-сортировка письма %s: модель недоступна (%s) — '
             'письмо остаётся без подсказки и возвращено в очередь',
@@ -991,7 +1019,7 @@ def process_classification_queue(
             counts['hinted'] += 1
         elif outcome.status == 'error':
             counts['errors'] += 1
-        if outcome.status in ('no_provider', 'error'):
+        if outcome.status in ('no_provider', 'error', 'route_denied'):
             # Модель недоступна — оставляем в очереди (копится) и
             # возвращаем в конец, чтобы сбойные письма не застревали
             # в голове FIFO (P-7в-fix: повторная очередь). Ошибка
