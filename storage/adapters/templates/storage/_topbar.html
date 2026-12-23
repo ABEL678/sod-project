@@ -65,6 +65,13 @@
                     {% endif %}
                 </a>
             </li>
+            {% if ai_checks_enabled %}
+            <li>
+                <a class="dropdown-item" href="{% url 'institute:review_list' %}">
+                    <i class="bi bi-clipboard2-check me-2" aria-hidden="true"></i>Панель находок
+                </a>
+            </li>
+            {% endif %}
             {% if can_view_mail_menu %}
                 <li>
                     <a class="dropdown-item" href="{% url 'mail:inbox' %}">
@@ -114,6 +121,16 @@
                     <span class="badge rounded-pill text-bg-primary ms-1">{{ my_open_issues_count }}</span>
                 {% endif %}
             </a>
+        {% endif %}
+
+        {% if ai_checks_enabled %}
+        <a href="{% url 'institute:review_list' %}"
+           class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+           title="Панель находок — задачи сверки и решения человека"
+           aria-label="Панель находок">
+            <i class="bi bi-clipboard2-check" aria-hidden="true"></i>
+            <span class="d-none d-xl-inline ms-1">Находки</span>
+        </a>
         {% endif %}
 
         {# Волна P: пункт «Почта» — только операторы почты (ГИП, руководитель, админ) #}

@@ -38,6 +38,10 @@ urlpatterns = [
     # Этап 19 (Ф1): UI ИИ-контура. Вьюхи сами отдают 404 при
     # AI_CHECKS_ENABLED=False (ARCHITECTURE.md 8.1).
     path('ai/', include('ai_checks.urls')),
+    # Волна 2 (S-17/S-19/S-20): HTMX-панель находок института и человеческие
+    # решения. Все вьюхи закрыты гейтом AI_CHECKS_ENABLED (404 при False) и
+    # RBAC/Company (institute.domain.access).
+    path('institute/', include('institute.urls')),
     path('help/', include('help.urls')),
     # Аудит B-1: media отдаётся только после проверки прав
     # (sod_core/media_serve.py). Прежний `static(settings.MEDIA_URL, ...)`

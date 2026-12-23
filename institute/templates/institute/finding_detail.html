@@ -1,0 +1,96 @@
+{% extends 'storage/base.html' %}
+{% block title %}Находка #{{ finding.pk }} — Панель находок — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Панель находок" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Находка #{{ finding.pk }}</h1>
+            <div class="small text-muted">
+                Задача сверки <a href="{% url 'institute:review_detail' finding.task_id %}" class="text-decoration-none">#{{ finding.task_id }}</a>
+                · документ <a href="{{ viewer_url }}" class="text-decoration-none">{{ finding.task.document.code }}</a>
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:review_detail' finding.task_id %}" class="btn btn-sm btn-outline-secondary">
+                <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>К задаче сверки
+            </a>
+            <a href="{% url 'institute:finding_list' %}?task={{ finding.task_id }}" class="btn btn-sm btn-outline-secondary">Находки задачи</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header d-flex flex-wrap align-items-center gap-2">
+            <span class="fw-semibold">Машинный статус находки</span>
+            {% include 'institute/_machine_status.html' with finding=finding %}
+            {% if latest_decision %}
+            <span class="cde-chip ms-auto">Последнее решение человека: {{ latest_decision.get_decision_display }}</span>
+            {% endif %}
+        </div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-lg-7">
+                    <div class="small text-muted text-uppercase mb-1">Цитата</div>
+                    {% if finding.quote %}
+                    <blockquote class="mb-2" style="white-space: pre-wrap;">{{ finding.quote }}</blockquote>
+                    {% else %}
+                    <div class="text-muted mb-2">нет данных</div>
+                    {% endif %}
+                    <dl class="row small mb-2">
+                        <dt class="col-sm-4">Документ НТД</dt><dd class="col-sm-8">{{ finding.norm_document|default:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Пункт НТД</dt><dd class="col-sm-8">{{ finding.norm_clause|default:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Редакция НТД</dt><dd class="col-sm-8">{{ finding.norm_revision|default:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Страница</dt><dd class="col-sm-8">{{ finding.page_number|default_if_none:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Раздел</dt><dd class="col-sm-8">{{ finding.section|default:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Уверенность OCR</dt><dd class="col-sm-8">{{ ocr_display }}</dd>
+                        <dt class="col-sm-4">SHA-256 цитаты</dt><dd class="col-sm-8">{% if finding.fragment_hash %}<code class="text-break">{{ finding.fragment_hash }}</code>{% else %}нет данных{% endif %}</dd>
+                        <dt class="col-sm-4">Сборщик</dt><dd class="col-sm-8">{{ finding.collector_position|default:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Верификатор</dt><dd class="col-sm-8">{{ finding.verifier_position|default:"нет данных" }}</dd>
+                        <dt class="col-sm-4">Причина абстенции</dt><dd class="col-sm-8">{{ finding.abstention_reason|default:"нет данных" }}</dd>
+                    </dl>
+                    {% if finding.conflicts %}
+                    <div class="small text-muted">Конфликты источников:</div>
+                    <ul class="small mb-2">{% for conflict in finding.conflicts %}<li>{{ conflict }}</li>{% endfor %}</ul>
+                    {% endif %}
+                </div>
+                <div class="col-lg-5">
+                    <div class="d-flex flex-wrap gap-2 mb-2">
+                        <a class="btn btn-sm btn-outline-primary" href="{{ viewer_url }}" target="_blank" rel="noopener">
+                            <i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>Открыть в PDF на месте находки
+                        </a>
+                    </div>
+                    {% if finding.issue %}
+                    <div class="small mb-1">
+                        Замечание-источник: <a href="{{ viewer_url }}">#{{ finding.issue.pk }}</a>
+                        · статус: <span class="cde-chip">{{ finding.issue.get_status_display }}</span>
+                    </div>
+                    <div class="small text-muted mb-2">
+                        «Принято» по находке не означает «исправлено» и не закрывает замечание.
+                        Статус замечания меняет только человек в карточке документа (существующая матрица ролей).
+                    </div>
+                    <div class="small mb-2">
+                        <a href="{% url 'storage:document_detail' finding.issue.document_id %}?page={{ finding.issue.page_number|default:'' }}#issue-{{ finding.issue.pk }}" class="text-decoration-none">
+                            Перейти к замечанию в карточке документа
+                        </a>
+                    </div>
+                    {% else %}
+                    <div class="small text-muted mb-2">Находка вне замечания (Issue не связан).</div>
+                    {% endif %}
+                    <div class="small text-muted">
+                        Задача: #{{ finding.task_id }} · версия {{ finding.task.version.version_number }} · {{ finding.task.get_status_display }}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <section id="decisions" class="card shadow-sm">
+        <div class="card-header fw-semibold">Человеческие решения по находке <span class="text-muted small">(журнал append-only, новые сверху)</span></div>
+        <div class="card-body">
+            {% include 'institute/_finding_decisions.html' %}
+        </div>
+    </section>
+</main>
+{% endblock %}

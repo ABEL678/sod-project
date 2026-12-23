@@ -9,6 +9,13 @@ AST-сканер исходников ``institute/`` (без тестов и м�
 - чистый домен (``institute/domain/citation.py``, ``findings.py``,
   ``invariants.py``) не импортирует Django и ORM.
 
+S-17/S-19: добавлены маршруты/панель находок (``institute/views.py``,
+``institute/urls.py``) и слой доступа ``institute/domain/access.py``. Слою
+доступа разрешено импортировать предикаты ядра (``storage.domain.services``/
+``issues``) — по S-19 роли и Company не копируются, а берутся из ядра.
+Запрет на запись в ``Issue``/``Document`` и исполнение данных остаётся для
+всех модулей института, включая ``access.py``.
+
 Старый код (storage/issues/ai_checks) не меняется — барьер относится к новым
 модулям института.
 """
@@ -61,6 +68,11 @@ PURE_DOMAIN_FILES = (
     'institute/domain/violations.py',
 )
 
+#: Единственный модуль института, которому по S-19 разрешены импорты ядра
+#: (предикаты ролей/Company/матрицы замечаний). Всё остальное — по-прежнему
+#: без прямых импортов ``storage``/``issues``.
+ACCESS_LAYER_FILES = frozenset({'institute/domain/access.py'})
+
 
 def _is_project_data_base(name: str) -> bool:
     """Имя/цепочка ссылается на проектные данные (Issue/Document) или их части."""
@@ -71,7 +83,7 @@ def _is_project_data_base(name: str) -> bool:
     return name.rsplit('.', 1)[-1] in BANNED_MUTATION_LEAVES
 
 
-def scan_source(source: str, rel: str) -> list[str]:
+def scan_source(source: str, rel: str, *, allow_core_imports: bool = False) -> list[str]:
     """Вернуть список нарушений барьера И1 для исходника ``source``.
 
     Сканер строит таблицу связывания имён (``import ... as``,
@@ -115,7 +127,7 @@ def scan_source(source: str, rel: str) -> list[str]:
             scopes[-1][bound] = alias.name if alias.asname else root
             if root in BANNED_MODULES:
                 add(f'{node.lineno}: импорт {alias.name}')
-            if root in BANNED_IMPORT_ROOTS:
+            if root in BANNED_IMPORT_ROOTS and not allow_core_imports:
                 add(f'{node.lineno}: импорт модуля проектных данных {alias.name}')
 
     def visit_import_from(node: ast.ImportFrom) -> None:
@@ -123,7 +135,7 @@ def scan_source(source: str, rel: str) -> list[str]:
         root = module.split('.')[0]
         if root in BANNED_MODULES:
             add(f'{node.lineno}: импорт из {module}')
-        if root in BANNED_IMPORT_ROOTS:
+        if root in BANNED_IMPORT_ROOTS and not allow_core_imports:
             add(f'{node.lineno}: импорт из модуля проектных данных {module}')
         for alias in node.names:
             if alias.name == '*':
@@ -282,7 +294,10 @@ class InvariantI1ArchitectureTests(SimpleTestCase):
         scanned = 0
         for path, rel in _institute_files():
             scanned += 1
-            violations.extend(scan_source(path.read_text(encoding='utf-8'), rel))
+            violations.extend(scan_source(
+                path.read_text(encoding='utf-8'), rel,
+                allow_core_imports=rel in ACCESS_LAYER_FILES,
+            ))
         self.assertGreater(scanned, 0, 'сканер не нашёл исходников institute')
         self.assertEqual(
             violations, [],
@@ -422,7 +437,12 @@ class InvariantI1ArchitectureTests(SimpleTestCase):
     def test_no_direct_issue_module_orm_in_institute(self):
         # Ни один модуль института не импортирует issues.*/storage.* (ни
         # буквально, ни через алиас): только строковые FK и чтение через связи.
+        # Исключение по S-19 — слой доступа institute/domain/access.py: ему
+        # разрешено использовать предикаты ядра (роли/Company/матрица
+        # замечаний), а не копировать их.
         for path, rel in _institute_files():
+            if rel in ACCESS_LAYER_FILES:
+                continue
             text = path.read_text(encoding='utf-8')
             for node in ast.walk(ast.parse(text)):
                 if isinstance(node, ast.Import):
@@ -453,8 +473,16 @@ class PureDomainArchitectureTests(SimpleTestCase):
         found = scan_imports(source, 'institute/domain/synthetic.py')
         self.assertEqual(len(found), 2, found)
 
-    def test_institute_has_no_views_or_urls_yet(self):
-        # S-12/S-13 не добавляют маршрутов; фича-флаг/UI — S-20/S-17 (не этот пакет).
+    def test_institute_s17_views_and_urls_exist_and_are_gated(self):
+        # S-17/S-20: маршруты панели появились; каждая вьюха проходит гейт
+        # AI_CHECKS_ENABLED через _ensure_enabled (флаг ИИ-контура).
         base = Path(settings.BASE_DIR) / 'institute'
-        self.assertFalse((base / 'views.py').exists())
-        self.assertFalse((base / 'urls.py').exists())
+        views_path = base / 'views.py'
+        urls_path = base / 'urls.py'
+        self.assertTrue(views_path.exists())
+        self.assertTrue(urls_path.exists())
+        views_text = views_path.read_text(encoding='utf-8')
+        self.assertIn('def _ensure_enabled', views_text)
+        self.assertIn('AI_CHECKS_ENABLED', views_text)
+        urls_text = urls_path.read_text(encoding='utf-8')
+        self.assertIn("app_name = 'institute'", urls_text)

@@ -1,0 +1,56 @@
+{# Карточка находки в составе задачи сверки (S-17). Контекст: card. #}
+<article class="card shadow-sm mb-3" id="finding-{{ card.finding.pk }}" data-finding-id="{{ card.finding.pk }}">
+    <div class="card-header d-flex flex-wrap align-items-center gap-2">
+        <a href="{% url 'institute:finding_detail' card.finding.pk %}" class="fw-semibold text-decoration-none">Находка #{{ card.finding.pk }}</a>
+        {% include 'institute/_machine_status.html' with finding=card.finding %}
+        {% if card.latest_decision %}
+        <span class="cde-chip">Последнее решение человека: {{ card.latest_decision.get_decision_display }}</span>
+        {% endif %}
+    </div>
+    <div class="card-body">
+        <div class="row g-3">
+            <div class="col-lg-7">
+                <div class="small text-muted text-uppercase mb-1">Цитата</div>
+                {% if card.finding.quote %}
+                <blockquote class="mb-2" style="white-space: pre-wrap;">{{ card.finding.quote }}</blockquote>
+                {% else %}
+                <div class="text-muted mb-2">нет данных</div>
+                {% endif %}
+                <dl class="row small mb-2">
+                    <dt class="col-sm-4">Документ НТД</dt><dd class="col-sm-8">{{ card.finding.norm_document|default:"нет данных" }}</dd>
+                    <dt class="col-sm-4">Пункт НТД</dt><dd class="col-sm-8">{{ card.finding.norm_clause|default:"нет данных" }}</dd>
+                    <dt class="col-sm-4">Редакция НТД</dt><dd class="col-sm-8">{{ card.finding.norm_revision|default:"нет данных" }}</dd>
+                    <dt class="col-sm-4">Страница</dt><dd class="col-sm-8">{{ card.finding.page_number|default_if_none:"нет данных" }}</dd>
+                    <dt class="col-sm-4">Раздел</dt><dd class="col-sm-8">{{ card.finding.section|default:"нет данных" }}</dd>
+                    <dt class="col-sm-4">Уверенность OCR</dt><dd class="col-sm-8">{{ card.ocr_display }}</dd>
+                    <dt class="col-sm-4">SHA-256 цитаты</dt><dd class="col-sm-8">{% if card.finding.fragment_hash %}<code class="text-break">{{ card.finding.fragment_hash }}</code>{% else %}нет данных{% endif %}</dd>
+                </dl>
+                {% if card.finding.conflicts %}
+                <div class="small text-muted">Конфликты источников:</div>
+                <ul class="small mb-2">{% for conflict in card.finding.conflicts %}<li>{{ conflict }}</li>{% endfor %}</ul>
+                {% endif %}
+            </div>
+            <div class="col-lg-5">
+                <div class="d-flex flex-wrap gap-2 mb-2">
+                    <a class="btn btn-sm btn-outline-primary" href="{{ card.viewer_url }}" target="_blank" rel="noopener">
+                        <i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>Открыть в PDF на месте находки
+                    </a>
+                    <a class="btn btn-sm btn-outline-secondary" href="{% url 'institute:finding_detail' card.finding.pk %}">Карточка находки</a>
+                </div>
+                {% if card.finding.issue %}
+                <div class="small mb-1">
+                    Замечание-источник: <a href="{{ card.viewer_url }}">#{{ card.finding.issue.pk }}</a>
+                    · статус: <span class="cde-chip">{{ card.finding.issue.get_status_display }}</span>
+                </div>
+                <div class="small text-muted mb-2">
+                    Статус замечания не меняется решением по находке; закрытие — только человек в карточке документа.
+                </div>
+                {% else %}
+                <div class="small text-muted mb-2">Находка вне замечания (Issue не связан).</div>
+                {% endif %}
+            </div>
+        </div>
+        <hr>
+        {% include 'institute/_finding_decisions.html' with finding=card.finding decisions=card.decisions can_decide=card.can_decide decision_choices=card.decision_choices decision_error=card.decision_error submitted_decision=card.submitted_decision submitted_comment=card.submitted_comment %}
+    </div>
+</article>

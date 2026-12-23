@@ -1,0 +1,8 @@
+{# Машинный статус находки — строго одно из трёх значений (FR-3/FR-5). #}
+{% if finding.candidate_status == 'confirmed' %}
+<span class="cde-badge cde-badge--accent" data-machine-status="{{ finding.candidate_status }}"><i class="bi bi-check-circle me-1" aria-hidden="true"></i>{{ finding.get_candidate_status_display }}</span>
+{% elif finding.candidate_status == 'not_confirmed' %}
+<span class="cde-badge cde-badge--closed" data-machine-status="{{ finding.candidate_status }}"><i class="bi bi-x-circle me-1" aria-hidden="true"></i>{{ finding.get_candidate_status_display }}</span>
+{% else %}
+<span class="cde-badge cde-badge--wait" data-machine-status="{{ finding.candidate_status }}"><i class="bi bi-question-circle me-1" aria-hidden="true"></i>{{ finding.get_candidate_status_display }}</span>
+{% endif %}

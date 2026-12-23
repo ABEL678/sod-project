@@ -1,0 +1,67 @@
+{# Журнал человеческих решений по находке + форма (HTMX target, outerHTML). #}
+<div id="finding-decisions-{{ finding.pk }}" class="finding-decisions">
+    {% if decisions %}
+    <ol class="list-unstyled mb-3" data-role="decision-history">
+        {% for d in decisions %}
+        <li class="border rounded p-2 mb-2" data-decision="{{ d.decision }}">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                {% if d.decision == 'accepted' %}
+                <span class="cde-badge cde-badge--accent"><i class="bi bi-check2 me-1" aria-hidden="true"></i>{{ d.get_decision_display }}</span>
+                {% elif d.decision == 'rejected' %}
+                <span class="cde-badge cde-badge--closed"><i class="bi bi-x-lg me-1" aria-hidden="true"></i>{{ d.get_decision_display }}</span>
+                {% else %}
+                <span class="cde-badge cde-badge--wait"><i class="bi bi-arrow-counterclockwise me-1" aria-hidden="true"></i>{{ d.get_decision_display }}</span>
+                {% endif %}
+                <span class="small text-muted">{{ d.decided_at|date:"d.m.Y H:i" }}</span>
+            </div>
+            <div class="small text-muted mt-1">
+                Автор: {{ d.author_name|default:"нет данных" }}{% if d.author_role %} · роль: {{ d.author_role }}{% endif %}
+            </div>
+            {% if d.comment %}
+            <div class="mt-1" style="white-space: pre-wrap;">{{ d.comment }}</div>
+            {% else %}
+            <div class="small text-muted mt-1">Комментарий не указан</div>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <p class="text-muted small mb-3">Решений по находке ещё нет.</p>
+    {% endif %}
+
+    {% if can_decide %}
+    <form method="post" action="{% url 'institute:finding_decision' finding.pk %}"
+          hx-post="{% url 'institute:finding_decision' finding.pk %}"
+          hx-target="#finding-decisions-{{ finding.pk }}" hx-swap="outerHTML"
+          class="border rounded p-3">
+        {% csrf_token %}
+        {% if decision_error %}
+        <div class="alert alert-danger py-2" role="alert">{{ decision_error }}</div>
+        {% endif %}
+        <fieldset class="mb-2">
+            <legend class="h6 mb-2">Ваше решение по находке</legend>
+            {% for value, label in decision_choices %}
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" name="decision"
+                       id="decision-{{ finding.pk }}-{{ value }}" value="{{ value }}" required
+                       {% if submitted_decision == value %}checked{% endif %}>
+                <label class="form-check-label" for="decision-{{ finding.pk }}-{{ value }}">{{ label }}</label>
+            </div>
+            {% endfor %}
+        </fieldset>
+        <label class="form-label small" for="comment-{{ finding.pk }}">Комментарий</label>
+        <textarea class="form-control form-control-sm" id="comment-{{ finding.pk }}"
+                  name="comment" rows="2" maxlength="4000"
+                  placeholder="Обоснование решения (обязательно для «Отклонено» и «На доработку»)">{{ submitted_comment }}</textarea>
+        <button type="submit" class="btn btn-sm btn-primary mt-2">
+            <i class="bi bi-save me-1" aria-hidden="true"></i>Записать решение
+        </button>
+        <div class="small text-muted mt-2">
+            Решение — только запись в журнал находки. Статус замечания и документа не меняется;
+            закрытие замечания — отдельное действие человека в карточке документа.
+        </div>
+    </form>
+    {% else %}
+    <p class="small text-muted mb-0">Ваша роль — только просмотр: принимать решения по находкам нельзя.</p>
+    {% endif %}
+</div>

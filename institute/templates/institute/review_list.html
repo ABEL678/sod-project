@@ -1,0 +1,136 @@
+{% extends 'storage/base.html' %}
+{% block title %}Задачи сверки — Панель находок — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Панель находок" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Панель находок</h1>
+            <div class="small text-muted">Задачи сверки и находки вашей компании — с учётом прав на документы</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:review_list' %}" class="btn btn-sm btn-primary" aria-current="page">Задачи сверки</a>
+            <a href="{% url 'institute:finding_list' %}" class="btn btn-sm btn-outline-secondary">Находки</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get" action="{% url 'institute:review_list' %}">
+            <div class="filter-field">
+                <label class="form-label small" for="filterProject">Проект</label>
+                <select class="form-select form-select-sm" id="filterProject" name="project">
+                    <option value="">Все проекты</option>
+                    {% for project in projects %}
+                    <option value="{{ project.pk }}" {% if filters.project == project.pk %}selected{% endif %}>{{ project.code }} — {{ project.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterDocument">Документ</label>
+                <select class="form-select form-select-sm" id="filterDocument" name="document">
+                    <option value="">Все документы</option>
+                    {% for document in documents %}
+                    <option value="{{ document.pk }}" {% if filters.document == document.pk %}selected{% endif %}>{{ document.code }} — {{ document.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterStatus">Статус задачи</label>
+                <select class="form-select form-select-sm" id="filterStatus" name="status">
+                    <option value="">Все статусы</option>
+                    {% for value, label in statuses %}
+                    <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-funnel me-1" aria-hidden="true"></i>Применить</button>
+            {% if filters.project or filters.document or filters.status %}
+            <a href="{% url 'institute:review_list' %}" class="btn btn-sm btn-outline-secondary">Сбросить</a>
+            {% endif %}
+        </form>
+    </div>
+
+    <div class="card shadow-sm">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-semibold">Задачи сверки</span>
+            <span class="small text-muted">Найдено: <span class="cde-tnum">{{ total_count }}</span></span>
+        </div>
+        {% if tasks %}
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>№</th>
+                        <th>Проект / документ</th>
+                        <th>Замечание</th>
+                        <th>Статус</th>
+                        <th>Попытки</th>
+                        <th>Проверка человеком</th>
+                        <th>Создана</th>
+                        <th>Завершена</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for task in tasks %}
+                    <tr data-task-id="{{ task.pk }}">
+                        <td><a href="{% url 'institute:review_detail' task.pk %}" class="fw-semibold text-decoration-none">#{{ task.pk }}</a></td>
+                        <td>
+                            <div class="small text-muted">{{ task.document.project.code }} · {{ task.document.project.name }}</div>
+                            <span class="fw-semibold">{{ task.document.code }}</span>
+                            <div class="small text-muted text-truncate" style="max-width: 260px;">{{ task.document.name }}</div>
+                        </td>
+                        <td>{% if task.issue %}<a href="{% url 'institute:review_detail' task.pk %}#issue-{{ task.issue.pk }}" class="text-decoration-none">#{{ task.issue.pk }}</a>{% else %}<span class="text-muted">нет данных</span>{% endif %}</td>
+                        <td>
+                            {% if task.status == 'done' %}
+                            <span class="cde-badge cde-badge--accent"><i class="bi bi-check-circle me-1" aria-hidden="true"></i>{{ task.get_status_display }}</span>
+                            {% elif task.status == 'running' %}
+                            <span class="cde-badge cde-badge--progress"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>{{ task.get_status_display }}</span>
+                            {% elif task.status == 'failed' %}
+                            <span class="cde-badge cde-badge--closed"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>{{ task.get_status_display }}</span>
+                            {% else %}
+                            <span class="cde-badge cde-badge--wait"><i class="bi bi-clock me-1" aria-hidden="true"></i>{{ task.get_status_display }}</span>
+                            {% endif %}
+                            {% if task.failure_reason %}<div class="small text-muted mt-1">{{ task.get_failure_reason_display }}</div>{% endif %}
+                        </td>
+                        <td><span class="cde-tnum">{{ task.attempts }}</span> / {{ task.max_attempts }}</td>
+                        <td>{% if task.manual_review_required %}<span class="cde-chip">Требует проверки</span>{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                        <td class="small text-muted">{{ task.created_at|date:"d.m.Y H:i" }}</td>
+                        <td class="small text-muted">{% if task.finished_at %}{{ task.finished_at|date:"d.m.Y H:i" }}{% else %}—{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-4">
+            <i class="bi bi-inbox fs-3 d-block mb-1" aria-hidden="true"></i>
+            {% if filters.project or filters.document or filters.status %}
+            Задач сверки по выбранным фильтрам нет. <a href="{% url 'institute:review_list' %}">Сбросить фильтры</a>
+            {% else %}
+            Задач сверки пока нет. Находки появятся здесь после запуска сверки.
+            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+
+    {% if page_obj.paginator.num_pages > 1 %}
+    <nav aria-label="Страницы задач сверки" class="mt-3">
+        <ul class="pagination pagination-sm mb-0">
+            <li class="page-item {% if not page_obj.has_previous %}disabled{% endif %}">
+                {% if page_obj.has_previous %}
+                <a class="page-link" href="?{{ page_query }}{% if page_query %}&{% endif %}page={{ page_obj.previous_page_number }}">Назад</a>
+                {% else %}<span class="page-link">Назад</span>{% endif %}
+            </li>
+            <li class="page-item disabled"><span class="page-link">Страница {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}</span></li>
+            <li class="page-item {% if not page_obj.has_next %}disabled{% endif %}">
+                {% if page_obj.has_next %}
+                <a class="page-link" href="?{{ page_query }}{% if page_query %}&{% endif %}page={{ page_obj.next_page_number }}">Вперёд</a>
+                {% else %}<span class="page-link">Вперёд</span>{% endif %}
+            </li>
+        </ul>
+    </nav>
+    {% endif %}
+</main>
+{% endblock %}
