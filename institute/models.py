@@ -29,8 +29,24 @@ from institute.domain.eval_models import (
     EvalRun,
     EvalRunStatus,
 )
+from institute.domain.link_models import (
+    AuditAction,
+    Brigade,
+    BrigadeMember,
+    BrigadeStatus,
+    Link,
+    LinkAuditEvent,
+    LinkStatus,
+)
 
 __all__ = [
+    'AuditAction',
+    'Brigade',
+    'BrigadeMember',
+    'BrigadeStatus',
+    'Link',
+    'LinkAuditEvent',
+    'LinkStatus',
     'CandidateStatus',
     'EvalCaseResult',
     'EvalRun',
