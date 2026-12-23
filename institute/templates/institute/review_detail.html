@@ -15,6 +15,17 @@
                 <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>К задачам сверки
             </a>
             <a href="{% url 'institute:finding_list' %}?task={{ task.pk }}" class="btn btn-sm btn-outline-secondary">Находки задачи</a>
+            <div class="btn-group btn-group-sm" role="group" aria-label="Скачать ведомость сверки по задаче">
+                <a href="{% url 'institute:review_report' task.pk 'docx' %}" class="btn btn-outline-primary" data-report-format="docx">
+                    <i class="bi bi-file-earmark-word me-1" aria-hidden="true"></i>Ведомость DOCX
+                </a>
+                <a href="{% url 'institute:review_report' task.pk 'xlsx' %}" class="btn btn-outline-primary" data-report-format="xlsx">
+                    <i class="bi bi-file-earmark-excel me-1" aria-hidden="true"></i>XLSX
+                </a>
+                <a href="{% url 'institute:review_report' task.pk 'pdf' %}" class="btn btn-outline-primary" data-report-format="pdf">
+                    <i class="bi bi-file-earmark-pdf me-1" aria-hidden="true"></i>PDF
+                </a>
+            </div>
         </div>
     </div>
 
