@@ -3,7 +3,7 @@
 - при AI_CHECKS_ENABLED=False все новые маршруты institute → 404 (и аноним, и
   аутентифицированный), данные не меняются;
 - при True маршруты работают с RBAC (подробно — test_s17_ui);
-- миграция institute 0010 применима и таблица доступна независимо от флага
+- миграции institute 0010/0011 применимы и таблицы доступны независимо от флага
   (данные/схема от гейта не зависят; гейт — на маршрутах);
 - сплошной статический проход по всем маршрутам ai_checks: каждая вьюха
   доходит до _ensure_enabled (сама или через helper).
@@ -28,6 +28,8 @@ from issues.models import Issue, IssueClosureLog
 from storage.domain.models import Document
 
 MIGRATION = ('institute', '0010_findinghumandecision')
+#: S-35a: eval-миграция перенумерована в 0011 и зависит от 0010 (единый head).
+EVAL_MIGRATION = ('institute', '0011_evalrun_evalcaseresult')
 
 
 @override_settings(AI_CHECKS_ENABLED=False)
@@ -93,16 +95,22 @@ class FeatureFlagOffTests(InstituteDataTestCase):
         self.assertEqual(Issue.objects.get(pk=self.issue.pk).status, 'NEW')
 
     def test_migration_applied_and_single_head_regardless_of_flag(self):
-        # Гейт False — а миграция 0010 уже применена и таблица доступна.
+        # Гейт False — а миграции 0010/0011 уже применены и таблицы доступны.
+        # S-35a: 0011 (eval) зависит от 0010 (решения человека) — head один.
         loader = MigrationLoader(connection, ignore_no_migrations=True)
         self.assertIn(MIGRATION, loader.disk_migrations)
-        self.assertEqual(loader.graph.leaf_nodes('institute'), [MIGRATION])
+        self.assertIn(EVAL_MIGRATION, loader.disk_migrations)
+        self.assertEqual(loader.graph.leaf_nodes('institute'), [EVAL_MIGRATION])
         applied = MigrationRecorder(connection).applied_migrations()
         self.assertIn(MIGRATION, applied)
-        self.assertIn(
+        self.assertIn(EVAL_MIGRATION, applied)
+        tables = connection.introspection.table_names()
+        for table in (
             'institute_findinghumandecision',
-            connection.introspection.table_names(),
-        )
+            'institute_evalrun',
+            'institute_evalcaseresult',
+        ):
+            self.assertIn(table, tables)
         # Схема/слой данных от фича-флага не зависит: запись сервисом (не
         # HTTP-маршрут) при False технически возможна — гейт стоит на вьюхах.
         checker = self.user('checker')
