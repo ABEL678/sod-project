@@ -32,6 +32,8 @@ MIGRATION = ('institute', '0010_findinghumandecision')
 EVAL_MIGRATION = ('institute', '0011_evalrun_evalcaseresult')
 #: S-32: кэш сверки (CacheGeneration/VerificationCacheEntry) — 0012, head один.
 CACHE_MIGRATION = ('institute', '0012_verification_cache')
+#: S-36: звенья/бригады — 0013 после кэша 0012 (единый линейный head).
+LINKS_MIGRATION = ('institute', '0013_links_brigade')
 
 
 @override_settings(AI_CHECKS_ENABLED=False)
@@ -103,11 +105,13 @@ class FeatureFlagOffTests(InstituteDataTestCase):
         self.assertIn(MIGRATION, loader.disk_migrations)
         self.assertIn(EVAL_MIGRATION, loader.disk_migrations)
         self.assertIn(CACHE_MIGRATION, loader.disk_migrations)
-        self.assertEqual(loader.graph.leaf_nodes('institute'), [CACHE_MIGRATION])
+        self.assertIn(LINKS_MIGRATION, loader.disk_migrations)
+        self.assertEqual(loader.graph.leaf_nodes('institute'), [LINKS_MIGRATION])
         applied = MigrationRecorder(connection).applied_migrations()
         self.assertIn(MIGRATION, applied)
         self.assertIn(EVAL_MIGRATION, applied)
         self.assertIn(CACHE_MIGRATION, applied)
+        self.assertIn(LINKS_MIGRATION, applied)
         tables = connection.introspection.table_names()
         for table in (
             'institute_findinghumandecision',
@@ -115,6 +119,10 @@ class FeatureFlagOffTests(InstituteDataTestCase):
             'institute_evalcaseresult',
             'institute_cachegeneration',
             'institute_verificationcacheentry',
+            'institute_link',
+            'institute_brigade',
+            'institute_brigademember',
+            'institute_linkauditevent',
         ):
             self.assertIn(table, tables)
         # Схема/слой данных от фича-флага не зависит: запись сервисом (не

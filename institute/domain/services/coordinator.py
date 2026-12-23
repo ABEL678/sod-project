@@ -702,6 +702,21 @@ def _get_or_create_run(task: ReviewTask) -> SkillRun:
         ).first()
         if grant is None:
             raise NonRetryableReviewError('Нет действующей (active) выдачи этой версии скилла должности (И6).')
+        if getattr(settings, 'INSTITUTE_ROUTE_ENFORCEMENT', False):
+            # S-36 (opt-in): маршрут задачи строится из действующих звеньев
+            # (человек + агент + объект); нет маршрута/должность-выдача вне
+            # маршрута — стоп с ручной проверкой, без молчаливого fallback.
+            from institute.domain.services.links import (
+                RouteNotFound,
+                assert_task_route_allows,
+            )
+
+            try:
+                assert_task_route_allows(locked_task, position=position, grant=grant)
+            except RouteNotFound as exc:
+                raise NonRetryableReviewError(
+                    f'Маршрут задачи из звеньев не подтверждает исполнение (S-36): {exc}'
+                ) from exc
         cost_limit = locked_task.cost_limit if locked_task.cost_limit is not None else position.task_cost_limit
         time_limit = locked_task.time_limit_seconds if locked_task.time_limit_seconds is not None else position.task_time_limit_seconds
         run = SkillRun.objects.create(

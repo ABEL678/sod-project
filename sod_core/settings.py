@@ -580,6 +580,12 @@ INSTITUTE_LLM_PROVIDER_FACTORY = os.environ.get('INSTITUTE_LLM_PROVIDER_FACTORY'
 # S-35a: каталог замороженных eval-наборов (подкаталог на eval_ref).
 # Пусто — наборы не сконфигурированы, harness отвечает blocked.
 INSTITUTE_EVAL_CATALOG_DIR = os.environ.get('INSTITUTE_EVAL_CATALOG_DIR', '')
+# S-36 (FR-23): маршрут задачи из звеньев (Link/Brigade).
+# False (по умолчанию) — прежнее поведение S-31a/S-14 (выдача проверяется
+# как раньше, звенья не требуются). True — координатор при создании прогона
+# требует маршрут из действующих звеньев и вхождение должности/выдачи задачи
+# в этот маршрут (нет маршрута → стоп + ручная проверка, без fallback).
+INSTITUTE_ROUTE_ENFORCEMENT = env_bool('INSTITUTE_ROUTE_ENFORCEMENT', False)
 
 USE_I18N = True
 

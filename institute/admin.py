@@ -14,6 +14,12 @@ from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 
 from institute.domain.invariants import InvariantViolation
+from institute.domain.link_models import (
+    Brigade,
+    BrigadeMember,
+    Link,
+    LinkAuditEvent,
+)
 from institute.domain.models import (
     Finding,
     Position,
@@ -264,6 +270,119 @@ class FindingAdmin(admin.ModelAdmin):
     list_filter = ('candidate_status',)
     search_fields = ('norm_document', 'norm_clause', 'quote')
     readonly_fields = [field.name for field in Finding._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+# --------------------------------------------------------------------------
+# S-36 (FR-23): звенья и бригады — только просмотр, мутации через сервисы
+# --------------------------------------------------------------------------
+
+@admin.register(Link)
+class LinkAdmin(admin.ModelAdmin):
+    """Звенья «человек + агент + раздел/объект» — только просмотр и история."""
+
+    list_display = (
+        'id', 'company', 'human_user', 'human_role', 'agent_position',
+        'agent_grant', 'project', 'section', 'object_id', 'priority',
+        'status', 'owner', 'created_at',
+    )
+    list_filter = ('status', 'company', 'human_role')
+    search_fields = (
+        'human_user__username', 'human_role', 'agent_position__code',
+        'project__code', 'section__code',
+    )
+    readonly_fields = [field.name for field in Link._meta.fields]
+    fields = (
+        'company', 'human_user', 'human_role', 'agent_position', 'agent_grant',
+        'project', 'section', 'object_content_type', 'object_id', 'priority',
+        'status', 'owner', 'created_by', 'archived_at', 'archived_by',
+        'archive_reason', 'created_at', 'updated_at',
+    )
+
+    def has_add_permission(self, request):
+        # Звено создаётся сервисом services.links.create_link (аудит/валидация).
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        # Удаление — сервисом delete_link (только архивное, admin/gip, аудит).
+        return False
+
+
+class BrigadeMemberInline(admin.TabularInline):
+    model = BrigadeMember
+    extra = 0
+    fields = ('link', 'role_in_brigade', 'added_by', 'added_at')
+    readonly_fields = fields
+    ordering = ('pk',)
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(Brigade)
+class BrigadeAdmin(admin.ModelAdmin):
+    """Бригады — только просмотр; состав/архивация — сервисами brigade."""
+
+    list_display = (
+        'id', 'company', 'name', 'task', 'project', 'coordinator',
+        'coordinator_role', 'status', 'created_by', 'created_at',
+    )
+    list_filter = ('status', 'company', 'project')
+    search_fields = ('name', 'task', 'coordinator__username', 'project__code')
+    readonly_fields = [field.name for field in Brigade._meta.fields]
+    inlines = (BrigadeMemberInline,)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(BrigadeMember)
+class BrigadeMemberAdmin(admin.ModelAdmin):
+    list_display = ('id', 'brigade', 'link', 'role_in_brigade', 'added_by', 'added_at')
+    list_filter = ('brigade',)
+    readonly_fields = [field.name for field in BrigadeMember._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(LinkAuditEvent)
+class LinkAuditEventAdmin(admin.ModelAdmin):
+    """Журнал аудита звеньев/бригад — только чтение (записи не удаляются)."""
+
+    list_display = ('id', 'action', 'link', 'brigade', 'actor_label', 'created_at')
+    list_filter = ('action',)
+    search_fields = ('actor_label',)
+    readonly_fields = [field.name for field in LinkAuditEvent._meta.fields]
 
     def has_add_permission(self, request):
         return False

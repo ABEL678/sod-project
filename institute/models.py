@@ -33,9 +33,25 @@ from institute.domain.cache_models import (
     CacheGeneration,
     VerificationCacheEntry,
 )
+from institute.domain.link_models import (
+    AuditAction,
+    Brigade,
+    BrigadeMember,
+    BrigadeStatus,
+    Link,
+    LinkAuditEvent,
+    LinkStatus,
+)
 
 __all__ = [
+    'AuditAction',
+    'Brigade',
+    'BrigadeMember',
+    'BrigadeStatus',
     'CacheGeneration',
+    'Link',
+    'LinkAuditEvent',
+    'LinkStatus',
     'CandidateStatus',
     'EvalCaseResult',
     'EvalRun',

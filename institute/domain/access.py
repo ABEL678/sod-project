@@ -28,6 +28,7 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import Q
 from django.http import Http404
 
+from institute.domain.link_models import Brigade, Link
 from institute.domain.models import Finding, ReviewTask
 from storage.domain.services import (
     _check_company_access,
@@ -208,3 +209,74 @@ def can_manage_review_tasks(user) -> bool:
     if user.is_superuser:
         return True
     return _role(user) in ('admin', 'gip')
+
+
+# --------------------------------------------------------------------------
+# S-36: звенья (Link) и бригады (Brigade)
+# --------------------------------------------------------------------------
+
+def can_manage_links(user) -> bool:
+    """Создание/изменение/архивация/удаление звеньев и бригад.
+
+    Тот же круг, что и у служебных действий S-19: admin/gip (superuser).
+    Обычные роли (developer, checker, viewer, contractor, ...) только
+    читают в пределах своей компании; сервисы звеньев проверяют предикат
+    сами (UI не является источником правды).
+    """
+    return can_manage_review_tasks(user)
+
+
+def ensure_manage_links(user) -> None:
+    if not can_manage_links(user):
+        raise PermissionDenied(
+            'Управление звеньями и бригадами доступно только роли admin/gip.',
+        )
+
+
+def can_view_company_registry(user, company_id) -> bool:
+    """Чтение звеньев/бригад компании: своя компания или superuser."""
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return False
+    if company_id is None:
+        return False
+    if user.is_superuser:
+        return True
+    profile = getattr(user, 'userprofile', None)
+    if profile is None or profile.company_id != company_id:
+        return False
+    return _check_company_access(user, company_id)
+
+
+def ensure_company_registry_access(user, company_id) -> None:
+    if not can_view_company_registry(user, company_id):
+        raise PermissionDenied(
+            'Звенья и бригады другой компании недоступны.',
+        )
+
+
+def accessible_links(user):
+    """Звенья только своей компании (superuser — все); иначе пусто."""
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return Link.objects.none()
+    if user.is_superuser:
+        return Link.objects.all()
+    profile = getattr(user, 'userprofile', None)
+    if profile is None or profile.company_id is None:
+        return Link.objects.none()
+    if not _check_company_access(user, profile.company_id):
+        return Link.objects.none()
+    return Link.objects.filter(company_id=profile.company_id)
+
+
+def accessible_brigades(user):
+    """Бригады только своей компании (superuser — все); иначе пусто."""
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return Brigade.objects.none()
+    if user.is_superuser:
+        return Brigade.objects.all()
+    profile = getattr(user, 'userprofile', None)
+    if profile is None or profile.company_id is None:
+        return Brigade.objects.none()
+    if not _check_company_access(user, profile.company_id):
+        return Brigade.objects.none()
+    return Brigade.objects.filter(company_id=profile.company_id)
