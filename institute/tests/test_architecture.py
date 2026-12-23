@@ -66,6 +66,8 @@ PURE_DOMAIN_FILES = (
     'institute/domain/invariants.py',
     'institute/domain/invariant_config.py',
     'institute/domain/violations.py',
+    # S-33: чистая политика маршрутизации LLM (без Django/ORM на верхнем уровне).
+    'institute/domain/llm_routing.py',
 )
 
 #: Единственный модуль института, которому по S-19 разрешены импорты ядра

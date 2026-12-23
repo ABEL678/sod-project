@@ -11,7 +11,8 @@ from decimal import Decimal
 from institute.domain.models import Skill, SkillGrant, SkillStep
 from institute.domain.services import registry
 
-EVAL_REF = 'eval://test-fixture/v1'
+#: S-33: валидный ключ каталога S-35a (набор-фикстура eval-routing-fixture.v1).
+EVAL_REF = 'eval-routing-fixture.v1'
 
 
 def position_kwargs(**overrides) -> dict:
@@ -84,7 +85,13 @@ def make_active_grant(position, skill, **overrides):
         eval_ref=EVAL_REF,
     )
     data.update(overrides)
-    return registry.attest_grant(grant, **data)
+    grant = registry.attest_grant(grant, **data)
+    # S-33: выдача действующая → фикстура S-35a (EvalRun PASS) на модели
+    # должности, иначе маршрутизатор законно заблокирует вызов (fail-closed).
+    from institute.tests import routing_fixtures
+
+    routing_fixtures.attest_position_models(position, skill)
+    return grant
 
 
 def skill_snapshot(skill_id: int) -> dict:

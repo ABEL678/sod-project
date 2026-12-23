@@ -84,6 +84,15 @@ class CollectorFixtureMixin:
         self._media_override = override_settings(MEDIA_ROOT=self.media)
         self._media_override.enable()
         self.addCleanup(self._media_override.disable)
+        # S-33: тестовые модели должности должны быть в реестре маршрутизации.
+        from institute.tests import routing_fixtures
+
+        self._routing_override = override_settings(
+            AI_LLM_ROUTING_REGISTRY=routing_fixtures.routing_registry(),
+            INSTITUTE_EVAL_CATALOG_DIR=routing_fixtures.ensure_catalog(),
+        )
+        self._routing_override.enable()
+        self.addCleanup(self._routing_override.disable)
         self.addCleanup(shutil.rmtree, self.media, ignore_errors=True)
         self.position = db_helpers.make_position()
         self.skill = db_helpers.make_approved_skill()

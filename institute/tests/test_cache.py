@@ -659,6 +659,10 @@ class CollectorCacheIntegrationTests(CollectorFixtureMixin, TransactionTestCase)
         self.make_verifier_registry()
         self._run_confirmed(self.task)
         registry.update_position(self.position, primary_model='test-model-primary-v2')
+        from institute.tests import routing_fixtures
+
+        # S-33: смена модели должности — только после аттестации S-35a новой модели.
+        routing_fixtures.attest_model(self.skill, 'test-model-primary-v2')
         task2 = self._second_task()
         collector = ScriptedProvider([confirmed(self.quote)])
         verifier = ScriptedProvider([confirmed(self.quote)], model='test-model-verify')

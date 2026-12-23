@@ -73,6 +73,11 @@ FAST = dict(
     AI_LLM_MAX_CALL_DURATION_SECONDS=0,
     AI_LLM_MAX_COMPANY_DAILY_DURATION_SECONDS=0,
 )
+# S-33: тестовые модели должности — в реестре маршрутизации (только тесты).
+from institute.tests import routing_fixtures as _routing_fixtures  # noqa: E402
+
+FAST['AI_LLM_ROUTING_REGISTRY'] = _routing_fixtures.routing_registry()
+FAST['INSTITUTE_EVAL_CATALOG_DIR'] = _routing_fixtures.ensure_catalog()
 
 
 class ScriptedProvider:
