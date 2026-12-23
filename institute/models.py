@@ -20,10 +20,16 @@ from institute.domain.coordinator_models import (
     SkillRunStep,
     SkillRunStepStatus,
 )
+from institute.domain.decision_models import (
+    FindingDecision,
+    FindingHumanDecision,
+)
 
 __all__ = [
     'CandidateStatus',
     'Finding',
+    'FindingDecision',
+    'FindingHumanDecision',
     'GrantStatus',
     'ImmutableSkillError',
     'Position',

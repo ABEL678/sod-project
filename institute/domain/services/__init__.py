@@ -9,6 +9,10 @@ from institute.domain.services.coordinator import (
     process_skill_run,
     recover_stale_runs,
 )
+from institute.domain.services.decisions import (
+    get_finding_decisions,
+    record_finding_decision,
+)
 from institute.domain.services.dispatcher import (
     DispatchError,
     DispatchRejected,
@@ -92,6 +96,7 @@ __all__ = [
     'extend_lease',
     'finish_failure',
     'finish_success',
+    'get_finding_decisions',
     'get_executor',
     'instruction_matrix',
     'issue_grant',
@@ -103,6 +108,7 @@ __all__ = [
     'recover_stale_runs',
     'redispatch_queued_review_tasks',
     'recover_stale_tasks',
+    'record_finding_decision',
     'requires_manual_review',
     'review_executor',
     'retire_skill',
