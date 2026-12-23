@@ -85,6 +85,8 @@ class EvalEvaluator:
 
     identity = 'evaluator'
     model = ''
+    #: S-33: провайдер, которому принадлежит аттестуемая модель ('' — неизвестен).
+    provider = ''
     prompt_versions: tuple[str, ...] = ()
 
     def validate(self, eval_ref: str) -> None:
@@ -97,12 +99,14 @@ class EvalEvaluator:
 class CallableEvaluator(EvalEvaluator):
     """Scripted/fake оценщик для тестов: fn(case) -> dict (без сети и LLM)."""
 
-    def __init__(self, fn, *, identity: str = 'callable-evaluator', model: str = ''):
+    def __init__(self, fn, *, identity: str = 'callable-evaluator', model: str = '',
+                 provider: str = ''):
         if not callable(fn):
             raise TypeError('CallableEvaluator: fn должна быть callable(case).')
         self._fn = fn
         self.identity = identity
         self.model = model or ''
+        self.provider = (provider or '').strip().lower()
 
     def evaluate(self, case: dict) -> dict:
         return self._fn(dict(case))
@@ -111,9 +115,10 @@ class CallableEvaluator(EvalEvaluator):
 class HandlerEvaluator(EvalEvaluator):
     """Адаптер: шаги утверждённого скилла через реестр обработчиков S-31a."""
 
-    def __init__(self, *, skill, model: str = ''):
+    def __init__(self, *, skill, model: str = '', provider: str = ''):
         self.skill = skill
         self.model = (model or '').strip()
+        self.provider = (provider or '').strip().lower()
         if skill is not None:
             self.identity = f'skill-handler:{skill.code}@v{skill.version}'
         else:
@@ -262,7 +267,9 @@ def _finish_report(report: dict) -> tuple[dict, str]:
     return report, digest
 
 
-def _persist_outcome(outcome: EvalOutcome, *, skill, model: str, seed: int) -> EvalOutcome:
+def _persist_outcome(
+    outcome: EvalOutcome, *, skill, model: str, seed: int, provider: str = '',
+) -> EvalOutcome:
     report = outcome.report
     integrity = report.get('integrity') or {}
     identity = report.get('identity') or {}
@@ -275,6 +282,7 @@ def _persist_outcome(outcome: EvalOutcome, *, skill, model: str, seed: int) -> E
             eval_ref=str(report.get('eval_ref') or '')[:255],
             skill_id=skill_id,
             model_name=(model or '')[:128],
+            provider=(provider or '')[:64],
             dataset_version=str(report.get('dataset_version') or '')[:64],
             manifest_sha256=integrity.get('manifest_sha256') or '',
             cases_sha256=integrity.get('cases_sha256') or '',
@@ -409,6 +417,7 @@ def run_eval(
     evaluator: EvalEvaluator,
     skill=None,
     model: str | None = None,
+    provider: str | None = None,
     catalog_dir=None,
     seed: int = 0,
     persist: bool = True,
@@ -434,10 +443,21 @@ def run_eval(
     if model is None:
         model = getattr(evaluator, 'model', '') or ''
     model = (model or '').strip()
+    # S-33 (MAJOR-2): фактический провайдер прогона — явный аргумент маршрута
+    # или атрибут оценщика; пишется в отчёт (identity.provider) и в EvalRun.
+    if provider is None:
+        provider = getattr(evaluator, 'provider', '') or ''
+    provider = str(provider or '').strip().lower()
     if persist and skill is None:
         raise ValueError('persist=True требует зарегистрированный skill (EvalRun.skill).')
 
     report = _base_report(eval_ref)
+
+    def finalize(outcome: EvalOutcome) -> EvalOutcome:
+        return _finalize(
+            outcome, skill=skill, model=model, seed=seed, persist=persist,
+            provider=provider,
+        )
 
     def blocked(code: str, message: str) -> EvalOutcome:
         report.update({'status': EvalRunStatus.BLOCKED, 'access_allowed': False,
@@ -458,9 +478,9 @@ def run_eval(
     try:
         dataset = load_dataset(eval_ref, catalog_dir)
     except EvalBlockedError as exc:
-        return _finalize(blocked(exc.code, exc.message), skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(blocked(exc.code, exc.message))
     except EvalIntegrityError as exc:
-        return _finalize(invalid(exc.code, exc.message), skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(invalid(exc.code, exc.message))
 
     report.update({
         'dataset_version': dataset.dataset_version,
@@ -480,27 +500,27 @@ def run_eval(
         if skill.status != SkillStatus.APPROVED:
             outcome = blocked('skill_not_approved',
                               f'Скилл {skill.code} v{skill.version} не утверждён (И6).')
-            return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+            return finalize(outcome)
         if (skill.eval_ref or '') != dataset.eval_ref:
             outcome = blocked('skill_eval_ref_mismatch',
                               f'eval_ref скилла {skill.eval_ref!r} != {dataset.eval_ref!r}.')
-            return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+            return finalize(outcome)
 
     try:
         evaluator.validate(dataset.eval_ref)
     except EvaluatorBlocked as exc:
         outcome = blocked(exc.code, exc.message)
-        return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(outcome)
 
     thresholds = dataset.thresholds
     confidence = thresholds.get('confidence_level', DEFAULT_CONFIDENCE)
     resamples = thresholds.get('bootstrap_resamples', DEFAULT_BOOTSTRAP_RESAMPLES)
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not (0 < confidence < 1):
         outcome = invalid('thresholds_invalid', 'confidence_level должен быть числом из (0, 1).')
-        return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(outcome)
     if isinstance(resamples, bool) or not isinstance(resamples, int) or resamples < 1:
         outcome = invalid('thresholds_invalid', 'bootstrap_resamples должен быть целым >= 1.')
-        return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(outcome)
 
     try:
         case_results, _metric_cases, metrics, bcode, bmsg = _evaluate_cases(
@@ -508,11 +528,11 @@ def run_eval(
         )
     except MetricConfigError as exc:
         outcome = invalid('metric_config_invalid', str(exc))
-        return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(outcome)
     if bcode:
         report['case_results'] = case_results
         outcome = blocked(bcode, bmsg)
-        return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+        return finalize(outcome)
 
     failed = [m['id'] for m in metrics if not m['met']]
     passed = not failed
@@ -552,6 +572,7 @@ def run_eval(
         'identity': {
             'skill': _skill_identity(skill),
             'model': model,
+            'provider': provider,
             'prompt_versions': sorted(prompt_versions),
             'evaluator': getattr(evaluator, 'identity', type(evaluator).__name__),
             'seed': seed,
@@ -573,12 +594,15 @@ def run_eval(
     _finish_report(report)
     outcome = EvalOutcome(status=status, access_allowed=passed, degraded=degraded,
                           invalid_reason=invalid_reason, report=report)
-    return _finalize(outcome, skill=skill, model=model, seed=seed, persist=persist)
+    return finalize(outcome)
 
 
-def _finalize(outcome: EvalOutcome, *, skill, model: str, seed: int, persist: bool) -> EvalOutcome:
+def _finalize(outcome: EvalOutcome, *, skill, model: str, seed: int, persist: bool,
+              provider: str = '') -> EvalOutcome:
     if persist:
-        return _persist_outcome(outcome, skill=skill, model=model, seed=seed)
+        return _persist_outcome(
+            outcome, skill=skill, model=model, seed=seed, provider=provider,
+        )
     return outcome
 
 
@@ -624,6 +648,16 @@ def verify_eval_run(run: EvalRun, *, catalog_dir=None) -> EvalRun:
     expected_report_hash = sha256_json({k: v for k, v in (run.report or {}).items() if k != 'report_sha256'})
     if run.report_sha256 and expected_report_hash != run.report_sha256:
         return _mark_invalid(run, 'report_tampered: sha256 отчёта не совпадает с сохранённым.')
+    # S-33 (MAJOR-2): провайдер обязан быть согласован между колонкой и
+    # отчётом прогона; расхождение — подмена привязки → invalid.
+    column_provider = str(getattr(run, 'provider', '') or '').strip().lower()
+    identity_provider = str(((run.report or {}).get('identity') or {}).get('provider') or '').strip().lower()
+    if column_provider and identity_provider and column_provider != identity_provider:
+        return _mark_invalid(
+            run,
+            'provider_identity_mismatch: EvalRun.provider не совпадает с '
+            'отчётом прогона.',
+        )
     if run.status == EvalRunStatus.PASS and not run.access_allowed:
         return _mark_invalid(run, 'inconsistent_state: pass без допуска.')
     run.verified_at = timezone.now()
@@ -631,7 +665,17 @@ def verify_eval_run(run: EvalRun, *, catalog_dir=None) -> EvalRun:
     return run
 
 
-def admission_status(eval_ref, *, skill=None, model: str = '', catalog_dir=None) -> dict:
+def _effective_provider(run) -> str:
+    """Провайдер прогона: колонка EvalRun, иначе identity.provider отчёта."""
+    provider = str(getattr(run, 'provider', '') or '').strip().lower()
+    if provider:
+        return provider
+    identity = (run.report or {}).get('identity') or {}
+    return str(identity.get('provider') or '').strip().lower()
+
+
+def admission_status(eval_ref, *, skill=None, model: str = '', provider: str = '',
+                     catalog_dir=None) -> dict:
     """Структурированный статус допуска для S-35 (последний прогон по eval_ref).
 
     Допуск открыт только если последний прогон — ``pass`` с целой заморозкой.
@@ -641,6 +685,10 @@ def admission_status(eval_ref, *, skill=None, model: str = '', catalog_dir=None)
     ``skill`` обязателен: без него статус ``blocked/skill_not_specified``
     (нельзя вернуть pass чужого скилла). Скилл должен быть утверждён и его
     ``eval_ref`` совпадать с запрошенным; иначе ``blocked`` с причиной.
+    ``provider`` (S-33 MAJOR-2): при непустом значении рассматриваются только
+    прогоны этого провайдера (и legacy-прогоны без провайдера — их оценивает
+    gate по однозначности модели в реестре); PASS другого провайдера не
+    засчитывается (``provider_not_attested``).
     """
     ref = str(eval_ref or '')
     if skill is None:
@@ -655,7 +703,21 @@ def admission_status(eval_ref, *, skill=None, model: str = '', catalog_dir=None)
     qs = EvalRun.objects.filter(eval_ref=ref, skill=skill)
     if model:
         qs = qs.filter(model_name=model)
-    run = qs.order_by('-created_at', '-pk').first()
+    # S-33 (MAJOR-2): выборка ограничивается запрошенным провайдером; legacy-
+    # прогоны без провайдера (колонка и отчёт пусты) остаются кандидатами и
+    # оцениваются gate'ом (учитываются только при однозначности модели).
+    provider = str(provider or '').strip().lower()
+    runs = list(qs.order_by('-created_at', '-pk')[:200])
+    if provider:
+        for_provider = [
+            item for item in runs
+            if _effective_provider(item) in ('', provider)
+        ]
+        if not for_provider and runs:
+            return {'allowed': False, 'status': 'blocked', 'reason': 'provider_not_attested',
+                    'run_id': None, 'degraded': False}
+        runs = for_provider
+    run = runs[0] if runs else None
     if run is None:
         return {'allowed': False, 'status': 'blocked', 'reason': 'no_eval_run',
                 'run_id': None, 'degraded': False}

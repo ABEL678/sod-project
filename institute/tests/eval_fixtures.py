@@ -143,7 +143,8 @@ ACCURACY_PREDICTIONS = {
 ACCURACY_IDS = [row['case_id'] for row in ACCURACY_CASES]
 
 
-def accuracy_evaluator(preds: dict | None = None, model: str = 'synthetic-model'):
+def accuracy_evaluator(preds: dict | None = None, model: str = 'synthetic-model',
+                       provider: str = ''):
     from institute.domain.services.eval_harness import CallableEvaluator
 
     mapping = ACCURACY_PREDICTIONS if preds is None else preds
@@ -152,7 +153,9 @@ def accuracy_evaluator(preds: dict | None = None, model: str = 'synthetic-model'
         case_id = case['case_id']
         return dict(mapping.get(case_id, {'label': 'missing'}))
 
-    return CallableEvaluator(fn, identity='scripted-synthetic-classifier', model=model)
+    return CallableEvaluator(
+        fn, identity='scripted-synthetic-classifier', model=model, provider=provider,
+    )
 
 
 # --------------------------------------------------------------------------

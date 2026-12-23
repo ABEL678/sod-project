@@ -34,6 +34,8 @@ EVAL_MIGRATION = ('institute', '0011_evalrun_evalcaseresult')
 CACHE_MIGRATION = ('institute', '0012_verification_cache')
 #: S-36: звенья/бригады — 0013 после кэша 0012 (единый линейный head).
 LINKS_MIGRATION = ('institute', '0013_links_brigade')
+#: S-33 fixes: провайдер EvalRun + baseline выдач — 0014 после 0013 (единый head).
+ROUTING_FIX_MIGRATION = ('institute', '0014_llm_provider_binding_and_grant_baseline')
 
 
 @override_settings(AI_CHECKS_ENABLED=False)
@@ -106,11 +108,13 @@ class FeatureFlagOffTests(InstituteDataTestCase):
         self.assertIn(EVAL_MIGRATION, loader.disk_migrations)
         self.assertIn(CACHE_MIGRATION, loader.disk_migrations)
         self.assertIn(LINKS_MIGRATION, loader.disk_migrations)
-        self.assertEqual(loader.graph.leaf_nodes('institute'), [LINKS_MIGRATION])
+        self.assertIn(ROUTING_FIX_MIGRATION, loader.disk_migrations)
+        self.assertEqual(loader.graph.leaf_nodes('institute'), [ROUTING_FIX_MIGRATION])
         applied = MigrationRecorder(connection).applied_migrations()
         self.assertIn(MIGRATION, applied)
         self.assertIn(EVAL_MIGRATION, applied)
         self.assertIn(CACHE_MIGRATION, applied)
+        self.assertIn(ROUTING_FIX_MIGRATION, applied)
         self.assertIn(LINKS_MIGRATION, applied)
         tables = connection.introspection.table_names()
         for table in (

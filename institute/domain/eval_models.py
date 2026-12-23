@@ -31,6 +31,11 @@ class EvalRun(models.Model):
         related_name='eval_runs', verbose_name='Версия скилла',
     )
     model_name = models.CharField(max_length=128, blank=True, default='', verbose_name='Модель')
+    # S-33 (MAJOR-2): фактический провайдер прогона. Пусто — legacy-прогон
+    # без привязки к провайдеру (допуск только если модель однозначна в реестре).
+    provider = models.CharField(
+        max_length=64, blank=True, default='', verbose_name='Провайдер модели',
+    )
     dataset_version = models.CharField(max_length=64, blank=True, default='', verbose_name='Версия набора')
     manifest_sha256 = models.CharField(max_length=64, blank=True, default='')
     cases_sha256 = models.CharField(max_length=64, blank=True, default='')

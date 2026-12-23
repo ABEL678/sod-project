@@ -19,6 +19,7 @@ from institute.domain.invariants import (
     ensure_valid,
 )
 from institute.domain.models import (
+    GrantAttestationStatus,
     GrantStatus,
     ImmutableSkillError,
     Position,
@@ -385,6 +386,12 @@ def issue_grant(
         attested_by=attested_by or '',
         attestation_ref=attestation_ref or '',
         eval_ref=eval_ref or '',
+        # S-33: явно выданная действующая выдача — не grandfathering: допуск
+        # по-прежнему требует EvalRun PASS на пару «провайдер + модель».
+        attestation_status=(
+            GrantAttestationStatus.ATTESTED if status == GrantStatus.ACTIVE
+            else GrantAttestationStatus.REQUIRED
+        ),
     )
     config = GrantConfig(
         position_code=position.code,
@@ -426,6 +433,12 @@ def attest_grant(
     grant.attested_by = attested_by or ''
     grant.attestation_ref = attestation_ref or ''
     grant.eval_ref = (eval_ref if eval_ref is not None else skill.eval_ref) or ''
+    # S-33 (MAJOR-3): новая аттестация выдачи — не grandfathering; baseline
+    # (если выдача была grandfathered) сбрасывается, допуск — только по EvalRun.
+    grant.attestation_status = GrantAttestationStatus.ATTESTED
+    grant.baseline_provider = ''
+    grant.baseline_primary_model = ''
+    grant.baseline_fallback_model = ''
     others = list(
         SkillGrant.objects.filter(
             position=position, skill__code=skill.code, status=GrantStatus.ACTIVE,

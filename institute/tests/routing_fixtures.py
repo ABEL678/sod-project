@@ -70,9 +70,14 @@ def ensure_catalog() -> str:
     return _CATALOG_DIR
 
 
-def attest_model(skill, model: str) -> EvalRun | None:
-    """Создать валидный EvalRun PASS (S-35a) на синтетическом наборе."""
+def attest_model(skill, model: str, provider: str = TEST_PROVIDER) -> EvalRun | None:
+    """Создать валидный EvalRun PASS (S-35a) на синтетическом наборе.
+
+    S-33 MAJOR-2: прогон привязан к фактическому провайдеру (``TEST_PROVIDER``
+    = gigachat), как его пишет штатный ``run_eval``.
+    """
     model = (model or '').strip()
+    provider = (provider or '').strip().lower()
     if skill is None or not model:
         return None
     if (skill.eval_ref or '') != ROUTING_EVAL_REF:
@@ -80,6 +85,7 @@ def attest_model(skill, model: str) -> EvalRun | None:
     ensure_catalog()
     existing = EvalRun.objects.filter(
         eval_ref=ROUTING_EVAL_REF, skill=skill, model_name=model,
+        provider=provider,
         status='pass', access_allowed=True,
     ).order_by('-pk').first()
     if existing is not None:
@@ -88,7 +94,7 @@ def attest_model(skill, model: str) -> EvalRun | None:
 
     outcome = run_eval(
         ROUTING_EVAL_REF, evaluator=fx.accuracy_evaluator(model=model),
-        skill=skill, model=model, persist=True,
+        skill=skill, model=model, provider=provider, persist=True,
     )
     return outcome.run
 

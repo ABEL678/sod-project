@@ -361,6 +361,23 @@ class GrantStatus(models.TextChoices):
     ARCHIVED = 'archived', 'В архиве'
 
 
+class GrantAttestationStatus(models.TextChoices):
+    """S-33 (MAJOR-3): статус привязки выдачи к аттестации S-35a.
+
+    ``required`` — новая выдача: допуск только по EvalRun PASS на пару
+    «провайдер + модель»; ``attested`` — выдана/аттестована после S-33
+    (действует тот же EvalRun-контроль); ``grandfathered`` — действовавшая
+    на момент миграции 0014 выдача: допуск по зафиксированному baseline
+    (provider + primary/fallback model) без EvalRun, пока связка не изменилась;
+    ``unattested`` — baseline установить нельзя (допуск закрыт до PASS).
+    """
+
+    REQUIRED = 'required', 'Требуется PASS S-35a'
+    ATTESTED = 'attested', 'Аттестована (S-33)'
+    GRANDFATHERED = 'grandfathered', 'Действует по baseline (grandfathering)'
+    UNATTESTED = 'unattested', 'Baseline не установлен (допуск закрыт)'
+
+
 class SkillGrant(models.Model):
     """Выдача версии скилла должности (FR-18): many-to-many с аттестацией."""
 
@@ -401,6 +418,25 @@ class SkillGrant(models.Model):
         max_length=255, blank=True, default='', verbose_name='Кто отозвал (человек)',
     )
     revoke_reason = models.TextField(blank=True, default='', verbose_name='Причина отзыва')
+    # S-33 (MAJOR-3): grandfathering действовавших active-выдач.
+    attestation_status = models.CharField(
+        max_length=16,
+        choices=GrantAttestationStatus.choices,
+        default=GrantAttestationStatus.REQUIRED,
+        verbose_name='Статус привязки аттестации S-35a',
+    )
+    baseline_provider = models.CharField(
+        max_length=64, blank=True, default='',
+        verbose_name='Провайдер baseline (grandfathering)',
+    )
+    baseline_primary_model = models.CharField(
+        max_length=128, blank=True, default='',
+        verbose_name='Основная модель baseline (grandfathering)',
+    )
+    baseline_fallback_model = models.CharField(
+        max_length=128, blank=True, default='',
+        verbose_name='Резервная модель baseline (grandfathering)',
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -429,6 +465,17 @@ class SkillGrant(models.Model):
                     & ~models.Q(attestation_ref='')
                 ),
                 name='institute_grant_active_requires_attestation',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attestation_status__in=[
+                    'required', 'attested', 'grandfathered', 'unattested',
+                ]),
+                name='institute_grant_attestation_status_valid',
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(attestation_status='grandfathered')
+                | (~models.Q(baseline_provider='') & ~models.Q(baseline_primary_model='')),
+                name='institute_grant_grandfathered_requires_baseline',
             ),
         ]
 
