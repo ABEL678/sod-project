@@ -261,6 +261,40 @@ def rec_scripted_evaluator(model: str = 'synthetic-strong', overrides: dict | No
                              identity='scripted-synthetic-reconcile', model=model)
 
 
+def measured_timing(case_id: str, t1: float, *, timing_source: str = 'measured',
+                    eval_ref: str = REC_EVAL_REF) -> dict:
+    """Synthetic trusted timing record (contract mpi.eval_timed_measurement.v1).
+
+    Передаётся в run_eval(trusted_timings=...) отдельно от выхода оценщика.
+    """
+    evidence = hashlib.sha256(f'timing:{eval_ref}:{case_id}:{t1}'.encode('utf-8')).hexdigest()
+    return {
+        'schema': 'mpi.eval_timed_measurement.v1', 'eval_ref': eval_ref, 'case_id': case_id,
+        'timing_source': timing_source, 't1_seconds': float(t1),
+        'measured_at': '2026-01-02T00:00:00Z', 'measurement_id': f'tm-{case_id}',
+        'evidence_sha256': evidence,
+    }
+
+
+def rec_timings(overrides: dict | None = None, *, timing_source: str = 'measured',
+                eval_ref: str = REC_EVAL_REF) -> dict:
+    """Доверенные измерения t1 для всех синтетических кейсов REC_CASES.
+
+    overrides: case_id -> patch (dict) или None (убрать запись из журнала).
+    """
+    timings = {
+        row['case_id']: measured_timing(row['case_id'], row['t1'],
+                                        timing_source=timing_source, eval_ref=eval_ref)
+        for row in REC_CASES
+    }
+    for case_id, patch in (overrides or {}).items():
+        if patch is None:
+            timings.pop(case_id, None)
+        else:
+            timings[case_id].update(patch)
+    return timings
+
+
 def rec_metrics(**overrides) -> list[dict]:
     """Synthetic threshold config shaped like the §12 profile (values are test config)."""
     specs = {
@@ -275,7 +309,7 @@ def rec_metrics(**overrides) -> list[dict]:
         'T5': {'id': 'T5', 'metric': 'insufficient_data_share', 'comparator': 'lte', 'threshold': 0.25,
                'unit': 'proportion'},
         'T6': {'id': 'T6', 'metric': 'median_time_saving', 'comparator': 'gte', 'threshold': 0.30,
-               'unit': 'ratio'},
+               'unit': 'ratio', 'params': {'min_pairs': 2, 'min_coverage': 0.8}},
         'T7': {'id': 'T7', 'metric': 'accepted_without_edit', 'comparator': 'gte',
                'threshold': 0.70, 'unit': 'proportion'},
         'T8': {'id': 'T8', 'metric': 'task_cost_within_limit', 'comparator': 'within_limit',

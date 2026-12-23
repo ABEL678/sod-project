@@ -14,7 +14,7 @@ from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 
 from ai_checks.domain.models import LLMCallLog
-from institute.domain.eval_metrics import evaluate_metrics, sha256_json
+from institute.domain.eval_metrics import MetricConfigError, evaluate_metrics, sha256_json
 from institute.domain.eval_models import EvalCaseResult, EvalRun, EvalRunStatus
 from institute.domain.services import registry
 from institute.domain.services.eval_harness import (
@@ -43,8 +43,9 @@ def _scripted_handler(ctx):
 class ReconciliationMetricRuleTests(SimpleTestCase):
     """Правила счёта T1–T7 считаются из фактических результатов/эталона."""
 
-    def _cases(self, overrides=None):
+    def _cases(self, overrides=None, timings=None):
         outputs = fx.rec_outputs('synthetic-strong', overrides=overrides)
+        timing_map = fx.rec_timings() if timings is None else timings
         cases = []
         for row in fx.REC_CASES:
             reference = {
@@ -52,8 +53,9 @@ class ReconciliationMetricRuleTests(SimpleTestCase):
                 'baseline_output': {'candidate_status': row['status'],
                                     'quotes': [dict(q) for q in row['quotes']]},
             }
-            cases.append({'case_id': row['case_id'], 'reference': reference,
-                          'result': outputs[row['case_id']]})
+            cases.append({'case_id': row['case_id'], 'eval_ref': fx.REC_EVAL_REF,
+                          'reference': reference, 'result': outputs[row['case_id']],
+                          'trusted_timing': timing_map.get(row['case_id'])})
         return cases
 
     def _by_id(self, cases):
@@ -123,14 +125,20 @@ class ReconciliationMetricRuleTests(SimpleTestCase):
         self.assertEqual((metrics['T4']['numerator'], metrics['T4']['denominator']), (0, 1))
         self.assertEqual((metrics['T5']['numerator'], metrics['T5']['denominator']), (0, 8))
         self.assertEqual((metrics['T7']['numerator'], metrics['T7']['denominator']), (7, 8))
-        self.assertEqual((metrics['T6']['numerator'], metrics['T6']['denominator']), (7, 7))
+        # сбой кейса не пропадает из знаменателя T6; пара отсутствует, покрытие 7/8
+        self.assertEqual((metrics['T6']['numerator'], metrics['T6']['denominator']), (7, 8))
+        self.assertEqual(metrics['T6']['detail']['n_pairs'], 7)
+        self.assertAlmostEqual(metrics['T6']['detail']['coverage'], 7 / 8)
+        self.assertEqual(metrics['T6']['detail']['missing_time_cases'], ['SYN-R-0007'])
+        self.assertEqual(metrics['T6']['detail']['time_exclusions']['SYN-R-0007'], 'result_missing')
+        self.assertTrue(metrics['T6']['met'])
         self.assertTrue(metrics['T5']['met'])  # сбой не стал insufficient_data
 
     def test_negative_time_savings_not_dropped(self):
-        cases = self._cases({
+        cases = self._cases(timings=fx.rec_timings({
             'SYN-R-0001': {'t1_seconds': 150.0}, 'SYN-R-0002': {'t1_seconds': 150.0},
             'SYN-R-0003': {'t1_seconds': 150.0}, 'SYN-R-0004': {'t1_seconds': 150.0},
-        })
+        }))
         metrics = self._by_id(cases)
         # отрицательные s_i (t1 > t0) не отбрасываются: медиана смещается ниже 0.30
         self.assertEqual(metrics['T6']['detail']['pairs'], 8)
@@ -144,6 +152,46 @@ class ReconciliationMetricRuleTests(SimpleTestCase):
         self.assertEqual(metrics['T9']['detail']['missing_baseline'], 1)
         self.assertEqual((metrics['T9']['numerator'], metrics['T9']['denominator']), (7, 7))
         self.assertFalse(metrics['T9']['met'])
+
+    def test_within_limit_uses_registered_threshold_not_hardcoded_one(self):
+        cases = [
+            {'case_id': 'C1', 'reference': {}, 'result': {'costs': {'llm_cost_est': 1.0}}},
+            {'case_id': 'C2', 'reference': {}, 'result': {'costs': {'llm_cost_est': 3.0}}},
+        ]
+        base = {'id': 'T8', 'metric': 'task_cost_within_limit', 'comparator': 'within_limit',
+                'threshold': 0.5, 'params': {'limit': 2.0, 'cost_fields': ['llm_cost_est'],
+                                             'support_rate': 0.0}}
+        metric = evaluate_metrics([base], cases)[0]
+        self.assertAlmostEqual(metric['value'], 0.5)
+        self.assertTrue(metric['met'])  # 0.5 >= threshold 0.5 (старый хардкод 1.0 дал бы False)
+        self.assertEqual(metric['detail']['limit'], 2.0)
+        strict = dict(base, threshold=0.6)
+        self.assertFalse(evaluate_metrics([strict], cases)[0]['met'])
+
+    def test_cost_limit_is_not_substituted_by_threshold(self):
+        cases = [
+            {'case_id': 'C1', 'reference': {}, 'result': {'costs': {'llm_cost_est': 0.5}}},
+        ]
+        no_limit = {'id': 'T8', 'metric': 'task_cost_within_limit', 'comparator': 'within_limit',
+                    'threshold': 1.0, 'params': {'cost_fields': ['llm_cost_est'], 'support_rate': 0.0}}
+        with self.assertRaises(MetricConfigError):
+            evaluate_metrics([no_limit], cases)
+        negative = dict(no_limit, params={'limit': -1.0, 'cost_fields': ['llm_cost_est']})
+        with self.assertRaises(MetricConfigError):
+            evaluate_metrics([negative], cases)
+
+    def test_unknown_candidate_status_is_not_a_verdict(self):
+        cases = [{'case_id': 'X1', 'reference': {'verdict': 'confirmed_by_source'},
+                  'result': {'candidate_status': 'confirmed', 'quotes': [fx.valid_quote()]}}]
+        metrics = {m['id']: m for m in evaluate_metrics([
+            {'id': 'T3', 'metric': 'recall_positive', 'comparator': 'gte', 'threshold': 0.85},
+            {'id': 'T5', 'metric': 'insufficient_data_share', 'comparator': 'lte', 'threshold': 0.25},
+            {'id': 'T1', 'metric': 'critical_false_confirmations', 'comparator': 'eq', 'threshold': 0},
+        ], cases)}
+        self.assertEqual(metrics['T3']['numerator'], 0)
+        self.assertEqual(metrics['T5']['numerator'], 0)
+        self.assertEqual(metrics['T1']['value'], 0)  # 'confirmed' не стал confirmed_by_source
+        self.assertFalse(metrics['T3']['met'])
 
 
 class EvalHarnessDbTests(TransactionTestCase):
@@ -168,7 +216,7 @@ class EvalHarnessDbTests(TransactionTestCase):
     def _run(self, skill, model='test-model-strong'):
         return run_eval(
             fx.REC_EVAL_REF, evaluator=HandlerEvaluator(skill=skill, model=model),
-            catalog_dir=self.root, seed=11,
+            catalog_dir=self.root, seed=11, trusted_timings=fx.rec_timings(),
         )
 
     def test_handler_contract_pass_persists_report_and_all_metrics(self):
@@ -316,7 +364,7 @@ class EvalHarnessDbTests(TransactionTestCase):
                                       identity='scripted-cost', model='test-model-cost')
         skill = self._skill(code='EVAL-SYNTH-COST-01')
         outcome = run_eval(fx.REC_EVAL_REF, evaluator=evaluator, skill=skill,
-                           catalog_dir=self.root, seed=3)
+                           catalog_dir=self.root, seed=3, trusted_timings=fx.rec_timings())
         self.assertEqual(outcome.status, 'fail')
         self.assertFalse(outcome.access_allowed)
         self.assertEqual(outcome.report['decisions']['failed_metrics'], ['T8'])
@@ -340,7 +388,7 @@ class EvalHarnessDbTests(TransactionTestCase):
                                       identity='scripted-unknown-cost', model='test-model-cost')
         skill = self._skill(code='EVAL-SYNTH-COST-02')
         outcome = run_eval(fx.REC_EVAL_REF, evaluator=evaluator, skill=skill,
-                           catalog_dir=self.root)
+                           catalog_dir=self.root, trusted_timings=fx.rec_timings())
         self.assertEqual(outcome.status, 'fail')
         metric = {m['id']: m for m in outcome.report['metrics']}['T8']
         self.assertFalse(metric['met'])
@@ -362,7 +410,7 @@ class EvalHarnessDbTests(TransactionTestCase):
                                       identity='scripted-support', model='test-model-cost')
         skill = self._skill(code='EVAL-SYNTH-COST-03')
         outcome = run_eval(fx.REC_EVAL_REF, evaluator=evaluator, skill=skill,
-                           catalog_dir=self.root)
+                           catalog_dir=self.root, trusted_timings=fx.rec_timings())
         metric = {m['id']: m for m in outcome.report['metrics']}['T8']
         # R2: 0.10 + 0.2*10 = 2.10 > 1.0; R1: 0.10+0.5=0.60 ≤ 1.0
         over = [c for c in metric['detail']['cases'] if not c['within_limit']]
@@ -447,6 +495,201 @@ class EvalHarnessDbTests(TransactionTestCase):
             unregister_handler('eval_synth_step_two')
 
     def test_no_run_means_blocked_admission(self):
-        decision = admission_status('synthetic.no-runs.v1', catalog_dir=self.root)
+        skill = self._skill(code='EVAL-SYNTH-NORUN-01', eval_ref='synthetic.no-runs.v1')
+        decision = admission_status('synthetic.no-runs.v1', skill=skill, catalog_dir=self.root)
         self.assertFalse(decision['allowed'])
         self.assertEqual(decision['reason'], 'no_eval_run')
+
+    # ---- T6: доверенный хронометраж и достаточность пар -----------------
+
+    def _callable(self, outputs, name='scripted'):
+        return CallableEvaluator(
+            lambda case: dict(outputs[case['case_id']]), identity=name, model='test-model-strong',
+        )
+
+    def test_partial_trusted_timing_is_invalid_and_does_not_open_access(self):
+        fx.build_rec_catalog(self.root)
+        outputs = fx.rec_outputs('synthetic-strong')
+        all_timings = fx.rec_timings()
+        only_one = {'SYN-R-0001': all_timings['SYN-R-0001']}
+        outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, 'scripted-partial'),
+                           catalog_dir=self.root, seed=7, persist=False, trusted_timings=only_one)
+        self.assertEqual(outcome.status, EvalRunStatus.INVALID)
+        self.assertFalse(outcome.access_allowed)
+        self.assertFalse(outcome.passed)
+        t6 = {m['id']: m for m in outcome.report['metrics']}['T6']
+        self.assertFalse(t6['met'])
+        self.assertTrue(t6['invalid'])
+        self.assertTrue(t6['force_unmet'])
+        self.assertEqual(t6['detail']['n_pairs'], 1)
+        self.assertEqual(t6['detail']['expected_cases'], 8)
+        self.assertAlmostEqual(t6['detail']['coverage'], 1 / 8)
+        self.assertEqual(len(t6['detail']['missing_time_cases']), 7)
+        self.assertEqual(outcome.report['decisions']['failed_metrics'], ['T6'])
+        self.assertIn('metric_invalid: T6:insufficient_pairs,insufficient_coverage',
+                      outcome.invalid_reason)
+        self.assertFalse(outcome.report['decisions']['pass'])
+
+    def test_evaluator_self_reported_t1_is_ignored_and_cannot_pass(self):
+        fx.build_rec_catalog(self.root)
+        for claimed in (0, 1.0, 999.0):
+            with self.subTest(claimed=claimed):
+                outputs = fx.rec_outputs('synthetic-strong', overrides={
+                    row['case_id']: {'t1_seconds': claimed} for row in fx.REC_CASES
+                })
+                outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, 'scripted-self'),
+                                   catalog_dir=self.root, seed=7, persist=False,
+                                   trusted_timings=None)
+                self.assertEqual(outcome.status, EvalRunStatus.INVALID)
+                self.assertFalse(outcome.access_allowed)
+                t6 = {m['id']: m for m in outcome.report['metrics']}['T6']
+                self.assertFalse(t6['met'])
+                self.assertTrue(t6['invalid'])
+                self.assertEqual(t6['detail']['n_pairs'], 0)
+                self.assertAlmostEqual(t6['detail']['coverage'], 0.0)
+                self.assertTrue(t6['detail']['evaluator_t1_ignored'])
+
+    def test_trusted_timing_without_provenance_is_rejected(self):
+        fx.build_rec_catalog(self.root)
+        outputs = fx.rec_outputs('synthetic-strong')
+        mutations = {
+            'schema': ({'schema': 'other'}, 'timing_schema_invalid'),
+            'source': ({'timing_source': 'self_report'}, 'timing_source_invalid'),
+            'measurement_id': ({'measurement_id': ''}, 'timing_measurement_id_missing'),
+            'measured_at': ({'measured_at': '  '}, 'timing_measured_at_missing'),
+            'evidence': ({'evidence_sha256': 'not-a-hash'}, 'timing_evidence_invalid'),
+            'eval_ref': ({'eval_ref': 'synthetic.other.v1'}, 'timing_eval_ref_mismatch'),
+            'case_id': ({'case_id': 'OTHER'}, 'timing_case_mismatch'),
+            'zero_t1': ({'t1_seconds': 0}, 't1_not_positive'),
+            'negative_t1': ({'t1_seconds': -5.0}, 't1_not_positive'),
+        }
+        for name, (patch, expected_code) in mutations.items():
+            with self.subTest(name=name):
+                timings = fx.rec_timings({row['case_id']: dict(patch) for row in fx.REC_CASES})
+                outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, f'scripted-{name}'),
+                                   catalog_dir=self.root, seed=7, persist=False,
+                                   trusted_timings=timings)
+                self.assertEqual(outcome.status, EvalRunStatus.INVALID)
+                self.assertFalse(outcome.access_allowed)
+                t6 = {m['id']: m for m in outcome.report['metrics']}['T6']
+                self.assertFalse(t6['met'])
+                self.assertEqual(t6['detail']['n_pairs'], 0)
+                self.assertEqual(set(t6['detail']['time_exclusions'].values()), {expected_code})
+
+    def test_t1_below_registered_baseline_floor_is_rejected(self):
+        t6_spec = {'id': 'T6', 'metric': 'median_time_saving', 'comparator': 'gte',
+                   'threshold': 0.30, 'unit': 'ratio',
+                   'params': {'min_pairs': 2, 'min_coverage': 0.8, 'min_t1_seconds': 50.0}}
+        fx.build_rec_catalog(self.root, metrics=fx.rec_metrics(T6=t6_spec))
+        outputs = fx.rec_outputs('synthetic-strong')
+        timings = fx.rec_timings({row['case_id']: {'t1_seconds': 10.0} for row in fx.REC_CASES})
+        outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, 'scripted-floor'),
+                           catalog_dir=self.root, seed=7, persist=False, trusted_timings=timings)
+        self.assertEqual(outcome.status, EvalRunStatus.INVALID)
+        self.assertFalse(outcome.access_allowed)
+        t6 = {m['id']: m for m in outcome.report['metrics']}['T6']
+        self.assertEqual(t6['detail']['n_pairs'], 0)
+        self.assertEqual(set(t6['detail']['time_exclusions'].values()), {'t1_below_baseline_floor'})
+
+    def test_verified_baseline_timing_source_is_accepted(self):
+        fx.build_rec_catalog(self.root)
+        outputs = fx.rec_outputs('synthetic-strong')
+        outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, 'scripted-baseline'),
+                           catalog_dir=self.root, seed=7, persist=False,
+                           trusted_timings=fx.rec_timings(timing_source='baseline'))
+        self.assertEqual(outcome.status, EvalRunStatus.PASS)
+        self.assertTrue(outcome.access_allowed)
+        t6 = {m['id']: m for m in outcome.report['metrics']}['T6']
+        self.assertTrue(t6['met'])
+        self.assertNotIn('invalid', t6)
+        self.assertEqual(t6['detail']['n_pairs'], 8)
+        self.assertEqual(t6['detail']['coverage'], 1.0)
+        self.assertEqual(t6['detail']['timing_contract'], 'mpi.eval_timed_measurement.v1')
+
+    def test_invalid_candidate_status_marks_case_error_and_blocks_pass(self):
+        fx.build_rec_catalog(self.root)
+        outputs = fx.rec_outputs('synthetic-strong')
+        outputs['SYN-R-0001']['candidate_status'] = 'confirmed'  # нет в VERDICTS
+        outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, 'scripted-status'),
+                           catalog_dir=self.root, seed=7, persist=False,
+                           trusted_timings=fx.rec_timings())
+        case = next(c for c in outcome.report['case_results'] if c['case_id'] == 'SYN-R-0001')
+        self.assertEqual(case['status'], 'error')
+        self.assertIn('invalid_candidate_status', case['error'])
+        self.assertEqual(case['machine_status'], '')
+        self.assertEqual(case['output'], {})
+        self.assertNotEqual(outcome.status, EvalRunStatus.PASS)
+        self.assertFalse(outcome.access_allowed)
+        self.assertEqual(outcome.report['status'], outcome.status)
+
+    def test_constant_output_and_all_verdict_slices_fail(self):
+        fx.build_rec_catalog(self.root)
+        costs = {'llm_cost_est': 0.10, 'ocr_cost_est': 0.02, 'support_minutes': 0.0}
+
+        def payload(status, *, quotes, decision):
+            return {'candidate_status': status, 'quotes': list(quotes),
+                    'human_decision': decision, 'costs': dict(costs)}
+
+        slices = {
+            'all_insufficient_data': (payload('insufficient_data', quotes=[], decision='edited'),
+                                      {'T3', 'T5', 'T9'}),
+            'all_confirmed': (payload('confirmed_by_source', quotes=[fx.valid_quote()],
+                                      decision='accepted_without_edit'), {'T1', 'T9'}),
+            'all_not_confirmed': (payload('not_confirmed', quotes=[fx.valid_quote()],
+                                          decision='edited'), {'T3', 'T4', 'T9'}),
+            'constant_confirmed_without_quotes': (payload('confirmed_by_source', quotes=[],
+                                                          decision='edited'), {'T1', 'T2'}),
+        }
+        for name, (template, expected_failed) in slices.items():
+            with self.subTest(name=name):
+                outputs = {row['case_id']: dict(template) for row in fx.REC_CASES}
+                outcome = run_eval(fx.REC_EVAL_REF, evaluator=self._callable(outputs, f'scripted-{name}'),
+                                   catalog_dir=self.root, seed=7, persist=False,
+                                   trusted_timings=fx.rec_timings())
+                self.assertEqual(outcome.status, EvalRunStatus.FAIL)
+                self.assertFalse(outcome.access_allowed)
+                metrics = {m['id']: m for m in outcome.report['metrics']}
+                for metric_id in expected_failed:
+                    self.assertFalse(metrics[metric_id]['met'], f'{name}: {metric_id}')
+                self.assertTrue(set(outcome.report['decisions']['failed_metrics']) >= expected_failed)
+
+    # ---- admission_status: skill обязателен и должен совпадать ----------
+
+    def test_admission_requires_skill_approved_and_matching_eval_ref(self):
+        fx.build_rec_catalog(self.root)
+        HANDLER_STATE['models']['test-model-strong'] = fx.rec_outputs('synthetic-strong')
+        skill_a = self._skill(code='EVAL-SYNTH-SKILL-A')
+        outcome = self._run(skill_a)
+        self.assertEqual(outcome.status, EvalRunStatus.PASS)
+        self.assertTrue(outcome.access_allowed)
+        # pass скилла A не открывает допуск без указания скилла
+        no_skill = admission_status(fx.REC_EVAL_REF, catalog_dir=self.root)
+        self.assertFalse(no_skill['allowed'])
+        self.assertEqual(no_skill['status'], 'blocked')
+        self.assertEqual(no_skill['reason'], 'skill_not_specified')
+        self.assertIsNone(no_skill['run_id'])
+        # другой скилл на том же eval_ref не получает pass скилла A
+        skill_b = self._skill(code='EVAL-SYNTH-SKILL-B')
+        other = admission_status(fx.REC_EVAL_REF, skill=skill_b, catalog_dir=self.root)
+        self.assertFalse(other['allowed'])
+        self.assertEqual(other['reason'], 'no_eval_run')
+        self.assertIsNone(other['run_id'])
+        # чужой eval_ref у скилла — blocked
+        skill_c = self._skill(code='EVAL-SYNTH-SKILL-C', eval_ref='synthetic.other.v1')
+        mismatch = admission_status(fx.REC_EVAL_REF, skill=skill_c, catalog_dir=self.root)
+        self.assertFalse(mismatch['allowed'])
+        self.assertEqual(mismatch['status'], 'blocked')
+        self.assertEqual(mismatch['reason'], 'skill_eval_ref_mismatch')
+        # неутверждённый скилл — blocked
+        draft = db_helpers.make_skill(code='EVAL-SYNTH-DRAFT-ADM', steps=[
+            {'step_id': 's1', 'kind': 'deterministic', 'action': ACTION},
+        ])
+        draft_status = admission_status(fx.REC_EVAL_REF, skill=draft, catalog_dir=self.root)
+        self.assertFalse(draft_status['allowed'])
+        self.assertEqual(draft_status['status'], 'blocked')
+        self.assertEqual(draft_status['reason'], 'skill_not_approved')
+        # тот же скилл A и та же модель — допуск открыт
+        own = admission_status(fx.REC_EVAL_REF, skill=skill_a, model='test-model-strong',
+                               catalog_dir=self.root)
+        self.assertTrue(own['allowed'])
+        self.assertEqual(own['status'], 'pass')

@@ -22,6 +22,7 @@ from institute.domain.eval_metrics import (
     evaluate_metrics,
     zero_event_upper_bound,
 )
+from institute.domain.eval_timing import trusted_timing_error
 from institute.domain.services.eval_dataset import load_dataset
 from institute.domain.services.eval_harness import run_eval
 from institute.tests import eval_fixtures as fx
@@ -185,6 +186,51 @@ class EvalDatasetIntegrityTests(SimpleTestCase):
         self.assertEqual(outcome.report['sample']['holdout_total'], 5)
         self.assertEqual([m['denominator'] for m in outcome.report['metrics']], [5])
 
+    def _repin_and_mutate(self, catalog, artifact, mutate):
+        path = {'thresholds': catalog.thresholds_path, 'holdout': catalog.holdout_path}[artifact]
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        mutate(doc)
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+        manifest = json.loads(catalog.manifest_path.read_text(encoding='utf-8'))
+        manifest['files'][artifact]['sha256'] = fx.sha256_bytes(path.read_bytes())
+        catalog.manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
+
+    def test_thresholds_schema_eval_ref_status_are_mandatory(self):
+        mutations = {
+            'no_schema': (lambda d: d.pop('schema'), 'thresholds_invalid'),
+            'wrong_schema': (lambda d: d.update(schema='mpi.eval_thresholds.v0'), 'thresholds_invalid'),
+            'no_eval_ref': (lambda d: d.pop('eval_ref'), 'thresholds_invalid'),
+            'foreign_eval_ref': (lambda d: d.update(eval_ref='synthetic.foreign.v1'),
+                                 'thresholds_invalid'),
+            'no_status': (lambda d: d.pop('status'), 'thresholds_not_registered'),
+            'draft_status': (lambda d: d.update(status='draft'), 'thresholds_not_registered'),
+        }
+        for index, (name, (mutate, code)) in enumerate(mutations.items()):
+            with self.subTest(name=name):
+                catalog = self._accuracy_catalog(eval_ref=f'synth.strict.t{index}.v1')
+                self._repin_and_mutate(catalog, 'thresholds', mutate)
+                outcome = run_eval(catalog.eval_ref, evaluator=fx.accuracy_evaluator(),
+                                   catalog_dir=self.root, persist=False)
+                self.assertEqual(outcome.status, 'invalid')
+                self.assertFalse(outcome.access_allowed)
+                self.assertIn(code, outcome.invalid_reason)
+
+    def test_holdout_schema_and_eval_ref_are_mandatory(self):
+        mutations = {
+            'no_schema': lambda d: d.pop('schema'),
+            'no_eval_ref': lambda d: d.pop('eval_ref'),
+            'foreign_eval_ref': lambda d: d.update(eval_ref='synthetic.foreign.v1'),
+        }
+        for index, (name, mutate) in enumerate(mutations.items()):
+            with self.subTest(name=name):
+                catalog = self._accuracy_catalog(eval_ref=f'synth.strict.h{index}.v1')
+                self._repin_and_mutate(catalog, 'holdout', mutate)
+                outcome = run_eval(catalog.eval_ref, evaluator=fx.accuracy_evaluator(),
+                                   catalog_dir=self.root, persist=False)
+                self.assertEqual(outcome.status, 'invalid')
+                self.assertFalse(outcome.access_allowed)
+                self.assertIn('holdout_invalid', outcome.invalid_reason)
+
 
 class GenericMetricParameterisationTests(SimpleTestCase):
     """Контрактный тест параметризации: не-сверочная метрика/фикстура (G-B13-ready)."""
@@ -288,26 +334,47 @@ class DeterminismAndStatisticsTests(SimpleTestCase):
     def test_repeated_run_is_reproducible(self):
         fx.build_rec_catalog(self.root)
         first = run_eval(fx.REC_EVAL_REF, evaluator=fx.rec_scripted_evaluator(),
-                         catalog_dir=self.root, persist=False, seed=17)
+                         catalog_dir=self.root, persist=False, seed=17,
+                         trusted_timings=fx.rec_timings())
         second = run_eval(fx.REC_EVAL_REF, evaluator=fx.rec_scripted_evaluator(),
-                          catalog_dir=self.root, persist=False, seed=17)
+                          catalog_dir=self.root, persist=False, seed=17,
+                          trusted_timings=fx.rec_timings())
         self.assertEqual(first.status, 'pass')
         self.assertEqual(first.report['report_sha256'], second.report['report_sha256'])
         self.assertEqual(first.report['metrics'], second.report['metrics'])
         self.assertEqual([c['case_id'] for c in first.report['case_results']],
                          sorted(fx.REC_CASES[i]['case_id'] for i in range(len(fx.REC_CASES))))
 
-    def test_different_seed_changes_only_bootstrap_ci_not_point_estimate(self):
+    def test_different_seed_keeps_point_estimate_and_changes_report_hash(self):
         fx.build_rec_catalog(self.root)
         first = run_eval(fx.REC_EVAL_REF, evaluator=fx.rec_scripted_evaluator(),
-                         catalog_dir=self.root, persist=False, seed=1)
+                         catalog_dir=self.root, persist=False, seed=1,
+                         trusted_timings=fx.rec_timings())
         second = run_eval(fx.REC_EVAL_REF, evaluator=fx.rec_scripted_evaluator(),
-                          catalog_dir=self.root, persist=False, seed=2)
+                          catalog_dir=self.root, persist=False, seed=2,
+                          trusted_timings=fx.rec_timings())
         m1 = {m['id']: m for m in first.report['metrics']}
         m2 = {m['id']: m for m in second.report['metrics']}
         self.assertEqual(m1['T6']['value'], m2['T6']['value'])
-        self.assertEqual(m1['T6']['value'], m2['T6']['value'])
+        self.assertEqual(first.report['identity']['seed'], 1)
+        self.assertEqual(second.report['identity']['seed'], 2)
+        # на 8 дискретных парах процентильный bootstrap может дать одинаковую
+        # сетку ДИ для соседних seed — здесь проверяется неизменность оценки
+        for metric in (m1['T6'], m2['T6']):
+            self.assertLessEqual(metric['ci_low'], metric['value'])
+            self.assertGreaterEqual(metric['ci_high'], metric['value'])
         self.assertNotEqual(first.report['report_sha256'], second.report['report_sha256'])
+
+    def test_bootstrap_seed_changes_percentile_ci_on_varied_sample(self):
+        values = [0.05, 0.17, 0.21, 0.36, 0.44, 0.52, 0.61, 0.73, 0.88, 0.97]
+        first = bootstrap_median_ci(values, seed=1)
+        second = bootstrap_median_ci(values, seed=4)
+        self.assertEqual(first['median'], second['median'])
+        self.assertNotEqual((first['ci_low'], first['ci_high']),
+                            (second['ci_low'], second['ci_high']))
+        for stats in (first, second):
+            self.assertLessEqual(stats['ci_low'], stats['median'])
+            self.assertGreaterEqual(stats['ci_high'], stats['median'])
 
     def test_clopper_pearson_reference_values(self):
         low, high = clopper_pearson(0, 10)
@@ -347,11 +414,212 @@ class DeterminismAndStatisticsTests(SimpleTestCase):
             ], [])
 
 
+class MedianTimeSavingContractTests(SimpleTestCase):
+    """T6: доверенный t1, минимум пар/покрытия, отказ при неполных данных."""
+
+    EVAL_REF = 'synth.timing.v1'
+
+    def _spec(self, **params):
+        spec = {'id': 'T6', 'metric': 'median_time_saving', 'comparator': 'gte', 'threshold': 0.30}
+        if params:
+            spec['params'] = dict(params)
+        return spec
+
+    def _case(self, case_id, *, t0=100.0, t1_self=0, timing_record=None):
+        case = {'case_id': case_id, 'eval_ref': self.EVAL_REF, 'reference': {'t0_seconds': t0},
+                'result': {'t1_seconds': t1_self}}
+        if timing_record is not None:
+            case['trusted_timing'] = timing_record
+        return case
+
+    def _record(self, case_id, t1, **overrides):
+        record = fx.measured_timing(case_id, t1, eval_ref=self.EVAL_REF)
+        record.update(overrides)
+        return record
+
+    def _metric(self, spec, cases):
+        return evaluate_metrics([spec], cases, seed=5, bootstrap_resamples=200)[0]
+
+    def _four(self, t1_by_index=None, *, t0_by_index=None, timing_source='measured'):
+        t0s = t0_by_index or {0: 100.0, 1: 100.0, 2: 100.0, 3: 100.0}
+        cases = []
+        for index in range(4):
+            case_id = f'TC-{index}'
+            record = None
+            if t1_by_index and index in t1_by_index:
+                record = self._record(case_id, t1_by_index[index],
+                                      timing_source=timing_source)
+            cases.append(self._case(case_id, t0=t0s[index], t1_self=0, timing_record=record))
+        return cases
+
+    def test_one_pair_of_four_is_invalid_not_pass(self):
+        metric = self._metric(self._spec(), self._four({0: 10.0}))
+        # значение прозрачно (0.9), но метрика invalid и pass невозможен
+        self.assertAlmostEqual(metric['value'], 0.9)
+        self.assertFalse(metric['met'])
+        self.assertTrue(metric['invalid'])
+        self.assertTrue(metric['force_unmet'])
+        self.assertIn('insufficient_pairs', metric['invalid_reason'])
+        self.assertIn('insufficient_coverage', metric['invalid_reason'])
+        self.assertEqual((metric['numerator'], metric['denominator']), (1, 4))
+        self.assertEqual(metric['detail']['n_pairs'], 1)
+        self.assertEqual(metric['detail']['expected_cases'], 4)
+        self.assertAlmostEqual(metric['detail']['coverage'], 0.25)
+        self.assertEqual(metric['detail']['missing_time_cases'], ['TC-1', 'TC-2', 'TC-3'])
+        self.assertEqual(metric['detail']['time_exclusions']['TC-1'], 'timing_missing')
+
+    def test_full_set_computes_median_saving(self):
+        metric = self._metric(self._spec(), self._four({0: 80.0, 1: 70.0, 2: 60.0, 3: 50.0}))
+        self.assertAlmostEqual(metric['value'], 0.35)
+        self.assertTrue(metric['met'])
+        self.assertNotIn('invalid', metric)
+        self.assertNotIn('force_unmet', metric)
+        self.assertEqual((metric['numerator'], metric['denominator']), (4, 4))
+        self.assertEqual(metric['detail']['n_pairs'], 4)
+        self.assertEqual(metric['detail']['coverage'], 1.0)
+        self.assertEqual(metric['detail']['min_pairs'], 2)
+        self.assertEqual(metric['detail']['min_coverage'], 0.8)
+        self.assertTrue(metric['detail']['evaluator_t1_ignored'])
+        self.assertEqual(metric['detail']['timing_contract'], 'mpi.eval_timed_measurement.v1')
+
+    def test_min_pairs_boundary_from_config(self):
+        # 2 пары из 4 при min_coverage=0.5 — ровно на границе, метрика валидна
+        ok = self._metric(self._spec(min_pairs=2, min_coverage=0.5),
+                          self._four({0: 60.0, 1: 50.0}))
+        self.assertTrue(ok['met'])
+        self.assertNotIn('invalid', ok)
+        self.assertEqual(ok['detail']['n_pairs'], 2)
+        self.assertAlmostEqual(ok['detail']['coverage'], 0.5)
+        # 1 пара при покрытии 0.25 >= 0.25: не хватает именно min_pairs
+        short = self._metric(self._spec(min_pairs=2, min_coverage=0.25), self._four({0: 80.0}))
+        self.assertFalse(short['met'])
+        self.assertTrue(short['invalid'])
+        self.assertEqual(short['invalid_reason'], 'insufficient_pairs')
+        # 2 пары достаточно, но покрытие 0.5 < 0.75 — не хватает покрытия
+        low_cov = self._metric(self._spec(min_pairs=2, min_coverage=0.75),
+                               self._four({0: 80.0, 1: 70.0}))
+        self.assertFalse(low_cov['met'])
+        self.assertEqual(low_cov['invalid_reason'], 'insufficient_coverage')
+
+    def test_defaults_require_two_pairs_and_most_expected_cases(self):
+        one = self._metric(self._spec(), self._four({0: 10.0}))
+        self.assertFalse(one['met'])
+        self.assertEqual(one['detail']['min_pairs'], 2)
+        self.assertEqual(one['detail']['min_coverage'], 0.8)
+        half = self._metric(self._spec(), self._four({0: 80.0, 1: 70.0}))
+        self.assertFalse(half['met'])
+        self.assertIn('insufficient_coverage', half['invalid_reason'])
+        self.assertNotIn('insufficient_pairs', half['invalid_reason'])
+        # 7 из 8 пар (0.875 >= 0.8, 7 >= 2) — достаточно
+        cases = [self._case(f'TC-{i}', t1_self=65.0) for i in range(7)]
+        cases.append(self._case('TC-7', t1_self=65.0))
+        for i in range(7):
+            cases[i]['trusted_timing'] = self._record(f'TC-{i}', 65.0)
+        enough = self._metric(self._spec(), cases)
+        self.assertTrue(enough['met'])
+        self.assertAlmostEqual(enough['detail']['coverage'], 7 / 8)
+        self.assertEqual(enough['detail']['missing_time_cases'], ['TC-7'])
+
+    def test_missing_t1_is_invalid_even_if_evaluator_reports_time(self):
+        cases = [self._case(f'TC-{i}', t1_self=1.0) for i in range(4)]
+        metric = self._metric(self._spec(), cases)
+        self.assertIsNone(metric['value'])
+        self.assertFalse(metric['met'])
+        self.assertTrue(metric['invalid'])
+        self.assertTrue(metric['zero_denominator'])
+        self.assertEqual(metric['detail']['n_pairs'], 0)
+        self.assertEqual(metric['detail']['coverage'], 0.0)
+        self.assertEqual(set(metric['detail']['time_exclusions'].values()), {'timing_missing'})
+
+    def test_zero_and_negative_times_are_rejected(self):
+        cases = self._four({0: 0.0, 1: -5.0, 2: 50.0, 3: 50.0},
+                           t0_by_index={0: 100.0, 1: 100.0, 2: 0.0, 3: -10.0})
+        metric = self._metric(self._spec(min_pairs=1, min_coverage=0.1), cases)
+        self.assertFalse(metric['met'])
+        self.assertTrue(metric['invalid'])
+        self.assertEqual(metric['detail']['n_pairs'], 0)
+        exclusions = metric['detail']['time_exclusions']
+        self.assertEqual(exclusions['TC-0'], 't1_not_positive')
+        self.assertEqual(exclusions['TC-1'], 't1_not_positive')
+        self.assertEqual(exclusions['TC-2'], 't0_not_positive')
+        self.assertEqual(exclusions['TC-3'], 't0_not_positive')
+
+    def test_self_reported_small_t1_cannot_pass(self):
+        # 1) t1=0 в выходе оценщика без доверенного журнала → invalid
+        self_reported = [self._case(f'TC-{i}', t1_self=0) for i in range(4)]
+        metric = self._metric(self._spec(min_pairs=1, min_coverage=0.25), self_reported)
+        self.assertFalse(metric['met'])
+        self.assertTrue(metric['invalid'])
+        # 2) доверенный t1 ниже зарегистрированного нижнего порога (baseline floor)
+        low = self._metric(self._spec(min_pairs=1, min_coverage=0.25, min_t1_seconds=5.0),
+                           self._four({0: 2.0, 1: 2.0, 2: 2.0, 3: 2.0}))
+        self.assertFalse(low['met'])
+        self.assertTrue(low['invalid'])
+        self.assertEqual(set(low['detail']['time_exclusions'].values()),
+                         {'t1_below_baseline_floor'})
+
+    def test_trusted_timing_contract_fields_are_mandatory(self):
+        valid = self._record('TC-0', 10.0)
+        kwargs = {'case_id': 'TC-0', 'eval_ref': self.EVAL_REF}
+        self.assertEqual(trusted_timing_error(valid, **kwargs), '')
+        bad = {
+            'timing_missing': None,
+            'timing_schema_invalid': dict(valid, schema='mpi.eval_timed_measurement.v0'),
+            'timing_eval_ref_missing': dict(valid, eval_ref=''),
+            'timing_eval_ref_mismatch': dict(valid, eval_ref='other.ref'),
+            'timing_case_id_missing': dict(valid, case_id=''),
+            'timing_case_mismatch': dict(valid, case_id='TC-9'),
+            'timing_source_invalid': dict(valid, timing_source='self_report'),
+            'timing_measured_at_missing': dict(valid, measured_at=''),
+            'timing_measurement_id_missing': dict(valid, measurement_id=' '),
+            'timing_evidence_invalid': dict(valid, evidence_sha256='abc'),
+            't1_not_positive': dict(valid, t1_seconds=0),
+            't1_below_baseline_floor': dict(valid, t1_seconds=9.0),
+        }
+        for expected, record in bad.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    trusted_timing_error(record, min_t1_seconds=10.0, **kwargs), expected,
+                )
+        self.assertEqual(trusted_timing_error(dict(valid, t1_seconds=float('nan')), **kwargs),
+                         't1_not_positive')
+        self.assertEqual(trusted_timing_error(dict(valid, t1_seconds=float('inf')), **kwargs),
+                         't1_not_positive')
+
+    def test_baseline_timing_source_is_accepted(self):
+        metric = self._metric(self._spec(), self._four(
+            {0: 80.0, 1: 70.0, 2: 60.0, 3: 50.0}, timing_source='baseline',
+        ))
+        self.assertTrue(metric['met'])
+        self.assertNotIn('invalid', metric)
+
+    def test_invalid_t6_config_is_rejected(self):
+        cases = self._four({0: 80.0, 1: 70.0, 2: 60.0, 3: 50.0})
+        for params in (
+            {'min_pairs': 0}, {'min_pairs': 1.5}, {'min_pairs': True}, {'min_pairs': '2'},
+            {'min_coverage': 0}, {'min_coverage': 1.2}, {'min_coverage': -0.5},
+            {'min_coverage': '0.8'}, {'min_t1_seconds': 0}, {'min_t1_seconds': -1},
+        ):
+            with self.subTest(params=params):
+                with self.assertRaises(MetricConfigError):
+                    self._metric(self._spec(**params), cases)
+
+    def test_no_cases_is_invalid(self):
+        metric = self._metric(self._spec(), [])
+        self.assertIsNone(metric['value'])
+        self.assertFalse(metric['met'])
+        self.assertTrue(metric['invalid'])
+        self.assertIn('no_cases', metric['invalid_reason'])
+        self.assertEqual(metric['detail']['expected_cases'], 0)
+        self.assertEqual(metric['detail']['coverage'], 0.0)
+
+
 class NoDirectLlmOrHttpTests(SimpleTestCase):
     """Harness не содержит прямого HTTP/LLM-клиента и не вызывает LLM сам."""
 
     FILES = (
         'institute/domain/eval_metrics.py',
+        'institute/domain/eval_timing.py',
         'institute/domain/eval_models.py',
         'institute/domain/services/eval_dataset.py',
         'institute/domain/services/eval_harness.py',
