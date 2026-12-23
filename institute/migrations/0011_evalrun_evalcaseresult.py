@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('institute', '0009_skillrunstep_llm_invocation'),
+        ('institute', '0010_findinghumandecision'),
     ]
 
     operations = [
