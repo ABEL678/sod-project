@@ -42,6 +42,14 @@ from institute.domain.link_models import (
     LinkAuditEvent,
     LinkStatus,
 )
+from institute.domain.coverage_models import (
+    CoverageDecision,
+    CoverageDecisionAction,
+    CoverageItem,
+    CoverageRecordStatus,
+    CoverageSection,
+    CoverageStatus,
+)
 
 __all__ = [
     'AuditAction',
@@ -49,6 +57,12 @@ __all__ = [
     'BrigadeMember',
     'BrigadeStatus',
     'CacheGeneration',
+    'CoverageDecision',
+    'CoverageDecisionAction',
+    'CoverageItem',
+    'CoverageRecordStatus',
+    'CoverageSection',
+    'CoverageStatus',
     'Link',
     'LinkAuditEvent',
     'LinkStatus',

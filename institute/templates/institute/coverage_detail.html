@@ -1,0 +1,183 @@
+{% extends 'storage/base.html' %}
+{% block title %}{{ section.code }} — Покрытие разделов — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Покрытие разделов" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <div class="small text-muted">
+                <a href="{% url 'institute:coverage_list' %}" class="text-decoration-none">Покрытие разделов</a>
+                / {{ section.project.code }}
+            </div>
+            <h1 class="h4 mb-0">{{ section.code }} — {{ section.title }}</h1>
+            <div class="small text-muted">
+                {{ section.project.code }} · {{ section.project.name }}
+                {% if section.section %} · {{ section.section.code }} — {{ section.section.name }}{% else %} · проект целиком{% endif %}
+                {% if section.document %} · документ {{ section.document.code }}{% endif %}
+                · владелец: {{ section.owner.username }} · источник: {{ section.source }}
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:coverage_list' %}" class="btn btn-sm btn-outline-secondary">К реестру</a>
+        </div>
+    </div>
+
+    {% if error %}
+    <div class="alert alert-danger" role="alert" data-coverage-error>{{ error }}</div>
+    {% endif %}
+
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Позиций</div><div class="fs-5 fw-semibold cde-tnum">{{ total_count }}</div></div></div></div>
+        <div class="col-6 col-md-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Покрыто</div><div class="fs-5 fw-semibold cde-tnum">{{ counts.covered }}</div></div></div></div>
+        <div class="col-6 col-md-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Только человек</div><div class="fs-5 fw-semibold cde-tnum">{{ counts.human_only }}</div></div></div></div>
+        <div class="col-6 col-md-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Требуют решения</div><div class="fs-5 fw-semibold cde-tnum text-warning-emphasis">{{ counts.requires_decision }}</div></div></div></div>
+    </div>
+
+    {% for card in cards %}
+    <div class="card shadow-sm mb-3" data-coverage-item-id="{{ card.item.pk }}" data-coverage-status="{{ card.result.status }}">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <span class="fw-semibold">{{ card.item.code }}</span> — {{ card.item.title }}
+                <span class="badge {% if card.result.status == 'covered' %}text-bg-success{% elif card.result.status == 'human_only' %}text-bg-info{% elif card.result.status == 'partial' %}text-bg-warning{% elif card.result.status == 'uncovered' %}text-bg-danger{% else %}text-bg-secondary{% endif %}">{{ card.result.label }}</span>
+                {% if card.requires_decision %}<span class="badge text-bg-warning">требует решения</span>{% endif %}
+            </div>
+            <div class="small text-muted">
+                {% if card.result.reasons %}причины: {{ card.result.reasons|join:", " }}{% endif %}
+            </div>
+        </div>
+        <div class="card-body">
+            {% if card.item.description %}<p class="small mb-2">{{ card.item.description }}</p>{% endif %}
+            <div class="row g-3 small">
+                <div class="col-md-6">
+                    <div class="fw-semibold mb-1">Агент (должность × скилл × выдача)</div>
+                    {% if card.item.position %}
+                    <div>Должность: {{ card.item.position.code }} — {{ card.item.position.title }} <span class="text-muted">({{ card.item.position.status }})</span></div>
+                    {% endif %}
+                    {% if card.item.skill %}
+                    <div>Скилл: {{ card.item.skill.code }} v{{ card.item.skill.version }} <span class="text-muted">({{ card.item.skill.status }})</span></div>
+                    {% endif %}
+                    {% if card.item.grant %}
+                    <div>Выдача: #{{ card.item.grant.pk }} <span class="text-muted">({{ card.item.grant.status }})</span></div>
+                    {% endif %}
+                    {% if card.item.link %}
+                    <div>Звено: #{{ card.item.link.pk }} <span class="text-muted">({{ card.item.link.status }})</span></div>
+                    {% endif %}
+                    {% if not card.item.position and not card.item.skill %}
+                    <div class="text-muted">агент не назначен</div>
+                    {% endif %}
+                    <div class="mt-1">Инструменты (нужны): {% for tool in card.item.required_tools %}<code>{{ tool }}</code>{% if not forloop.last %}, {% endif %}{% empty %}<span class="text-muted">не заданы</span>{% endfor %}</div>
+                    {% if card.result.tools_granted %}<div class="text-muted">allowlist должности: {{ card.result.tools_granted|join:", " }}</div>{% endif %}
+                    {% if card.result.tools_missing %}<div class="text-danger">не выданы: {{ card.result.tools_missing|join:", " }}</div>{% endif %}
+                </div>
+                <div class="col-md-6">
+                    <div class="fw-semibold mb-1">Зона ответственности человека</div>
+                    {% if card.item.has_human_zone %}
+                    <div>Кто: {{ card.item.human_owner.username }} ({{ card.item.human_role }})</div>
+                    <div>Обязанность: {{ card.item.human_duty }}</div>
+                    <div>Обоснование: {{ card.item.human_reason }}</div>
+                    <div>Срок пересмотра: {{ card.item.human_due_date|date:"d.m.Y" }}</div>
+                    {% else %}
+                    <div class="text-muted">решение «только человек» не принято</div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <hr class="my-2">
+            <div class="small fw-semibold mb-1">История решений</div>
+            {% if card.decisions %}
+            <ul class="list-unstyled small mb-2">
+                {% for decision in card.decisions %}
+                <li data-coverage-decision-id="{{ decision.pk }}">
+                    <span class="text-muted">{{ decision.decided_at|date:"d.m.Y H:i" }}</span>
+                    — <span class="fw-semibold">{{ decision.get_action_display }}</span>
+                    — {{ decision.actor_name|default:decision.actor.username|default:"—" }}{% if decision.actor_role %} ({{ decision.actor_role }}){% endif %}
+                    {% if decision.reason %} — «{{ decision.reason }}»{% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <div class="small text-muted mb-2">решений ещё нет</div>
+            {% endif %}
+
+            {% if can_decide %}
+            <div class="row g-3">
+                <div class="col-lg-6">
+                    <form method="post" action="{% url 'institute:coverage_item_assign' card.item.pk %}" class="border rounded p-2" data-coverage-form="assign">
+                        {% csrf_token %}
+                        <div class="fw-semibold small mb-1">Решение: назначить скилл + звено/должность</div>
+                        <label class="form-label small mb-0" for="grant-{{ card.item.pk }}">Действующая выдача (должность × утверждённый скилл)</label>
+                        <select class="form-select form-select-sm mb-1" id="grant-{{ card.item.pk }}" name="grant" required>
+                            <option value="">— выберите выдачу —</option>
+                            {% for grant in grants %}
+                            <option value="{{ grant.pk }}">{{ grant.position.code }} × {{ grant.skill.code }} v{{ grant.skill.version }}</option>
+                            {% endfor %}
+                        </select>
+                        <label class="form-label small mb-0" for="link-{{ card.item.pk }}">Звено (необязательно)</label>
+                        <select class="form-select form-select-sm mb-1" id="link-{{ card.item.pk }}" name="link">
+                            <option value="">— без звена —</option>
+                            {% for link in links %}
+                            <option value="{{ link.pk }}">#{{ link.pk }} — {{ link.agent_position.code }}{% if link.human_user %} + {{ link.human_user.username }}{% endif %}</option>
+                            {% endfor %}
+                        </select>
+                        <label class="form-label small mb-0" for="assign-reason-{{ card.item.pk }}">Обоснование (необязательно)</label>
+                        <input class="form-control form-control-sm mb-2" id="assign-reason-{{ card.item.pk }}" name="reason" type="text" maxlength="4000">
+                        <button type="submit" class="btn btn-sm btn-primary">Назначить</button>
+                    </form>
+                </div>
+                <div class="col-lg-6">
+                    <form method="post" action="{% url 'institute:coverage_item_human_only' card.item.pk %}" class="border rounded p-2" data-coverage-form="human_only">
+                        {% csrf_token %}
+                        <div class="fw-semibold small mb-1">Решение: только человек</div>
+                        <label class="form-label small mb-0" for="resp-{{ card.item.pk }}">Ответственный</label>
+                        <select class="form-select form-select-sm mb-1" id="resp-{{ card.item.pk }}" name="responsible" required>
+                            <option value="">— выберите человека —</option>
+                            {% for candidate in responsible_candidates %}
+                            <option value="{{ candidate.pk }}">{{ candidate.username }}</option>
+                            {% endfor %}
+                        </select>
+                        <label class="form-label small mb-0" for="role-{{ card.item.pk }}">Роль</label>
+                        <input class="form-control form-control-sm mb-1" id="role-{{ card.item.pk }}" name="role" type="text" maxlength="64" required>
+                        <label class="form-label small mb-0" for="duty-{{ card.item.pk }}">Обязанность</label>
+                        <textarea class="form-control form-control-sm mb-1" id="duty-{{ card.item.pk }}" name="duty" rows="1" required></textarea>
+                        <label class="form-label small mb-0" for="hreason-{{ card.item.pk }}">Обоснование</label>
+                        <textarea class="form-control form-control-sm mb-1" id="hreason-{{ card.item.pk }}" name="reason" rows="1" required></textarea>
+                        <label class="form-label small mb-0" for="due-{{ card.item.pk }}">Срок пересмотра</label>
+                        <input class="form-control form-control-sm mb-2" id="due-{{ card.item.pk }}" name="due_date" type="date" required>
+                        <button type="submit" class="btn btn-sm btn-info">Только человек</button>
+                    </form>
+                </div>
+                <div class="col-lg-6">
+                    <form method="post" action="{% url 'institute:coverage_item_reopen' card.item.pk %}" class="border rounded p-2 d-flex flex-wrap gap-2 align-items-end" data-coverage-form="reopen">
+                        {% csrf_token %}
+                        <div class="flex-grow-1">
+                            <label class="form-label small mb-0" for="reopen-reason-{{ card.item.pk }}">Пересмотр/повторное открытие (причина обязательна)</label>
+                            <input class="form-control form-control-sm" id="reopen-reason-{{ card.item.pk }}" name="reason" type="text" required>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">Пересмотреть</button>
+                    </form>
+                </div>
+                <div class="col-lg-6">
+                    <form method="post" action="{% url 'institute:coverage_item_archive' card.item.pk %}" class="border rounded p-2 d-flex flex-wrap gap-2 align-items-end" data-coverage-form="archive">
+                        {% csrf_token %}
+                        <div class="flex-grow-1">
+                            <label class="form-label small mb-0" for="archive-reason-{{ card.item.pk }}">В архив (причина обязательна; архив — не покрытие)</label>
+                            <input class="form-control form-control-sm" id="archive-reason-{{ card.item.pk }}" name="reason" type="text" required>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-outline-danger">В архив</button>
+                    </form>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% empty %}
+    <div class="card shadow-sm">
+        <div class="card-body text-center text-muted py-4">
+            В этой записи реестра пока нет позиций (функций/работ).
+        </div>
+    </div>
+    {% endfor %}
+</main>
+{% endblock %}

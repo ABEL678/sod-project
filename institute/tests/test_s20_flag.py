@@ -34,8 +34,9 @@ EVAL_MIGRATION = ('institute', '0011_evalrun_evalcaseresult')
 CACHE_MIGRATION = ('institute', '0012_verification_cache')
 #: S-36: звенья/бригады — 0013 после кэша 0012 (единый линейный head).
 LINKS_MIGRATION = ('institute', '0013_links_brigade')
-#: S-33 fixes: провайдер EvalRun + baseline выдач — 0014 после 0013 (единый head).
-ROUTING_FIX_MIGRATION = ('institute', '0014_llm_provider_binding_and_grant_baseline')
+#: S-33 fixes: провайдер EvalRun + baseline выдач — 0014 после 0013.
+#: S-45: реестр покрытия разделов — 0015 после 0014 (единый линейный head).
+ROUTING_FIX_MIGRATION = ('institute', '0015_coverage_registry')
 
 
 @override_settings(AI_CHECKS_ENABLED=False)

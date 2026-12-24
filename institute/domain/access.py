@@ -28,6 +28,7 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import Q
 from django.http import Http404
 
+from institute.domain.coverage_models import CoverageItem, CoverageSection
 from institute.domain.link_models import Brigade, Link
 from institute.domain.models import Finding, ReviewTask
 from storage.domain.services import (
@@ -280,3 +281,89 @@ def accessible_brigades(user):
     if not _check_company_access(user, profile.company_id):
         return Brigade.objects.none()
     return Brigade.objects.filter(company_id=profile.company_id)
+
+
+# --------------------------------------------------------------------------
+# S-45 (FR-25): реестр покрытия разделов
+# --------------------------------------------------------------------------
+
+def can_manage_coverage(user) -> bool:
+    """Создание записей реестра покрытия — только admin/gip (superuser)."""
+    return can_manage_review_tasks(user)
+
+
+def ensure_manage_coverage(user) -> None:
+    if not can_manage_coverage(user):
+        raise PermissionDenied(
+            'Создание реестра покрытия доступно только роли admin/gip.',
+        )
+
+
+def can_decide_coverage(user, section) -> bool:
+    """Право решений по позициям покрытия: admin/gip/superuser или владелец записи.
+
+    Владелец — только в пределах своей компании; обычный viewer/developer
+    (не владелец) получает только чтение.
+    """
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return False
+    if section is None:
+        return False
+    if not can_view_company_registry(user, section.company_id):
+        return False
+    if can_manage_coverage(user):
+        return True
+    return bool(section.owner_id and section.owner_id == user.pk)
+
+
+def ensure_decide_coverage(user, section) -> None:
+    if not can_decide_coverage(user, section):
+        raise PermissionDenied(
+            'Решение по покрытию доступно только admin/gip или владельцу записи.',
+        )
+
+
+def accessible_coverage_sections(user):
+    """Записи реестра покрытия по доступным проектам (Company + S-19)."""
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return CoverageSection.objects.none()
+    if user.is_superuser:
+        return CoverageSection.objects.all()
+    profile = getattr(user, 'userprofile', None)
+    if profile is None or profile.company_id is None:
+        return CoverageSection.objects.none()
+    if not _check_company_access(user, profile.company_id):
+        return CoverageSection.objects.none()
+    project_ids = get_accessible_projects(user).values('pk')
+    return CoverageSection.objects.filter(
+        company_id=profile.company_id, project_id__in=project_ids,
+    )
+
+
+def get_visible_coverage_section(user, section_id):
+    """Запись реестра по ID из доступного queryset-а; иначе 404 (без утечки)."""
+    section = (
+        accessible_coverage_sections(user)
+        .select_related('project', 'section', 'document', 'owner')
+        .filter(pk=section_id)
+        .first()
+    )
+    if section is None:
+        raise Http404('Запись реестра покрытия не найдена.')
+    return section
+
+
+def get_visible_coverage_item(user, item_id):
+    """Позиция реестра по ID из доступных проектов; иначе 404 (без утечки)."""
+    sections = accessible_coverage_sections(user)
+    item = (
+        CoverageItem.objects.select_related(
+            'section', 'section__owner', 'position', 'skill', 'grant',
+            'grant__skill', 'grant__position', 'link', 'human_owner',
+        )
+        .filter(section_id__in=sections.values('pk'), pk=item_id)
+        .first()
+    )
+    if item is None:
+        raise Http404('Позиция реестра покрытия не найдена.')
+    return item

@@ -14,6 +14,11 @@ from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 
 from institute.domain.invariants import InvariantViolation
+from institute.domain.coverage_models import (
+    CoverageDecision,
+    CoverageItem,
+    CoverageSection,
+)
 from institute.domain.link_models import (
     Brigade,
     BrigadeMember,
@@ -383,6 +388,72 @@ class LinkAuditEventAdmin(admin.ModelAdmin):
     list_filter = ('action',)
     search_fields = ('actor_label',)
     readonly_fields = [field.name for field in LinkAuditEvent._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+# --------------------------------------------------------------------------
+# S-45 (FR-25): реестр покрытия — только просмотр и история решений
+# --------------------------------------------------------------------------
+
+@admin.register(CoverageSection)
+class CoverageSectionAdmin(admin.ModelAdmin):
+    """Записи реестра покрытия — только просмотр; создание через сервис coverage."""
+
+    list_display = (
+        'id', 'code', 'title', 'company', 'project', 'section', 'document',
+        'status', 'owner', 'source', 'created_at',
+    )
+    list_filter = ('status', 'company', 'project')
+    search_fields = ('code', 'title', 'project__code', 'section__code')
+    readonly_fields = [field.name for field in CoverageSection._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(CoverageItem)
+class CoverageItemAdmin(admin.ModelAdmin):
+    """Позиции покрытия — только просмотр; статус покрытия вычисляется сервисом."""
+
+    list_display = (
+        'id', 'section', 'code', 'title', 'status', 'position', 'skill',
+        'grant', 'link', 'human_owner', 'human_due_date', 'owner',
+    )
+    list_filter = ('status', 'section__company')
+    search_fields = ('code', 'title', 'section__code', 'position__code', 'skill__code')
+    readonly_fields = [field.name for field in CoverageItem._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(CoverageDecision)
+class CoverageDecisionAdmin(admin.ModelAdmin):
+    """Журнал решений покрытия — только чтение (append-only, записи не удаляются)."""
+
+    list_display = ('id', 'item', 'action', 'actor_name', 'actor_role', 'decided_at')
+    list_filter = ('action',)
+    search_fields = ('actor_name', 'reason')
+    readonly_fields = [field.name for field in CoverageDecision._meta.fields]
 
     def has_add_permission(self, request):
         return False

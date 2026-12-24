@@ -32,4 +32,22 @@ urlpatterns = [
         'findings/<int:pk>/decision/',
         views.finding_decision, name='finding_decision',
     ),
+    path('coverage/', views.coverage_list, name='coverage_list'),
+    path('coverage/<int:pk>/', views.coverage_detail, name='coverage_detail'),
+    path(
+        'coverage/items/<int:pk>/assign/',
+        views.coverage_item_assign, name='coverage_item_assign',
+    ),
+    path(
+        'coverage/items/<int:pk>/human-only/',
+        views.coverage_item_human_only, name='coverage_item_human_only',
+    ),
+    path(
+        'coverage/items/<int:pk>/reopen/',
+        views.coverage_item_reopen, name='coverage_item_reopen',
+    ),
+    path(
+        'coverage/items/<int:pk>/archive/',
+        views.coverage_item_archive, name='coverage_item_archive',
+    ),
 ]
