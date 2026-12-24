@@ -100,3 +100,134 @@ class AgentGraphVersion(models.Model):
 
     def __str__(self):
         return f'{self.graph_id}:v{self.version}'
+
+
+class AgentRun(models.Model):
+    """Запуск графа по конкретной версии (design.md §2, §9).
+
+    Ссылка на версию графа — ``SET_NULL``: удаление графа каскадом удаляет
+    его версии, но НЕ запуск и его трассы (run-observability: трассы
+    завершённых запусков живут до истечения ретеншена). Обязательность
+    версии при создании обеспечивает сервис запуска (волна 5), не схема БД.
+    """
+
+    class Status(models.TextChoices):
+        QUEUED = 'queued', 'В очереди'
+        RUNNING = 'running', 'Выполняется'
+        PAUSED_HUMAN = 'paused_human', 'Ожидает человека'
+        SUCCEEDED = 'succeeded', 'Успешно'
+        FAILED = 'failed', 'Ошибка'
+        CANCELLED = 'cancelled', 'Отменён'
+        BUDGET_EXCEEDED = 'budget_exceeded', 'Бюджет исчерпан'
+        GUARDRAIL_BLOCKED = 'guardrail_blocked', 'Ограждение сработало'
+
+    graph_version = models.ForeignKey(
+        AgentGraphVersion,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='runs',
+        verbose_name='Версия графа',
+    )
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name='agent_runs',
+        verbose_name='Компания',
+    )
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='agent_runs',
+        verbose_name='Проект',
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.QUEUED,
+        verbose_name='Статус',
+    )
+    input = models.JSONField(default=dict, blank=True, verbose_name='Вход')
+    output = models.JSONField(default=dict, blank=True, verbose_name='Выход')
+    state = models.JSONField(
+        default=dict, blank=True, verbose_name='Чекпоинт состояния',
+    )
+    error_code = models.CharField(
+        max_length=64, blank=True, default='', verbose_name='Код ошибки',
+    )
+    error_message = models.TextField(
+        blank=True, default='', verbose_name='Текст ошибки',
+    )
+    cancel_requested = models.BooleanField(
+        default=False, verbose_name='Запрошена отмена',
+    )
+    tokens_in = models.PositiveIntegerField(default=0, verbose_name='Токенов входа')
+    tokens_out = models.PositiveIntegerField(default=0, verbose_name='Токенов выхода')
+    cost_estimate = models.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        null=True,
+        blank=True,
+        verbose_name='Оценка стоимости',
+    )
+    started_at = models.DateTimeField(null=True, blank=True, verbose_name='Начат')
+    finished_at = models.DateTimeField(null=True, blank=True, verbose_name='Завершён')
+    heartbeat_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Признак жизни',
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='agent_runs_created',
+        verbose_name='Автор',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создан')
+
+    class Meta:
+        verbose_name = 'Запуск агента'
+        verbose_name_plural = 'Запуски агентов'
+        indexes = [
+            models.Index(
+                fields=['company', 'created_at'],
+                name='ab_run_comp_created_idx',
+            ),
+            models.Index(
+                fields=['status', 'created_at'],
+                name='ab_run_status_created_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Запуск #{self.pk} ({self.status})'
+
+
+class AgentRunEvent(models.Model):
+    """Событие запуска для курсорного потока ``after_seq`` (seq монотонен)."""
+
+    run = models.ForeignKey(
+        AgentRun,
+        on_delete=models.CASCADE,
+        related_name='events',
+        verbose_name='Запуск',
+    )
+    seq = models.PositiveIntegerField(verbose_name='Порядковый номер')
+    type = models.CharField(max_length=40, verbose_name='Тип события')
+    payload = models.JSONField(default=dict, blank=True, verbose_name='Данные')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+
+    class Meta:
+        verbose_name = 'Событие запуска'
+        verbose_name_plural = 'События запусков'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['run', 'seq'],
+                name='uniq_agent_run_event_seq',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.run_id}:{self.seq} {self.type}'
