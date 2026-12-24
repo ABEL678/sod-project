@@ -1,0 +1,37 @@
+"""Smoke-тесты загрузки приложения agent_builder (волна 1, шаг 1.4).
+
+Проверяют только конфигурацию Django: приложение зарегистрировано,
+URL-модуль подключён к корневому URLconf, существующие маршруты не задеты.
+БД не используется (SimpleTestCase).
+"""
+
+from django.apps import apps
+from django.test import SimpleTestCase
+from django.urls import get_resolver, reverse
+
+import agent_builder.urls
+from agent_builder.apps import AgentBuilderConfig
+
+
+class AgentBuilderAppConfigTests(SimpleTestCase):
+    def test_app_config_loads(self):
+        config = apps.get_app_config('agent_builder')
+        self.assertIsInstance(config, AgentBuilderConfig)
+
+    def test_app_config_attributes(self):
+        config = apps.get_app_config('agent_builder')
+        self.assertEqual(config.name, 'agent_builder')
+        self.assertEqual(config.verbose_name, 'Конструктор ИИ-агентов')
+
+    def test_urls_module_is_included_in_root_urlconf(self):
+        modules = [
+            getattr(pattern, 'urlconf_module', None)
+            for pattern in get_resolver().url_patterns
+        ]
+        self.assertIn(agent_builder.urls, modules)
+
+    def test_urls_module_has_no_routes_yet(self):
+        self.assertEqual(agent_builder.urls.urlpatterns, [])
+
+    def test_existing_routes_are_not_shadowed(self):
+        self.assertEqual(reverse('login'), '/login/')
