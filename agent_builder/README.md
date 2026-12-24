@@ -101,6 +101,66 @@ JS/CSS и `manifest.json` в `static/agent_builder/`. Это сгенериро�
 - Процесс деплоя (Ubuntu VPS) — `deploy/DEPLOY.md`, раздел «7а. Сборка
   фронтенда конструктора ИИ-агентов (`agent_builder`)».
 
+## Доменная модель графа (волна 3)
+
+Чистый домен (только stdlib; без импортов Django, БД и сети — страж
+`agent_builder/tests/test_domain_boundary.py`):
+
+- `agent_builder/domain/graph_schema.py` — каноническая схема `schema_version: 1`
+  (`id`, `name`, `mode`, `nodes`, `edges`, `settings`; типы узлов `start`, `llm`,
+  `tool`, `router`, `memory`, `guardrail`, `human-in-the-loop`, `end`; режимы
+  `workflow`, `agent`, `multi-agent`), лимиты и значения по умолчанию
+  (`max_steps=20`, `max_tokens=100000`, `timeout_ms=60000`, `retries=1`,
+  `max_handoffs=5`, `max_cost=null`, `stop_rule=null`), `parse_graph()` (разбор
+  формы без дефолтов), `normalize_graph()` (дефолты, приведение типов; узел
+  наследует эффективное значение графа, явное значение узла — переопределяет),
+  `resolve_limits(graph, node_id)`, `GraphSchemaError` (`code`, `message`,
+  `path`, `node_id`, `edge_id`). Полный контракт `data` узлов каждого типа и
+  `settings` — в docstring модуля `graph_schema.py`.
+- `agent_builder/domain/validation/` — `validate_graph(graph_json, *,
+  token_budget=DEFAULT_TOKEN_BUDGET)` (100 000 токенов по умолчанию — предел
+  запуска; передаётся параметром, без Django settings). Возвращает
+  `ValidationResult`: `is_valid` (нет ошибок), `errors`, `warnings`, `issues`,
+  `to_dict()` → `{"is_valid": bool, "issues": [...]}`. Замечание
+  `ValidationIssue` — `{severity: "error"|"warning", code, message, node_id,
+  path}`; опционально `edge_id` (для `duplicate_edge`/`edge_unknown_node`) и
+  `nodes` (список узлов цикла для `unbounded_cycle`).
+- `agent_builder/domain/services/__init__.py` — публичный API домена
+  (реэкспорт; он же в `agent_builder/domain/__init__.py`).
+
+Валидатор проверяет ИСХОДНЫЙ граф (до `normalize_graph()`): отсутствие лимита —
+предупреждение `missing_limit`, а не ошибка; нормализация затем подставляет
+безопасные значения по умолчанию.
+
+Коды замечаний (`ISSUE_CODES`):
+
+- ошибки (блокируют запуск): `invalid_json`, `invalid_graph`,
+  `unsupported_schema_version`, `unknown_node_type`, `unknown_mode`,
+  `duplicate_node_id`, `invalid_edge`, `missing_start`, `multiple_start`,
+  `missing_end`, `unreachable_node`, `edge_unknown_node`, `duplicate_edge`,
+  `unbounded_cycle`, `missing_required_field`, `invalid_field`, `invalid_limit`,
+  `secret_in_graph`, `missing_guardrail`, `invalid_handoff`;
+- предупреждения (не блокируют): `missing_limit`, `token_budget_exceeded`
+  (сумма `max_tokens` llm-узлов превышает `token_budget`).
+
+Правила кратко: ровно один `start`; достижимый `end` (`missing_end` — нет узла
+или ни один не достижим); рёбра только на существующие узлы; дубль ребра —
+совпадение `(source, target, condition)`; недостижимые узлы —
+`unreachable_node`; цикл допустим только при `max_steps > 0` или непустом
+`stop_rule` в `data` одного из узлов цикла, иначе `unbounded_cycle` (в `nodes`
+— узлы цикла); обязательные поля: `llm` — `model`, `prompt` (в режиме `agent`
+ещё `tools`-список, в `multi-agent` — `handoffs`-список портов), `tool` —
+`tool_name`, `input_schema`, флаги `dangerous`/`requires_approval`/`idempotent`
+(boolean), `router` — условие на исходящем ребре или `data.conditions`,
+`guardrail` — `data.rule` или `data.rules`, `memory` — `key`,
+`human-in-the-loop` — `message`; лимиты `max_tokens`/`timeout_ms`/`max_steps`/
+`retries`/`max_handoffs`/`max_cost` — положительные числа; секреты — поля
+`api_key`/`token`/`password`/`secret`/… со значением и значения-токены
+(`Bearer …`, `gAAAA…`, `sk-…`, JWT) запрещены (`secret_in_graph`; допустимы
+пустые значения и ссылки `$VAR`/`${VAR}`/`env:VAR`); `dangerous`/
+`requires_approval` tool обязан быть отрезан от `start` узлом `guardrail` или
+`human-in-the-loop` (`missing_guardrail`).
+
 ## Ветка и процесс
 
 - Рабочая ветка волны — `feat/agent-builder` от `fdc0c3e`

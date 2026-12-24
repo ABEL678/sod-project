@@ -24,12 +24,12 @@
 
 ## 3. Доменная модель графа и валидация
 
-- [ ] 3.1 Реализовать чистый доменный модуль `agent_builder/domain/graph_schema.py`: нормализация графа `schema_version: 1`, типы узлов `start/llm/tool/router/memory/guardrail/human-in-the-loop/end`, значения лимитов по умолчанию; проверить unit-тестами нормализацию и отказ неизвестному типу узла.
-- [ ] 3.2 Добавить тест-страж по AST, запрещающий импорты Django в `agent_builder/domain/` верхнего уровня (образец — `ai_checks/tests/test_embedding_space.py`); проверить, что тест падает при добавлении `import django` в доменный модуль.
-- [ ] 3.3 Реализовать структурные правила валидации (один `start`, достижимый `end`, рёбра на существующие узлы, дубли, недостижимые узлы); проверить тестами коды `unreachable_node`, `duplicate_edge`, `missing_start`, `missing_end`.
-- [ ] 3.4 Реализовать поиск циклов и правило `stop_rule`/`max_steps`; проверить тестами цикл с лимитом (допустим) и без лимита (`unbounded_cycle` со списком узлов).
-- [ ] 3.5 Реализовать проверку обязательных параметров, положительности лимитов, бюджета токенов, запрета секретов в графе и правила `missing_guardrail` для `dangerous`/`requires_approval`; проверить тестами `missing_required_field`, `invalid_limit`, `token_budget_exceeded`, `secret_in_graph`, `missing_guardrail` и допустимый путь через `guardrail`/`human-in-the-loop`.
-- [ ] 3.6 Реализовать доменный сервис `validate_graph(graph_json)` с единым форматом замечаний `{severity, code, message, node_id, path}`; проверить тестами, что ошибки блокируют запуск, а предупреждения — нет.
+- [x] 3.1 Реализовать чистый доменный модуль `agent_builder/domain/graph_schema.py`: нормализация графа `schema_version: 1`, типы узлов `start/llm/tool/router/memory/guardrail/human-in-the-loop/end`, значения лимитов по умолчанию; проверить unit-тестами нормализацию и отказ неизвестному типу узла.
+- [x] 3.2 Добавить тест-страж по AST, запрещающий импорты Django в `agent_builder/domain/` верхнего уровня (образец — `ai_checks/tests/test_embedding_space.py`); проверить, что тест падает при добавлении `import django` в доменный модуль.
+- [x] 3.3 Реализовать структурные правила валидации (один `start`, достижимый `end`, рёбра на существующие узлы, дубли, недостижимые узлы); проверить тестами коды `unreachable_node`, `duplicate_edge`, `missing_start`, `missing_end`.
+- [x] 3.4 Реализовать поиск циклов и правило `stop_rule`/`max_steps`; проверить тестами цикл с лимитом (допустим) и без лимита (`unbounded_cycle` со списком узлов).
+- [x] 3.5 Реализовать проверку обязательных параметров, положительности лимитов, бюджета токенов, запрета секретов в графе и правила `missing_guardrail` для `dangerous`/`requires_approval`; проверить тестами `missing_required_field`, `invalid_limit`, `token_budget_exceeded`, `secret_in_graph`, `missing_guardrail` и допустимый путь через `guardrail`/`human-in-the-loop`.
+- [x] 3.6 Реализовать доменный сервис `validate_graph(graph_json)` с единым форматом замечаний `{severity, code, message, node_id, path}`; проверить тестами, что ошибки блокируют запуск, а предупреждения — нет.
 
 ## 4. Инструменты, LLM и ограждения
 

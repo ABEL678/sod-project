@@ -89,6 +89,11 @@ def check_structure(raw):
         else:
             seen_edges[key] = edge['id']
 
+    if not ends:
+        issues.append(_error(
+            'missing_end', 'Граф должен содержать достижимый узел end.',
+            path='nodes',
+        ))
     if starts:
         reachable = _reachable([node['id'] for _, node in starts], adjacency)
         for index, node in enumerate(nodes):
@@ -99,12 +104,7 @@ def check_structure(raw):
                     f'по рёбрам.',
                     node_id=node['id'], path=f'nodes[{index}]',
                 ))
-        if not ends:
-            issues.append(_error(
-                'missing_end', 'Граф должен содержать достижимый узел end.',
-                path='nodes',
-            ))
-        elif not any(node['id'] in reachable for _, node in ends):
+        if ends and not any(node['id'] in reachable for _, node in ends):
             issues.append(_error(
                 'missing_end',
                 'Ни один узел end не достижим из start по рёбрам.',
