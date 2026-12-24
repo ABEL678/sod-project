@@ -28,6 +28,7 @@ from django.core.exceptions import PermissionDenied
 from django.db.models import Q
 from django.http import Http404
 
+from institute.domain.coordinator_models import SkillRun
 from institute.domain.link_models import Brigade, Link
 from institute.domain.models import Finding, ReviewTask
 from storage.domain.services import (
@@ -313,3 +314,31 @@ def accessible_brigades(user):
     if not _check_company_access(user, profile.company_id):
         return Brigade.objects.none()
     return Brigade.objects.filter(company_id=profile.company_id)
+
+
+# --------------------------------------------------------------------------
+# S-44: трассы прогонов скиллов (наблюдаемость)
+# --------------------------------------------------------------------------
+
+def accessible_runs(user):
+    """Прогоны скиллов только по задачам читаемых документов (S-19).
+
+    Доступ к самой трассе — тот же, что к панели находок: Company +
+    читаемость документа задачи; чужая компания/задача не раскрываются.
+    """
+    tasks = accessible_review_tasks(user)
+    return SkillRun.objects.filter(task_id__in=tasks.values('pk'))
+
+
+def get_visible_run(user, run_id):
+    """Прогон по ID из доступного queryset-а; иначе 404 (без утечки)."""
+    run = (
+        accessible_runs(user)
+        .select_related('task', 'position', 'skill', 'task__document',
+                        'task__document__project')
+        .filter(pk=run_id)
+        .first()
+    )
+    if run is None:
+        raise Http404('Прогон скилла не найден.')
+    return run

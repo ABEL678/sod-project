@@ -1,0 +1,371 @@
+{% extends 'storage/base.html' %}
+{% block title %}Наблюдаемость — Панель находок — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Наблюдаемость" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Наблюдаемость и экономика</h1>
+            <div class="small text-muted">Трассы скиллов и шагов, стоимость по журналу LLM (LLMCallLog.cost_est), нагрузка звеньев и бригад вашей компании</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:observability_dashboard' %}" class="btn btn-sm btn-primary" aria-current="page">Сводка</a>
+            <a href="{% url 'institute:observability_traces' %}" class="btn btn-sm btn-outline-secondary">Трассы</a>
+            <a href="{% url 'institute:review_list' %}" class="btn btn-sm btn-outline-secondary">Задачи сверки</a>
+            <a href="{% url 'institute:finding_list' %}" class="btn btn-sm btn-outline-secondary">Находки</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get" action="{% url 'institute:observability_dashboard' %}">
+            <div class="filter-field">
+                <label class="form-label small" for="filterDay">День</label>
+                <input class="form-control form-control-sm" type="date" id="filterDay" name="day" value="{{ filters.day }}">
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterStatus">Статус прогона</label>
+                <select class="form-select form-select-sm" id="filterStatus" name="status">
+                    <option value="">Все статусы</option>
+                    {% for value, label in choices.statuses %}
+                    <option value="{{ value }}" {% if filters.status == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterPosition">Должность</label>
+                <select class="form-select form-select-sm" id="filterPosition" name="position">
+                    <option value="">Все должности</option>
+                    {% for item in choices.positions %}
+                    <option value="{{ item.pk }}" {% if filters.position == item.pk %}selected{% endif %}>{{ item.code }} — {{ item.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterSkill">Скилл</label>
+                <select class="form-select form-select-sm" id="filterSkill" name="skill">
+                    <option value="">Все скиллы</option>
+                    {% for item in choices.skills %}
+                    <option value="{{ item.pk }}" {% if filters.skill == item.pk %}selected{% endif %}>{{ item.code }} v{{ item.version }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterProvider">Провайдер</label>
+                <select class="form-select form-select-sm" id="filterProvider" name="provider">
+                    <option value="">Все провайдеры</option>
+                    {% for value in choices.providers %}
+                    <option value="{{ value }}" {% if filters.provider == value %}selected{% endif %}>{{ value }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterModel">Модель</label>
+                <select class="form-select form-select-sm" id="filterModel" name="model">
+                    <option value="">Все модели</option>
+                    {% for value in choices.models %}
+                    <option value="{{ value }}" {% if filters.model == value %}selected{% endif %}>{{ value }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="filterTask">Задача сверки №</label>
+                <input class="form-control form-control-sm" type="number" min="1" id="filterTask" name="task" value="{% if filters.task %}{{ filters.task }}{% endif %}">
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-funnel me-1" aria-hidden="true"></i>Применить</button>
+            {% if filters_active %}
+            <a href="{% url 'institute:observability_dashboard' %}" class="btn btn-sm btn-outline-secondary">Сбросить</a>
+            {% endif %}
+        </form>
+    </div>
+
+    <div class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2 mb-3">
+        <div class="col"><div class="card shadow-sm h-100"><div class="card-body py-2">
+            <div class="small text-muted">Запусков скиллов</div>
+            <div class="h5 mb-0 cde-tnum">{{ overview.runs.runs }}</div>
+        </div></div></div>
+        <div class="col"><div class="card shadow-sm h-100"><div class="card-body py-2">
+            <div class="small text-muted">Готово</div>
+            <div class="h5 mb-0 cde-tnum">{{ overview.runs.done }}</div>
+        </div></div></div>
+        <div class="col"><div class="card shadow-sm h-100"><div class="card-body py-2">
+            <div class="small text-muted">Ошибка/стоп</div>
+            <div class="h5 mb-0 cde-tnum">{{ overview.runs.failed }}</div>
+        </div></div></div>
+        <div class="col"><div class="card shadow-sm h-100"><div class="card-body py-2">
+            <div class="small text-muted">Отменено</div>
+            <div class="h5 mb-0 cde-tnum">{{ overview.runs.canceled }}</div>
+        </div></div></div>
+        <div class="col"><div class="card shadow-sm h-100"><div class="card-body py-2">
+            <div class="small text-muted">Ручная проверка</div>
+            <div class="h5 mb-0 cde-tnum">{{ overview.runs.manual }}</div>
+        </div></div></div>
+        <div class="col"><div class="card shadow-sm h-100"><div class="card-body py-2">
+            <div class="small text-muted">Стоимость прогонов (известно)</div>
+            <div class="h5 mb-0 cde-tnum">{{ overview.run_cost.cost_known_display }}</div>
+            {% if overview.run_cost.unknown_calls %}
+            <div class="small text-warning-emphasis">цена неизвестна: {{ overview.run_cost.unknown_calls }} выз.</div>
+            {% endif %}
+        </div></div></div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-semibold">Прогоны скиллов по дням</span>
+            <span class="small text-muted">Стоимость — сумма известных (priced) вызовов LLMCallLog; вызовы с неизвестной ценой показаны отдельно</span>
+        </div>
+        {% if run_breakdown.day %}
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0">
+                <thead class="table-light"><tr>
+                    <th>День</th><th class="text-end">Запусков</th><th class="text-end">Готово</th><th class="text-end">Ошибка</th>
+                    <th class="text-end">Отменено</th><th class="text-end">Ручные</th><th class="text-end">Токены</th>
+                    <th class="text-end">Стоимость известно</th><th class="text-end">Неизвестно</th><th class="text-end">Ср. латентность, мс</th>
+                </tr></thead>
+                <tbody>
+                {% for row in run_breakdown.day %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td class="text-end cde-tnum">{{ row.runs }}</td>
+                        <td class="text-end cde-tnum">{{ row.done }}</td>
+                        <td class="text-end cde-tnum">{{ row.failed }}</td>
+                        <td class="text-end cde-tnum">{{ row.canceled }}</td>
+                        <td class="text-end cde-tnum">{{ row.manual }}</td>
+                        <td class="text-end cde-tnum">{{ row.tokens_total }}</td>
+                        <td class="text-end cde-tnum">{{ row.cost.cost_known_display }}</td>
+                        <td class="text-end cde-tnum">{% if row.cost.unknown_calls %}{{ row.cost.unknown_calls }} выз.{% else %}—{% endif %}</td>
+                        <td class="text-end cde-tnum">{% if row.cost.latency_ms_avg is not None %}{{ row.cost.latency_ms_avg }}{% else %}—{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3">Запусков скиллов за выбранный период нет.</div>
+        {% endif %}
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-xl-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">По должностям</div>
+                {% if run_breakdown.position %}
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light"><tr><th>Должность</th><th class="text-end">Запусков</th><th class="text-end">Успех</th><th class="text-end">Ошибка</th><th class="text-end">Ручные</th><th class="text-end">Токены</th><th class="text-end">Стоимость</th></tr></thead>
+                        <tbody>
+                        {% for row in run_breakdown.position %}
+                            <tr>
+                                <td>{{ row.label }}</td>
+                                <td class="text-end cde-tnum">{{ row.runs }}</td>
+                                <td class="text-end cde-tnum">{{ row.done }}</td>
+                                <td class="text-end cde-tnum">{{ row.failed }}</td>
+                                <td class="text-end cde-tnum">{{ row.manual }}</td>
+                                <td class="text-end cde-tnum">{{ row.tokens_total }}</td>
+                                <td class="text-end cde-tnum">{{ row.cost.cost_known_display }}{% if row.cost.unknown_calls %} <span class="text-warning-emphasis">+ неизв. {{ row.cost.unknown_calls }}</span>{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}<div class="card-body text-muted">Нет данных.</div>{% endif %}
+            </div>
+        </div>
+        <div class="col-xl-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">По скиллам (версиям)</div>
+                {% if run_breakdown.skill %}
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light"><tr><th>Скилл</th><th class="text-end">Запусков</th><th class="text-end">Успех</th><th class="text-end">Ошибка</th><th class="text-end">Отмены</th><th class="text-end">Токены</th><th class="text-end">Стоимость</th></tr></thead>
+                        <tbody>
+                        {% for row in run_breakdown.skill %}
+                            <tr>
+                                <td>{{ row.label }}</td>
+                                <td class="text-end cde-tnum">{{ row.runs }}</td>
+                                <td class="text-end cde-tnum">{{ row.done }}</td>
+                                <td class="text-end cde-tnum">{{ row.failed }}</td>
+                                <td class="text-end cde-tnum">{{ row.canceled }}</td>
+                                <td class="text-end cde-tnum">{{ row.tokens_total }}</td>
+                                <td class="text-end cde-tnum">{{ row.cost.cost_known_display }}{% if row.cost.unknown_calls %} <span class="text-warning-emphasis">+ неизв. {{ row.cost.unknown_calls }}</span>{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}<div class="card-body text-muted">Нет данных.</div>{% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold">По задачам сверки</div>
+        {% if run_breakdown.task %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr><th>Задача</th><th class="text-end">Запусков</th><th class="text-end">Успех</th><th class="text-end">Ошибка</th><th class="text-end">Отмены</th><th class="text-end">Ручные</th><th class="text-end">Токены</th><th class="text-end">Стоимость известно</th><th class="text-end">Неизвестно</th><th class="text-end">Без тарификации</th><th class="text-end">Ср. латентность, мс</th></tr></thead>
+                <tbody>
+                {% for row in run_breakdown.task %}
+                    <tr>
+                        <td><a href="{% url 'institute:review_detail' row.key %}" class="text-decoration-none">{{ row.label }}</a></td>
+                        <td class="text-end cde-tnum">{{ row.runs }}</td>
+                        <td class="text-end cde-tnum">{{ row.done }}</td>
+                        <td class="text-end cde-tnum">{{ row.failed }}</td>
+                        <td class="text-end cde-tnum">{{ row.canceled }}</td>
+                        <td class="text-end cde-tnum">{{ row.manual }}</td>
+                        <td class="text-end cde-tnum">{{ row.tokens_total }}</td>
+                        <td class="text-end cde-tnum">{{ row.cost.cost_known_display }}</td>
+                        <td class="text-end cde-tnum">{% if row.cost.unknown_calls %}{{ row.cost.unknown_calls }} выз.{% else %}—{% endif %}</td>
+                        <td class="text-end cde-tnum">{% if row.cost.not_applicable_calls %}{{ row.cost.not_applicable_calls }}{% else %}—{% endif %}</td>
+                        <td class="text-end cde-tnum">{% if row.cost.latency_ms_avg is not None %}{{ row.cost.latency_ms_avg }}{% else %}—{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3">Задач с прогонами по выбранным фильтрам нет.</div>
+        {% endif %}
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-xl-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Вызовы LLM по провайдерам</div>
+                {% if call_breakdown.provider %}
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light"><tr><th>Провайдер</th><th class="text-end">Вызовов</th><th class="text-end">Ошибок</th><th class="text-end">Остановлено</th><th class="text-end">Токены</th><th class="text-end">Стоимость известно</th><th class="text-end">Неизвестно</th><th class="text-end">Ср. латентность, мс</th></tr></thead>
+                        <tbody>
+                        {% for row in call_breakdown.provider %}
+                            <tr>
+                                <td>{{ row.label }}</td>
+                                <td class="text-end cde-tnum">{{ row.calls }}</td>
+                                <td class="text-end cde-tnum">{{ row.error_calls }}</td>
+                                <td class="text-end cde-tnum">{{ row.stopped_calls }}</td>
+                                <td class="text-end cde-tnum">{{ row.cost.tokens_total }}</td>
+                                <td class="text-end cde-tnum">{{ row.cost.cost_known_display }}</td>
+                                <td class="text-end cde-tnum">{% if row.cost.unknown_calls %}{{ row.cost.unknown_calls }} выз.{% else %}—{% endif %}</td>
+                                <td class="text-end cde-tnum">{% if row.cost.latency_ms_avg is not None %}{{ row.cost.latency_ms_avg }}{% else %}—{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}<div class="card-body text-muted">Вызовов LLM, привязанных к задачам, нет.</div>{% endif %}
+            </div>
+        </div>
+        <div class="col-xl-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Вызовы LLM по моделям</div>
+                {% if call_breakdown.model %}
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light"><tr><th>Модель</th><th class="text-end">Вызовов</th><th class="text-end">Ошибок</th><th class="text-end">Остановлено</th><th class="text-end">Токены</th><th class="text-end">Стоимость известно</th><th class="text-end">Неизвестно</th><th class="text-end">Ср. латентность, мс</th></tr></thead>
+                        <tbody>
+                        {% for row in call_breakdown.model %}
+                            <tr>
+                                <td>{{ row.label }}</td>
+                                <td class="text-end cde-tnum">{{ row.calls }}</td>
+                                <td class="text-end cde-tnum">{{ row.error_calls }}</td>
+                                <td class="text-end cde-tnum">{{ row.stopped_calls }}</td>
+                                <td class="text-end cde-tnum">{{ row.cost.tokens_total }}</td>
+                                <td class="text-end cde-tnum">{{ row.cost.cost_known_display }}</td>
+                                <td class="text-end cde-tnum">{% if row.cost.unknown_calls %}{{ row.cost.unknown_calls }} выз.{% else %}—{% endif %}</td>
+                                <td class="text-end cde-tnum">{% if row.cost.latency_ms_avg is not None %}{{ row.cost.latency_ms_avg }}{% else %}—{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}<div class="card-body text-muted">Вызовов LLM, привязанных к задачам, нет.</div>{% endif %}
+            </div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-semibold">Звенья: нагрузка, стоимость, участники</span>
+            <span class="small text-muted">Задача относится к одному звену (должность + проект/раздел), итог без двойного счёта</span>
+        </div>
+        {% if panels.links %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr><th>Звено</th><th>Человек</th><th>Агент (должность)</th><th>Область</th><th>Статус</th><th class="text-end">Задач</th><th class="text-end">Прогонов</th><th class="text-end">Стоимость известно</th><th class="text-end">Неизвестно</th></tr></thead>
+                <tbody>
+                {% for link in panels.links %}
+                    <tr>
+                        <td class="fw-semibold">#{{ link.link_id }}</td>
+                        <td>{{ link.human }}{% if link.human_role %} <span class="small text-muted">· {{ link.human_role }}</span>{% endif %}</td>
+                        <td>{{ link.agent_code }}{% if link.agent_title %} <span class="small text-muted">· {{ link.agent_title }}</span>{% endif %}{% if link.grant_label %} <span class="small text-muted">· {{ link.grant_label }}</span>{% endif %}</td>
+                        <td class="small">{{ link.project_code }}{% if link.section_code %} / {{ link.section_code }}{% endif %}</td>
+                        <td><span class="cde-chip">{{ link.status_label }}</span></td>
+                        <td class="text-end cde-tnum">{{ link.tasks_count }}</td>
+                        <td class="text-end cde-tnum">{{ link.runs_count }}</td>
+                        <td class="text-end cde-tnum">{{ link.cost.cost_known_display }}</td>
+                        <td class="text-end cde-tnum">{% if link.cost.unknown_calls %}{{ link.cost.unknown_calls }} выз.{% else %}—{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3">Звеньев вашей компании пока нет.</div>
+        {% endif %}
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span class="fw-semibold">Бригады: участники и стоимость</span>
+            <span class="small text-muted">Итог бригады — сумма её звеньев; звено может входить в несколько бригад</span>
+        </div>
+        {% if panels.brigades %}
+        <div class="card-body d-flex flex-column gap-3">
+            {% for brigade in panels.brigades %}
+            <div class="border rounded p-3" data-brigade-id="{{ brigade.brigade_id }}">
+                <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+                    <div>
+                        <div class="fw-semibold">#{{ brigade.brigade_id }} {{ brigade.name }} <span class="cde-chip">{{ brigade.status_label }}</span></div>
+                        <div class="small text-muted">{{ brigade.task }}</div>
+                        <div class="small text-muted">Координатор: {{ brigade.coordinator }}{% if brigade.coordinator_role %} · {{ brigade.coordinator_role }}{% endif %}{% if brigade.project_code %} · проект {{ brigade.project_code }}{% endif %}</div>
+                    </div>
+                    <div class="text-end small">
+                        <div>Звеньев: <span class="cde-tnum">{{ brigade.links_count }}</span> · Задач: <span class="cde-tnum">{{ brigade.tasks_count }}</span> · Прогонов: <span class="cde-tnum">{{ brigade.runs_count }}</span></div>
+                        <div>Стоимость (известно): <span class="cde-tnum">{{ brigade.cost.cost_known_display }}</span>{% if brigade.cost.unknown_calls %} · <span class="text-warning-emphasis">цена неизвестна: {{ brigade.cost.unknown_calls }} выз.</span>{% endif %}</div>
+                    </div>
+                </div>
+                {% if brigade.members %}
+                <div class="table-responsive mt-2">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light"><tr><th>Звено</th><th>Человек</th><th>Агент</th><th>Роль в бригаде</th><th class="text-end">Задач</th><th class="text-end">Стоимость известно</th></tr></thead>
+                        <tbody>
+                        {% for member in brigade.members %}
+                            <tr>
+                                <td>#{{ member.link_id }}</td>
+                                <td>{{ member.human }}{% if member.human_role %} <span class="small text-muted">· {{ member.human_role }}</span>{% endif %}</td>
+                                <td>{{ member.agent_code }}</td>
+                                <td class="small text-muted">{{ member.role_in_brigade|default:"—" }}</td>
+                                <td class="text-end cde-tnum">{{ member.tasks_count }}</td>
+                                <td class="text-end cde-tnum">{{ member.cost.cost_known_display }}{% if member.cost.unknown_calls %} <span class="text-warning-emphasis">+ неизв. {{ member.cost.unknown_calls }}</span>{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                <div class="small text-muted mt-2">В бригаде нет действующих звеньев.</div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3">Бригад вашей компании пока нет.</div>
+        {% endif %}
+    </div>
+
+    <div class="small text-muted">
+        <a href="{% url 'institute:observability_traces' %}" class="text-decoration-none">Открыть трассы прогонов и шагов →</a>
+    </div>
+</main>
+{% endblock %}

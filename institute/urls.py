@@ -7,11 +7,24 @@
 
 from django.urls import path
 
-from institute import views
+from institute import views, views_observability
 
 app_name = 'institute'
 
 urlpatterns = [
+    path(
+        'observability/', views_observability.observability_dashboard,
+        name='observability_dashboard',
+    ),
+    path(
+        'observability/traces/', views_observability.observability_traces,
+        name='observability_traces',
+    ),
+    path(
+        'observability/runs/<int:pk>/',
+        views_observability.observability_run_detail,
+        name='observability_run_detail',
+    ),
     path('reviews/', views.review_list, name='review_list'),
     path('reviews/<int:pk>/', views.review_detail, name='review_detail'),
     path(
