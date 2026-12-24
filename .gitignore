@@ -29,3 +29,8 @@ Thumbs.dbtmp*/
 celerybeat-schedule*
 
 tmp*/
+
+# React-остров конструктора ИИ-агентов (frontend/agent-builder): зависимости и
+# сгенерированные ассеты не коммитятся (собираются `npm ci && npm run build`).
+frontend/agent-builder/node_modules/
+static/agent_builder/

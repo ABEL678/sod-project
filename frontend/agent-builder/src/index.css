@@ -1,0 +1,8 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+.agent-builder {
+  padding: 1rem;
+}
