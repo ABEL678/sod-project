@@ -2206,3 +2206,10 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 
 1. **Шаг 1.1 (`8cdfbb1`).** Ветка `feat/agent-builder` создана от `fdc0c3e`; `openspec init . --tools none` (OpenSpec 2.4.1); change `visual-agent-builder` перенесён побайтово (9 файлов, SHA-256 совпали: `.openspec.yaml`, `proposal.md`, `design.md`, `tasks.md`, 5 `specs/*/spec.md`); в `openspec/config.yaml` сохранён русскоязычный контекст исходника (`schema: spec-driven`, `Language: Russian`). `openspec list` — `visual-agent-builder 0/77 tasks`; `openspec validate visual-agent-builder` — `Change 'visual-agent-builder' is valid`. Задачи в `tasks.md` не отмечались, change не архивирован; `AGENTS.md`/README при init не изменялись (`--tools none`).
 2. **Шаг 1.2 (`f8a5cf7`).** Каркас приложения: `apps.py` (`AgentBuilderConfig`), `__init__.py`, `models.py` (без моделей), `urls.py` (пустой `urlpatterns`), пакеты `domain/`, `ports/`, `adapters/`, `api/`, `templatetags/`, `tests/`, каталог `templates/agent_builder/`. Регистрация: `sod_core/settings.py` (`INSTALLED_APPS`: `'agent_builder'`) и `sod_core/urls.py` (`path('agent-builder/', include('agent_builder.urls'))`). `manage.py check` — `System check identified no issues (0 silenced)`.
+
+## 25.12.2026 — конструктор ИИ-агентов (`agent_builder`), волна 1: шаги 1.3–1.4
+
+**Ветка `feat/agent-builder`. Пуш не выполнялся; `main` не тронут; моделей и миграций нет.**
+
+3. **Шаг 1.3 (`2a02abe`).** `agent_builder/README.md`: границы приложения, зависимость от `ai_checks`/`storage`, команды проверок в `.venv`, правила ветки, ссылки на ADR и change. Команды из README проверены: `.venv\Scripts\python.exe manage.py check` — `System check identified no issues (0 silenced)`.
+4. **Шаг 1.4 (`9da6315`).** `agent_builder/tests/test_app.py` — 5 smoke-тестов (`SimpleTestCase`, БД не используется): загрузка `AgentBuilderConfig`, атрибуты конфига, подключение `agent_builder.urls` в корневой URLconf, пустой `urlpatterns`, `reverse('login')`. Прогон `.venv\Scripts\python.exe manage.py test agent_builder --parallel 4 --verbosity=1` — `Found 5 test(s)`, `Ran 5 tests`, `OK`.
