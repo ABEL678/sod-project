@@ -100,3 +100,53 @@ class ViteAssetTagTests(SimpleTestCase):
             html,
         )
         self.assertNotIn('rel="stylesheet"', html)
+
+    def test_non_utf8_manifest_raises_readable_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.json'
+            manifest.write_bytes(b'\xff\xfe{"index.html": {}}')
+            with override_settings(AGENT_BUILDER_VITE_MANIFEST=str(manifest)):
+                with self.assertRaises(ViteAssetError) as ctx:
+                    self._render_tag()
+        self.assertIn('Сборка фронтенда повреждена', str(ctx.exception))
+        self.assertIn(BUILD_HINT, str(ctx.exception))
+
+    def test_asset_path_with_parent_segments_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.json'
+            payload = {'index.html': {'file': '../secret.js', 'isEntry': True}}
+            manifest.write_text(json.dumps(payload), encoding='utf-8')
+            with override_settings(AGENT_BUILDER_VITE_MANIFEST=str(manifest)):
+                with self.assertRaises(ViteAssetError) as ctx:
+                    self._render_tag()
+        self.assertIn('Сборка фронтенда повреждена', str(ctx.exception))
+        self.assertIn('недопустимый путь ассета', str(ctx.exception))
+
+    def test_manifest_not_an_object_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.json'
+            manifest.write_text('[1, 2]', encoding='utf-8')
+            with override_settings(AGENT_BUILDER_VITE_MANIFEST=str(manifest)):
+                with self.assertRaises(ViteAssetError) as ctx:
+                    self._render_tag()
+        self.assertIn('ожидался объект манифеста', str(ctx.exception))
+
+    def test_css_not_a_list_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.json'
+            payload = {'index.html': {'file': 'a.js', 'css': 'a.css'}}
+            manifest.write_text(json.dumps(payload), encoding='utf-8')
+            with override_settings(AGENT_BUILDER_VITE_MANIFEST=str(manifest)):
+                with self.assertRaises(ViteAssetError) as ctx:
+                    self._render_tag()
+        self.assertIn('не является списком', str(ctx.exception))
+
+    def test_empty_file_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.json'
+            payload = {'index.html': {'file': ''}}
+            manifest.write_text(json.dumps(payload), encoding='utf-8')
+            with override_settings(AGENT_BUILDER_VITE_MANIFEST=str(manifest)):
+                with self.assertRaises(ViteAssetError) as ctx:
+                    self._render_tag()
+        self.assertIn('Сборка фронтенда повреждена', str(ctx.exception))

@@ -59,7 +59,7 @@
 - Граница контракта: TypeScript-типы `GraphJson` в `frontend/agent-builder/src/types/` синхронизируются с доменной схемой через общие JSON-примеры и контрактные тесты; серверная валидация — источник истины, клиент подсвечивает ошибки по тем же кодам.
 - Альтернатива: Drawflow/чистый JS — проще в старте, но слабее в группах, переподключении связей, кастомных портах и больших графах; отвергнуто, так как конструктор — центральный инструмент мультиагентного института.
 - Альтернатива: отдельное React-SPA — отвергнуто: отдельный деплой, CORS/авторизация, дублирование навигации и лишняя инфраструктура.
-- Правило проекта «без React/Vue» меняется только для `frontend/agent-builder/` (ADR + правка `AGENTS.md`/README); в CI добавляются шаги Node только для сборки и тестов фронтенда.
+- Правило проекта «без React/Vue» меняется только для `frontend/agent-builder/` (ADR + правка `AGENTS.md`/README); в CI для сборки и тестов фронтенда создаётся отдельный workflow `.github/workflows/agent-builder-frontend.yml` (решение владельца, шаг 1.9), существующий `tests.yml` не изменяется.
 - Новый UI-префикс `/agent-builder/` добавляется в `static/js/sw-bypass-list.js` перегенерацией `scripts/build_design_tokens.py` (если маршрут попадает под SW-кэш).
 
 ### 5. API: Django + DRF, сессионная авторизация
@@ -100,7 +100,7 @@
 - Fake LLM: `StubLLMProvider` или подмена фабрики; сеть — через `moto`/mock httpx, DNS — как в `ai_checks`.
 - Golden set: management-команда или тестовый модуль с 10–15 сценариями (вход → ожидаемые вызовы инструментов → итог), проверка траектории; опциональный LLM-judge — только при наличии ключа, в CI не обязателен.
 - Локальный прогон только затронутого приложения: `.venv\Scripts\python.exe manage.py test agent_builder --parallel 4 --verbosity=1`; `manage.py check`; `makemigrations --check`; для фронтенда — `npm ci && npm run typecheck && npm test && npm run build` в `frontend/agent-builder/`.
-- CI: в существующий workflow добавляются шаги Node (кэш npm, сборка, тесты фронтенда) без запуска полного Django-suite; артефакт сборки используется для `collectstatic`.
+- CI: отдельный workflow `.github/workflows/agent-builder-frontend.yml` с шагами Node (кэш npm, `npm ci`, `typecheck`, тесты, сборка фронтенда) без запуска полного Django-suite (решение владельца, шаг 1.9); `tests.yml` не изменяется; артефакт сборки используется для `collectstatic`.
 - Синхронные доки: `docs/ARCHITECTURE.md` (новые модели/приложение), `docs/PROGRESS.md` (запись о шаге), `docs/MASTER_SPEC_4.0.md` (пакет работ), ADR по React-острову; отчёт аудита — по регламенту проекта.
 
 ## Risks / Trade-offs

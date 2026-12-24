@@ -71,9 +71,10 @@ Node нужен **только на этапе сборки/CI**, не в про
 3. `manage.py collectstatic` собирает статику для деплоя.
 4. Продовый рантайм — Django + nginx/Python; Node/npm не требуются.
 
-В CI (шаг 1.9) добавляются шаги Node с кэшем npm только для фронтенда острова:
-`npm ci`, `npm run typecheck`, `npm test`, `npm run build`; Django-job полный
-suite не запускает.
+В CI (шаг 1.9) создан отдельный workflow `.github/workflows/agent-builder-frontend.yml`
+только с Node-шагами для фронтенда острова (кэш npm, `npm ci`, `npm run typecheck`,
+`npm test`, `npm run build`); существующий `tests.yml` и его Django-job не изменяются
+и полный Django-suite не запускают.
 
 ## Последствия
 

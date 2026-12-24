@@ -49,6 +49,10 @@ def _load_manifest(path):
         raise ViteAssetError(
             f'{BUILD_NOT_FOUND_MESSAGE} (нет файла манифеста: {path})'
         ) from None
+    except UnicodeDecodeError:
+        raise ViteAssetError(
+            f'{BUILD_BROKEN_MESSAGE} ({MANIFEST_FILENAME}: файл не в кодировке UTF-8)'
+        ) from None
     except OSError as exc:
         raise ViteAssetError(
             f'{BUILD_NOT_FOUND_MESSAGE} (не удалось прочитать {path}: {exc})'
