@@ -212,6 +212,22 @@ class LLMAdapterErrorTests(TestCase):
         self.assertEqual(log.provider, 'fake')
         self.assertIn('AISecretKeyError', log.error_message)
 
+    def test_error_message_with_token_masked_in_log(self):
+        leak_token = 'llm-leak-token-987654321'
+        fake = _FakeProvider(
+            error=RuntimeError(f'HTTP 401: Authorization: Bearer {leak_token}'),
+        )
+        with self.assertRaises(LLMProviderError):
+            call_llm(
+                [{'role': 'user', 'content': 'вопрос'}],
+                company=self.company,
+                provider=fake,
+            )
+        log = LLMCallLog.objects.get(purpose=LLMCallLog.Purpose.AGENT_BUILDER)
+        self.assertEqual(log.status, LLMCallLog.Status.ERROR)
+        self.assertNotIn(leak_token, log.error_message)
+        self.assertIn('Bearer ***', log.error_message)
+
     def test_config_error_message_has_no_prompt_or_answer(self):
         fake = _FakeProvider(error=AIProviderConfigError('битая конфигурация'))
         with self.assertRaises(AIConfigError):

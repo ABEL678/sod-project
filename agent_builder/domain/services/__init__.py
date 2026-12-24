@@ -32,6 +32,14 @@ from ..guardrails import (
     check_tool_call,
     rules_from_node,
 )
+from ..masking import (
+    DEFAULT_MAX_LENGTH as MASKING_MAX_LENGTH,
+    MASK,
+    is_sensitive_key,
+    mask_headers,
+    mask_secrets,
+    truncate_text,
+)
 from ..validation import (
     DEFAULT_TOKEN_BUDGET,
     ERROR,
@@ -78,4 +86,10 @@ __all__ = [
     'check_input',
     'check_output',
     'check_tool_call',
+    'MASK',
+    'MASKING_MAX_LENGTH',
+    'is_sensitive_key',
+    'mask_secrets',
+    'mask_headers',
+    'truncate_text',
 ]

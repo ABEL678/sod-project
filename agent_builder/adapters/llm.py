@@ -10,8 +10,9 @@
 Приватность: тексты сообщений и ответа модели НЕ сохраняются — в журнале
 только провайдер/модель/токены/латентность/статус и оценка стоимости
 (``record_call`` считает ``cost_est``/``cost_status`` по
-``AI_LLM_PRICE_TABLE``). Текст ошибки усечён до 300 символов (тела промптов и
-ответа модели в журнал не пишутся).
+``AI_LLM_PRICE_TABLE``). Текст ошибки усечён до 300 символов и маскирован
+(``agent_builder.domain.masking.mask_secrets``), тела промптов и ответа модели
+в журнал не пишутся.
 
 Ошибки (рантайм волны 5 переводит запуск в ``failed`` с кодом):
 - :class:`AIConfigError` (``code='ai_config_error'``) — сломанная конфигурация
@@ -38,6 +39,8 @@ from ai_checks.domain.crypto import AISecretKeyError
 from ai_checks.domain.llm_journal import record_call
 from ai_checks.domain.models import LLMCallLog
 from ai_checks.domain.url_rules import UnsafeURL
+
+from agent_builder.domain.masking import mask_secrets
 
 __all__ = [
     'ERROR_AI_CONFIG',
@@ -110,9 +113,9 @@ class LLMProviderError(LLMAdapterError):
 
 
 def _safe_error(exc: BaseException) -> str:
-    """Безопасный текст ошибки: класс + усечённое сообщение (без тел промптов)."""
+    """Безопасный текст ошибки: класс + маскированное сообщение (без секретов)."""
     raw = f'{type(exc).__name__}: {exc}'
-    return raw[:MAX_ERROR_LENGTH]
+    return mask_secrets(raw, max_length=MAX_ERROR_LENGTH)
 
 
 def _record(
