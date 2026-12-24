@@ -247,6 +247,80 @@ extra_tools=())`, `get_tool(name, ...)`. Контекст company/project/user
 (12, реальный rag_answer с мок-эмбеддингами/векторами/LLM),
 `test_tool_registry.py` (7).
 
+## LLM-адаптер, ограждения и маскирование (волна 4B)
+
+**LLM-адаптер** — `agent_builder/adapters/llm.py` (адаптер: `agent_builder` →
+`ai_checks`; домен `ai_checks` не импортирует): `call_llm(messages, *,
+company=None, model=None, json_mode=False, user=None, correlation_id='',
+provider=None, provider_factory=None) -> LLMCallResult`. Пустая/пробельная
+`model` нормализуется в `None` → фабрика `get_llm_provider(model=<...>,
+company=<...>)` берёт модель компании/системы; далее
+`provider.complete(messages, model=<...>, json_mode=...)`. `LLMCallResult`:
+`text`, `model`, `prompt_tokens`, `completion_tokens`, `latency_ms`,
+`cost_estimate`, `cost_status`. `provider` — DI для fake/тестов;
+`provider_factory` — подмена фабрики. Журнал: `LLMCallLog` пишется через
+существующую единую точку `ai_checks.domain.llm_journal.record_call(
+purpose=LLMCallLog.Purpose.AGENT_BUILDER, ...)` — только метаданные (провайдер,
+модель, токены, latency_ms, статус, `cost_est`/`cost_status` по
+`AI_LLM_PRICE_TABLE`, `company_id`, `correlation_id`); тексты сообщений и
+ответа не сохраняются нигде. Ошибки: `AIConfigError` (`code='ai_config_error'`)
+для `AIProviderConfigError`/`AISecretKeyError`/`UnsafeURL`;
+`LLMProviderError` (`code='llm_error'`) для прочих сбоев провайдера/фабрики;
+оба — исключения `LLMAdapterError` с атрибутами `code`, `provider`, `model`;
+в журнал пишется `status='error'`, `error_message` усечён до 300 символов и
+маскирован `mask_secrets`. Рантайм волны 5 переводит запуск в `failed` с
+этим кодом. `StubLLMProvider` работает через ту же фабрику (в тестах —
+подменой `agent_builder.adapters.llm.get_llm_provider`).
+
+**Ограждения** — `agent_builder/domain/guardrails.py` (чистый домен, stdlib):
+`GuardrailRule(kind, max_length, patterns, tools)`,
+`GuardrailResult(allowed, rule, reason, code)` (`code='guardrail_blocked'` при
+отказе; в результат не попадают исходный текст и совпавший фрагмент),
+`rules_from_node(data)`, `check_input(text, rules=None)`,
+`check_output(text, rules=None)`, `check_tool_call(tool_name, tool_flags=None,
+rules=None, *, allowed_tools=None)`. `rules` — `data` узла `guardrail`
+(`dict`), список `GuardrailRule`, строка или список строк. Правила узла:
+`rule`/`rules` (имена или regex) + параметры `data`: `max_length`,
+`forbidden_patterns` (regex, регистронезависимо), `allowed_tools` (allowlist),
+`injection_defense` (bool). Имена правил: `injection_defense` (эвристики
+инъекций RU/EN: отмена инструкций, раскрытие системного промпта, `act as`,
+смена роли, `you are now`, jailbreak/DAN, служебные токены `<|im_start|>`),
+`max_length` (или `max_length:<N>`, по умолчанию 4000), `forbidden_patterns`,
+`allowed_tools`; `regex:<шаблон>`/`forbidden:<шаблон>`/`pattern:<шаблон>` и
+любая иная непустая строка — regex. `check_tool_call`: для безопасного
+инструмента allowlist не применяется; для `dangerous`/`requires_approval`
+нужен allowlist (`allowed_tools` и/или правило; несколько — объединение),
+иначе `guardrail_blocked` (fail-closed). Некорректная конфигурация (битый
+regex, не тот тип, нет параметра) — отказ с `rule='invalid_rule'` и тем же
+кодом. Проверки ничего не вызывают (downstream — только при `allowed=True`).
+`action='mask'` и `stage` `input`/`output`/`tool` маршрутизирует рантайм
+волны 5.
+
+**Маскирование** — `agent_builder/domain/masking.py` (чистый домен, stdlib):
+`mask_secrets(value, *, max_length=1000)` рекурсивно по `dict`/`list`/`tuple`/
+`str` (типы контейнеров и несекретные значения сохраняются; исходный объект
+не меняется): значения полей с чувствительными именами (`authorization`,
+`api_key`/`apikey`/`X-Api-Key`, `token`, `access_token`/`refresh_token`,
+`password`/`passwd`, `secret`/`client_secret`, `cookie`/`set-cookie`,
+`private_key`, `credentials` и т.п. — словарная проверка, счётчики
+`tokens_in`/`max_tokens`/`token_count` не маскируются) → `***`; в строках
+маскируются `Bearer <...>`, `Basic <base64>`, `gAAAA…`, `sk-…`, JWT `eyJ…`,
+фрагменты `api_key=...`/`"password": "..."`/`Authorization: ...`; строки
+длиннее `max_length` усекаются с маркером `…[truncated N chars]`
+(`max_length=None` — без лимита). `mask_headers(headers)` — то же для
+HTTP-заголовков. `truncate_text`, `is_sensitive_key`, `MASK='***'`,
+`DEFAULT_MAX_LENGTH=1000`. Рантайм волны 5 пишет `AgentTraceSpan.meta`,
+`AgentRunEvent.payload`, `AgentAuditLog.details` только через
+`mask_secrets`/`mask_headers`; API-уровень проверяется в волне 6.
+
+Тесты волны 4B: `test_llm_adapter.py` (11, fake + `StubLLMProvider`,
+`ai_config_error`/`llm_error`, отсутствие текстов в полях `LLMCallLog`),
+`test_guardrails.py` (29, `guardrail_blocked`/допустимые случаи/отсутствие
+downstream-вызова), `test_masking.py` (20, включая запись `AgentTraceSpan`
+в тестовую БД и перечитывание `meta`). Публичный API — реэкспорт в
+`agent_builder/domain/services/__init__.py` (`MASKING_MAX_LENGTH` — лимит
+маскирования, `DEFAULT_GUARD_LENGTH` — лимит правила `max_length`).
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
