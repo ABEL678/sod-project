@@ -2213,3 +2213,9 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 
 3. **Шаг 1.3 (`2a02abe`).** `agent_builder/README.md`: границы приложения, зависимость от `ai_checks`/`storage`, команды проверок в `.venv`, правила ветки, ссылки на ADR и change. Команды из README проверены: `.venv\Scripts\python.exe manage.py check` — `System check identified no issues (0 silenced)`.
 4. **Шаг 1.4 (`9da6315`).** `agent_builder/tests/test_app.py` — 5 smoke-тестов (`SimpleTestCase`, БД не используется): загрузка `AgentBuilderConfig`, атрибуты конфига, подключение `agent_builder.urls` в корневой URLconf, пустой `urlpatterns`, `reverse('login')`. Прогон `.venv\Scripts\python.exe manage.py test agent_builder --parallel 4 --verbosity=1` — `Found 5 test(s)`, `Ran 5 tests`, `OK`.
+
+## 25.12.2026 — конструктор ИИ-агентов (`agent_builder`), волна 1: шаг 1.5
+
+**Ветка `feat/agent-builder`. Пуш не выполнялся; `main` не тронут; моделей и миграций нет.**
+
+5. **Шаг 1.5 (`aa1fed0`).** ADR `docs/adr/0001-react-island-agent-builder.md`: границы React-острова (React/TypeScript/Vite только в `frontend/agent-builder/`, остальной UI — Bootstrap 5 + HTMX/ванильный JS без SPA), причины выбора React Flow (`@xyflow/react`), порядок сборки (`npm ci && npm run build` → `static/agent_builder/` с манифестом Vite → `collectstatic`; Node только на этапе сборки/CI), запрет импорта React вне острова. Точечные правки: `AGENTS.md` (версия 1.7, подраздел «Интерфейс: React-остров конструктора ИИ-агентов (исключение)»), корневой `README.md` (оговорка в строке «Bootstrap 5 + ванильный JS (без React/Vue)»). `docs/MASTER_SPEC_4.0.md` — §13 «Конструктор ИИ-агентов (`agent_builder`)» (9 волн, 77 шагов) и запись ред. 4.4 в §11; `docs/ARCHITECTURE.md` не менялся (моделей нет).
