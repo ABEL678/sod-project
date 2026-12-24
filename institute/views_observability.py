@@ -65,7 +65,7 @@ def observability_traces(request):
         filters,
     ).order_by('-created_at', '-pk')
     page_obj = Paginator(runs, PAGE_SIZE).get_page(request.GET.get('page'))
-    traces = build_run_traces(page_obj.object_list)
+    traces = build_run_traces(page_obj.object_list, filters)
     context = {
         'page_obj': page_obj,
         'traces': traces,

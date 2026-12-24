@@ -11,7 +11,7 @@ from __future__ import annotations
 from institute.domain import access
 from institute.domain.coordinator_models import SkillRun
 
-from .costs import attribute_calls
+from .costs import attribute_calls, restrict_attribution
 from .panels import build_panels
 from .traces import (
     call_breakdown,
@@ -49,11 +49,15 @@ def build_dashboard(user, raw_filters: dict | None = None) -> dict:
     else:
         scoped_logs = list(attribution.all_logs())
     logs = filter_logs(scoped_logs, filters)
+    # Единый отфильтрованный источник вызовов для ВСЕХ разрезов страницы:
+    # прогоны/задачи, карточки overview, звенья и бригады считают стоимость,
+    # токены и латентность по тем же LLMCallLog, что и call_breakdown.
+    scoped_attribution = restrict_attribution(attribution, logs)
 
-    run_rows = run_breakdown(filtered_runs, attribution)
+    run_rows = run_breakdown(filtered_runs, scoped_attribution)
     call_rows = call_breakdown(logs)
-    cards = overview(filtered_runs, attribution, logs)
-    panels = build_panels(user)
+    cards = overview(filtered_runs, scoped_attribution, logs)
+    panels = build_panels(user, attribution=scoped_attribution)
 
     return {
         'filters': filters,

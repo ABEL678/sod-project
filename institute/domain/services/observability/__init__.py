@@ -34,6 +34,7 @@ from .costs import (
     CostSummary,
     attribute_calls,
     combine,
+    restrict_attribution,
     summarize_logs,
     task_cost_map,
 )
@@ -101,6 +102,7 @@ __all__ = [
     'parse_day',
     'run_breakdown',
     'run_groups',
+    'restrict_attribution',
     'stop_reason_label',
     'summarize_logs',
     'task_cost_map',

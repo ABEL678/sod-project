@@ -188,13 +188,20 @@ def _task_rows(user) -> list:
     )
 
 
-def build_panels(user) -> dict:
-    """Панели звеньев/бригад пользователя: ``{'links': [...], 'brigades': [...]}``."""
+def build_panels(user, attribution=None) -> dict:
+    """Панели звеньев/бригад пользователя: ``{'links': [...], 'brigades': [...]}``.
+
+    ``attribution`` можно передать уже суженной фильтрами (``build_dashboard``
+    делает это): тогда стоимость/токены/латентность звеньев и бригад считаются
+    по тому же отфильтрованному набору вызовов, что и остальные разрезы.
+    Без аргумента — полная атрибуция доступных пользователю задач.
+    """
     links = _link_rows(user)
     tasks = _task_rows(user)
     task_ids = [row['pk'] for row in tasks]
 
-    attribution = attribute_calls(task_ids)
+    if attribution is None:
+        attribution = attribute_calls(task_ids)
     run_counts = {
         row['task_id']: row['runs']
         for row in (

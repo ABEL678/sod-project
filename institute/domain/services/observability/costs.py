@@ -308,6 +308,27 @@ def attribute_calls(task_ids) -> Attribution:
     )
 
 
+def restrict_attribution(attribution: Attribution, logs) -> Attribution:
+    """Сузить атрибуцию до заданного набора вызовов (дедуп по pk).
+
+    Используется после ``filter_logs``: разрезы прогонов/задач и панели
+    звеньев/бригад считают стоимость, токены и латентность только по тем
+    ``LLMCallLog``, которые прошли те же фильтры, что и call-разрез.
+    """
+    allowed = {log.pk for log in logs}
+    by_task = {}
+    for task_id, items in attribution.by_task.items():
+        kept = tuple(log for log in items if log.pk in allowed)
+        if kept:
+            by_task[task_id] = kept
+    by_run = {}
+    for run_id, items in attribution.by_run.items():
+        kept = tuple(log for log in items if log.pk in allowed)
+        if kept:
+            by_run[run_id] = kept
+    return Attribution(by_task=by_task, by_run=by_run, run_task=dict(attribution.run_task))
+
+
 def task_cost_map(task_ids, attribution: Attribution | None = None) -> dict:
     """Сводка стоимости по каждой задаче (включая задачи без вызовов — нули)."""
     task_ids = sorted({int(pk) for pk in task_ids if pk is not None})

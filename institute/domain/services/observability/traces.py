@@ -37,7 +37,13 @@ from .common import (
     humanize_error,
     stop_reason_label,
 )
-from .costs import CostSummary, attribute_calls, combine, summarize_logs
+from .costs import (
+    CostSummary,
+    attribute_calls,
+    combine,
+    restrict_attribution,
+    summarize_logs,
+)
 
 RUN_STATUS_VALUES = tuple(RUN_STATUS_LABELS)
 STEP_STATUS_VALUES = tuple(STEP_STATUS_LABELS)
@@ -293,13 +299,28 @@ def _step_trace(step) -> StepTrace:
     )
 
 
-def build_run_traces(runs) -> list:
-    """Собрать ``RunTrace`` для списка/страницы прогонов (без N+1 по шагам)."""
+def build_run_traces(runs, filters=None) -> list:
+    """Собрать ``RunTrace`` для списка/страницы прогонов (без N+1 по шагам).
+
+    Если передан ``filters`` с ``day``/``provider``/``model``, стоимость,
+    токены и латентность трассы считаются только по вызовам
+    ``LLMCallLog``, прошедшим те же фильтры (шаги — по provider/model).
+    Без фильтров трасса показывает прогон целиком.
+    """
     run_list = list(runs)
     if not run_list:
         return []
     task_ids = sorted({run.task_id for run in run_list})
     attribution = attribute_calls(task_ids)
+    call_filters = clean_filters(filters) if filters else None
+    if call_filters and any(
+        call_filters.get(name) for name in ('day', 'provider', 'model')
+    ):
+        attribution = restrict_attribution(
+            attribution, filter_logs(attribution.all_logs(), call_filters),
+        )
+    else:
+        call_filters = None
     run_ids = [run.pk for run in run_list]
     steps = (
         SkillRunStep.objects.filter(run_id__in=run_ids)
@@ -312,6 +333,12 @@ def build_run_traces(runs) -> list:
     traces = []
     for run in run_list:
         cost = attribution.run_summary(run.pk)
+        run_steps = list(steps_by_run.get(run.pk, ()))
+        if call_filters:
+            if call_filters['provider']:
+                run_steps = [s for s in run_steps if s.provider == call_filters['provider']]
+            if call_filters['model']:
+                run_steps = [s for s in run_steps if s.model == call_filters['model']]
         snapshot = run.cost_spent or Decimal('0')
         position = run.position
         skill = run.skill
@@ -343,14 +370,14 @@ def build_run_traces(runs) -> list:
             cost_unknown_snapshot=run.cost_unknown,
             cost=cost,
             cost_matches_snapshot=(cost.cost_known == snapshot),
-            steps=tuple(_step_trace(s) for s in steps_by_run.get(run.pk, ())),
+            steps=tuple(_step_trace(s) for s in run_steps),
         ))
     return traces
 
 
-def build_run_trace(run) -> RunTrace:
-    """Трасса одного прогона."""
-    return build_run_traces([run])[0]
+def build_run_trace(run, filters=None) -> RunTrace:
+    """Трасса одного прогона (без фильтров — целиком)."""
+    return build_run_traces([run], filters)[0]
 
 
 # --------------------------------------------------------------------------
@@ -417,8 +444,10 @@ def run_groups(runs_qs, attribution, dimension: str) -> list:
 
     Считаются: число запусков, успех/ошибка/отмена/очередь/выполняется,
     ручные (``manual_review_required``), попытки, токены, стоимость из
-    привязанных ``LLMCallLog``. Стоимость прогона берётся из
-    ``attribution.run_summary`` — один вызов учитывается один раз.
+    привязанных ``LLMCallLog``. Стоимость, токены и латентность прогона
+    берутся из переданной ``attribution`` (``run_summary``): один вызов
+    учитывается один раз, а отфильтрованная атрибуция сужает все показатели
+    до того же набора вызовов, что и call-разрез.
     """
     if dimension not in ('task', 'day', 'position', 'skill'):
         raise ValueError(f'Неизвестное измерение прогонов: {dimension!r}')
@@ -452,9 +481,10 @@ def run_groups(runs_qs, attribution, dimension: str) -> list:
         if run_row['manual_review_required']:
             bucket['manual'] += 1
         bucket['attempts'] += int(run_row['attempts'] or 0)
-        bucket['prompt_tokens'] += int(run_row['prompt_tokens'] or 0)
-        bucket['completion_tokens'] += int(run_row['completion_tokens'] or 0)
-        bucket['costs'].append(attribution.run_summary(run_row['pk']))
+        summary = attribution.run_summary(run_row['pk'])
+        bucket['prompt_tokens'] += summary.prompt_tokens
+        bucket['completion_tokens'] += summary.completion_tokens
+        bucket['costs'].append(summary)
     result = []
     for key, bucket in buckets.items():
         result.append(RunGroupRow(
