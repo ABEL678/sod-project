@@ -71,6 +71,11 @@
                     <i class="bi bi-clipboard2-check me-2" aria-hidden="true"></i>Панель находок
                 </a>
             </li>
+            <li>
+                <a class="dropdown-item" href="{% url 'institute:observability_dashboard' %}">
+                    <i class="bi bi-graph-up-arrow me-2" aria-hidden="true"></i>Наблюдаемость
+                </a>
+            </li>
             {% endif %}
             {% if can_view_mail_menu %}
                 <li>
@@ -130,6 +135,13 @@
            aria-label="Панель находок">
             <i class="bi bi-clipboard2-check" aria-hidden="true"></i>
             <span class="d-none d-xl-inline ms-1">Находки</span>
+        </a>
+        <a href="{% url 'institute:observability_dashboard' %}"
+           class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+           title="Наблюдаемость — трассы скиллов, стоимость, звенья и бригады"
+           aria-label="Наблюдаемость">
+            <i class="bi bi-graph-up-arrow" aria-hidden="true"></i>
+            <span class="d-none d-xl-inline ms-1">Наблюдаемость</span>
         </a>
         {% endif %}
 

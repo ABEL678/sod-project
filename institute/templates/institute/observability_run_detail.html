@@ -1,0 +1,100 @@
+{% extends 'storage/base.html' %}
+{% block title %}Трасса прогона #{{ trace.run_id }} — Наблюдаемость — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Наблюдаемость" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Трасса прогона #{{ trace.run_id }}</h1>
+            <div class="small text-muted">Задача <a href="{% url 'institute:review_detail' trace.task_id %}" class="text-decoration-none">#{{ trace.task_id }}</a> · {{ trace.position_label }}{% if trace.position_title %} — {{ trace.position_title }}{% endif %} · {{ trace.skill_label }}</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:observability_traces' %}" class="btn btn-sm btn-outline-secondary">К трассам</a>
+            <a href="{% url 'institute:observability_dashboard' %}" class="btn btn-sm btn-outline-secondary">Сводка</a>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-xl-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Прогон</div>
+                <div class="card-body py-2 small">
+                    <dl class="row mb-0">
+                        <dt class="col-5">Статус</dt><dd class="col-7"><span class="cde-chip">{{ trace.status_label }}</span></dd>
+                        <dt class="col-5">Попыток прогона</dt><dd class="col-7 cde-tnum">{{ trace.attempts }}</dd>
+                        <dt class="col-5">Ручная проверка</dt><dd class="col-7">{% if trace.manual_review_required %}Да{% else %}Нет{% endif %}</dd>
+                        <dt class="col-5">Причина остановки</dt><dd class="col-7">{% if trace.failure_reason %}{{ trace.failure_reason_label }}{% else %}—{% endif %}</dd>
+                        <dt class="col-5">Последняя ошибка</dt><dd class="col-7">{% if trace.last_error %}{{ trace.last_error }}{% else %}—{% endif %}</dd>
+                        <dt class="col-5">Модель должности / скилл</dt><dd class="col-7">{{ trace.position_label }} · {{ trace.skill_label }}{% if trace.skill_title %} — {{ trace.skill_title }}{% endif %}</dd>
+                        <dt class="col-5">Correlation</dt><dd class="col-7 font-monospace">{{ trace.correlation_id }}</dd>
+                        <dt class="col-5">Создан</dt><dd class="col-7">{{ trace.created_at|date:"d.m.Y H:i:s" }}</dd>
+                        <dt class="col-5">Начат / завершён</dt><dd class="col-7">{% if trace.started_at %}{{ trace.started_at|date:"d.m.Y H:i:s" }}{% else %}—{% endif %} / {% if trace.finished_at %}{{ trace.finished_at|date:"d.m.Y H:i:s" }}{% else %}—{% endif %}</dd>
+                        <dt class="col-5">Длительность</dt><dd class="col-7">{% if trace.duration_ms is not None %}{{ trace.duration_ms }} мс{% else %}—{% endif %}</dd>
+                        <dt class="col-5">Лимиты прогона</dt><dd class="col-7">{% if trace.cost_limit is not None %}{{ trace.cost_limit }} USD{% else %}стоимость не задана{% endif %} · {% if trace.time_limit_seconds %}{{ trace.time_limit_seconds }} с{% else %}время не задано{% endif %}</dd>
+                    </dl>
+                </div>
+            </div>
+        </div>
+        <div class="col-xl-6">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-semibold">Стоимость по трассе (LLMCallLog)</div>
+                <div class="card-body py-2 small">
+                    <dl class="row mb-0">
+                        <dt class="col-6">Вызовов LLM привязано</dt><dd class="col-6 cde-tnum">{{ trace.cost.calls }}</dd>
+                        <dt class="col-6">Известная стоимость (priced)</dt><dd class="col-6 cde-tnum">{{ trace.cost.cost_known_display }} <span class="text-muted">({{ trace.cost.known_calls }} выз.)</span></dd>
+                        <dt class="col-6">Цена неизвестна (unknown)</dt><dd class="col-6 cde-tnum">{% if trace.cost.unknown_calls %}{{ trace.cost.unknown_calls }} выз. — сумма не определена{% else %}нет{% endif %}</dd>
+                        <dt class="col-6">Без тарификации (вызов не выполнен)</dt><dd class="col-6 cde-tnum">{{ trace.cost.not_applicable_calls }} выз.</dd>
+                        <dt class="col-6">Снимок прогона cost_spent</dt><dd class="col-6 cde-tnum">{{ trace.cost_spent_snapshot }}</dd>
+                        <dt class="col-6">Сходится с журналом</dt><dd class="col-6">{% if trace.cost_matches_snapshot %}Да{% else %}Расхождение — смотрите вызовы ниже{% endif %}</dd>
+                        <dt class="col-6">Токены (промпт / ответ)</dt><dd class="col-6 cde-tnum">{{ trace.cost.prompt_tokens }} / {{ trace.cost.completion_tokens }}</dd>
+                        <dt class="col-6">Латентность (средняя / макс), мс</dt><dd class="col-6 cde-tnum">{% if trace.cost.latency_ms_avg is not None %}{{ trace.cost.latency_ms_avg }} / {{ trace.cost.latency_ms_max }}{% else %}—{% endif %}</dd>
+                        <dt class="col-6">Ошибок / остановлено лимитом</dt><dd class="col-6 cde-tnum">{{ trace.cost.error_calls }} / {{ trace.cost.stopped_calls }}</dd>
+                    </dl>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm">
+        <div class="card-header fw-semibold">Шаги прогона ({{ trace.steps|length }})</div>
+        {% if trace.steps %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr>
+                    <th>#</th><th>Шаг</th><th>Вид</th><th>Статус</th><th class="text-end">Попытки</th>
+                    <th>Модель / провайдер</th><th class="text-end">Токены (промпт / ответ)</th>
+                    <th class="text-end">Стоимость шага</th><th class="text-end">Латентность, мс</th>
+                    <th>Причина / ошибка</th><th>LLMCallLog</th><th>Время шага</th>
+                </tr></thead>
+                <tbody>
+                {% for step in trace.steps %}
+                    <tr>
+                        <td class="cde-tnum">{{ step.order }}</td>
+                        <td><span class="fw-semibold">{{ step.step_id }}</span>{% if step.prompt_ref %}<div class="small text-muted">версия промпта: {{ step.prompt_ref }}</div>{% endif %}</td>
+                        <td class="small">{{ step.kind_label }}{% if step.action %}<div class="text-muted">{{ step.action }}</div>{% endif %}</td>
+                        <td><span class="cde-chip">{{ step.status_label }}</span></td>
+                        <td class="text-end cde-tnum">{{ step.attempts }} / {{ step.max_attempts }}</td>
+                        <td class="small">{% if step.model %}{{ step.model }}{% else %}—{% endif %}{% if step.provider %}<div class="text-muted">{{ step.provider }}</div>{% endif %}</td>
+                        <td class="text-end cde-tnum">{{ step.prompt_tokens }} / {{ step.completion_tokens }}</td>
+                        <td class="text-end cde-tnum">{% if step.cost_est is not None %}{{ step.cost_est_display }}{% else %}—{% endif %}<div class="small text-muted">{{ step.cost_status_label }}</div></td>
+                        <td class="text-end cde-tnum">{% if step.latency_ms is not None %}{{ step.latency_ms }}{% else %}—{% endif %}</td>
+                        <td class="small">{% if step.stop_reason %}<div class="text-danger-emphasis">{{ step.stop_reason_label }}</div>{% endif %}{% if step.error %}<div class="text-muted">{{ step.error }}</div>{% endif %}</td>
+                        <td class="small">{% if step.llm_call_id %}#{{ step.llm_call_id }} <span class="text-muted">{{ step.llm_status }}</span>{% if step.llm_stop_reason_label %}<div class="text-muted">{{ step.llm_stop_reason_label }}</div>{% endif %}{% else %}—{% endif %}</td>
+                        <td class="small text-muted">{% if step.duration_ms is not None %}{{ step.duration_ms }} мс{% else %}—{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-muted">Шагов у прогона нет.</div>
+        {% endif %}
+    </div>
+
+    <div class="small text-muted mt-3">
+        Сырые ответы модели и промпты не показываются (FR-9); текст ошибки очищен от секретов и персональных данных.
+    </div>
+</main>
+{% endblock %}
