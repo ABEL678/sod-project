@@ -1,0 +1,29 @@
+"""Сервисы запусков agent_builder (волна 5B, шаги 5.1, 5.7–5.11).
+
+Слой приложения: связывает доменный рантайм (``domain/runtime``), модели
+запусков, адаптеры LLM/инструментов и Celery. Публичный API:
+
+* ``create_run(graph_version, input, *, user=None, company=None, project=None)``
+  — создать запуск ``queued`` и поставить ``execute_run`` после коммита (5.1);
+* ``execute_run(run_id)`` — исполнить запуск пошагово с чекпоинтом (5.11).
+"""
+
+from .errors import (
+    HumanTimeoutError,
+    InvalidGraphError,
+    InvalidRunStateError,
+    RunNotFoundError,
+    RunServiceError,
+)
+from .execution import execute_run
+from .runs import create_run
+
+__all__ = [
+    'RunServiceError',
+    'RunNotFoundError',
+    'InvalidGraphError',
+    'InvalidRunStateError',
+    'HumanTimeoutError',
+    'create_run',
+    'execute_run',
+]
