@@ -34,8 +34,12 @@ EVAL_MIGRATION = ('institute', '0011_evalrun_evalcaseresult')
 CACHE_MIGRATION = ('institute', '0012_verification_cache')
 #: S-36: звенья/бригады — 0013 после кэша 0012 (единый линейный head).
 LINKS_MIGRATION = ('institute', '0013_links_brigade')
-#: S-33 fixes: провайдер EvalRun + baseline выдач — 0014 после 0013 (единый head).
+#: S-33 fixes: провайдер EvalRun + baseline выдач — 0014 после 0013.
+#: S-35: кадровый контур/циклы аттестации — 0015 после 0014.
+#: S-45: реестр покрытия разделов — 0016 после 0015 (единый линейный head).
 ROUTING_FIX_MIGRATION = ('institute', '0014_llm_provider_binding_and_grant_baseline')
+S35_ATTESTATION_MIGRATION = ('institute', '0015_s35_attestation_cycle')
+COVERAGE_MIGRATION = ('institute', '0016_coverage_registry')
 
 
 @override_settings(AI_CHECKS_ENABLED=False)
@@ -109,12 +113,16 @@ class FeatureFlagOffTests(InstituteDataTestCase):
         self.assertIn(CACHE_MIGRATION, loader.disk_migrations)
         self.assertIn(LINKS_MIGRATION, loader.disk_migrations)
         self.assertIn(ROUTING_FIX_MIGRATION, loader.disk_migrations)
-        self.assertEqual(loader.graph.leaf_nodes('institute'), [ROUTING_FIX_MIGRATION])
+        self.assertIn(S35_ATTESTATION_MIGRATION, loader.disk_migrations)
+        self.assertIn(COVERAGE_MIGRATION, loader.disk_migrations)
+        self.assertEqual(loader.graph.leaf_nodes('institute'), [COVERAGE_MIGRATION])
         applied = MigrationRecorder(connection).applied_migrations()
         self.assertIn(MIGRATION, applied)
         self.assertIn(EVAL_MIGRATION, applied)
         self.assertIn(CACHE_MIGRATION, applied)
         self.assertIn(ROUTING_FIX_MIGRATION, applied)
+        self.assertIn(S35_ATTESTATION_MIGRATION, applied)
+        self.assertIn(COVERAGE_MIGRATION, applied)
         self.assertIn(LINKS_MIGRATION, applied)
         tables = connection.introspection.table_names()
         for table in (
@@ -127,6 +135,12 @@ class FeatureFlagOffTests(InstituteDataTestCase):
             'institute_brigade',
             'institute_brigademember',
             'institute_linkauditevent',
+            'institute_attestationcycle',
+            'institute_attestationevent',
+            'institute_positionemployment',
+            'institute_coveragesection',
+            'institute_coverageitem',
+            'institute_coveragedecision',
         ):
             self.assertIn(table, tables)
         # Схема/слой данных от фича-флага не зависит: запись сервисом (не

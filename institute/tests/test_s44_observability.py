@@ -473,7 +473,7 @@ class FilterAndGroupTests(ObservabilityBase):
         # Невалидные значения молча сняты (не 500 и не пустой набор).
         self.assertEqual(ids({'status': 'hacker', 'day': 'not-a-date'}),
                          {run_done.pk, run_failed.pk, run_canceled.pk})
-        self.assertEqual(ids({'position': 'abc', 'task': '-5'}), 
+        self.assertEqual(ids({'position': 'abc', 'task': '-5'}),
                          {run_done.pk, run_failed.pk, run_canceled.pk})
         cleaned = clean_filters({'status': 'hacker', 'day': '2026-13-40', 'task': 'x'})
         self.assertEqual(cleaned['status'], '')

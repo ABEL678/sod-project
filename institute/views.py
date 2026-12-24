@@ -18,6 +18,7 @@ from functools import wraps
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
@@ -29,8 +30,14 @@ from django.views.decorators.http import require_GET, require_POST
 
 from institute import presentation
 from institute.domain import access
+from institute.domain.coverage_models import (
+    CoverageDecisionAction,
+    CoverageItem,
+    CoverageStatus,
+)
 from institute.domain.decision_models import FindingHumanDecision
 from institute.domain.models import CandidateStatus, ReviewTaskStatus
+from institute.domain.services import coverage as coverage_services
 from institute.domain.services.decisions import (
     get_finding_decisions,
     record_finding_decision,
@@ -340,3 +347,227 @@ def report_download(request, pk: int, fmt: str, scope: str = 'task'):
     )
     response['X-Content-Type-Options'] = 'nosniff'
     return response
+
+# --------------------------------------------------------------------------
+# S-45 (FR-25): панель покрытия разделов — просмотр и решения
+# --------------------------------------------------------------------------
+
+def _post_int(request, name: str):
+    raw = (request.POST.get(name) or '').strip()
+    if raw.isdigit():
+        return int(raw)
+    return None
+
+
+def _coverage_detail_context(request, section, *, error: str = '') -> dict:
+    entries = coverage_services.section_entries(section)
+    cards = []
+    for entry in entries:
+        cards.append({
+            'entry': entry,
+            'item': entry.item,
+            'result': entry.result,
+            'requires_decision': entry.requires_decision,
+            'decisions': list(coverage_services.get_decisions(entry.item)),
+        })
+    can_decide = access.can_decide_coverage(request.user, section)
+    context = {
+        'section': section,
+        'cards': cards,
+        'counts': coverage_services.summarize(entries),
+        'total_count': len(cards),
+        'can_decide': can_decide,
+        'statuses': CoverageStatus.choices,
+        'decision_actions': CoverageDecisionAction.choices,
+        'error': error,
+        'grants': list(coverage_services.available_grants()) if can_decide else [],
+        'links': list(coverage_services.available_links(section)) if can_decide else [],
+        'responsible_candidates': [],
+    }
+    if can_decide:
+        context['responsible_candidates'] = (
+            get_user_model().objects.filter(
+                userprofile__company_id=section.company_id, is_active=True,
+            ).order_by('username')
+        )
+    return context
+
+
+def _coverage_render(request, section, *, error: str = '', status: int = 200):
+    return render(
+        request, 'institute/coverage_detail.html',
+        _coverage_detail_context(request, section, error=error), status=status,
+    )
+
+
+@_gated
+@require_GET
+def coverage_list(request):
+    """Панель покрытия: записи реестра, статусы, незакрытые позиции."""
+    access.ensure_panel_access(request.user)
+    project_id = _int_param(request, 'project')
+    status = (request.GET.get('status') or '').strip()
+    allowed = {value for value, _ in CoverageStatus.choices} | {'requires_decision'}
+    if status not in allowed:
+        status = ''
+
+    items_qs = (
+        CoverageItem.objects.select_related(
+            'section', 'position', 'skill', 'grant', 'grant__skill',
+            'grant__position', 'link', 'human_owner',
+        )
+        .prefetch_related('skill__steps')
+        .order_by('code', 'pk')
+    )
+    sections = (
+        access.accessible_coverage_sections(request.user)
+        .select_related('project', 'section', 'document', 'owner')
+        .prefetch_related(Prefetch('items', queryset=items_qs))
+        .order_by('project__code', 'code', 'pk')
+    )
+    if project_id:
+        sections = sections.filter(project_id=project_id)
+
+    cards = []
+    all_entries = []
+    for section in sections:
+        entries = coverage_services.build_coverage_entries(section.items.all())
+        if status == 'requires_decision':
+            shown = [e for e in entries if e.requires_decision]
+        elif status:
+            shown = [e for e in entries if e.result.status == status]
+        else:
+            shown = entries
+        if status and not shown:
+            continue
+        all_entries.extend(entries)
+        cards.append({
+            'section': section,
+            'entries': shown,
+            'all_count': len(entries),
+            'counts': coverage_services.summarize(entries),
+            'unresolved_count': sum(1 for e in entries if e.requires_decision),
+        })
+
+    page_obj = Paginator(cards, PAGE_SIZE).get_page(request.GET.get('page'))
+    filters = {'project': project_id or '', 'status': status}
+    context = {
+        'page_obj': page_obj,
+        'cards': page_obj.object_list,
+        'total_count': page_obj.paginator.count,
+        'summary': coverage_services.summarize(all_entries),
+        'projects': access.accessible_projects(request.user),
+        'statuses': CoverageStatus.choices,
+        'filters': filters,
+        'page_query': _page_query(filters),
+    }
+    return render(request, 'institute/coverage_list.html', context)
+
+
+@_gated
+@require_GET
+def coverage_detail(request, pk: int):
+    """Карточка записи реестра: позиции, покрытие, незакрытые и история решений."""
+    access.ensure_panel_access(request.user)
+    section = access.get_visible_coverage_section(request.user, pk)
+    return _coverage_render(request, section)
+
+
+@_gated
+@require_POST
+def coverage_item_assign(request, pk: int):
+    """Решение «назначить скилл + звено/должность» (POST)."""
+    access.ensure_panel_access(request.user)
+    item = access.get_visible_coverage_item(request.user, pk)
+    section = item.section
+    access.ensure_decide_coverage(request.user, section)
+    grant_id = _post_int(request, 'grant')
+    link_id = _post_int(request, 'link')
+    grant = None
+    link = None
+    if grant_id:
+        grant = coverage_services.available_grants().filter(pk=grant_id).first()
+    if link_id:
+        link = coverage_services.available_links(section).filter(pk=link_id).first()
+    if grant is None:
+        return _coverage_render(
+            request, section,
+            error='Выберите действующую выдачу (должность × утверждённый скилл).',
+        )
+    if link_id and link is None:
+        return _coverage_render(
+            request, section, error='Выбранное звено недоступно для этого раздела.',
+        )
+    try:
+        coverage_services.assign_skill_unit(
+            item, actor=request.user, grant=grant, link=link,
+            reason=request.POST.get('reason', ''),
+        )
+    except ValidationError as exc:
+        error = exc.messages[0] if exc.messages else 'Проверьте выбранные данные.'
+        return _coverage_render(request, section, error=error)
+    return redirect(reverse('institute:coverage_detail', args=[section.pk]))
+
+
+@_gated
+@require_POST
+def coverage_item_human_only(request, pk: int):
+    """Решение «только человек»: ответственный/роль/обязанность/обоснование/срок."""
+    access.ensure_panel_access(request.user)
+    item = access.get_visible_coverage_item(request.user, pk)
+    section = item.section
+    access.ensure_decide_coverage(request.user, section)
+    responsible_id = _post_int(request, 'responsible')
+    responsible = None
+    if responsible_id:
+        responsible = get_user_model().objects.filter(
+            pk=responsible_id, is_active=True,
+        ).first()
+    try:
+        coverage_services.decide_human_only(
+            item, actor=request.user, responsible=responsible,
+            role=request.POST.get('role', ''),
+            duty=request.POST.get('duty', ''),
+            reason=request.POST.get('reason', ''),
+            due_date=request.POST.get('due_date', ''),
+        )
+    except ValidationError as exc:
+        error = exc.messages[0] if exc.messages else 'Проверьте введённые данные.'
+        return _coverage_render(request, section, error=error)
+    return redirect(reverse('institute:coverage_detail', args=[section.pk]))
+
+
+@_gated
+@require_POST
+def coverage_item_reopen(request, pk: int):
+    """Пересмотр/повторное открытие позиции (нужна причина)."""
+    access.ensure_panel_access(request.user)
+    item = access.get_visible_coverage_item(request.user, pk)
+    section = item.section
+    access.ensure_decide_coverage(request.user, section)
+    try:
+        coverage_services.reopen_item(
+            item, actor=request.user, reason=request.POST.get('reason', ''),
+        )
+    except ValidationError as exc:
+        error = exc.messages[0] if exc.messages else 'Проверьте введённые данные.'
+        return _coverage_render(request, section, error=error)
+    return redirect(reverse('institute:coverage_detail', args=[section.pk]))
+
+
+@_gated
+@require_POST
+def coverage_item_archive(request, pk: int):
+    """Вывести позицию в архив (нужна причина; архив — не покрытие)."""
+    access.ensure_panel_access(request.user)
+    item = access.get_visible_coverage_item(request.user, pk)
+    section = item.section
+    access.ensure_decide_coverage(request.user, section)
+    try:
+        coverage_services.archive_item(
+            item, actor=request.user, reason=request.POST.get('reason', ''),
+        )
+    except ValidationError as exc:
+        error = exc.messages[0] if exc.messages else 'Проверьте введённые данные.'
+        return _coverage_render(request, section, error=error)
+    return redirect(reverse('institute:coverage_detail', args=[section.pk]))
