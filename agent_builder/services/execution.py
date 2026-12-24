@@ -135,8 +135,16 @@ def _build_engine(run, graph_json):
     )
 
     def llm_call(messages, *, model, json_mode):
+        # Шаг 5.10: LLM только через adapters.llm.call_llm с компанией запуска
+        # (get_llm_provider(company=run.company)); пустая модель узла → None →
+        # модель компании/системы; AIConfigError → failed/ai_config_error.
         return llm_adapter.call_llm(
-            messages, model=(model or '').strip() or None, json_mode=json_mode,
+            messages,
+            company=run.company,
+            model=(model or '').strip() or None,
+            json_mode=json_mode,
+            user=run.created_by,
+            correlation_id=f'agent-run-{run.pk}',
         )
 
     def tool_call(name, arguments, timeout_ms):
