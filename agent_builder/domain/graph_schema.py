@@ -313,13 +313,13 @@ def _parse_node(raw, index, seen_ids):
 def _parse_edge(raw, index):
     if not isinstance(raw, dict):
         raise GraphSchemaError(
-            'invalid_graph', 'Ребро должно быть JSON-объектом.',
+            'invalid_edge', 'Ребро должно быть JSON-объектом.',
             path=f'edges[{index}]',
         )
     edge_id = raw.get('id')
     if not isinstance(edge_id, str) or not edge_id.strip():
         raise GraphSchemaError(
-            'invalid_graph', 'Ребро должно иметь непустой строковый id.',
+            'invalid_edge', 'Ребро должно иметь непустой строковый id.',
             path=f'edges[{index}].id',
         )
     edge = {'id': edge_id}
@@ -327,7 +327,7 @@ def _parse_edge(raw, index):
         value = raw.get(field)
         if not isinstance(value, str) or not value.strip():
             raise GraphSchemaError(
-                'invalid_graph',
+                'invalid_edge',
                 f'Ребро {edge_id!r}: поле {field} должно быть непустой строкой.',
                 edge_id=edge_id, path=f'edges[{index}].{field}',
             )
@@ -336,7 +336,7 @@ def _parse_edge(raw, index):
         value = raw.get(field)
         if value is not None and not isinstance(value, str):
             raise GraphSchemaError(
-                'invalid_graph',
+                'invalid_edge',
                 f'Ребро {edge_id!r}: поле {field} должно быть строкой или null.',
                 edge_id=edge_id, path=f'edges[{index}].{field}',
             )

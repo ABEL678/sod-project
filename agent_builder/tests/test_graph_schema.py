@@ -272,7 +272,7 @@ class GraphSchemaRejectTests(SimpleTestCase):
         del graph['edges'][0]['target']
         with self.assertRaises(GraphSchemaError) as ctx:
             normalize_graph(graph)
-        self.assertEqual(ctx.exception.code, 'invalid_graph')
+        self.assertEqual(ctx.exception.code, 'invalid_edge')
         self.assertEqual(ctx.exception.edge_id, 'e1')
         self.assertEqual(ctx.exception.path, 'edges[0].target')
 
