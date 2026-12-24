@@ -33,6 +33,7 @@ from agent_builder.ports.tool import ToolResult
 
 from .events import append_events
 from .finalize import decimal_or_none, finalize_run
+from .spans import record_step_spans
 
 __all__ = ['execute_run']
 
@@ -191,6 +192,7 @@ def _checkpoint(run_id, outcome):
         budgets = state.get('budgets') or {}
         now = timezone.now()
         append_events(run.pk, outcome.events)
+        record_step_spans(run, outcome.events, now)
         run.state = safe_state
         run.status = target
         run.error_code = str(state.get('error_code') or '')[:64]
