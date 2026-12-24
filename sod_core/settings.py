@@ -104,6 +104,10 @@ INSTALLED_APPS = [
     # контракт находки/задачи и валидатор инвариантов И1–И8. Миграции
     # применяются независимо от AI_CHECKS_ENABLED (FR-10, S-11).
     'institute',
+    # Волна 1 (openspec changes/visual-agent-builder): конструктор ИИ-агентов.
+    # Зависит от ai_checks (порт LLM, net_guard) и storage (Company, Project);
+    # обратной зависимости нет (design.md, решение 1).
+    'agent_builder',
 ]
 
 # Справка: каталог Markdown-статей (шапка YAML + тело).
