@@ -16,12 +16,14 @@ from agent_builder.models import AgentRunEvent
 
 __all__ = [
     'DEFAULT_HUMAN_TIMEOUT_SECONDS',
+    'HUMAN_TIMEOUT_MESSAGE',
     'effective_approval_timeout_ms',
     'paused_at',
     'human_timeout_expired',
 ]
 
 DEFAULT_HUMAN_TIMEOUT_SECONDS = 3600
+HUMAN_TIMEOUT_MESSAGE = 'Истёк таймаут ожидания решения человека.'
 
 
 def _ms(value):

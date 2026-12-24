@@ -383,6 +383,19 @@ AGENT_BUILDER_HTTP_TIMEOUT_MS = env_int('AGENT_BUILDER_HTTP_TIMEOUT_MS', 15000)
 AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES = env_int(
     'AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES', 262144,
 )
+# Конструктор ИИ-агентов (agent_builder, волна 5B, шаг 5.9): периодический
+# сторож запусков agent_builder.sweep_runs (beat раз в минуту).
+# running без heartbeat_at дольше порога → failed/worker_lost (paused_human
+# сторож worker_lost не трогает). Секунды.
+AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS = env_int(
+    'AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS', 300,
+)
+# Таймаут ожидания решения человека по умолчанию (секунды), если он не задан
+# ни у узла human-in-the-loop (data.approval_timeout_ms), ни у графа
+# (settings.approval_timeout_ms). По истечении → failed/human_timeout.
+AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS = env_int(
+    'AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS', 3600,
+)
 
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md
@@ -587,6 +600,13 @@ CELERY_BEAT_SCHEDULE = {
     'institute-recover-stale-skill-runs': {
         'task': 'institute.recover_stale_skill_runs',
         'schedule': 300.0,
+    },
+    # Конструктор ИИ-агентов (agent_builder, волна 5B, шаг 5.9): сторож
+    # запусков раз в минуту — просроченный HITL → failed/human_timeout,
+    # зависший running без heartbeat → failed/worker_lost; идемпотентно.
+    'agent-builder-sweep-runs': {
+        'task': 'agent_builder.sweep_runs',
+        'schedule': crontab(minute='*/1'),
     },
 }
 

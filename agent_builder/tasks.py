@@ -15,3 +15,11 @@ def execute_run(run_id):
 
     run = execute_run_service(run_id)
     return run.pk if run is not None else None
+
+
+@shared_task(ignore_result=True, name='agent_builder.sweep_runs')
+def sweep_runs():
+    """Сторож запусков (beat раз в минуту): human_timeout и worker_lost."""
+    from agent_builder.services import sweep_runs as sweep_runs_service
+
+    return sweep_runs_service()

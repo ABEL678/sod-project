@@ -27,11 +27,9 @@ from .errors import (
 )
 from .events import append_events
 from .finalize import decimal_or_none, finalize_run, finished_payload
-from .timeouts import human_timeout_expired
+from .timeouts import HUMAN_TIMEOUT_MESSAGE, human_timeout_expired
 
 __all__ = ['create_run', 'cancel_run', 'resume_run']
-
-HUMAN_TIMEOUT_MESSAGE = 'Истёк таймаут ожидания решения человека.'
 
 
 def _graph_version(graph_version):
