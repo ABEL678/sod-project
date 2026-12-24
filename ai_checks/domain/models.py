@@ -423,6 +423,9 @@ class LLMCallLog(models.Model):
         # S-31a: модельный шаг скилла в координаторе института (пишет
         # llm_journal.complete_and_log; трасса шага — SkillRunStep.llm_call).
         SKILL_STEP = 'skill_step', 'Шаг скилла (координатор)'
+        # Волна 2 конструктора ИИ-агентов (agent_builder): вызовы LLM рантайма
+        # агента; в журнал пишутся только метаданные, без текстов промптов.
+        AGENT_BUILDER = 'agent_builder', 'Конструктор ИИ-агентов'
 
     class Status(models.TextChoices):
         OK = 'ok', 'Успешно'
