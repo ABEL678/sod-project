@@ -8,6 +8,7 @@
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from storage.domain.models import Company, Project
 
@@ -231,3 +232,117 @@ class AgentRunEvent(models.Model):
 
     def __str__(self):
         return f'{self.run_id}:{self.seq} {self.type}'
+
+
+class AgentTraceSpan(models.Model):
+    """Шаг трассы запуска: узел, LLM-вызов, инструмент, ограждение, человек.
+
+    ``meta`` — только безопасные метаданные (модель, токены, длительность,
+    маскированные аргументы); тексты промптов/ответов LLM и секреты не
+    хранятся (run-observability, приватность).
+    """
+
+    class Kind(models.TextChoices):
+        NODE = 'node', 'Узел'
+        LLM = 'llm', 'Вызов LLM'
+        TOOL = 'tool', 'Инструмент'
+        GUARDRAIL = 'guardrail', 'Ограждение'
+        HUMAN = 'human', 'Человек'
+
+    class Status(models.TextChoices):
+        OK = 'ok', 'Успешно'
+        ERROR = 'error', 'Ошибка'
+        CANCELLED = 'cancelled', 'Отменено'
+
+    run = models.ForeignKey(
+        AgentRun,
+        on_delete=models.CASCADE,
+        related_name='spans',
+        verbose_name='Запуск',
+    )
+    parent = models.ForeignKey(
+        'self',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='children',
+        verbose_name='Родительский спан',
+    )
+    node_id = models.CharField(
+        max_length=120, blank=True, default='', verbose_name='Узел графа',
+    )
+    kind = models.CharField(max_length=16, choices=Kind.choices, verbose_name='Вид')
+    name = models.CharField(max_length=255, verbose_name='Название')
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.OK,
+        verbose_name='Статус',
+    )
+    started_at = models.DateTimeField(default=timezone.now, verbose_name='Начат')
+    ended_at = models.DateTimeField(null=True, blank=True, verbose_name='Завершён')
+    duration_ms = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name='Длительность, мс',
+    )
+    model = models.CharField(
+        max_length=100, blank=True, default='', verbose_name='Модель',
+    )
+    tokens_in = models.PositiveIntegerField(default=0, verbose_name='Токенов входа')
+    tokens_out = models.PositiveIntegerField(default=0, verbose_name='Токенов выхода')
+    meta = models.JSONField(
+        default=dict, blank=True, verbose_name='Метаданные (без секретов)',
+    )
+
+    class Meta:
+        verbose_name = 'Спан трассы'
+        verbose_name_plural = 'Спаны трасс'
+        indexes = [
+            models.Index(
+                fields=['run', 'started_at'],
+                name='ab_span_run_started_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.run_id}/{self.kind}:{self.name or self.node_id}'
+
+
+class AgentAuditLog(models.Model):
+    """Журнал аудита: срабатывания ограждений, решения человека, действия."""
+
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name='agent_audit_logs',
+        verbose_name='Компания',
+    )
+    run = models.ForeignKey(
+        AgentRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='audit_logs',
+        verbose_name='Запуск',
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='agent_audit_logs',
+        verbose_name='Актор',
+    )
+    action = models.CharField(max_length=64, verbose_name='Действие')
+    details = models.JSONField(default=dict, blank=True, verbose_name='Детали')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+
+    class Meta:
+        verbose_name = 'Запись аудита агентов'
+        verbose_name_plural = 'Журнал аудита агентов'
+        indexes = [
+            models.Index(
+                fields=['company', 'created_at'],
+                name='ab_audit_comp_created_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.action} ({self.created_at:%Y-%m-%d %H:%M})'

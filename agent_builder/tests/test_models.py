@@ -7,10 +7,12 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from agent_builder.models import (
+    AgentAuditLog,
     AgentGraph,
     AgentGraphVersion,
     AgentRun,
     AgentRunEvent,
+    AgentTraceSpan,
 )
 from storage.domain.models import Company, Project
 
@@ -198,3 +200,106 @@ class AgentRunModelTests(TestCase):
         self.company.delete()
         self.assertEqual(AgentRun.objects.count(), 0)
         self.assertEqual(AgentRunEvent.objects.count(), 0)
+
+
+class AgentTraceAndAuditModelTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Компания A')
+        self.user = User.objects.create_user(username='tracer', password='x')
+        self.graph = AgentGraph.objects.create(
+            company=self.company, name='Граф', created_by=self.user,
+        )
+        self.version = AgentGraphVersion.objects.create(
+            graph=self.graph, version=1, graph_json={'schema_version': 1},
+        )
+        self.run = AgentRun.objects.create(
+            graph_version=self.version, company=self.company,
+            created_by=self.user,
+        )
+
+    def _span(self, **kwargs):
+        defaults = {
+            'run': self.run, 'kind': AgentTraceSpan.Kind.NODE,
+            'name': 'node-1', 'node_id': 'n1',
+        }
+        defaults.update(kwargs)
+        return AgentTraceSpan.objects.create(**defaults)
+
+    def test_span_defaults_and_kinds(self):
+        span = self._span()
+        self.assertEqual(span.status, 'ok')
+        self.assertIsNotNone(span.started_at)
+        self.assertIsNone(span.ended_at)
+        self.assertIsNone(span.duration_ms)
+        self.assertEqual(span.model, '')
+        self.assertEqual(span.tokens_in, 0)
+        self.assertEqual(span.tokens_out, 0)
+        self.assertEqual(span.meta, {})
+        self.assertIsNone(span.parent)
+        self.assertEqual(
+            set(AgentTraceSpan.Kind.values),
+            {'node', 'llm', 'tool', 'guardrail', 'human'},
+        )
+
+    def test_span_parent_children_hierarchy(self):
+        root = self._span()
+        llm = self._span(
+            parent=root, kind='llm', name='llm-call', node_id='n2',
+            model='gpt-x', tokens_in=5, tokens_out=7, duration_ms=120,
+            meta={'safe': True},
+        )
+        tool = self._span(parent=root, kind='tool', name='search', node_id='n2')
+        self.assertEqual(set(root.children.values_list('pk', flat=True)), {llm.pk, tool.pk})
+        self.assertEqual(llm.parent, root)
+        self.assertEqual(tool.parent, root)
+        self.assertEqual(llm.meta, {'safe': True})
+
+    def test_span_index_on_run_and_started_at(self):
+        fields = [tuple(index.fields) for index in AgentTraceSpan._meta.indexes]
+        self.assertIn(('run', 'started_at'), fields)
+
+    def test_run_delete_cascades_to_spans_including_children(self):
+        root = self._span()
+        self._span(parent=root, kind='llm', name='llm-call')
+        self.run.delete()
+        self.assertEqual(AgentTraceSpan.objects.count(), 0)
+
+    def test_audit_record_and_run_delete_preserves_audit(self):
+        audit = AgentAuditLog.objects.create(
+            company=self.company, run=self.run, actor=self.user,
+            action='guardrail_triggered',
+            details={'rule': 'injection_defense', 'node_id': 'n1'},
+        )
+        self.assertIsNotNone(audit.created_at)
+        self.run.delete()
+        audit.refresh_from_db()
+        self.assertIsNone(audit.run)
+        self.assertEqual(audit.action, 'guardrail_triggered')
+        self.assertEqual(audit.details['rule'], 'injection_defense')
+        self.assertEqual(audit.company_id, self.company.pk)
+
+    def test_audit_actor_delete_sets_null(self):
+        audit = AgentAuditLog.objects.create(
+            company=self.company, action='human_approved', actor=self.user,
+        )
+        self.user.delete()
+        audit.refresh_from_db()
+        self.assertIsNone(audit.actor)
+
+    def test_graph_delete_preserves_traces_and_audit(self):
+        root = self._span()
+        self._span(parent=root, kind='tool', name='calculator')
+        audit = AgentAuditLog.objects.create(
+            company=self.company, run=self.run, action='run_finished',
+        )
+        AgentRunEvent.objects.create(run=self.run, seq=1, type='run.finished')
+        self.graph.delete()
+        self.assertEqual(AgentRun.objects.filter(pk=self.run.pk).count(), 1)
+        self.assertEqual(AgentTraceSpan.objects.filter(run=self.run).count(), 2)
+        self.assertEqual(AgentRunEvent.objects.filter(run=self.run).count(), 1)
+        self.assertTrue(AgentAuditLog.objects.filter(pk=audit.pk).exists())
+
+    def test_company_delete_cascades_to_audit(self):
+        AgentAuditLog.objects.create(company=self.company, action='run_deleted')
+        self.company.delete()
+        self.assertEqual(AgentAuditLog.objects.count(), 0)
