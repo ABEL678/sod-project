@@ -2,22 +2,36 @@
 
 from __future__ import annotations
 
+import json
+
 from django.db import transaction
 from django.utils import timezone
 
-from agent_builder.domain.runtime import ACTIVE_STATUSES
+from agent_builder.domain.runtime import (
+    ACTIVE_STATUSES,
+    InvalidTransition,
+    apply_human_decision,
+    state_from_json,
+    state_to_json,
+    transition,
+)
 from agent_builder.domain.validation import validate_graph
 from agent_builder.models import AgentGraphVersion, AgentRun
 
 from .errors import (
+    HumanTimeoutError,
     InvalidGraphError,
     InvalidRunStateError,
     RunNotFoundError,
     RunServiceError,
 )
-from .finalize import finalize_run
+from .events import append_events
+from .finalize import decimal_or_none, finalize_run, finished_payload
+from .timeouts import human_timeout_expired
 
-__all__ = ['create_run', 'cancel_run']
+__all__ = ['create_run', 'cancel_run', 'resume_run']
+
+HUMAN_TIMEOUT_MESSAGE = 'Истёк таймаут ожидания решения человека.'
 
 
 def _graph_version(graph_version):
@@ -135,3 +149,125 @@ def cancel_run(run_id, actor=None):
             extra_payload={'reason': 'cancelled', 'actor': _actor_name(actor)},
         )
         return run
+
+
+def resume_run(run_id, decision, actor=None):
+    """Применить решение человека (approve/reject/edit) к ``paused_human`` запуску.
+
+    * не ``paused_human`` → :class:`InvalidRunStateError` (``run_not_paused``, 409);
+    * истёк ``approval_timeout_ms`` → запуск ``failed``/``human_timeout``
+      (+ ``run.finished``) и :class:`HumanTimeoutError`;
+    * ``approve``/``edit`` → состояние ``running``, чекпоинт сохранён, новая
+      задача ``execute_run`` ставится через ``transaction.on_commit``;
+    * ``reject`` → ``failed``/``human_rejected``, ``run.finished``, задача не
+      ставится; решение сохранено в ``state.human_decisions`` и ``output``;
+    * некорректное решение (неизвестное/``edit`` без ``data``) →
+      ``InvalidRunStateError`` (``invalid_human_decision``, 422) без изменений.
+    """
+    expired = False
+    with transaction.atomic():
+        run = (
+            AgentRun.objects.select_for_update(of=('self',))
+            .select_related('graph_version')
+            .filter(pk=run_id).first()
+        )
+        if run is None:
+            raise RunNotFoundError('Запуск не найден.')
+        if run.status != 'paused_human':
+            raise InvalidRunStateError(
+                f'Возобновить можно только запуск в paused_human (сейчас {run.status!r}).',
+                code='run_not_paused', current=run.status, target='running',
+            )
+        now = timezone.now()
+        if human_timeout_expired(run, now):
+            finalize_run(
+                run, target='failed', error_code='human_timeout',
+                error_message=HUMAN_TIMEOUT_MESSAGE, now=now,
+                extra_payload={'reason': 'human_timeout', 'actor': _actor_name(actor)},
+            )
+            expired = True
+        else:
+            _apply_resume(run, decision, actor, now)
+    if expired:
+        raise HumanTimeoutError(
+            HUMAN_TIMEOUT_MESSAGE, current='paused_human', target='failed',
+        )
+    return run
+
+
+def _apply_resume(run, decision, actor, now):
+    """Применить решение к состоянию под блокировкой и сохранить переход."""
+    try:
+        state = state_from_json(json.dumps(run.state or {}, default=str))
+    except Exception as exc:  # StateError — битый чекпоинт
+        raise InvalidRunStateError(
+            f'Чекпоинт запуска повреждён: {exc}', code='invalid_state',
+            current=run.status, target='running',
+        ) from exc
+    payload = dict(decision) if isinstance(decision, dict) else {'decision': decision}
+    payload['actor'] = payload.get('actor') or _actor_name(actor)
+    try:
+        new_state = apply_human_decision(state, payload)
+    except InvalidTransition as exc:
+        raise InvalidRunStateError(
+            f'Состояние не допускает решение человека: {exc}',
+            code='invalid_state', current=run.status, target='running',
+        ) from exc
+    except ValueError as exc:
+        raise InvalidRunStateError(
+            f'Некорректное решение человека: {exc}',
+            code='invalid_human_decision', http_status=422,
+            current=run.status, target='running',
+        ) from exc
+    safe_state = json.loads(state_to_json(new_state))
+    pending = state.get('pending_human') or {}
+    node_id = pending.get('node_id') if isinstance(pending, dict) else None
+    decisions = new_state.get('human_decisions') or []
+    record = decisions[-1] if decisions and isinstance(decisions[-1], dict) else {}
+    decision_name = str(record.get('decision') or payload.get('decision') or '')
+    append_events(run.pk, [{
+        'type': 'human.decision',
+        'node_id': node_id,
+        'payload': {
+            'node_id': node_id,
+            'decision': decision_name,
+            'actor': payload.get('actor') or '',
+            'comment': str(record.get('comment') or ''),
+        },
+    }])
+    budgets = new_state.get('budgets') or {}
+    output = new_state.get('output')
+    run.state = safe_state
+    run.output = output if isinstance(output, dict) else {}
+    run.error_code = str(new_state.get('error_code') or '')[:64]
+    run.error_message = str(new_state.get('error_message') or '')
+    run.tokens_in = max(int(budgets.get('tokens_in') or 0), 0)
+    run.tokens_out = max(int(budgets.get('tokens_out') or 0), 0)
+    run.cost_estimate = decimal_or_none(budgets.get('cost'))
+    run.heartbeat_at = now
+    fields = [
+        'state', 'output', 'error_code', 'error_message', 'tokens_in',
+        'tokens_out', 'cost_estimate', 'heartbeat_at', 'status', 'finished_at',
+    ]
+    if new_state.get('status') == 'failed':
+        run.status = transition('paused_human', 'failed')
+        if run.finished_at is None:
+            run.finished_at = now
+        append_events(run.pk, [{
+            'type': 'run.finished',
+            'node_id': None,
+            'payload': finished_payload(
+                safe_state, status=run.status, error_code=run.error_code,
+                extra={
+                    'reason': 'human_rejected',
+                    'actor': payload.get('actor') or '',
+                },
+            ),
+        }])
+        run.save(update_fields=fields)
+        return run
+    run.status = transition('paused_human', 'running')
+    run.save(update_fields=fields)
+    run_id = run.pk
+    transaction.on_commit(lambda: _enqueue_execute(run_id))
+    return run
