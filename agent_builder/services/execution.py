@@ -69,11 +69,16 @@ def execute_run(run_id):
     else:
         state = engine.start(run.input)
     while True:
-        status = (
+        fresh = (
             AgentRun.objects.filter(pk=run.pk)
-            .values_list('status', flat=True).first()
+            .values_list('status', 'cancel_requested').first()
         )
-        if status is None or status != 'running':
+        if fresh is None:
+            break
+        status, cancel_requested = fresh
+        # Кооперативная отмена: статус/cancel_requested проверяются ПЕРЕД
+        # каждым шагом — новые вызовы LLM/инструментов не инициируются.
+        if cancel_requested or status != 'running':
             break
         try:
             outcome = engine.step(state)
@@ -92,7 +97,7 @@ def _claim(run_id):
     """Захватить запуск: queued → running, heartbeat; вернуть ``(run, graph_json)``."""
     with transaction.atomic():
         run = (
-            AgentRun.objects.select_for_update()
+            AgentRun.objects.select_for_update(of=('self',))
             .select_related('graph_version', 'company', 'project', 'created_by')
             .filter(pk=run_id).first()
         )
@@ -101,6 +106,12 @@ def _claim(run_id):
         if run.status in _TERMINAL or run.status == 'paused_human':
             return run, None
         now = timezone.now()
+        if run.cancel_requested:
+            finalize_run(
+                run, target='cancelled', now=now, mark_cancel=True,
+                extra_payload={'reason': 'cancel_requested'},
+            )
+            return run, None
         if run.status == 'queued':
             run.status = transition('queued', 'running')
         run.started_at = run.started_at or now
@@ -159,7 +170,8 @@ def _checkpoint(run_id, outcome):
         run = AgentRun.objects.select_for_update().filter(pk=run_id).first()
         if run is None:
             return None
-        if run.status in _TERMINAL or run.status == 'paused_human':
+        if (run.cancel_requested or run.status in _TERMINAL
+                or run.status == 'paused_human'):
             return None
         target = STATUS_BY_KIND.get(outcome.kind)
         if target is None:

@@ -5,6 +5,7 @@
 
 * ``create_run(graph_version, input, *, user=None, company=None, project=None)``
   — создать запуск ``queued`` и поставить ``execute_run`` после коммита (5.1);
+* ``cancel_run(run_id, actor)`` — кооперативная отмена активного запуска (5.7);
 * ``execute_run(run_id)`` — исполнить запуск пошагово с чекпоинтом (5.11).
 """
 
@@ -16,7 +17,7 @@ from .errors import (
     RunServiceError,
 )
 from .execution import execute_run
-from .runs import create_run
+from .runs import cancel_run, create_run
 
 __all__ = [
     'RunServiceError',
@@ -25,5 +26,6 @@ __all__ = [
     'InvalidRunStateError',
     'HumanTimeoutError',
     'create_run',
+    'cancel_run',
     'execute_run',
 ]
