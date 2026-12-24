@@ -622,6 +622,145 @@ comment}`). Неизвестное решение → `ValueError`; состоя
 memory, восстановление из JSON-чекпоинта, реэкспорт, страж размера).
 Fake-зависимости — `agent_builder/tests/runtime_helpers.py`.
 
+## Сервисы запуска, задачи и сторож (волна 5B)
+
+`agent_builder/services/` — слой приложения поверх доменного рантайма
+(`domain/runtime/`): персистентность запуска, события, Celery, отмена, HITL,
+таймауты. Задачи Celery (`agent_builder/tasks.py`) тонкие — только вызов сервисов.
+
+### Публичный API (`agent_builder.services`)
+
+```python
+from agent_builder.services import (
+    create_run, cancel_run, resume_run, execute_run, sweep_runs,
+)
+create_run(graph_version, input=None, *, user=None, company=None, project=None, created_by=None)
+cancel_run(run_id, actor=None)
+resume_run(run_id, decision, actor=None)
+execute_run(run_id)
+sweep_runs(now=None)
+```
+
+* `create_run` — повторная `validate_graph(graph_version.graph_json)`: ошибки →
+  `InvalidGraphError` (`.issues`, `code='invalid_graph'`, 422), запись не
+  создаётся. Компания — `company` или профиль `user` (иначе компания графа;
+  чужая → `RunServiceError` `graph_forbidden` 403). `project` — аргумент или
+  проект графа (чужой → `project_forbidden` 403). Создаёт `AgentRun(status='queued',
+  input=..., state={})` и ставит `agent_builder.tasks.execute_run.delay(run.pk)`
+  через `transaction.on_commit`: при откате транзакции задача не ставится, при
+  коммите — ровно один раз. Patchable: `patch('agent_builder.tasks.execute_run.delay')`.
+* `cancel_run` — активный (`queued`/`running`/`paused_human`) → `cancelled`
+  (терминальный), `cancel_requested=True`, `finished_at`, событие `run.finished`
+  (`reason='cancelled'`, `actor`) + чекпоинт `state.status='cancelled'`;
+  терминальный → `InvalidRunStateError` (`code='run_terminal'`, 409) без
+  изменений. Воркер проверяет статус/`cancel_requested` ПЕРЕД каждым шагом;
+  шаг, успевший начаться до отмены, отбрасывается (`_checkpoint` видит отмену
+  и не пишет событие/чекпоинт), новые вызовы LLM/инструментов не идут.
+* `resume_run(run_id, decision, actor)` — только `paused_human` (иначе
+  `InvalidRunStateError` `run_not_paused` 409); `decision` — `'approve'` |
+  `'reject'` | `'edit'` или dict `{"decision": ..., "data": ..., "comment": ...}`
+  (неверное → `invalid_human_decision` 422 без изменений). Актор и решение
+  сохраняются в `state.human_decisions`, событие `human.decision`.
+  approve/edit: `running`, чекпоинт с `current_node=next_node`, новая
+  `execute_run` через `on_commit`. reject: `failed`/`human_rejected`,
+  `output={"decision": "reject", "data": ...}`, `run.finished`, задача не
+  ставится. Истёкший `approval_timeout_ms` → `failed`/`human_timeout`
+  (`HumanTimeoutError` 409), `run.finished`.
+* `execute_run(run_id)` — исполняет запуск: `_claim` (queued → running,
+  `started_at`/`heartbeat_at`, под `select_for_update(of=('self',))`), движок
+  `RuntimeEngine` с внедрёнными callable: LLM — `adapters.llm.call_llm(company=run.company,
+  model=(model or '').strip() or None, json_mode=..., user=run.created_by,
+  correlation_id=f'agent-run-{run.pk}')` (пустая модель узла → `None` → модель
+  компании; `AIConfigError` → `failed`/`ai_config_error` без частичного
+  ответа); инструменты — `build_default_tools(project_id=run.project_id,
+  company_id=run.company_id, user=run.created_by)`, неизвестный инструмент →
+  `tool_unavailable`, исключение адаптера → `tool_error` (кроме
+  `TimeoutError` — транзиентный); `tool_specs` из `registry.specs()`.
+  Состояние: `run.state` пуст → `engine.start(run.input)`; иначе
+  `state_from_json(json.dumps(run.state))` и проверка `state.status == 'running'`
+  (битый чекпоинт → `failed`/`invalid_state`); отсутствующая версия →
+  `failed`/`graph_version_missing`; ошибка компиляции →
+  `failed` с кодом `GraphRuntimeError.code`; терминальный/`paused_human` запуск
+  не переисполняется. После каждого `step(state)` в одной `transaction.atomic()`
+  под блокировкой строки запуска: события шага `AgentRunEvent` с
+  `seq = MAX(seq)+1` (без пропусков/дублей, `node_id` — в `payload`), базовые
+  `AgentTraceSpan` (см. ниже) и чекпоинт: `state` (JSON-roundtrip),
+  `status` (доменный `transition`), `error_code`/`error_message`, `output`,
+  `tokens_in/out`, `cost_estimate`, `started_at`/`finished_at`/`heartbeat_at`.
+  Шаг с терминальным kind сохраняется как есть; kind `continue` → `running`.
+* `sweep_runs(now=None)` — сторож: `paused_human` с истёкшим
+  `approval_timeout_ms` → `failed`/`human_timeout`; `running` с
+  `heartbeat_at` (fallback `started_at`/`created_at`) старше
+  `AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS` → `failed`/`worker_lost`;
+  `paused_human` сторож `worker_lost` не трогает; свежий `running` не
+  трогается; каждое завершение пишет `run.finished` и чекпоинт. Возвращает
+  `{'human_timeout': n, 'worker_lost': m}`; повторный вызов идемпотентен.
+
+### Ошибки
+
+`RunServiceError` (`.code`, `.http_status`, `.details`; подсказка для API
+волны 6): `RunNotFoundError` (`run_not_found`/`graph_version_not_found`, 404),
+`InvalidGraphError` (`invalid_graph`, 422, `.issues`), `InvalidRunStateError`
+(`run_terminal`/`run_not_paused`/`invalid_human_decision`/`invalid_state`,
+409/422), `HumanTimeoutError` (`human_timeout`, 409).
+
+### События, чекпоинт и спаны
+
+* `services/events.py` — `append_events(run_id, events)`: `seq = MAX(seq)+1`
+  под блокировкой строки запуска; payload JSON-нормализуется; `node_id` события
+  переносится в `payload['node_id']`. Все писатели событий (`_checkpoint`,
+  `cancel_run`, `resume_run`, `sweep_runs`, `_claim`, `_fail_run`) работают
+  под `select_for_update(of=('self',))` в `transaction.atomic()`.
+* `services/finalize.py` — `finalize_run(run, *, target, error_code, ...)`:
+  доменный переход, обновление `state.status/error_code/error_message`, полей
+  запуска и событие `run.finished` (форма как у рантайма: `status`,
+  `duration_ms`, токены, `cost_estimate`, `error_code`, `steps` + `reason`/`actor`
+  у сервисных завершений); повторный вызов для терминального — no-op.
+* `services/spans.py` — `record_step_spans(run, events, now)` (базовый уровень,
+  углубит волна 8): `node` — из `node.finished` (`started_at=now-duration_ms`,
+  `ended_at=now`, `status`, `meta={'node_type','node_status'}`); `llm` — из
+  `token.usage` (`model`, `tokens_in/out`, `duration_ms`, `parent` — спан узла
+  этого или предыдущего шага; при ошибке LLM без `token.usage` — спан
+  `status='error'`); `tool` — из `tool.result` (`meta`: имя, попытки,
+  код/текст ошибки, маскированные `arguments`/`output`); `guardrail` — из
+  `guardrail.triggered`; `human` — из `human.requested`. Тексты промптов/ответов
+  LLM не пишутся; `meta` проходит `mask_secrets(max_length=1000)`.
+* Дополнительные типы событий сервисов: `human.decision`
+  (`node_id`, `decision`, `actor`, `comment`); `run.finished` у сервисных
+  завершений несёт `reason` (`cancelled`/`human_timeout`/`worker_lost`/
+  `human_rejected`) и `actor`, где применимо.
+
+### Задачи и настройки
+
+* `agent_builder/tasks.py`: `agent_builder.execute_run(run_id)` (вызывает
+  `services.execute_run`, возвращает `run.pk|None`), `agent_builder.sweep_runs()`
+  (вызывает `services.sweep_runs`, возвращает счётчики). Обе
+  `@shared_task(ignore_result=True)`; `CELERY_TASK_ALWAYS_EAGER=True` по
+  умолчанию — брокер в тестах не нужен.
+* `CELERY_BEAT_SCHEDULE['agent-builder-sweep-runs']` — задача
+  `agent_builder.sweep_runs`, `crontab(minute='*/1')` (раз в минуту; существующие
+  записи расписания не изменены).
+* Настройки (`sod_core/settings.py`): `AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS`
+  (env, по умолчанию 300) — порог `worker_lost`; `AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS`
+  (env, по умолчанию 3600) — `approval_timeout_ms` по умолчанию, если он не
+  задан у узла (`data.approval_timeout_ms`) или у графа
+  (`settings.approval_timeout_ms`). Момент паузы — `created_at` последнего
+  события `human.requested`.
+
+### Тесты волны 5B
+
+`test_run_create.py` (9: on_commit/откат/невалидный граф/чужие компания и
+проект), `test_run_cancel.py` (7: отмена queued и во время шага, терминальный
+отказ, paused_human), `test_run_hitl.py` (7: пауза, approve, reject, edit,
+продолжение с чекпоинта, отказы), `test_run_sweep.py` (10: human_timeout
+(узел/граф/настройка), resume после таймаута, worker_lost, paused_human не
+worker_lost, свежий running, beat), `test_run_company.py` (5: компании A/B,
+пустая модель → None, ai_config_error, фабрика `get_llm_provider(company=...)`),
+`test_run_execution.py` (14: seq/события, токены, статусы/ошибки, спаны,
+восстановление после сбоя не с начала, коды компиляции/версии/чекпоинта).
+Fake-LLM/инструменты — `tests/service_helpers.py` (`fake_llm`, `FakeTool`,
+`registry_with`); сеть не используется.
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
