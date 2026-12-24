@@ -2,15 +2,15 @@
 
 ## 1. Подготовка приложения в sod-project
 
-- [ ] 1.1 Создать ветку `feat/agent-builder` от актуального `main` и зафиксировать базовый коммит в отчёте; проверить `git status` и отсутствие незакоммиченных чужих изменений.
-- [ ] 1.2 Создать каркас Django-приложения `agent_builder` (`apps.py`, `__init__.py`, `models.py`, `urls.py`, каталоги `domain/`, `ports/`, `adapters/`, `api/`, `templatetags/`, `templates/agent_builder/`, `tests/`) и зарегистрировать его в `sod_core/settings.py` и `sod_core/urls.py`; проверить `manage.py check` — 0 issues.
-- [ ] 1.3 Описать в `agent_builder/README.md` границы приложения, зависимость от `ai_checks`/`storage`, команду тестов и правила ветки; проверить, что команды из README выполняются в `.venv`.
-- [ ] 1.4 Добавить пустой тест-модуль `agent_builder/tests/__init__.py` и smoke-тест загрузки приложения; проверить `.venv\Scripts\python.exe manage.py test agent_builder --parallel 4 --verbosity=1` — OK.
-- [ ] 1.5 Оформить ADR о React-острове (`docs/adr/…` или отдельный документ в `docs/`) и внести точечную правку в `AGENTS.md` и корневой README: React/TypeScript/Vite разрешены только в `frontend/agent-builder/`, остальной UI — без SPA; проверить, что ADR содержит границы, причины выбора React Flow и порядок сборки.
-- [ ] 1.6 Создать фронтенд-подпроект `frontend/agent-builder/`: `package.json` с зафиксированными версиями, `package-lock.json`, `.nvmrc`/`engines`, React + TypeScript + Vite + `@xyflow/react`, `vite.config.ts` с `base: '/static/agent_builder/'` и `manifest.json` в `static/agent_builder/`; проверить `npm ci && npm run build` и наличие собранного манифеста.
-- [ ] 1.7 Реализовать Django-тег `vite_asset` (чтение манифеста Vite, подключение entry JS/CSS, понятная ошибка при отсутствии сборки) и подключить его в шаблоне-заглушке; проверить Django-тестом рендер тега на реальном манифесте и сообщение об ошибке без сборки.
-- [ ] 1.8 Описать процесс сборки в README/деплой-документации: Node нужен только на этапе сборки/CI, порядок `npm ci && npm run build` → `collectstatic`; проверить, что шаги воспроизводятся локально без Node в продакшен-процессе.
-- [ ] 1.9 Добавить в `.github/workflows` шаги Node (кэш npm, `npm ci`, `npm run typecheck`, `npm test`, `npm run build`) для `frontend/agent-builder/`; проверить синтаксис workflow и что Django-job не запускает полный suite.
+- [x] 1.1 Создать ветку `feat/agent-builder` от актуального `main` и зафиксировать базовый коммит в отчёте; проверить `git status` и отсутствие незакоммиченных чужих изменений.
+- [x] 1.2 Создать каркас Django-приложения `agent_builder` (`apps.py`, `__init__.py`, `models.py`, `urls.py`, каталоги `domain/`, `ports/`, `adapters/`, `api/`, `templatetags/`, `templates/agent_builder/`, `tests/`) и зарегистрировать его в `sod_core/settings.py` и `sod_core/urls.py`; проверить `manage.py check` — 0 issues.
+- [x] 1.3 Описать в `agent_builder/README.md` границы приложения, зависимость от `ai_checks`/`storage`, команду тестов и правила ветки; проверить, что команды из README выполняются в `.venv`.
+- [x] 1.4 Добавить пустой тест-модуль `agent_builder/tests/__init__.py` и smoke-тест загрузки приложения; проверить `.venv\Scripts\python.exe manage.py test agent_builder --parallel 4 --verbosity=1` — OK.
+- [x] 1.5 Оформить ADR о React-острове (`docs/adr/…` или отдельный документ в `docs/`) и внести точечную правку в `AGENTS.md` и корневой README: React/TypeScript/Vite разрешены только в `frontend/agent-builder/`, остальной UI — без SPA; проверить, что ADR содержит границы, причины выбора React Flow и порядок сборки.
+- [x] 1.6 Создать фронтенд-подпроект `frontend/agent-builder/`: `package.json` с зафиксированными версиями, `package-lock.json`, `.nvmrc`/`engines`, React + TypeScript + Vite + `@xyflow/react`, `vite.config.ts` с `base: '/static/agent_builder/'` и `manifest.json` в `static/agent_builder/`; проверить `npm ci && npm run build` и наличие собранного манифеста.
+- [x] 1.7 Реализовать Django-тег `vite_asset` (чтение манифеста Vite, подключение entry JS/CSS, понятная ошибка при отсутствии сборки) и подключить его в шаблоне-заглушке; проверить Django-тестом рендер тега на реальном манифесте и сообщение об ошибке без сборки.
+- [x] 1.8 Описать процесс сборки в README/деплой-документации: Node нужен только на этапе сборки/CI, порядок `npm ci && npm run build` → `collectstatic`; проверить, что шаги воспроизводятся локально без Node в продакшен-процессе.
+- [x] 1.9 Добавить в `.github/workflows` шаги Node (кэш npm, `npm ci`, `npm run typecheck`, `npm test`, `npm run build`) для `frontend/agent-builder/`; проверить синтаксис workflow и что Django-job не запускает полный suite.
 
 ## 2. Модели PostgreSQL и миграции
 
