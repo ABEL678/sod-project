@@ -172,6 +172,81 @@ JS/CSS и `manifest.json` в `static/agent_builder/`. Это сгенериро�
   `docs/MASTER_SPEC_4.0.md`, `docs/ARCHITECTURE.md` при изменении моделей)
   не считается завершённым.
 
+## Инструменты (волна 4A)
+
+Порт — `agent_builder/ports/tool.py` (чистый, только stdlib): `Tool`
+(`name`, `description`, `input_schema`, `idempotent`, `dangerous`,
+`requires_approval`, `timeout_ms`; `call(arguments, *, timeout_ms=None) ->
+ToolResult`), `ToolResult` (`ok`, `output`, `error_code`, `error_message`,
+`duration_ms`, `attempts`; `success()`/`failure()`/`to_dict()`),
+`validate_arguments(schema, arguments)` и `ToolArgumentError` (`path`,
+`message`). Политика валидации: поддерживается подмножество JSON Schema
+(`type` object/string/number/integer/boolean/array/null, `properties`,
+`required`, `enum`, `minimum`/`maximum`, `minLength`/`maxLength`, `items`,
+`minItems`/`maxItems`); **неизвестные поля запрещены по умолчанию**
+(`additionalProperties` не указан = `false`; `true` — разрешены;
+схема-словарь — значение проверяется по этой схеме). Адаптеры возвращают
+ошибки как `ToolResult(ok=False)`, исключения наружу не поднимаются;
+ретраи — забота рантайма (волна 5), адаптер отдаёт `attempts=1`.
+
+Реестр — `agent_builder/adapters/tools/registry.py`:
+`BUILTIN_TOOL_NAMES = ('calculator', 'search_project_documents',
+'http_request')`, `ToolRegistry` (`register`/`get`/`require`/`names`/
+`specs`), `build_default_tools(project_id=..., company_id=..., user=...,
+extra_tools=())`, `get_tool(name, ...)`. Контекст company/project/user
+передаётся только в `search_project_documents`.
+
+Встроенные инструменты (`agent_builder/adapters/tools/`):
+
+- `http_request` (`http_request.py`) — `httpx.Client` с
+  `follow_redirects=False`; перед КАЖДЫМ вызовом: allowlist доменов
+  `settings.AGENT_BUILDER_HTTP_ALLOWED_DOMAINS` (список строк; элемент
+  `example.com` — точное совпадение, `*.example.com` — любой поддомен;
+  **пустой список = отказ всем**, по умолчанию пусто) и
+  `ai_checks.adapters.net_guard.ensure_url_allowed(url)` (только https,
+  публичные адреса, без userinfo/query/fragment; URL с query/fragment
+  поэтому отклоняется, как и у LLM-провайдеров). Аргументы: `url`,
+  `method` (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), `headers`, `body`
+  (строка) или `json` (взаимоисключающие), `timeout_ms`. Таймаут:
+  `timeout_ms` узла/вызова > `arguments.timeout_ms` >
+  `settings.AGENT_BUILDER_HTTP_TIMEOUT_MS` (по умолчанию 15000 мс).
+  Ответ длиннее `settings.AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES`
+  (262144) обрезается (`truncated=true`). `output = {status_code,
+  headers, body, truncated, url, method}`; статус >= 400 — `http_error`.
+  Флаги: `dangerous=True`, `idempotent=False`. Переменные окружения:
+  `AGENT_BUILDER_HTTP_ALLOWED_DOMAINS` (через запятую),
+  `AGENT_BUILDER_HTTP_TIMEOUT_MS`, `AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES`.
+- `calculator` (`calculator.py`) — безопасный вычислитель на `ast` (без
+  eval/exec): числа, `+ - * / // % **`, унарный минус, скобки, `pi`/`e`/
+  `tau`, функции `math` из белого списка (`sqrt, sin, cos, tan, asin,
+  acos, atan, atan2, exp, log, log10, log2, floor, ceil, fabs, hypot,
+  radians, degrees`). Аргумент `{"expression": str}` (<= 500 симв.);
+  `output = {expression, value}`. Ограничения: |показатель| <= 1000,
+  прогноз переполнения, float |x| <= 1e300, int <= 1024 бит.
+  `idempotent=True`, `dangerous=False`.
+- `search_project_documents` (`search_project_documents.py`) — вызывает
+  существующий `ai_checks.domain.services.rag_answer(question=...,
+  project_id=..., company_id=..., user=..., top_k=...)` (эмбеддинг →
+  векторный поиск по ProjectDocumentChunk/InternalChunk → ответ LLM с
+  цитатами). Аргументы: `query` (1..1000), `limit` (1..20, по умолчанию
+  4 → `top_k`); компания/проект — только из контекста конструктора.
+  `output = {answer, sources}` (формат sources — как у rag_answer).
+  Недоступность (`ImportError`, `NotImplementedError`,
+  `AIProviderConfigError`, `AISecretKeyError`) → `tool_unavailable`;
+  прочие сбои → `tool_error`. `idempotent=True`, `dangerous=False`.
+
+Коды ошибок (`agent_builder/ports/tool.py`): `invalid_arguments`,
+`url_not_allowed`, `timeout`, `network_error`, `http_error`,
+`tool_unavailable`, `tool_error`, `invalid_expression`,
+`division_by_zero`, `value_too_large`, `calculation_error`. Код ошибки
+инструмента рантайм (волна 5) отдаёт в граф как `tool_error`.
+
+Тесты волны 4A: `agent_builder/tests/test_tool_port.py` (28),
+`test_tool_http_request.py` (20, `httpx.MockTransport` + подмена DNS, без
+сети), `test_tool_calculator.py` (11), `test_tool_search_documents.py`
+(12, реальный rag_answer с мок-эмбеддингами/векторами/LLM),
+`test_tool_registry.py` (7).
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
