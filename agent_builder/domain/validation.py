@@ -39,15 +39,18 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 
-from .graph_schema import GraphSchemaError, parse_graph
+from .graph_schema import GraphSchemaError, coerce_limit, parse_graph
 
 __all__ = [
     'ERROR',
     'WARNING',
     'DEFAULT_TOKEN_BUDGET',
     'ISSUE_CODES',
+    'MAX_CYCLES',
+    'find_cycles',
     'ValidationIssue',
     'ValidationResult',
     'validate_graph',
@@ -58,6 +61,10 @@ WARNING = 'warning'
 
 #: Предел запуска по умолчанию (сумма max_tokens узлов), токенов.
 DEFAULT_TOKEN_BUDGET = 100_000
+
+#: Верхняя граница числа перечисляемых элементарных циклов (защита от
+#: комбинаторного взрыва на плотных графах).
+MAX_CYCLES = 1000
 
 #: Все коды замечаний и их severity.
 ISSUE_CODES = {
@@ -247,6 +254,100 @@ def _check_structure(raw):
     return issues
 
 
+def _positive_number(value):
+    """Положительное конечное число (числовая строка приводится) или None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = coerce_limit(value)
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return value
+    return None
+
+
+def _has_cycle_limiter(node):
+    """Есть ли у узла собственный ограничитель цикла (max_steps/stop_rule)."""
+    data = node['data']
+    if _positive_number(data.get('max_steps')) is not None:
+        return True
+    rule = data.get('stop_rule')
+    if isinstance(rule, str) and rule.strip():
+        return True
+    if isinstance(rule, (dict, list)) and len(rule) > 0:
+        return True
+    return False
+
+
+def find_cycles(adjacency, order, *, max_cycles=MAX_CYCLES):
+    """Найти элементарные циклы ориентированного графа.
+
+    ``adjacency`` — dict ``узел -> [узлы]``, ``order`` — порядок узлов
+    (индексы). Возвращает список кортежей id узлов; каждый цикл начинается
+    с узла с наименьшим индексом (канонический вид, без дублей поворотов),
+    циклы упорядочены по первому узлу. Петля ``a -> a`` — цикл ``('a',)``.
+    Перечисление останавливается после ``max_cycles`` циклов.
+    """
+    rank = {node_id: index for index, node_id in enumerate(order)}
+    neighbours = {}
+    for node_id in order:
+        seen = set()
+        items = []
+        for target in adjacency.get(node_id, ()):
+            if target in rank and target not in seen:
+                seen.add(target)
+                items.append(target)
+        neighbours[node_id] = items
+    cycles = []
+
+    def walk(start, current, path, in_path):
+        for target in neighbours.get(current, ()):
+            if target == start:
+                cycles.append(tuple(path))
+                if len(cycles) >= max_cycles:
+                    return True
+            elif rank[target] > rank[start] and target not in in_path:
+                path.append(target)
+                in_path.add(target)
+                if walk(start, target, path, in_path):
+                    return True
+                path.pop()
+                in_path.discard(target)
+        return False
+
+    for start in order:
+        if walk(start, start, [start], {start}):
+            break
+    return cycles
+
+
+def _check_cycles(raw):
+    """Цикл допустим, только если у входящего в него узла есть max_steps
+    (положительный) или непустой stop_rule в ``data``. Лимит только в
+    ``settings`` графа не считается (нормализация переносит его в узлы)."""
+    nodes = raw['nodes']
+    order = [node['id'] for node in nodes]
+    by_id = {node['id']: node for node in nodes}
+    index_of = {node['id']: index for index, node in enumerate(nodes)}
+    issues = []
+    for cycle in find_cycles(_adjacency(raw), order):
+        if any(_has_cycle_limiter(by_id[node_id]) for node_id in cycle):
+            continue
+        chain = ' → '.join(cycle + (cycle[0],))
+        issues.append(_error(
+            'unbounded_cycle',
+            'Цикл без ограничителя (нужен max_steps или stop_rule у одного '
+            f'из узлов цикла): {chain}.',
+            node_id=cycle[0], path=f'nodes[{index_of[cycle[0]]}]',
+            nodes=cycle,
+        ))
+    return issues
+
+
 def validate_graph(graph_json, *, token_budget=DEFAULT_TOKEN_BUDGET):
     """Проверить граф и вернуть :class:`ValidationResult`.
 
@@ -286,4 +387,5 @@ def validate_graph(graph_json, *, token_budget=DEFAULT_TOKEN_BUDGET):
         ),))
     issues = []
     issues.extend(_check_structure(raw))
+    issues.extend(_check_cycles(raw))
     return ValidationResult(tuple(issues))
