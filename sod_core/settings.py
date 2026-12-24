@@ -361,6 +361,29 @@ AI_COMPANY_AI_ALLOWED_HOSTS = os.environ.get(
     'AI_COMPANY_AI_ALLOWED_HOSTS', '',
 )
 
+# Конструктор ИИ-агентов (agent_builder, волна 4, шаг 4.2): инструмент
+# http_request. Allowlist доменов — имена хостов через запятую,
+# пробелы/регистр нормализуются; '*.example.com' — любой поддомен (сам
+# example.com — нет). Политика fail-closed: пустой список = инструмент
+# отказывает ВСЕМ адресам без сетевого вызова. Даже разрешённый хост
+# дополнительно проходит ai_checks.adapters.net_guard.ensure_url_allowed
+# (только https, публичные адреса, без userinfo/query/fragment).
+AGENT_BUILDER_HTTP_ALLOWED_DOMAINS = [
+    item.strip()
+    for item in os.environ.get(
+        'AGENT_BUILDER_HTTP_ALLOWED_DOMAINS', '',
+    ).split(',')
+    if item.strip()
+]
+# Таймаут http_request по умолчанию (мс), если ни рантайм (timeout_ms
+# узла), ни аргументы вызова его не задали; потолок — не применяется.
+AGENT_BUILDER_HTTP_TIMEOUT_MS = env_int('AGENT_BUILDER_HTTP_TIMEOUT_MS', 15000)
+# Предел размера тела ответа http_request (байты/символы); ответ длиннее
+# обрезается и помечается truncated=true.
+AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES = env_int(
+    'AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES', 262144,
+)
+
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md
 S3_SYNC_ENABLED = env_bool('S3_SYNC_ENABLED', False)
