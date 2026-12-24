@@ -55,6 +55,52 @@ Django-приложение в составе `sod-project`: визуальны�
 Полный и серийные прогоны тестов запрещены (AGENTS.md, п. 4) — локально
 запускаются только затронутые приложения.
 
+## Сборка фронтенда
+
+React-остров (`frontend/agent-builder/`) собирается Node.js/npm **только на
+этапе сборки или в CI**; в продакшен-рантайме (gunicorn/Django) Node не нужен.
+Требования: Node.js >= 24 (`frontend/agent-builder/.nvmrc`), npm из поставки
+Node, версии зависимостей — из `package-lock.json`.
+
+```powershell
+cd frontend\agent-builder
+npm ci
+npm run build
+```
+
+Сборка (`vite build`, `base: '/static/agent_builder/'`) кладёт хешированные
+JS/CSS и `manifest.json` в `static/agent_builder/`. Это сгенерированные
+артефакты: они в `.gitignore` (`static/agent_builder/`,
+`frontend/agent-builder/node_modules/`) и в git не коммитятся. Затем из корня
+проекта:
+
+```powershell
+.venv\Scripts\python.exe manage.py collectstatic --noinput
+```
+
+`collectstatic` копирует `static/agent_builder/` (включая `manifest.json`) в
+`STATIC_ROOT` (`staticfiles/`), откуда статику раздаёт nginx. Шаблонный тег
+`{% vite_asset %}` (`agent_builder/templatetags/agent_builder_tags.py`) читает
+манифест и подключает entry JS (`index.html`) как
+`<script type="module" src="/static/agent_builder/...">` и перечисленные в
+`css` файлы как `<link rel="stylesheet">`. Если сборки нет или манифест
+повреждён, тег выбрасывает `ViteAssetError` с подсказкой «Сборка фронтенда не
+найдена: выполните `npm ci && npm run build` в frontend/agent-builder».
+
+- Путь к манифесту по умолчанию — `<BASE_DIR>/static/agent_builder/manifest.json`;
+  подменяется настройкой Django `AGENT_BUILDER_VITE_MANIFEST` (используется в
+  тестах). Префикс URL берётся из `STATIC_URL`.
+- Проверка, что прод-процессу Node не нужен: `deploy/gunicorn.service`
+  запускает только `.venv/bin/gunicorn` с `sod_core.wsgi:application` (в unit
+  нет `node`/`npm`); `collectstatic`, `manage.py` и тесты тега работают в
+  Python-окружении, тесты используют фикстуру манифеста
+  `agent_builder/tests/fixtures/manifest.json` и от собранных ассетов не
+  зависят. После `collectstatic` проверьте, что
+  `staticfiles/agent_builder/manifest.json` на месте, — статику раздаёт nginx
+  без участия Node.
+- Процесс деплоя (Ubuntu VPS) — `deploy/DEPLOY.md`, раздел «7а. Сборка
+  фронтенда конструктора ИИ-агентов (`agent_builder`)».
+
 ## Ветка и процесс
 
 - Рабочая ветка волны — `feat/agent-builder` от `fdc0c3e`

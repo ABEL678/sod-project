@@ -95,6 +95,48 @@ sudo -u soduser bash -c 'set -a; . /opt/sod/.env; set +a; cd /opt/sod && .venv/b
 sudo -u soduser bash -c 'set -a; . /opt/sod/.env; set +a; cd /opt/sod && .venv/bin/python manage.py createsuperuser'
 ```
 
+## 7а. Сборка фронтенда конструктора ИИ-агентов (`agent_builder`)
+
+React-остров конструктора (`frontend/agent-builder/`) собирается отдельно:
+его ассеты не коммитятся (`.gitignore`: `static/agent_builder/`,
+`frontend/agent-builder/node_modules/`), поэтому перед `collectstatic` их нужно
+собрать. **Node.js/npm нужны только на этапе сборки (или в CI), в
+продакшен-рантайме — не нужны.** Требования: Node.js >= 24
+(`frontend/agent-builder/.nvmrc`), версии зависимостей — из
+`package-lock.json`. Пользователь `soduser` должен иметь право записи в
+`/opt/sod/static/agent_builder/` (каталог создаёт сама сборка).
+
+```bash
+# 1. Сборка острова (на машине сборки или на VPS на время обновления)
+sudo -u soduser bash -c 'cd /opt/sod/frontend/agent-builder && npm ci && npm run build'
+
+# 2. Результат — в static/agent_builder/ (хешированные JS/CSS + manifest.json)
+ls -l /opt/sod/static/agent_builder/manifest.json
+
+# 3. Статика в STATIC_ROOT (тот же collectstatic, что в пункте 7)
+sudo -u soduser bash -c 'set -a; . /opt/sod/.env; set +a; cd /opt/sod && .venv/bin/python manage.py collectstatic --noinput'
+```
+
+Порядок обязателен: `npm ci && npm run build` → `static/agent_builder/` →
+`manage.py collectstatic` → `staticfiles/agent_builder/`. Если сборки нет,
+Django-тег `{% vite_asset %}` падает с понятной ошибкой «Сборка фронтенда не
+найдена: выполните `npm ci && npm run build` в frontend/agent-builder» — это
+значит, что шаг 1 (или перенос `static/agent_builder/` с машины сборки) не
+выполнен.
+
+Как убедиться, что в продакшен-процессе Node не нужен:
+
+- `deploy/gunicorn.service` запускает только `/opt/sod/.venv/bin/gunicorn`
+  (Python) — в unit нет `node`/`npm`;
+- `manage.py collectstatic`, `manage.py check`, миграции и тесты выполняются
+  `.venv/bin/python` без Node;
+- после `collectstatic` манифест лежит в
+  `/opt/sod/staticfiles/agent_builder/manifest.json` и раздаётся nginx как
+  обычная статика `/static/agent_builder/...`;
+- Node можно не устанавливать на прод-сервере: сборку выполняет CI или
+  отдельная машина, а каталог `static/agent_builder/` переносится на сервер
+  до `collectstatic`.
+
 ## 8. Gunicorn через systemd
 
 ```bash
