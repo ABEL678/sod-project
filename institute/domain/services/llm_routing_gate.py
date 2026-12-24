@@ -285,6 +285,20 @@ def route_for_task(task, *, purpose: str, position, skill, grant=None) -> RouteD
         grant = _active_grant(position, skill)
     company_id = _company_id(task)
     provider = company_provider(company_id)
+    # S-35: before execute — сверить grandfathered baseline с текущими
+    # provider/model и обновить состояние (только для S-35-managed должностей;
+    # legacy S-33 фикстуры без PositionEmployment не меняются).
+    if grant is not None:
+        try:
+            from institute.domain.services.attestation import before_execute
+
+            before_execute(position=position, skill=skill, grant=grant, provider=provider)
+        except Exception as exc:  # noqa: BLE001 — сбой синхронизации = отказ до вызова
+            raise RouteDenied(
+                'attestation_sync_failed',
+                f'S-35: не удалось обновить состояние аттестации (fail-closed): {exc}',
+                ('attestation:sync_failed',),
+            ) from exc
     primary_model = (position.primary_model or '').strip()
     fallback_model = (position.fallback_model or '').strip()
     primary_evidence = attestation_evidence(

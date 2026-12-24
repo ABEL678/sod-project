@@ -321,6 +321,15 @@ def _persist_outcome(
         if rows:
             EvalCaseResult.objects.bulk_create(rows)
     outcome.run = run
+    # S-35: after eval обновляет циклы/выдачи (PASS открывает pending, FAIL/
+    # DEGRADED приостанавливает active). Сбой хука не подделывает результат
+    # S-35a и не превращает красный прогон в PASS — он лишь логируется.
+    try:
+        from institute.domain.services.attestation import on_eval_run
+
+        on_eval_run(run)
+    except Exception:  # noqa: BLE001
+        logger.exception('S-35: не удалось обновить кадровый контур после EvalRun #%s', run.pk)
     return outcome
 
 

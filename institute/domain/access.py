@@ -233,6 +233,39 @@ def ensure_manage_links(user) -> None:
         )
 
 
+# --------------------------------------------------------------------------
+# S-35: кадровый контур/аттестация — только admin/gip (superuser), своя компания
+# --------------------------------------------------------------------------
+
+def can_manage_attestation(user) -> bool:
+    """Найм/перевод/архивация/реаттестация/откат — admin/gip или superuser."""
+    return can_manage_review_tasks(user)
+
+
+def ensure_manage_attestation(user) -> None:
+    if not can_manage_attestation(user):
+        raise PermissionDenied(
+            'Кадровый контур/аттестация доступны только роли admin/gip.',
+        )
+
+
+def ensure_attestation_company_access(user, company_id) -> None:
+    """Кадровое действие только в своей компании (superuser — любая)."""
+    ensure_manage_attestation(user)
+    if user.is_superuser:
+        return
+    profile = getattr(user, 'userprofile', None)
+    if (
+        company_id is None
+        or profile is None
+        or profile.company_id != company_id
+        or not _check_company_access(user, company_id)
+    ):
+        raise PermissionDenied(
+            'Кадровое действие над должностью/выдачей другой компании запрещено.',
+        )
+
+
 def can_view_company_registry(user, company_id) -> bool:
     """Чтение звеньев/бригад компании: своя компания или superuser."""
     if user is None or not getattr(user, 'is_authenticated', False):

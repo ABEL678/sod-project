@@ -14,7 +14,7 @@ from institute.domain.violations import Violation
 POSITION_STATUSES = ('active', 'trainee', 'archived')
 SKILL_STATUSES = ('draft', 'approved', 'retired')
 SKILL_STEP_KINDS = ('deterministic', 'llm')
-GRANT_STATUSES = ('pending', 'active', 'revoked', 'archived')
+GRANT_STATUSES = ('pending', 'active', 'suspended', 'revoked', 'archived')
 TOOL_MODES = ('dry_run', 'live')
 
 
@@ -353,7 +353,7 @@ def validate_grant(
     # Отозванные/архивные выдачи — история: они не дают допуска и могут
     # ссылаться на выведенную версию скилла. Открытая выдача (pending/active)
     # возможна только на утверждённую версию с eval_ref.
-    open_grant = grant.status in ('pending', 'active')
+    open_grant = grant.status in ('pending', 'active', 'suspended')
     if open_grant and (skill.status != 'approved' or not _text(skill.eval_ref)):
         violations.append(Violation(
             'grant_skill_not_approved', 'I6',

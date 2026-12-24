@@ -11,9 +11,14 @@
 """
 
 from django.contrib import admin, messages
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 
 from institute.domain.invariants import InvariantViolation
+from institute.domain.attestation_models import (
+    AttestationCycle,
+    AttestationEvent,
+    PositionEmployment,
+)
 from institute.domain.link_models import (
     Brigade,
     BrigadeMember,
@@ -29,7 +34,7 @@ from institute.domain.models import (
     SkillStatus,
     SkillStep,
 )
-from institute.domain.services import dispatcher, registry
+from institute.domain.services import attestation, dispatcher, registry
 
 
 class SkillStepInline(admin.TabularInline):
@@ -182,10 +187,13 @@ class SkillGrantAdmin(admin.ModelAdmin):
     list_filter = ('status',)
     search_fields = ('position__code', 'skill__code', 'granted_by')
     readonly_fields = [field.name for field in SkillGrant._meta.fields]
+    actions = ('reattestate_selected', 'rollback_selected')
     fields = (
         'position', 'skill', 'status', 'granted_by', 'attested_at',
         'attested_by', 'attestation_ref', 'eval_ref', 'revoked_at',
-        'revoked_by', 'revoke_reason', 'granted_at', 'updated_at',
+        'revoked_by', 'revoke_reason', 'owner', 'attestation_status',
+        'baseline_provider', 'baseline_primary_model', 'baseline_fallback_model',
+        'granted_at', 'updated_at',
     )
 
     def has_add_permission(self, request):
@@ -198,6 +206,105 @@ class SkillGrantAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         # Выдача отзывается/архивируется статусом, журнал сохраняется.
+        return False
+
+    @admin.action(description='S-35: реаттестовать выбранные выдачи по S-35a (без подделки PASS)')
+    def reattestate_selected(self, request, queryset):
+        for grant in queryset:
+            try:
+                result = attestation.reattestate(
+                    grant, actor=request.user, trigger='manual',
+                    reason='Реаттестация через админку института.',
+                )
+            except (PermissionDenied, ValidationError, InvariantViolation) as exc:
+                self.message_user(request, f'#{grant.pk}: {exc}', messages.ERROR)
+            else:
+                level = messages.SUCCESS if result.passed else messages.WARNING
+                self.message_user(
+                    request,
+                    f'#{grant.pk}: {result.status}; {"; ".join(result.reasons) or "ok"}',
+                    level,
+                )
+
+    @admin.action(description='S-35: откатить выбранные выдачи на предыдущую версию (только с PASS)')
+    def rollback_selected(self, request, queryset):
+        for grant in queryset:
+            try:
+                restored = attestation.rollback_grant(
+                    grant, actor=request.user,
+                    reason='Откат через админку института.',
+                )
+            except (PermissionDenied, ValidationError, InvariantViolation) as exc:
+                self.message_user(request, f'#{grant.pk}: {exc}', messages.ERROR)
+            else:
+                self.message_user(
+                    request,
+                    f'#{grant.pk}: откат на #{restored.pk} '
+                    f'({restored.skill.code} v{restored.skill.version}).',
+                    messages.SUCCESS,
+                )
+
+
+@admin.register(PositionEmployment)
+class PositionEmploymentAdmin(admin.ModelAdmin):
+    """Кадровые привязки S-35 — только просмотр (мутации через сервисы)."""
+
+    list_display = ('position', 'company', 'owner_user', 'hired_by_label', 'hired_at')
+    list_filter = ('company',)
+    search_fields = ('position__code', 'owner_user__username')
+    readonly_fields = [field.name for field in PositionEmployment._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AttestationCycle)
+class AttestationCycleAdmin(admin.ModelAdmin):
+    """Циклы аттестации S-35 — история только для чтения."""
+
+    list_display = (
+        'id', 'grant', 'position', 'skill', 'trigger', 'status', 'cycle_no',
+        'model_name', 'provider', 'eval_run', 'result_reason', 'created_at',
+    )
+    list_filter = ('status', 'trigger', 'provider')
+    search_fields = ('grant__position__code', 'skill__code', 'model_name', 'idempotency_key')
+    readonly_fields = [field.name for field in AttestationCycle._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AttestationEvent)
+class AttestationEventAdmin(admin.ModelAdmin):
+    """Append-only журнал S-35 — только чтение; записи не удаляются."""
+
+    list_display = (
+        'id', 'action', 'actor_label', 'company', 'position', 'grant',
+        'result', 'created_at',
+    )
+    list_filter = ('action', 'company')
+    search_fields = ('actor_label', 'reason', 'result')
+    readonly_fields = [field.name for field in AttestationEvent._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
         return False
 
 

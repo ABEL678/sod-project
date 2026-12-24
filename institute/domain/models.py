@@ -358,6 +358,7 @@ class SkillStep(models.Model):
 class GrantStatus(models.TextChoices):
     PENDING = 'pending', 'Ожидает аттестации (допуск закрыт)'
     ACTIVE = 'active', 'Аттестована (допуск открыт)'
+    SUSPENDED = 'suspended', 'Приостановлена (нужна новая аттестация)'
     REVOKED = 'revoked', 'Отозвана'
     ARCHIVED = 'archived', 'В архиве'
 
@@ -384,6 +385,7 @@ class SkillGrant(models.Model):
     granted_by = models.CharField(
         max_length=255, verbose_name='Кто выдал (человек)',
     )
+    owner = models.CharField(max_length=255, blank=True, default='', verbose_name='Владелец выдачи (человек)')
     granted_at = models.DateTimeField(auto_now_add=True, verbose_name='Когда выдана')
     attested_at = models.DateTimeField(null=True, blank=True, verbose_name='Дата аттестации')
     attested_by = models.CharField(
@@ -414,33 +416,21 @@ class SkillGrant(models.Model):
         ordering = ['position__code', 'skill__code', 'skill__version']
         base_manager_name = 'objects'
         constraints = [
-            models.UniqueConstraint(
-                fields=['position', 'skill'],
-                name='institute_grant_position_skill_uniq',
-            ),
-            models.CheckConstraint(
-                condition=models.Q(status__in=['pending', 'active', 'revoked', 'archived']),
-                name='institute_grant_status_valid',
-            ),
-            models.CheckConstraint(
-                condition=~models.Q(granted_by=''),
-                name='institute_grant_granted_by_required',
-            ),
-            models.CheckConstraint(
-                condition=~models.Q(status='active')
-                | (
-                    models.Q(attested_at__isnull=False)
-                    & ~models.Q(attested_by='')
-                    & ~models.Q(attestation_ref='')
-                ),
-                name='institute_grant_active_requires_attestation',
-            ),
+            models.UniqueConstraint(fields=['position', 'skill'], name='institute_grant_position_skill_uniq'),
+            models.CheckConstraint(condition=models.Q(status__in=['pending', 'active', 'suspended', 'revoked', 'archived']), name='institute_grant_status_valid'),
+            models.CheckConstraint(condition=~models.Q(granted_by=''), name='institute_grant_granted_by_required'),
+            models.CheckConstraint(condition=~models.Q(status='active') | (models.Q(attested_at__isnull=False) & ~models.Q(attested_by='') & ~models.Q(attestation_ref='')), name='institute_grant_active_requires_attestation'),
             models.CheckConstraint(condition=models.Q(attestation_status__in=['required', 'attested', 'grandfathered', 'unattested']), name='institute_grant_attestation_status_valid'),
             models.CheckConstraint(condition=~models.Q(attestation_status='grandfathered') | (~models.Q(baseline_provider='') & ~models.Q(baseline_primary_model='')), name='institute_grant_grandfathered_requires_baseline'),
         ]
 
     def __str__(self) -> str:
         return f'{self.position_id} × {self.skill_id} ({self.status})'
+
+    def save(self, *args, **kwargs):
+        if not (self.owner or '').strip():
+            self.owner = (self.granted_by or '').strip()
+        super().save(*args, **kwargs)
 
     def clean(self):
         from institute.domain.invariants import GrantConfig, validate_grant
