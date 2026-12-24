@@ -498,7 +498,7 @@ def rollback_grant(
             core._save_cycle(cycle)
     restored = core.activate_grant(
         target, run=run, actor=actor, actor_label_override=label,
-        reason=rollback_reason,
+        reason=rollback_reason, allow_revoked=True,
     )
     fresh_current = SkillGrant.objects.filter(pk=current.pk).first()
     if fresh_current is not None and fresh_current.status == GrantStatus.REVOKED:
@@ -544,6 +544,10 @@ def run_periodic_reattestation(
             access.ensure_attestation_company_access(actor, company_id)
     results: list[AttestationResult] = []
     for grant in qs.order_by('pk'):
+        # Просроченная регламентная реаттестация — только для актуальной
+        # active-выдачи: вытесненную более новой версией не воскрешаем.
+        if core.reattestation_block_reason(grant):
+            continue
         last_pass = AttestationCycle.objects.filter(
             grant=grant, status=fsm.CYCLE_PASSED,
         ).order_by('-finished_at', '-pk').first()

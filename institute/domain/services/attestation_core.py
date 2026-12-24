@@ -290,19 +290,68 @@ def _all_models_pass(grant, provider: str, catalog_dir) -> tuple[bool, list[str]
     return (not reasons), reasons
 
 
+def reattestation_block_reason(grant) -> str:
+    """Причина запрета реаттестации/активации выдачи (пустая строка — можно).
+
+    Реаттестация относится только к актуальной открытой выдаче. Терминальные
+    статусы (``REVOKED``/``ARCHIVED`` и любые не-открытые) не воскрешаются:
+    для возврата к предыдущей версии есть отдельный явный ``rollback_grant``.
+    Выдача считается вытесненной (``grant_superseded``), если по той же
+    должности и коду скилла существует более новая открытая версия.
+    """
+    if grant.status == GrantStatus.REVOKED:
+        return 'grant_revoked'
+    if grant.status == GrantStatus.ARCHIVED:
+        return 'grant_archived'
+    if grant.status not in OPEN_GRANT_STATUSES:
+        return f'grant_status_{grant.status}'
+    newer_open = SkillGrant.objects.filter(
+        position_id=grant.position_id, skill__code=grant.skill.code,
+        skill__version__gt=grant.skill.version,
+        status__in=OPEN_GRANT_STATUSES,
+    ).exclude(pk=grant.pk)
+    if newer_open.exists():
+        return 'grant_superseded'
+    return ''
+
+
+def _raise_reattestation_blocked(grant, code: str) -> None:
+    raise AttestationBlocked(
+        f'Реаттестация выдачи #{grant.pk} запрещена ({code}): историческая, '
+        'архивная, отозванная или вытесненная выдача не восстанавливается '
+        'реаттестацией; откат — только явным rollback_grant к версии с '
+        'действующим PASS S-35a.'
+    )
+
+
 def activate_grant(
     grant, *, run=None, actor=None, actor_label_override: str = '',
     reason: str = '', promote_grandfathered: bool = True,
+    allow_revoked: bool = False,
 ) -> SkillGrant:
     """Перевести pending/suspended (или активную attested) выдачу в active.
 
     Grandfathered-выдача автоматическим PASS не переписывается (S-33 baseline
     сохраняется); только явная реаттестация может заменить baseline.
+
+    Активация не понижает действующую версию: при наличии более новой
+    открытой выдачи по той же должности/коду → ``AttestationBlocked`` без
+    мутаций. ``REVOKED``-цель допустима только явному откату
+    (``allow_revoked=True``); архивная не активируется никогда.
     """
     with transaction.atomic():
         current = SkillGrant.objects.select_for_update().select_related(
             'position', 'skill',
         ).get(pk=grant.pk)
+        if current.status not in OPEN_GRANT_STATUSES and not (
+            allow_revoked and current.status == GrantStatus.REVOKED
+        ):
+            _raise_reattestation_blocked(
+                current,
+                'grant_revoked' if current.status == GrantStatus.REVOKED
+                else ('grant_archived' if current.status == GrantStatus.ARCHIVED
+                      else f'grant_status_{current.status}'),
+            )
         if (
             current.status == GrantStatus.ACTIVE
             and current.attestation_status == GrantAttestationStatus.GRANDFATHERED
@@ -316,11 +365,21 @@ def activate_grant(
             raise AttestationBlocked('eval_ref выдачи не совпадает с eval_ref утверждённой версии скилла.')
         if run is not None and getattr(run, 'status', '') != 'pass':
             raise AttestationBlocked('Активация выдачи возможна только по EvalRun PASS S-35a.')
+        newer_open = list(
+            SkillGrant.objects.select_for_update().select_related('skill').filter(
+                position_id=current.position_id, skill__code=current.skill.code,
+                skill__version__gt=current.skill.version,
+                status__in=OPEN_GRANT_STATUSES,
+            ).exclude(pk=current.pk)
+        )
+        if newer_open:
+            _raise_reattestation_blocked(current, 'grant_superseded')
         now = timezone.now()
         label = (actor_label_override or actor_label(actor) or 'system:eval')[:150]
         others = list(
             SkillGrant.objects.select_for_update().filter(
                 position_id=current.position_id, skill__code=current.skill.code,
+                skill__version__lte=current.skill.version,
                 status__in=[GrantStatus.ACTIVE, GrantStatus.SUSPENDED, GrantStatus.PENDING],
             ).exclude(pk=current.pk).select_related('skill')
         )
@@ -431,6 +490,9 @@ def evaluate_grant(
     from institute.domain.services.eval_harness import verify_eval_run
 
     grant = SkillGrant.objects.select_related('position', 'skill').get(pk=grant.pk)
+    block = reattestation_block_reason(grant)
+    if block:
+        _raise_reattestation_blocked(grant, block)
     company_id = company_id or company_id_for_grant(grant)
     provider = company_provider(company_id)
     catalog_dir = getattr(settings, 'INSTITUTE_EVAL_CATALOG_DIR', '') or None
@@ -589,6 +651,8 @@ def on_eval_run(run) -> None:
         )
     )
     for grant in grants:
+        if reattestation_block_reason(grant):
+            continue
         company_id = company_id_for_grant(grant)
         provider = company_provider(company_id) or run_provider
         ok, _reasons = _all_models_pass(grant, provider, catalog_dir)
