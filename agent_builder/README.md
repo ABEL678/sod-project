@@ -761,6 +761,289 @@ worker_lost, свежий running, beat), `test_run_company.py` (5: компан
 Fake-LLM/инструменты — `tests/service_helpers.py` (`fake_llm`, `FakeTool`,
 `registry_with`); сеть не используется.
 
+## Внутренний API, права и изоляция (волна 6)
+
+`agent_builder/api/` — внутренний JSON API конструктора, префикс `/agent-builder/api/`.
+Тонкие вьюхи (DRF `APIView`, `SessionAuthentication` + CSRF, `@login_required`) поверх
+сервисов `agent_builder/services/` (`graphs.py`, `runs.py`, `queries.py`). Ни один
+эндпоинт не вызывает LLM/инструменты синхронно и не содержит бизнес-логики: запуск
+ставится в Celery только сервисом `create_run`/`resume_run` через `transaction.on_commit`.
+Слои: `api/base.py` (права/сессия/конверт), `api/errors.py` (формат ошибок),
+`api/serializers.py` (вход DRF-сериализаторами, выход — сборщики dict), `api/graphs.py`
+и `api/runs.py` (вьюхи), маршруты — `agent_builder/urls.py`.
+
+### Аутентификация, сессия и CSRF
+
+- все эндпоинты — `@login_required`: аноним → 302 на `/login/?next=...`, данные не отдаются;
+- `SessionAuthentication`: `POST` требует CSRF (cookie `csrftoken` + заголовок
+  `X-CSRFToken`); без токена → 403 в общем конверте ошибок;
+- API только для UI СОД (сессия); токены `external_api` не используются; throttle отключён.
+
+### Роли и изоляция компаний
+
+Компания берётся **ТОЛЬКО** из `request.user.userprofile.company`; `company_id`/`company`
+в теле или query игнорируются. Все выборки фильтруются по компании: чужой id графа,
+версии, запуска, события → **404** без раскрытия существования.
+
+| Роль | Чтение графов/версий/validate/экспорта/запусков/событий/трассы | Создание графа/версии, импорт, запуск, cancel, resume |
+|---|---|---|
+| `admin`, `gip` | да | да |
+| `developer`, `viewer`, `manager`, `normocontrol`, `checker` | да | 403 `permission_denied` |
+| `contractor`, `customer`, `group_leader` и прочие роли | 403 | 403 |
+| нет профиля или компании (включая суперпользователя) | 403 | 403 |
+
+- проект привязки графа (создание/импорт) — только своей компании: чужой → 403
+  `project_forbidden`, несуществующий → 404 `project_not_found`; граф/версия не меняются;
+- `POST /validate/` доступен ролям чтения (в БД не пишет);
+- суперпользователь без компании из профиля доступа не имеет (как `ai_settings`).
+
+### Формат ошибок
+
+Все ошибки — JSON `{"code": str, "message": str, "issues": [...]}` (`issues` всегда
+список). У ошибок валидации графа `issues` — доменные замечания
+`{"severity", "code", "message", "node_id", "path"}` (+ необязательные `edge_id`, `nodes`);
+у 400 `invalid_request` — замечания с `path` = поле запроса и `code: "invalid_field"`.
+
+```json
+{"code": "invalid_graph", "message": "Граф не прошёл валидацию: Граф не содержит узла start.",
+ "issues": [{"severity": "error", "code": "missing_start", "message": "Граф не содержит узла start.",
+             "node_id": null, "path": "nodes"}]}
+```
+
+| `code` | HTTP | Когда |
+|---|---|---|
+| `invalid_request` | 400 | тело не JSON-объект / неверные поля запроса (`issues` с `path`) |
+| `invalid_json` | 400 | синтаксическая ошибка JSON тела |
+| `invalid_filter` | 400 | неверный `?status=` / `?graph=` |
+| `permission_denied` | 403 | нет профиля/компании, роль без прав, CSRF |
+| `project_forbidden` / `project_not_found` | 403 / 404 | проект другой компании / не найден |
+| `graph_not_found` | 404 | граф не найден или чужой |
+| `graph_version_not_found` | 404 | версия не найдена или чужая |
+| `run_not_found` | 404 | запуск не найден или чужой |
+| `version_conflict` | 409 | `base_version` ≠ текущей версии графа (версия не создаётся) |
+| `run_terminal` | 409 | отмена терминального запуска (без изменений) |
+| `run_not_paused` | 409 | `resume` не для `paused_human` |
+| `human_timeout` | 409 | истёк `approval_timeout_ms` — запуск переведён в `failed`/`human_timeout` |
+| `invalid_human_decision` | 422 | некорректное решение (например `edit` без `data`) |
+| `invalid_graph` | 422 | граф не прошёл `validate_graph` (создание/версия/импорт/запуск; `issues`) |
+| `not_found` / `method_not_allowed` / `not_authenticated` | 404 / 405 / 401 | DRF-уровень |
+| `human_timeout` / `run_error` и др. из `RunServiceError` | по `http_status` | ошибки сервисов транслируются как есть |
+
+### Эндпоинты
+
+| Метод и путь | Роль | Тело / параметры | Успех |
+|---|---|---|---|
+| `GET /agent-builder/api/graphs/` | чтение | `?company_id=` игнорируется | 200 `{graphs: [...], count}` |
+| `POST /agent-builder/api/graphs/` | admin/gip | `{name, description?, mode?, project?, graph}` | 201 `{graph, version}` (версия 1) |
+| `GET /agent-builder/api/graphs/<id>/` | чтение | — | 200 `{graph, current_version, versions: [...]}` |
+| `GET /agent-builder/api/graphs/<id>/versions/` | чтение | — | 200 `{graph_id, versions: [...], count}` |
+| `POST /agent-builder/api/graphs/<id>/versions/` | admin/gip | `{graph_json, base_version}` | 201 `{graph, version}`; 409 `version_conflict` |
+| `GET /agent-builder/api/graphs/<id>/versions/<n>/` | чтение | — | 200 `{version: {version, graph_id, graph_json, created_at, created_by}}` |
+| `POST /agent-builder/api/validate/` | чтение | `{graph_json}` | 200 `{is_valid, issues: [...]}` |
+| `GET /agent-builder/api/graphs/<id>/export/` | чтение | `?version=N` (по умолчанию последняя) | 200 документ графа + `name`, `version`, `graph_id`, `exported_at` |
+| `POST /agent-builder/api/import/` | admin/gip | `{graph, target_graph_id?, base_version?, project?, name?}` | 201 `{graph, version, created}` |
+| `GET /agent-builder/api/runs/` | чтение | `?status=` , `?graph=<id>` (оба опциональны) | 200 `{runs: [...], count}` |
+| `POST /agent-builder/api/runs/` | admin/gip | `{graph_version}` или `{graph, version}`, `input` (объект) | 201 `{run}`; невалидный граф → 422, чужой → 404 |
+| `GET /agent-builder/api/runs/<id>/` | чтение | — | 200 `{run}` |
+| `POST /agent-builder/api/runs/<id>/cancel/` | admin/gip | `{}` | 200 `{run}` (активный → `cancelled`); терминальный → 409 `run_terminal` |
+| `POST /agent-builder/api/runs/<id>/resume/` | admin/gip | `{decision: approve/reject/edit, data?, comment?}` | 200 `{run}`; не `paused_human` → 409 `run_not_paused`; `edit` без `data` → 422 |
+| `GET /agent-builder/api/runs/<id>/events/` | чтение | `?after_seq=N` (по умолчанию 0), `?limit=K` (1..500, по умолчанию 100) | 200 `{run_id, status, is_terminal, events: [...], next_after_seq, has_more}` |
+| `GET /agent-builder/api/runs/<id>/trace/` | чтение | — | 200 `{run, spans: [...], events: [...], summary}` |
+
+### Графы, версии, validate, импорт/экспорт
+
+- `graph` / `graph_json` — документ `schema_version: 1` (канонические поля `id`, `name`,
+  `mode`, `nodes`, `edges`, `settings`; см. раздел «Доменная модель графа»). При
+  создании/сохранении/импорте документ проверяется `validate_graph`: любая ошибка →
+  422 `invalid_graph` с `issues`, запись не создаётся; предупреждения не блокируют.
+  Хранится результат `normalize_graph` (безопасные значения лимитов подставлены).
+  Секрет в узле → `secret_in_graph` (422), граф не сохраняется.
+- `POST .../graphs/`: `name` — имя графа (до 255), `mode` — `workflow`/`agent`/`multi-agent`
+  (по умолчанию `workflow`), `project` — id проекта своей компании; создаётся граф и
+  **первая версия (1)** в одной транзакции.
+- `POST .../graphs/<id>/versions/`: `base_version` — номер текущей версии, которую видел
+  клиент (для графа без версий — 0). Несовпадение → 409 `version_conflict`, версия не
+  создаётся. Успех → версия `current+1` (монотонно, `uniq (graph, version)`), старые
+  версии неизменны; `name`/`mode` графа обновляются из документа.
+- `export`: документ = сохранённый `graph_json` + `name` графа, `version` (номер
+  экспортируемой версии), `graph_id`, `exported_at`; импортируется обратно без потерь.
+- `import`: `graph` — документ (как у export; `version`/`graph_id`/`exported_at`
+  игнорируются). Без `target_graph_id` → новый граф компании с версией 1 (`created: true`,
+  имя — `name` параметра или из документа). С `target_graph_id` → новая версия этого
+  графа (`created: false`): `base_version`, если задан, сверяется (несовпадение → 409);
+  если не задан — версия добавляется к текущей. Импорт **атомарный**: любая ошибка
+  структуры/версии/валидации/проекта откатывает транзакцию — графы и версии не меняются.
+
+### Запуски
+
+- `POST .../runs/`: версия — `graph_version` (pk) либо `graph` + `version` (номер).
+  Чужая/несуществующая версия → 404 `graph_version_not_found`; невалидный граф → 422
+  `invalid_graph` (повторная `validate_graph` в `create_run`), запуск не создаётся;
+  `input` — JSON-объект (по умолчанию `{}`). Создаётся `AgentRun(status='queued')`
+  компанией пользователя; `created_by` — пользователь. Постановка
+  `agent_builder.tasks.execute_run.delay(run.pk)` — только сервисом через
+  `transaction.on_commit`, в HTTP-запросе задача не исполняется (eager-тесты мокают
+  `delay`). Проект запуска — проект графа (API-параметра проекта нет).
+- `GET .../runs/`: только своя компания, новые сверху; `?status=` — значение из
+  `AgentRun.Status` (иначе 400 `invalid_filter`); `?graph=<id>` — граф своей компании
+  (чужой/неизвестный → 404 `graph_not_found`).
+- `cancel`: активный (`queued`/`running`/`paused_human`) → `cancelled`,
+  `cancel_requested=true`, `finished_at`, событие `run.finished`; терминальный → 409
+  `run_terminal` без изменений.
+- `resume`: только `paused_human` (иначе 409 `run_not_paused`); `approve`/`edit` →
+  `running` и новая задача через `on_commit`; `reject` → `failed`/`human_rejected`;
+  истёкший таймаут → 409 `human_timeout` (запуск `failed/human_timeout`); `decision` —
+  `approve`/`reject`/`edit` (иное → 400 `invalid_request`), `edit` без `data` → 422
+  `invalid_human_decision` без изменений.
+
+### События по курсору и трасса
+
+- `GET .../runs/<id>/events/?after_seq=N&limit=K`: события запуска с `seq > N` по
+  возрастанию `seq` (без пропусков и дублей), не более `K` (1..500, по умолчанию 100).
+  Ответ: `{run_id, status, is_terminal, events: [{seq, type, payload, created_at}],
+  next_after_seq, has_more}`; `next_after_seq` — `seq` последнего события порции или
+  сам курсор, если порция пуста; `has_more` — есть ли ещё события. Повтор с тем же
+  курсором идемпотентен; `status`/`is_terminal` — текущий статус запуска. `payload`
+  маскируется на чтении (`mask_secrets`, строки ≤1000). `after_seq < 0`, `limit` вне
+  1..500, нечисловые значения → 400 `invalid_request`.
+- `GET .../runs/<id>/trace/`: `{run, spans, events, summary}`. `run` — метаданные
+  запуска (`id, status, is_terminal, graph_id, graph_version, project, created_by,
+  error_code, error_message, tokens_in, tokens_out, cost_estimate, cancel_requested,
+  created_at, started_at, finished_at`); **`input`/`output` и тексты LLM в трассу не
+  входят** (они — в `GET .../runs/<id>/`). `spans` — `{id, parent_id, node_id, kind,
+  name, status, started_at, ended_at, duration_ms, model, tokens_in, tokens_out, meta}`
+  (по `started_at`, `id`); `meta` и `payload` событий маскируются на чтении
+  (`mask_secrets`, ≤1000). `summary` — `{tokens_in, tokens_out, duration_ms,
+  cost_estimate, spans_count, events_count}`. Тексты промптов/ответов LLM не хранятся
+  (только модель/токены/длительность), сырые секреты в ответ не попадают.
+
+### Примеры curl
+
+```bash
+BASE=http://127.0.0.1:8000/agent-builder/api
+# 1. Вход и CSRF-токен (сессионная cookie СОД; вход — обычная форма /login/)
+curl -c cookies.txt -b cookies.txt http://127.0.0.1:8000/login/ -o login.html
+CSRF=$(grep csrftoken cookies.txt | awk '{print $7}')
+curl -c cookies.txt -b cookies.txt -X POST http://127.0.0.1:8000/login/ \
+  -d "username=admin&password=secret&csrfmiddlewaretoken=$CSRF"
+CSRF=$(grep csrftoken cookies.txt | awk '{print $7}')
+api_get()  { curl -s -b cookies.txt "$BASE$1"; }
+api_post() { curl -s -b cookies.txt -H "X-CSRFToken: $CSRF" \
+  -H "Content-Type: application/json" -X POST -d "$2" "$BASE$1"; }
+```
+
+```bash
+# 2. Список графов своей компании
+api_get /graphs/
+# → 200 {"graphs": [], "count": 0}
+
+# 3. Создать граф с первой версией (admin/gip)
+api_post /graphs/ '{"name":"Чат-бот поддержки","mode":"workflow","graph":{
+  "schema_version":1,"id":"g1","name":"Чат-бот поддержки","mode":"workflow",
+  "nodes":[{"id":"start_1","type":"start","data":{}},
+           {"id":"llm_1","type":"llm","data":{"model":"GigaChat-2","prompt":"Ответь на вопрос пользователя"}},
+           {"id":"end_1","type":"end","data":{}}],
+  "edges":[{"id":"e1","source":"start_1","target":"llm_1"},
+           {"id":"e2","source":"llm_1","target":"end_1"}],
+  "settings":{"max_steps":20,"max_tokens":100000,"timeout_ms":60000,"retries":1}}}'
+# → 201 {"graph": {"id": 1, "name": "Чат-бот поддержки", "mode": "workflow", "project": null,
+#                  "current_version": 1, "versions_count": 1, ...},
+#        "version": {"version": 1, "created_at": "...", "created_by": "admin"}}
+
+# 4. Детали графа: текущая версия и список версий
+api_get /graphs/1/
+
+# 5. Валидация без сохранения (любая роль чтения)
+api_post /validate/ '{"graph_json":{"schema_version":1,"id":"g1","name":"x","mode":"workflow",
+  "nodes":[{"id":"llm_1","type":"llm","data":{"model":"m","prompt":"p"}},{"id":"end_1","type":"end","data":{}}],
+  "edges":[{"id":"e1","source":"llm_1","target":"end_1"}],"settings":{}}}'
+# → 200 {"is_valid": false, "issues": [{"severity": "error", "code": "missing_start",
+#        "message": "Граф не содержит узла start.", "node_id": null, "path": "nodes"}]}
+
+# 6. Новая версия с base_version (несовпадение → 409, версия не создаётся)
+api_post /graphs/1/versions/ '{"base_version": 1, "graph_json": { ...документ с изменённым prompt... }}'
+# → 201 {"graph": {..., "current_version": 2, "versions_count": 2}, "version": {"version": 2, ...}}
+api_post /graphs/1/versions/ '{"base_version": 1, "graph_json": { ... }}'
+# → 409 {"code": "version_conflict",
+#        "message": "Конфликт версий: base_version=1, текущая версия графа — 2.", "issues": []}
+
+# 7. Экспорт и импорт (экспорт — документ с name/version; импорт атомарный)
+api_get /graphs/1/export/
+# → 200 {"schema_version": 1, "id": "g1", "name": "Чат-бот поддержки", "mode": "workflow",
+#        "nodes": [...], "edges": [...], "settings": {...}, "version": 2, "graph_id": 1,
+#        "exported_at": "2026-12-25T10:00:00+00:00"}
+api_post /import/ '{"graph": { ...документ экспорта... }, "target_graph_id": 1, "base_version": 2}'
+# → 201 {"graph": {..., "current_version": 3, "versions_count": 3}, "version": {"version": 3, ...}, "created": false}
+api_post /import/ '{"graph": { ...документ... }, "project": 999}'
+# → 404 {"code": "project_not_found", ...} (графы/версии не изменились)
+```
+
+```bash
+# 8. Создать запуск версии (admin/gip): graph_version (pk) или graph+version
+api_post /runs/ '{"graph_version": 3, "input": {"query": "Как оформить заявку?"}}'
+# → 201 {"run": {"id": 10, "status": "queued", "graph_id": 1, "graph_version": 3,
+#                "input": {"query": "Как оформить заявку?"}, "output": {}, "error_code": "",
+#                "tokens_in": 0, "tokens_out": 0, "cost_estimate": null, ...}}
+# Невалидный граф: → 422 {"code": "invalid_graph", "issues": [ ... ]}; запуск не создаётся.
+# Чужая версия: → 404 {"code": "graph_version_not_found", "message": "Версия графа не найдена.", "issues": []}
+
+# 9. Список запусков с фильтрами и детали
+api_get "/runs/?status=queued&graph=1"
+api_get /runs/10/
+
+# 10. События по курсору: порциями, после последнего seq — пусто
+api_get "/runs/10/events/?after_seq=0&limit=50"
+# → 200 {"run_id": 10, "status": "running", "is_terminal": false,
+#        "events": [{"seq": 1, "type": "run.started", "payload": {}, "created_at": "..."}],
+#        "next_after_seq": 1, "has_more": false}
+api_get "/runs/10/events/?after_seq=1&limit=50"
+# → 200 {"run_id": 10, "status": "running", "is_terminal": false, "events": [],
+#        "next_after_seq": 1, "has_more": false}
+
+# 11. Трасса: спаны, события, итог; метаданные и payload маскированы
+api_get /runs/10/trace/
+# → 200 {"run": {"id": 10, "status": "running", "is_terminal": false, "tokens_in": 0, ...},
+#        "spans": [{"id": 1, "parent_id": null, "node_id": "start_1", "kind": "node",
+#                   "name": "start", "status": "ok", "duration_ms": 1,
+#                   "meta": {"node_type": "start", "node_status": "ok"}, ...}],
+#        "events": [{"seq": 1, "type": "run.started", "payload": {}, ...}],
+#        "summary": {"tokens_in": 0, "tokens_out": 0, "duration_ms": 5, "cost_estimate": null,
+#                    "spans_count": 1, "events_count": 1}}
+
+# 12. Отмена и HITL-решение
+api_post /runs/10/cancel/ '{}'
+# → 200 {"run": {"id": 10, "status": "cancelled", "cancel_requested": true, ...}}
+api_post /runs/10/cancel/ '{}'
+# → 409 {"code": "run_terminal", "message": "Нельзя отменить запуск в терминальном статусе 'cancelled'.",
+#        "issues": []}
+api_post /runs/10/resume/ '{"decision": "approve", "comment": "ок"}'
+# → 409 {"code": "run_not_paused", "message": "Возобновить можно только запуск в paused_human ...", "issues": []}
+# Для paused_human: approve/edit → 200 {"run": {"status": "running", ...}};
+# reject → 200 {"run": {"status": "failed", "error_code": "human_rejected", ...}};
+# edit без data → 422 {"code": "invalid_human_decision", ...}.
+```
+
+**Проверка примеров.** Сценарий выше (список → создание → детали → validate → версия →
+409 → export/import → запуск с замоканной Celery-задачей → список/детали → события →
+трасса → cancel → 409 → resume 409) воспроизведён через Django test client на тестовой
+БД в `agent_builder/tests/test_api_docs_examples.py`; там же — проверка, что README
+содержит все маршруты. Локальный `runserver` не поднимался, dev-база `sod` не
+затрагивалась (тесты Django создают и удаляют `test_*`-БД).
+
+### Тесты волны 6
+
+`test_api_graphs.py` (6.1: список/создание/детали/версии/validate/экспорт/импорт,
+409, атомарность импорта, 422/400 с issues), `test_api_permissions.py` (6.2: матрица
+всех ролей, подмена `company_id`, чужие id → 404, аноним → 302 без данных,
+суперпользователь без компании → 403, CSRF), `test_api_runs.py` (6.3: создание по
+версии и по графу+версии, фильтры, cancel/resume, 403/404/409/422 без записи/изменений),
+`test_api_events.py` (6.4: порции без пропусков/дублей, идемпотентность курсора,
+`next_after_seq`/`has_more`, терминальный статус, маскирование payload/meta, отсутствие
+текстов LLM), `test_api_thin.py` (6.5: HTTP-запрос не вызывает LLM-фабрику/инструменты,
+`delay` — только через `on_commit`), `test_api_structure.py` (5.12: ≤800 строк и тонкие
+`tasks.py`/`api/*.py` по AST), `test_api_docs_examples.py` (6.6: сценарий README).
+Помощники — `tests/api_helpers.py` (`APITestBase`: компании A/B, мок `execute_run.delay`).
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
