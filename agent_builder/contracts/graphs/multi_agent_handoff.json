@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": null,
+  "name": "multi-agent: handoff coordinator → executor",
+  "mode": "multi-agent",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 60, "y": 120}
+    },
+    {
+      "id": "coordinator",
+      "type": "llm",
+      "data": {
+        "model": "fake-model",
+        "prompt": "Ты координатор. Передай задачу исполнителю по порту task.",
+        "tools": [],
+        "handoffs": [
+          {"target": "executor", "port": "task", "label": "Передать задачу", "condition": ""}
+        ],
+        "max_steps": 20,
+        "max_tokens": 50000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 300, "y": 120}
+    },
+    {
+      "id": "executor",
+      "type": "llm",
+      "data": {
+        "model": "fake-model",
+        "prompt": "Ты исполнитель. Выполни переданную задачу и заверши работу.",
+        "tools": [],
+        "handoffs": [],
+        "max_steps": 20,
+        "max_tokens": 50000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 540, "y": 120}
+    },
+    {
+      "id": "end",
+      "type": "end",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 780, "y": 120}
+    }
+  ],
+  "edges": [
+    {"id": "e_start_coordinator", "source": "start", "target": "coordinator", "condition": null, "label": null},
+    {"id": "e_coordinator_executor", "source": "coordinator", "target": "executor", "condition": null, "label": null},
+    {"id": "e_executor_end", "source": "executor", "target": "end", "condition": null, "label": null}
+  ],
+  "settings": {
+    "max_steps": 20,
+    "max_tokens": 100000,
+    "timeout_ms": 60000,
+    "retries": 1,
+    "max_handoffs": 5,
+    "max_cost": null,
+    "stop_rule": null
+  }
+}

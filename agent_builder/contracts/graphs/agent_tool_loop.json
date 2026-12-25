@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": null,
+  "name": "agent: инструмент → finish",
+  "mode": "agent",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 60, "y": 120}
+    },
+    {
+      "id": "agent",
+      "type": "llm",
+      "data": {
+        "model": "fake-model",
+        "prompt": "Ты агент. Используй инструмент calculator и заверши работу ответом.",
+        "system_prompt": "Отвечай кратко и по делу.",
+        "tools": ["calculator"],
+        "temperature": 0.2,
+        "max_steps": 10,
+        "max_tokens": 100000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 300, "y": 120}
+    },
+    {
+      "id": "end",
+      "type": "end",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 560, "y": 120}
+    }
+  ],
+  "edges": [
+    {"id": "e_start_agent", "source": "start", "target": "agent", "condition": null, "label": null},
+    {"id": "e_agent_end", "source": "agent", "target": "end", "condition": null, "label": null}
+  ],
+  "settings": {
+    "max_steps": 10,
+    "max_tokens": 100000,
+    "timeout_ms": 60000,
+    "retries": 1,
+    "max_handoffs": 5,
+    "max_cost": null,
+    "stop_rule": null
+  }
+}

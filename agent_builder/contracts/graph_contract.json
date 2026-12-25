@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "node_types": ["start", "llm", "tool", "router", "memory", "guardrail", "human-in-the-loop", "end"],
+  "modes": ["workflow", "agent", "multi-agent"],
+  "node_limit_keys": ["max_steps", "max_tokens", "timeout_ms", "retries"],
+  "settings": {
+    "max_steps": "number",
+    "max_tokens": "number",
+    "timeout_ms": "number",
+    "retries": "number",
+    "max_handoffs": "number",
+    "max_cost": "number|null",
+    "stop_rule": "stop-rule"
+  },
+  "node_data": {
+    "start": {"required": [], "fields": {}},
+    "llm": {
+      "required": ["model", "prompt"],
+      "fields": {
+        "model": "string",
+        "prompt": "string",
+        "system_prompt": "string",
+        "output_schema": "json-object",
+        "tools": "string[]",
+        "temperature": "number",
+        "handoffs": "handoff[]"
+      }
+    },
+    "tool": {
+      "required": ["tool_name", "input_schema"],
+      "fields": {
+        "tool_name": "string",
+        "input_schema": "json-object",
+        "dangerous": "boolean",
+        "requires_approval": "boolean",
+        "idempotent": "boolean",
+        "config": "json-object"
+      }
+    },
+    "router": {
+      "required": [],
+      "fields": {
+        "conditions": "string[]",
+        "default_edge": "string"
+      }
+    },
+    "memory": {
+      "required": ["key"],
+      "fields": {
+        "key": "string",
+        "operation": "enum:read|write|append"
+      }
+    },
+    "guardrail": {
+      "required": [],
+      "any_of": [["rule", "rules"]],
+      "fields": {
+        "rule": "string",
+        "rules": "string[]",
+        "stage": "enum:input|output|tool",
+        "action": "enum:block|mask"
+      }
+    },
+    "human-in-the-loop": {
+      "required": ["message"],
+      "fields": {
+        "message": "string",
+        "approval_timeout_ms": "number",
+        "options": "string[]"
+      }
+    },
+    "end": {"required": [], "fields": {}}
+  }
+}

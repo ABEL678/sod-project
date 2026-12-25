@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "id": null,
+  "name": "workflow: все типы узлов",
+  "mode": "workflow",
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 60, "y": 200}
+    },
+    {
+      "id": "guard",
+      "type": "guardrail",
+      "data": {
+        "rule": "injection_defense",
+        "stage": "input",
+        "action": "block",
+        "max_steps": 20,
+        "max_tokens": 100000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 220, "y": 200}
+    },
+    {
+      "id": "memory",
+      "type": "memory",
+      "data": {
+        "key": "session",
+        "operation": "write",
+        "max_steps": 20,
+        "max_tokens": 100000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 380, "y": 200}
+    },
+    {
+      "id": "tool",
+      "type": "tool",
+      "data": {
+        "tool_name": "calculator",
+        "input_schema": {"type": "object"},
+        "dangerous": false,
+        "requires_approval": false,
+        "idempotent": false,
+        "max_steps": 20,
+        "max_tokens": 100000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 540, "y": 200}
+    },
+    {
+      "id": "llm",
+      "type": "llm",
+      "data": {
+        "model": "fake-model",
+        "prompt": "Обработай результат инструмента: {{last_output}}",
+        "max_steps": 20,
+        "max_tokens": 100000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 700, "y": 200}
+    },
+    {
+      "id": "router",
+      "type": "router",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 860, "y": 200}
+    },
+    {
+      "id": "hitl",
+      "type": "human-in-the-loop",
+      "data": {
+        "message": "Подтвердить отправку?",
+        "options": ["approve", "edit", "reject"],
+        "approval_timeout_ms": 600000,
+        "max_steps": 20,
+        "max_tokens": 100000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": {"x": 1020, "y": 120}
+    },
+    {
+      "id": "end",
+      "type": "end",
+      "data": {"max_steps": 20, "max_tokens": 100000, "timeout_ms": 60000, "retries": 1},
+      "position": {"x": 1180, "y": 200}
+    }
+  ],
+  "edges": [
+    {"id": "e_start_guard", "source": "start", "target": "guard", "condition": null, "label": null},
+    {"id": "e_guard_memory", "source": "guard", "target": "memory", "condition": null, "label": null},
+    {"id": "e_memory_tool", "source": "memory", "target": "tool", "condition": null, "label": null},
+    {"id": "e_tool_llm", "source": "tool", "target": "llm", "condition": null, "label": null},
+    {"id": "e_llm_router", "source": "llm", "target": "router", "condition": null, "label": null},
+    {"id": "e_router_hitl", "source": "router", "target": "hitl", "condition": "score > 0.8", "label": "высокая оценка"},
+    {"id": "e_router_end", "source": "router", "target": "end", "condition": "default", "label": "иначе"},
+    {"id": "e_hitl_end", "source": "hitl", "target": "end", "condition": null, "label": null}
+  ],
+  "settings": {
+    "max_steps": 20,
+    "max_tokens": 100000,
+    "timeout_ms": 60000,
+    "retries": 1,
+    "max_handoffs": 5,
+    "max_cost": null,
+    "stop_rule": null
+  }
+}
