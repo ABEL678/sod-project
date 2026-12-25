@@ -1150,6 +1150,112 @@ Vitest: `src/graph/reducer.test.ts` (29), `src/graph/defaults.test.ts` (9),
 
 **Тесты 7.6–7.8 (Vitest, fetch замокан).** `src/inspector/NodeInspector.test.tsx` (16: поля всех 8 типов, patch-и `prompt`/`model`/флагов/лимитов, подсветка `data.model` и серверного `data.prompt`, невалидный JSON `input_schema`, viewer), `src/canvas/InspectorValidation.test.tsx` (5: выбор узла → инспектор, `prompt` → dirty, очистка `model` → локальная ошибка + блокировка сохранения, отрицательный лимит, debounce `POST /validate/` с телом и CSRF + разметка поля/узла, сетевая ошибка), `src/canvas/GraphPersistence.test.tsx` (8: успешное сохранение и сброс dirty, состав запроса, черновик без CSRF, сетевая ошибка и 422, 409 — обе ветки, восстановление/отказ от черновика), `src/canvas/GraphTransfer.test.tsx` (6: экспорт файла с именем/версией и содержимым, битый JSON / неизвестный тип / локальная ошибка / серверный 422 — граф не изменён, успешный импорт — новая версия и dirty=false), `src/island/transfer.test.ts` (11), `src/graph/draft.test.ts` (7, включая `restoreDraft`). Итого 14 файлов, 178 тестов (125 прежних сохранены). Не покрыто автотестами: ручной сценарий в реальном браузере (скачивание через нативный диалог, выбор файла), точные тайминги debounce; Django-тесты не добавлялись.
 
+## Библиотека шаблонов и группы multi-agent (волна 7, шаги 7.9–7.10)
+
+**Шаблоны (7.9).** Данные — `frontend/agent-builder/src/templates/data/*.json`
+(канонические документы `schema_version: 1`, позиции узлов заданы; единственный
+источник для UI и Django-теста): «Чат-бот поддержки» (`support-bot.json`, режим
+`agent`, llm с `tools: []`, start → llm → end), «RAG-агент» (`rag-agent.json`,
+режим `agent`, start → guardrail `injection_defense`/`input` → llm с
+`tools: ["search_project_documents"]` → end), «Подтверждение человеком»
+(`human-approval.json`, режим `workflow`, start → llm → human-in-the-loop →
+tool `http_request` с `dangerous: true`, `requires_approval: true` → end; HITL
+стоит до опасного инструмента). Модуль `src/templates/library.ts`:
+`GRAPH_TEMPLATES` (`id`, `title`, `description`, `graph`), `findTemplate`,
+`buildTemplateImportPayload(template)` → `{graph, name}` — **без**
+`target_graph_id`/`base_version`. Компонент `src/templates/TemplateLibrary.tsx`
+— кнопка «Шаблоны» в тулбаре (только `canWrite`; `aria-expanded`,
+`aria-controls`) и панель `role="region"` со списком шаблонов (название, режим,
+описание, кнопка «Применить шаблон «…»»), `data-testid`: `template-library-toggle`,
+`template-library`, `template-<id>`, `template-apply-<id>`, `template-error`,
+`template-dirty-dialog`. Поток: без несохранённых изменений — сразу
+`POST config.api.import` с `{graph: <документ шаблона>, name: <название>}`;
+сервер создаёт **новый граф** компании с версией 1 (`created: true`,
+`graph.id` ответа), затем редактор переходит на `graphEditUrl(config.api.graph,
+newId)` = `/agent-builder/graphs/<newId>/edit/` (`island/api.ts`; для тестов
+`GraphEditor` принимает `onNavigate`, по умолчанию `window.location.assign`).
+Открытый граф и его версии не затрагиваются: `POST versions` не вызывается,
+`replaceGraph` не делается, dirty-флаг и правки остаются как были. При
+`state.dirty` выбор шаблона открывает `role="alertdialog"`
+(`template-dirty-dialog`): «Сохранить и применить» — `POST versions` открытого
+графа с `base_version = version ?? 0` (успех → `markSaved`/`savedInfo` как при
+обычном сохранении), затем импорт шаблона; ошибка сохранения → сообщение в
+`template-error` (с `issues` для 422), импорт не вызывается; «Отменить» —
+диалог закрывается, ничего не меняется; «Продолжить без сохранения» — импорт
+шаблона без сохранения. Ошибка импорта (422 `invalid_graph`, 409, сеть) →
+`template-error`, граф редактора не меняется, перехода нет. CSRF — только
+заголовком `X-CSRFToken`. `ImportPayload` в `island/api.ts`:
+`target_graph_id?`/`base_version?`/`name?` необязательны (без `target_graph_id`
+— новый граф; с ним — новая версия, поведение шага 7.8 сохранено).
+
+**Multi-agent группы и handoff-порты (7.10).** Контракт: у llm-узла в режиме
+`multi-agent` обязателен `data.handoffs` — список `"<id получателя>"` или
+`{target|to, port?, label?, condition?}` (`graph_schema.py`,
+`domain/validation/fields.py`; рантайм принимает `to`, валидатор — `target`).
+`src/graph/handoffs.ts` (чистые функции): `parseHandoffDeclaration`,
+`declaredHandoffs` (битые элементы пропускаются, дубли target+port убираются),
+`findHandoffDeclaration`, `handoffHandleId({target, port})` →
+`handoff:<encodeURIComponent(target)>:<encodeURIComponent(port ?? '')>`,
+`parseHandoffHandleId`, `formatHandoffsText`/`parseHandoffsText` — текст
+инспектора `получатель | порт | подпись | условие` (по строке на порт).
+Визуально: `src/canvas/AgentNode.tsx` для `llm` в `multi-agent` (флаг
+`data.isMultiAgent` добавляется только в `flowNodes` представления, в store и
+JSON не пишется) рисует группу-контейнер `agent-node--group`: заголовок
+«Агент · LLM», id, модель, список `li.agent-node__port`
+(`data-testid="handoff-port-<agent>-<target>[-<port>]"`, `data-handoff-target`,
+`data-handoff-port`), пустое состояние «Handoff-порты не объявлены». Ручки
+React Flow: вход `in`, выход `out` (finish/обычные связи) и по source-ручке
+`handoff:<target>:<port>` на каждый объявленный порт; id ручек — только
+представление холста. `src/canvas/flowMapping.ts::toFlowEdges` (вынесено из
+`GraphEditor` вместе с `exportGraphFile`/`importGraphFromFile` в
+`src/canvas/transferActions.ts`, чтобы `GraphEditor.tsx` оставался ≤ 800 строк)
+для связи агент → агент в `multi-agent` ставит `sourceHandle` объявленного
+порта. Инспектор (`NodeInspector.tsx`): у llm в `multi-agent` поле
+«Handoff-порты (получатель | порт | подпись | условие)» (textarea,
+`data.handoffs`), ошибки — по `path = data.handoffs…`; узел-группа показывает
+порты и для viewer. Валидация связей (`graph/edges.ts::validateConnection` и
+`createEdgeFromConnection`/`reconnectEdgeLogic`/`updateEdgeFields` с
+`options.mode`): в `multi-agent` связь llm → llm — handoff и допустима только
+к получателю из `data.handoffs` источника; коды отказа с причиной:
+`handoff_not_declared` (получатель/порт не объявлен; сообщение называет узлы и
+`data.handoffs`), `handoff_port_mismatch` (ручка объявлена для другого
+агента/порта), `handoff_to_non_agent` (порт handoff к узлу не llm). Связи
+start → агент, агент → end и агент → не-агент по `out` проверяются как
+раньше; вне `multi-agent` правила handoff не применяются. Локальная валидация
+`graph/localValidation.ts` (зеркало сервера): llm в `multi-agent` без списка
+`handoffs` → `missing_required_field` `data.handoffs`; битый элемент →
+`invalid_handoff` `data.handoffs[i]`; несуществующий target →
+`invalid_handoff` `data.handoffs[i].target`; ребро llm → llm без объявления →
+`handoff_not_declared` (`node_id` источника, `path = data.handoffs`) — ошибка
+блокирует сохранение. Сериализация: `handoffs` живут только в `data` узла;
+`issueLevel`, `isMultiAgent`, `selected`, id ручек в `graph_json` не попадают
+(round-trip graph → JSON → graph проверен). Серверная валидация multi-agent
+графов не менялась (правок бэкенда, кроме теста, нет).
+
+**Тесты 7.9–7.10.** Vitest: `src/templates/library.test.ts` (8: состав,
+режимы, валидность локальным валидатором, структура RAG/HITL/чат-бота,
+round-trip JSON, payload без `target_graph_id`), `src/canvas/TemplateLibrary.test.tsx`
+(10, jsdom, fetch замокан: диалог при dirty, «Отменить», «Продолжить без
+сохранения» — один POST `/import/` с документом шаблона и без
+`target_graph_id`, открытый граф/dirty не меняются, переход на URL нового
+графа; «Сохранить и применить» — порядок versions → import; ошибки
+сохранения и импорта 422; без правок — сразу импорт; viewer без кнопки;
+клавиатурный Enter), `src/graph/handoffs.test.ts` (20: разбор объявлений,
+id ручек, round-trip текста инспектора, все коды отказов handoff-связей,
+reconnect/updateEdgeFields, локальная валидация, сериализация reducer-ом и
+round-trip JSON без служебных полей), `src/canvas/MultiAgentGroups.test.tsx`
+(7, jsdom: группы и ручки, пустые порты, не-группы в workflow/agent,
+инспектор правит `handoffs` и группа обновляется, ошибки локальной валидации
+блокируют сохранение, экспорт → JSON → повторное открытие). Django:
+`agent_builder/tests/test_template_library.py` (5: обязательные шаблоны,
+валидность `validate_graph` без ошибок и предупреждений + `normalize_graph`,
+режимы, RAG-инструмент и ограждение, HITL перед опасным инструментом).
+Итого Vitest 18 файлов, 223 теста (178 прежних сохранены); Django 629 тестов
+OK. Не покрыто автотестами: реальный браузер (перетаскивание провода от
+конкретной handoff-ручки — правила и ручки проверены в jsdom/чистыми
+функциями), реальный серверный импорт шаблона в браузере, визуальный вид
+панели на разных ширинах.
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
