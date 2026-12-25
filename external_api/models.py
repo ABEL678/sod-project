@@ -40,6 +40,26 @@ class ApiToken(models.Model):
             "backlog:sync",
             "Приём состава работ и оценок нормо-часов (К1 вниз)",
         )
+        # К7 «Конструктор агентов» (волна 2.1A, docs/SPINE_CONTRACTS_K7_AGENT_BUILDER.md):
+        # внешний доступ ГИП-Ассистента к конструктору агентов СОД. Значения
+        # утверждены design.md §1 (gip-agent-builder-integration); компания —
+        # из токена, проект — по реестру external_id.
+        AGENT_READ = (
+            "agent:read",
+            "Конструктор агентов: чтение графов, шаблонов, запусков и трассы (К7)",
+        )
+        AGENT_WRITE = (
+            "agent:write",
+            "Конструктор агентов: создание/изменение графов и валидация (К7)",
+        )
+        AGENT_RUN = (
+            "agent:run",
+            "Конструктор агентов: запуск и отмена запусков (К7)",
+        )
+        AGENT_RESUME = (
+            "agent:resume",
+            "Конструктор агентов: решения HITL — resume/approve/reject/edit (К7)",
+        )
 
     company = models.ForeignKey(
         "storage.Company",
