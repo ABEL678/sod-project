@@ -20,7 +20,7 @@
 - Python 3.14
 - Django 6.1
 - PostgreSQL (единственное хранилище; sqlite выведен из эксплуатации 20.11.2026, архив %TEMP%\kilo\archive\)
-- Bootstrap 5 + ванильный JS (без React/Vue); исключение — React-остров визуального конструктора ИИ-агентов в `frontend/agent-builder/` (React + TypeScript + Vite, монтируется в Django-шаблон; остальной UI остаётся без SPA), см. `docs/adr/0001-react-island-agent-builder.md`
+- Bootstrap 5 + ванильный JS (без React/Vue); исключение — React-остров визуального конструктора ИИ-агентов в `frontend/agent-builder/` (тонкая обёртка: data-* контракт, SOD-адаптер `EditorApi`, e2e) и переиспользуемый пакет ядра редактора `@sod/agent-builder-editor` в `frontend/agent-builder-editor/` (React + TypeScript + Vite; вендорится tarball-ом в `frontend/agent-builder/vendor/`), см. `docs/adr/0001-react-island-agent-builder.md` и `frontend/agent-builder-editor/README.md`; остальной UI остаётся без SPA
 - ИИ-агенты: координатор — DeepSeek Harness for IDE (PyCharm), аудитор — chat.z.ai (AGENTS.md 1.4, «Три роли»)
 - Тестирование: unittest, запуск `python manage.py test` (Django-раннер); около 1010 тестов (`def test_`)
 

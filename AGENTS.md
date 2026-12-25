@@ -6,7 +6,7 @@ mode: all
 
 > **Назначение:** системный промпт для ИИ-агентов (режим Harness: координатор — DeepSeek Harness for IDE, аудитор — chat.z.ai; «Три роли» ниже; Kilo Code — историческая сессия). Читается перед началом работы.
 
-**Версия:** 1.7 (25.12.2026: точечное исключение для React-острова визуального конструктора ИИ-агентов `frontend/agent-builder/` — ADR `docs/adr/0001-react-island-agent-builder.md`; 1.6 — 10.12.2026: п.2 «Порядок работы с репозиторием» — пуш выполняет владелец либо агент с явным подтверждением владельца в GUI (свод, п.4); цепочки веток прежние; 1.5 — раздел «Порядок работы с репозиторием» сведён к ссылке на общий свод `C:\Users\abelo\Stream Harness\HARNESS_RULES.md` + только специфика СОД; отчёт аудита — в `docs/audit/`; 1.4 — шаг ТД-1, 08.12.2026: правило «один файл не должен превышать 800 строк»; 1.3 — правка по аудиту 08.12.2026: Backend — Django 6.1; версии 1.2 — границы репозитория и режим Harness по решению владельца №11 от 08.12.2026)
+**Версия:** 1.8 (25.12.2026: волна 2.4A — React/TypeScript/Vite разрешены также в переиспользуемом пакете ядра редактора `frontend/agent-builder-editor/` (`@sod/agent-builder-editor`, вендорится tarball-ом в `frontend/agent-builder/vendor/`); 1.7 — 25.12.2026: точечное исключение для React-острова визуального конструктора ИИ-агентов `frontend/agent-builder/` — ADR `docs/adr/0001-react-island-agent-builder.md`; 1.6 — 10.12.2026: п.2 «Порядок работы с репозиторием» — пуш выполняет владелец либо агент с явным подтверждением владельца в GUI (свод, п.4); цепочки веток прежние; 1.5 — раздел «Порядок работы с репозиторием» сведён к ссылке на общий свод `C:\Users\abelo\Stream Harness\HARNESS_RULES.md` + только специфика СОД; отчёт аудита — в `docs/audit/`; 1.4 — шаг ТД-1, 08.12.2026: правило «один файл не должен превышать 800 строк»; 1.3 — правка по аудиту 08.12.2026: Backend — Django 6.1; версии 1.2 — границы репозитория и режим Harness по решению владельца №11 от 08.12.2026)
 **Проект:** СОД для проектной компании
 
 ---
@@ -69,12 +69,23 @@ mode: all
 ### Интерфейс: React-остров конструктора ИИ-агентов (исключение)
 - Остальной интерфейс СОД — Bootstrap 5 + HTMX/ванильный JS, без SPA и без React/Vue.
 - **Исключение:** React/TypeScript/Vite разрешены только в изолированном острове
-  `frontend/agent-builder/` (визуальный конструктор ИИ-агентов, приложение `agent_builder`),
-  монтируемом в Django-шаблон. Импорт React и React-зависимостей (JSX/TSX, `react`,
-  `react-dom`, `@xyflow/react`) вне `frontend/agent-builder/` запрещён.
-- Сборка: `npm ci && npm run build` → статика в `static/agent_builder/` с манифестом Vite →
-  `collectstatic`. Node нужен только на этапе сборки/CI, не в продакшен-рантайме.
-- Основание и границы — ADR `docs/adr/0001-react-island-agent-builder.md`.
+  `frontend/agent-builder/` (хост-обёртка острова: data-* контракт Django-шаблона,
+  SOD-адаптер `EditorApi`, e2e; приложение `agent_builder`) и в переиспользуемом
+  пакете ядра редактора `frontend/agent-builder-editor/` (`@sod/agent-builder-editor`:
+  холст, инспектор, шаблоны, панель выполнения; тarball вендорится в
+  `frontend/agent-builder/vendor/` и коммитится). Импорт React и React-зависимостей
+  (JSX/TSX, `react`, `react-dom`, `@xyflow/react`) вне этих двух каталогов запрещён
+  (контроль — тест-страж `agent_builder/tests/test_react_island_boundary.py`).
+- Ядро пакета не импортирует Bootstrap/Django-шаблоны/shadcn, не знает конкретных
+  URL/токенов/CSRF и не вызывает сеть напрямую — только через `EditorApi`,
+  который передаёт хост. Стили — CSS-переменные `--ab-*` и `data-ab-theme`.
+  GIP-адаптер и таб «Агенты» — в GIP-репозитории (волна 2.4B).
+- Сборка: пакет — `npm ci && npm run build` (→ `dist/`), `npm run pack:tarball`
+  (→ tarball в `frontend/agent-builder/vendor/`); хост — `npm ci && npm run build`
+  → статика в `static/agent_builder/` с манифестом Vite → `collectstatic`. Node нужен
+  только на этапе сборки/CI, не в продакшен-рантайме.
+- Основание и границы — ADR `docs/adr/0001-react-island-agent-builder.md`,
+  `frontend/agent-builder-editor/README.md`.
 
 ---
 

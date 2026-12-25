@@ -16,7 +16,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const approvalGraph = JSON.parse(
-  readFileSync(path.join(here, '..', 'src', 'templates', 'data', 'human-approval.json'), 'utf8'),
+  // Шаблоны переехали в пакет @sod/agent-builder-editor (волна 2.4A, 5.1).
+  readFileSync(
+    path.join(here, '..', '..', 'agent-builder-editor', 'src', 'templates', 'data', 'human-approval.json'),
+    'utf8',
+  ),
 ) as Record<string, unknown>;
 
 const RUN_ID = 101;

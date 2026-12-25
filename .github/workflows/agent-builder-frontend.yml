@@ -1,8 +1,12 @@
 name: Agent Builder Frontend
 
-# Отдельный workflow для React-острова (frontend/agent-builder): только Node,
-# без Django и полного suite. Шаги: lint (ESLint), typecheck, Vitest, build,
-# бюджет бандла (gzip), проверка манифеста Vite, Playwright (chromium) e2e.
+# Отдельный workflow для фронтенда конструктора ИИ-агентов: пакет ядра
+# @sod/agent-builder-editor (frontend/agent-builder-editor) и React-остров
+# (frontend/agent-builder). Только Node, без Django и полного suite.
+# 1) пакет: npm ci, lint (ESLint), typecheck, Vitest, build (ESM + d.ts + CSS);
+# 2) хост: npm ci (пакет ставится из vendor-tarball), lint, typecheck, Vitest,
+#    build → static/agent_builder/, бюджет бандла (gzip), проверка манифеста Vite,
+#    Playwright (chromium) e2e.
 # Существующий tests.yml не меняется.
 
 on:
@@ -17,10 +21,12 @@ on:
       - 'refactor/**'
     paths:
       - 'frontend/agent-builder/**'
+      - 'frontend/agent-builder-editor/**'
       - '.github/workflows/agent-builder-frontend.yml'
   pull_request:
     paths:
       - 'frontend/agent-builder/**'
+      - 'frontend/agent-builder-editor/**'
       - '.github/workflows/agent-builder-frontend.yml'
 
 concurrency:
@@ -31,8 +37,42 @@ permissions:
   contents: read
 
 jobs:
+  editor-package:
+    name: Editor package checks (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend/agent-builder-editor
+    steps:
+      - name: Получение кода
+        uses: actions/checkout@v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/agent-builder/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/agent-builder-editor/package-lock.json
+
+      - name: Установка зависимостей пакета
+        run: npm ci
+
+      - name: Линтер пакета (ESLint)
+        run: npm run lint
+
+      - name: Проверка типов пакета
+        run: npm run typecheck
+
+      - name: Тесты пакета (Vitest)
+        run: npm test
+
+      - name: Сборка пакета (ESM + d.ts + CSS)
+        run: npm run build
+
   frontend:
     name: Frontend checks (Node 24)
+    needs: editor-package
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

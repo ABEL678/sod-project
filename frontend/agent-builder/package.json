@@ -17,6 +17,7 @@
     "size": "node scripts/check-bundle-size.mjs"
   },
   "dependencies": {
+    "@sod/agent-builder-editor": "file:vendor/sod-agent-builder-editor-0.1.0.tgz",
     "@xyflow/react": "^12.12.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"

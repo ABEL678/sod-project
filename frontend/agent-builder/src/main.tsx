@@ -1,8 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@xyflow/react/dist/style.css';
+// Стили ядра (включая базовые стили React Flow) — из пакета; тема СОД
+// получает их через CSS-переменные --ab-* и классы обёртки хоста.
+import '@sod/agent-builder-editor/style.css';
 import { App } from './App';
-import './index.css';
 
 const container = document.getElementById('agent-builder-root');
 

@@ -1,11 +1,14 @@
-"""Шаг 7.17: тест-страж границы React-острова ``frontend/agent-builder/``.
+"""Шаг 7.17 + волна 2.4A (задача 5.3): тест-страж границы React-острова.
 
 Правило (AGENTS.md v1.7, раздел «Интерфейс: React-остров… (исключение)»;
 ADR ``docs/adr/0001-react-island-agent-builder.md``): React/JSX/TSX и
 React-зависимости допускаются ТОЛЬКО в изолированном фронтенд-подпроекте
-``frontend/agent-builder/``. Остальной интерфейс СОД — Bootstrap 5 + HTMX/
-ванильный JS. Собранные ассеты ``static/agent_builder/`` генерируются сборкой
-Vite и вручную в git не коммитятся (каталог в ``.gitignore``).
+``frontend/agent-builder/`` и в переиспользуемом пакете ядра редактора
+``frontend/agent-builder-editor/`` (``@sod/agent-builder-editor``, волна 2.4A,
+вынесен из острова; вендоренный tarball — ``frontend/agent-builder/vendor/``).
+Остальной интерфейс СОД — Bootstrap 5 + HTMX/ванильный JS. Собранные ассеты
+``static/agent_builder/`` генерируются сборкой Vite и вручную в git не
+коммитятся (каталог в ``.gitignore``); ``node_modules``/``dist`` пакета — тоже.
 
 Что проверяет страж (только чтение, без БД/сети; файлы — видимые git:
 отслеживаемые + неотслеживаемые, но не игнорируемые, т.е. всё, что может
@@ -49,6 +52,10 @@ from django.test import SimpleTestCase
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ISLAND_PREFIX = 'frontend/agent-builder/'
+EDITOR_PACKAGE_PREFIX = 'frontend/agent-builder-editor/'
+# Разрешённые места React: остров СОД и пакет ядра редактора (волна 2.4A).
+ISLAND_PREFIXES = (ISLAND_PREFIX, EDITOR_PACKAGE_PREFIX)
+VENDORED_TARBALL = 'frontend/agent-builder/vendor/sod-agent-builder-editor-0.1.0.tgz'
 GENERATED_STATIC_DIR = 'static/agent_builder/'
 
 SOURCE_EXTENSIONS = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts')
@@ -79,9 +86,9 @@ REACT_URL_TOKENS = ('react', 'preact', 'xyflow')
 
 
 def is_island(relative_path):
-    """Путь внутри разрешённого React-острова (posix-разделители)."""
+    """Путь внутри разрешённой зоны React: остров СОД или пакет ядра редактора."""
     normalized = relative_path.replace('\\', '/').lstrip('./')
-    return normalized.startswith(ISLAND_PREFIX)
+    return any(normalized.startswith(prefix) for prefix in ISLAND_PREFIXES)
 
 
 def is_forbidden_package(name):
@@ -400,6 +407,42 @@ class ReactIslandBoundaryGuardTests(SimpleTestCase):
         self.assertIn('react', names)
         self.assertIn('react-dom', names)
         self.assertIn('@xyflow/react', names)
+        # 5.3: хост зависит от пакета ядра через вендоренный tarball.
+        deps = data.get('dependencies', {})
+        self.assertEqual(
+            deps.get('@sod/agent-builder-editor'),
+            'file:vendor/sod-agent-builder-editor-0.1.0.tgz',
+        )
+
+    def test_editor_package_declares_react_stack(self):
+        """5.1: пакет @sod/agent-builder-editor — ESM 0.1.0, React/@xyflow/react в peerDependencies."""
+        path = PROJECT_ROOT / EDITOR_PACKAGE_PREFIX / 'package.json'
+        self.assertTrue(path.is_file(), path)
+        data = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(data.get('name'), '@sod/agent-builder-editor')
+        self.assertEqual(data.get('version'), '0.1.0')
+        self.assertEqual(data.get('type'), 'module')
+        self.assertFalse(data.get('dependencies'), 'у ядра не должно быть runtime-зависимостей')
+        peers = set(data.get('peerDependencies', {}))
+        self.assertEqual(peers, {'react', 'react-dom', '@xyflow/react'})
+        self.assertIn('dist/index.js', data.get('exports', {}).get('.', {}).get('import', ''))
+        self.assertIn('./dist/editor.css', data.get('exports', {}).get('./style.css', ''))
+
+    def test_vendored_tarball_is_tracked_and_not_a_violation(self):
+        """5.3: tarball в vendor коммитится и не считается нарушением границы."""
+        tarball = PROJECT_ROOT / VENDORED_TARBALL
+        self.assertTrue(tarball.is_file(), tarball)
+        self.assertTrue(
+            VENDORED_TARBALL in tracked_repository_files(),
+            'tarball пакета в frontend/agent-builder/vendor/ должен быть добавлен в git',
+        )
+        self.assertEqual(file_violations(VENDORED_TARBALL, tarball), [])
+        # Внутри vendor не должно быть распакованных исходников/package.json с React.
+        vendor = PROJECT_ROOT / 'frontend' / 'agent-builder' / 'vendor'
+        self.assertEqual(
+            sorted(item.name for item in vendor.iterdir() if item.is_file()),
+            ['sod-agent-builder-editor-0.1.0.tgz'],
+        )
 
     def test_no_react_package_json_outside_island(self):
         violations = []
@@ -600,12 +643,23 @@ class ReactDetectorSelfTests(SimpleTestCase):
 
     def test_island_files_are_exempt(self):
         self.assertTrue(is_island('frontend/agent-builder/src/App.tsx'))
+        self.assertTrue(is_island('frontend/agent-builder-editor/src/editor/AgentBuilderEditor.tsx'))
+        self.assertTrue(is_island('frontend/agent-builder-editor/src/canvas/GraphEditor.tsx'))
+        self.assertTrue(is_island('frontend/agent-builder-editor/package.json'))
         self.assertFalse(is_island('frontend/agent-builder-other/src/App.tsx'))
+        self.assertFalse(is_island('frontend/agent-builder-editor-evil/src/App.tsx'))
         self.assertFalse(is_island('static/js/evil.jsx'))
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'App.tsx'
             target.write_text("import React from 'react'\n", encoding='utf-8')
             self.assertEqual(file_violations('frontend/agent-builder/src/App.tsx', target), [])
+            self.assertEqual(
+                file_violations('frontend/agent-builder-editor/src/App.tsx', target), [],
+            )
+            # соседний каталог с похожим именем — уже нарушение (JSX + импорт React)
+            evil = file_violations('frontend/agent-builder-editor-evil/src/App.tsx', target)
+            self.assertTrue(any('JSX/TSX-файл вне острова' in item for item in evil), evil)
+            self.assertTrue(any("import React from 'react'" in item for item in evil), evil)
 
     def test_package_json_react_dependencies_are_violations(self):
         for section in DEPENDENCY_SECTIONS:

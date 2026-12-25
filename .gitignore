@@ -38,3 +38,8 @@ static/agent_builder/
 # Playwright (волна 7, шаг 7.11)
 frontend/agent-builder/playwright-report/
 frontend/agent-builder/test-results/
+# Пакет ядра редактора @sod/agent-builder-editor (frontend/agent-builder-editor):
+# node_modules и dist не коммитятся; tarball вендорится в
+# frontend/agent-builder/vendor/ (коммитится).
+frontend/agent-builder-editor/node_modules/
+frontend/agent-builder-editor/dist/

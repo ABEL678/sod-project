@@ -74,10 +74,38 @@ npm run size        # бюджет бандла gzip: JS <= 250 KiB, CSS <= 50 K
 npm run test:e2e    # Playwright (chromium, Vite-стенд + замоканный API)
 ```
 
+Ядро редактора — пакет `@sod/agent-builder-editor` (`frontend/agent-builder-editor/`,
+волна 2.4A): холст/инспектор/шаблоны/панель выполнения, контракт `EditorApi`,
+стили `dist/editor.css` (CSS-переменные `--ab-*`, `data-ab-theme`). Хост
+`frontend/agent-builder/` — тонкая обёртка: читает `data-*` из
+`#agent-builder-root`, создаёт SOD-адаптер (`src/sodApi.ts`: fetch к
+`/agent-builder/api/...`, CSRF из `data-csrf-token`, конверт ошибок →
+`EditorApiError`), рендерит `<AgentBuilderEditor api={...} .../>` и показывает
+ошибки API, дошедшие до `onApiError`. Пакет вендорится tarball-ом
+`frontend/agent-builder/vendor/sod-agent-builder-editor-0.1.0.tgz` (коммитится),
+в `package.json` — `"@sod/agent-builder-editor": "file:vendor/sod-agent-builder-editor-0.1.0.tgz"`.
+Ядро не знает URL/токенов/CSRF (тест `src/api/boundary.test.ts`); для GIP
+адаптер `EditorApi` реализуется в GIP-репозитории (волна 2.4B). Подробно —
+`frontend/agent-builder-editor/README.md`.
+
+Пакет ядра (из `frontend/agent-builder-editor/`, Node >= 24):
+
+```powershell
+npm ci
+npm run lint && npm run typecheck && npm test
+npm run build          # dist/index.js + dist/editor.css + dist/*.d.ts
+npm run pack:tarball   # build + npm pack → ../agent-builder/vendor/sod-agent-builder-editor-0.1.0.tgz
+```
+
+После обновления tarball в хосте: `npm ci` (обновит/проверит `package-lock.json`
+по integrity) → `npm run build`, `npm test`, `npm run size`, `npm run test:e2e`.
+
 Статику после сборки проверяет `manage.py collectstatic --dry-run --noinput`
 (должны быть видны `static/agent_builder/manifest.json` и `assets/index-*.js|css`).
-CI: `.github/workflows/agent-builder-frontend.yml` (Node 24: `npm ci`, lint,
-typecheck, test, build, size, проверка манифеста, Playwright); `tests.yml` не
+CI: `.github/workflows/agent-builder-frontend.yml` (Node 24: шаги пакета —
+`npm ci`, lint, typecheck, test, build в `frontend/agent-builder-editor/`;
+затем шаги хоста — `npm ci`, lint, typecheck, test, build, size, проверка
+манифеста, Playwright); `tests.yml` не
 меняется, Django-шагов и полного Django-suite в этом workflow нет. На GitHub
 Actions workflow ещё не запускался (пуша нет) — локальное воспроизведение зелёное.
 
@@ -89,7 +117,10 @@ React-остров (`frontend/agent-builder/`) собирается Node.js/npm 
 Node, версии зависимостей — из `package-lock.json`.
 
 ```powershell
-cd frontend\agent-builder
+cd frontend\agent-builder-editor
+npm ci
+npm run pack:tarball   # пересборка пакета и tarball в frontend\agent-builder\vendor\
+cd ..\agent-builder
 npm ci
 npm run build
 ```

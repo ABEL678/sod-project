@@ -18,8 +18,8 @@
  * никогда не выводится в разметку и не сохраняется в localStorage.
  */
 
-import { isGraphMode } from '../schema/constants';
-import type { GraphJson, GraphMode } from '../graph/types';
+import { isGraphMode } from '@sod/agent-builder-editor';
+import type { GraphJson, GraphMode } from '@sod/agent-builder-editor';
 
 export type IslandDataset = Record<string, string | undefined>;
 
