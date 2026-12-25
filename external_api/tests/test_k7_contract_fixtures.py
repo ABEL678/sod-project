@@ -30,6 +30,12 @@ def load_fixture(name):
     return json.loads((CONTRACT_DIR / name).read_text(encoding='utf-8'))
 
 
+def fixture_sha256(path):
+    """SHA-256 содержимого с нормализацией переводов строк (LF), чтобы
+    autocrlf-выкладка на Windows не ломала сверку с manifest.json."""
+    return hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+
+
 def skeleton(value):
     """Рекурсивная форма JSON: ключи/порядок элементов и типы значений."""
     if isinstance(value, dict):
@@ -64,8 +70,7 @@ class K7ContractFixtureTests(K7TestBase):
         actual = {path.name for path in CONTRACT_DIR.glob('*.json')} - {'manifest.json'}
         self.assertEqual(set(listed), actual)
         for name, digest in listed.items():
-            data = (CONTRACT_DIR / name).read_bytes()
-            self.assertEqual(hashlib.sha256(data).hexdigest(), digest, name)
+            self.assertEqual(fixture_sha256(CONTRACT_DIR / name), digest, name)
 
     def test_skeleton_detects_renamed_field(self):
         fixture = load_fixture('graph_list.response.json')
