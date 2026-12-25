@@ -52,6 +52,11 @@ APP_URLCONFS = (
     'mail.adapters.urls',
     'ai_checks.urls',
     'help.urls',
+    # Волна 2 S-17…S-20: панель находок института (root include('/institute/')).
+    'institute.urls',
+    # Волна 7 (шаг 7.12): страницы запусков agent_builder (root include('/agent-builder/')):
+    # graphs/, runs/, api/ — префиксы первого уровня URLConf приложения.
+    'agent_builder.urls',
 )
 
 
