@@ -1,0 +1,668 @@
+# agent_builder — контракты домена и рантайма (волны 3–5)
+
+Справочник вынесен из `agent_builder/README.md` (волна 9B, шаги 9.5–9.8), чтобы
+каждый файл оставался в пределах 800 строк (AGENTS.md). Заголовки разделов
+сохранены прежними — ссылки «agent_builder/README.md, раздел …» из отчётов волн
+3–5 относятся к этим разделам. Обзор, зависимости, проверки, сборка, API и
+веб-остров — в `agent_builder/README.md`.
+
+## Доменная модель графа (волна 3)
+
+Чистый домен (только stdlib; без импортов Django, БД и сети — страж
+`agent_builder/tests/test_domain_boundary.py`):
+
+- `agent_builder/domain/graph_schema.py` — каноническая схема `schema_version: 1`
+  (`id`, `name`, `mode`, `nodes`, `edges`, `settings`; типы узлов `start`, `llm`,
+  `tool`, `router`, `memory`, `guardrail`, `human-in-the-loop`, `end`; режимы
+  `workflow`, `agent`, `multi-agent`), лимиты и значения по умолчанию
+  (`max_steps=20`, `max_tokens=100000`, `timeout_ms=60000`, `retries=1`,
+  `max_handoffs=5`, `max_cost=null`, `stop_rule=null`), `parse_graph()` (разбор
+  формы без дефолтов), `normalize_graph()` (дефолты, приведение типов; узел
+  наследует эффективное значение графа, явное значение узла — переопределяет),
+  `resolve_limits(graph, node_id)`, `GraphSchemaError` (`code`, `message`,
+  `path`, `node_id`, `edge_id`). Полный контракт `data` узлов каждого типа и
+  `settings` — в docstring модуля `graph_schema.py`.
+- `agent_builder/domain/validation/` — `validate_graph(graph_json, *,
+  token_budget=DEFAULT_TOKEN_BUDGET)` (100 000 токенов по умолчанию — предел
+  запуска; передаётся параметром, без Django settings). Возвращает
+  `ValidationResult`: `is_valid` (нет ошибок), `errors`, `warnings`, `issues`,
+  `to_dict()` → `{"is_valid": bool, "issues": [...]}`. Замечание
+  `ValidationIssue` — `{severity: "error"|"warning", code, message, node_id,
+  path}`; опционально `edge_id` (для `duplicate_edge`/`edge_unknown_node`) и
+  `nodes` (список узлов цикла для `unbounded_cycle`).
+- `agent_builder/domain/services/__init__.py` — публичный API домена
+  (реэкспорт; он же в `agent_builder/domain/__init__.py`).
+
+Валидатор проверяет ИСХОДНЫЙ граф (до `normalize_graph()`): отсутствие лимита —
+предупреждение `missing_limit`, а не ошибка; нормализация затем подставляет
+безопасные значения по умолчанию.
+
+Коды замечаний (`ISSUE_CODES`):
+
+- ошибки (блокируют запуск): `invalid_json`, `invalid_graph`,
+  `unsupported_schema_version`, `unknown_node_type`, `unknown_mode`,
+  `duplicate_node_id`, `invalid_edge`, `missing_start`, `multiple_start`,
+  `missing_end`, `unreachable_node`, `edge_unknown_node`, `duplicate_edge`,
+  `unbounded_cycle`, `missing_required_field`, `invalid_field`, `invalid_limit`,
+  `secret_in_graph`, `missing_guardrail`, `invalid_handoff`;
+- предупреждения (не блокируют): `missing_limit`, `token_budget_exceeded`
+  (сумма `max_tokens` llm-узлов превышает `token_budget`).
+
+Правила кратко: ровно один `start`; достижимый `end` (`missing_end` — нет узла
+или ни один не достижим); рёбра только на существующие узлы; дубль ребра —
+совпадение `(source, target, condition)`; недостижимые узлы —
+`unreachable_node`; цикл допустим только при `max_steps > 0` или непустом
+`stop_rule` в `data` одного из узлов цикла, иначе `unbounded_cycle` (в `nodes`
+— узлы цикла); обязательные поля: `llm` — `model`, `prompt` (в режиме `agent`
+ещё `tools`-список, в `multi-agent` — `handoffs`-список портов), `tool` —
+`tool_name`, `input_schema`, флаги `dangerous`/`requires_approval`/`idempotent`
+(boolean), `router` — условие на исходящем ребре или `data.conditions`,
+`guardrail` — `data.rule` или `data.rules`, `memory` — `key`,
+`human-in-the-loop` — `message`; лимиты `max_tokens`/`timeout_ms`/`max_steps`/
+`retries`/`max_handoffs`/`max_cost` — положительные числа; секреты — поля
+`api_key`/`token`/`password`/`secret`/… со значением и значения-токены
+(`Bearer …`, `gAAAA…`, `sk-…`, JWT) запрещены (`secret_in_graph`; допустимы
+пустые значения и ссылки `$VAR`/`${VAR}`/`env:VAR`); `dangerous`/
+`requires_approval` tool обязан быть отрезан от `start` узлом `guardrail` или
+`human-in-the-loop` (`missing_guardrail`).
+
+## Ветка и процесс
+
+- Рабочая ветка волны — `feat/agent-builder` от `fdc0c3e`
+  (`feat/mpi-p3-integrated`); коммиты — по шагам `tasks.md`, только явные
+  пути, чужие untracked-файлы не добавляются.
+- Пуш, merge, rebase и amend опубликованного — только по явному
+  подтверждению владельца (HARNESS_RULES.md, п. 4–5).
+- Шаг без синхронных документов (`docs/PROGRESS.md`,
+  `docs/MASTER_SPEC_4.0.md`, `docs/ARCHITECTURE.md` при изменении моделей)
+  не считается завершённым.
+
+## Инструменты (волна 4A)
+
+Порт — `agent_builder/ports/tool.py` (чистый, только stdlib): `Tool`
+(`name`, `description`, `input_schema`, `idempotent`, `dangerous`,
+`requires_approval`, `timeout_ms`; `call(arguments, *, timeout_ms=None) ->
+ToolResult`), `ToolResult` (`ok`, `output`, `error_code`, `error_message`,
+`duration_ms`, `attempts`; `success()`/`failure()`/`to_dict()`),
+`validate_arguments(schema, arguments)` и `ToolArgumentError` (`path`,
+`message`). Политика валидации: поддерживается подмножество JSON Schema
+(`type` object/string/number/integer/boolean/array/null, `properties`,
+`required`, `enum`, `minimum`/`maximum`, `minLength`/`maxLength`, `items`,
+`minItems`/`maxItems`); **неизвестные поля запрещены по умолчанию**
+(`additionalProperties` не указан = `false`; `true` — разрешены;
+схема-словарь — значение проверяется по этой схеме). Адаптеры возвращают
+ошибки как `ToolResult(ok=False)`, исключения наружу не поднимаются;
+ретраи — забота рантайма (волна 5), адаптер отдаёт `attempts=1`.
+
+Реестр — `agent_builder/adapters/tools/registry.py`:
+`BUILTIN_TOOL_NAMES = ('calculator', 'search_project_documents',
+'http_request')`, `ToolRegistry` (`register`/`get`/`require`/`names`/
+`specs`), `build_default_tools(project_id=..., company_id=..., user=...,
+extra_tools=())`, `get_tool(name, ...)`. Контекст company/project/user
+передаётся только в `search_project_documents`.
+
+Встроенные инструменты (`agent_builder/adapters/tools/`):
+
+- `http_request` (`http_request.py`) — `httpx.Client` с
+  `follow_redirects=False`; перед КАЖДЫМ вызовом: allowlist доменов
+  `settings.AGENT_BUILDER_HTTP_ALLOWED_DOMAINS` (список строк; элемент
+  `example.com` — точное совпадение, `*.example.com` — любой поддомен;
+  **пустой список = отказ всем**, по умолчанию пусто) и
+  `ai_checks.adapters.net_guard.ensure_url_allowed(url)` (только https,
+  публичные адреса, без userinfo/query/fragment; URL с query/fragment
+  поэтому отклоняется, как и у LLM-провайдеров). Аргументы: `url`,
+  `method` (GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS), `headers`, `body`
+  (строка) или `json` (взаимоисключающие), `timeout_ms`. Таймаут:
+  `timeout_ms` узла/вызова > `arguments.timeout_ms` >
+  `settings.AGENT_BUILDER_HTTP_TIMEOUT_MS` (по умолчанию 15000 мс).
+  Ответ длиннее `settings.AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES`
+  (262144) обрезается (`truncated=true`). `output = {status_code,
+  headers, body, truncated, url, method}`; статус >= 400 — `http_error`.
+  Флаги: `dangerous=True`, `idempotent=False`. Переменные окружения:
+  `AGENT_BUILDER_HTTP_ALLOWED_DOMAINS` (через запятую),
+  `AGENT_BUILDER_HTTP_TIMEOUT_MS`, `AGENT_BUILDER_HTTP_MAX_RESPONSE_BYTES`.
+- `calculator` (`calculator.py`) — безопасный вычислитель на `ast` (без
+  eval/exec): числа, `+ - * / // % **`, унарный минус, скобки, `pi`/`e`/
+  `tau`, функции `math` из белого списка (`sqrt, sin, cos, tan, asin,
+  acos, atan, atan2, exp, log, log10, log2, floor, ceil, fabs, hypot,
+  radians, degrees`). Аргумент `{"expression": str}` (<= 500 симв.);
+  `output = {expression, value}`. Ограничения: |показатель| <= 1000,
+  прогноз переполнения, float |x| <= 1e300, int <= 1024 бит.
+  `idempotent=True`, `dangerous=False`.
+- `search_project_documents` (`search_project_documents.py`) — вызывает
+  существующий `ai_checks.domain.services.rag_answer(question=...,
+  project_id=..., company_id=..., user=..., top_k=...)` (эмбеддинг →
+  векторный поиск по ProjectDocumentChunk/InternalChunk → ответ LLM с
+  цитатами). Аргументы: `query` (1..1000), `limit` (1..20, по умолчанию
+  4 → `top_k`); компания/проект — только из контекста конструктора.
+  `output = {answer, sources}` (формат sources — как у rag_answer).
+  Недоступность (`ImportError`, `NotImplementedError`,
+  `AIProviderConfigError`, `AISecretKeyError`) → `tool_unavailable`;
+  прочие сбои → `tool_error`. `idempotent=True`, `dangerous=False`.
+
+Коды ошибок (`agent_builder/ports/tool.py`): `invalid_arguments`,
+`url_not_allowed`, `timeout`, `network_error`, `http_error`,
+`tool_unavailable`, `tool_error`, `invalid_expression`,
+`division_by_zero`, `value_too_large`, `calculation_error`. Код ошибки
+инструмента рантайм (волна 5) отдаёт в граф как `tool_error`.
+
+Тесты волны 4A: `agent_builder/tests/test_tool_port.py` (28),
+`test_tool_http_request.py` (20, `httpx.MockTransport` + подмена DNS, без
+сети), `test_tool_calculator.py` (11), `test_tool_search_documents.py`
+(12, реальный rag_answer с мок-эмбеддингами/векторами/LLM),
+`test_tool_registry.py` (7).
+
+## LLM-адаптер, ограждения и маскирование (волна 4B)
+
+**LLM-адаптер** — `agent_builder/adapters/llm.py` (адаптер: `agent_builder` →
+`ai_checks`; домен `ai_checks` не импортирует): `call_llm(messages, *,
+company=None, model=None, json_mode=False, user=None, correlation_id='',
+provider=None, provider_factory=None) -> LLMCallResult`. Пустая/пробельная
+`model` нормализуется в `None` → фабрика `get_llm_provider(model=<...>,
+company=<...>)` берёт модель компании/системы; далее
+`provider.complete(messages, model=<...>, json_mode=...)`. `LLMCallResult`:
+`text`, `model`, `prompt_tokens`, `completion_tokens`, `latency_ms`,
+`cost_estimate`, `cost_status`. `provider` — DI для fake/тестов;
+`provider_factory` — подмена фабрики. Журнал: `LLMCallLog` пишется через
+существующую единую точку `ai_checks.domain.llm_journal.record_call(
+purpose=LLMCallLog.Purpose.AGENT_BUILDER, ...)` — только метаданные (провайдер,
+модель, токены, latency_ms, статус, `cost_est`/`cost_status` по
+`AI_LLM_PRICE_TABLE`, `company_id`, `correlation_id`); тексты сообщений и
+ответа не сохраняются нигде. Ошибки: `AIConfigError` (`code='ai_config_error'`)
+для `AIProviderConfigError`/`AISecretKeyError`/`UnsafeURL`;
+`LLMProviderError` (`code='llm_error'`) для прочих сбоев провайдера/фабрики;
+оба — исключения `LLMAdapterError` с атрибутами `code`, `provider`, `model`;
+в журнал пишется `status='error'`, `error_message` усечён до 300 символов и
+маскирован `mask_secrets`. Рантайм волны 5 переводит запуск в `failed` с
+этим кодом. `StubLLMProvider` работает через ту же фабрику (в тестах —
+подменой `agent_builder.adapters.llm.get_llm_provider`).
+
+**Ограждения** — `agent_builder/domain/guardrails.py` (чистый домен, stdlib):
+`GuardrailRule(kind, max_length, patterns, tools)`,
+`GuardrailResult(allowed, rule, reason, code)` (`code='guardrail_blocked'` при
+отказе; в результат не попадают исходный текст и совпавший фрагмент),
+`rules_from_node(data)`, `check_input(text, rules=None)`,
+`check_output(text, rules=None)`, `check_tool_call(tool_name, tool_flags=None,
+rules=None, *, allowed_tools=None)`. `rules` — `data` узла `guardrail`
+(`dict`), список `GuardrailRule`, строка или список строк. Правила узла:
+`rule`/`rules` (имена или regex) + параметры `data`: `max_length`,
+`forbidden_patterns` (regex, регистронезависимо), `allowed_tools` (allowlist),
+`injection_defense` (bool). Имена правил: `injection_defense` (эвристики
+инъекций RU/EN: отмена инструкций, раскрытие системного промпта, `act as`,
+смена роли, `you are now`, jailbreak/DAN, служебные токены `<|im_start|>`),
+`max_length` (или `max_length:<N>`, по умолчанию 4000), `forbidden_patterns`,
+`allowed_tools`; `regex:<шаблон>`/`forbidden:<шаблон>`/`pattern:<шаблон>` и
+любая иная непустая строка — regex. `check_tool_call`: для безопасного
+инструмента allowlist не применяется; для `dangerous`/`requires_approval`
+нужен allowlist (`allowed_tools` и/или правило; несколько — объединение),
+иначе `guardrail_blocked` (fail-closed). Некорректная конфигурация (битый
+regex, не тот тип, нет параметра) — отказ с `rule='invalid_rule'` и тем же
+кодом. Проверки ничего не вызывают (downstream — только при `allowed=True`).
+`action='mask'` и `stage` `input`/`output`/`tool` маршрутизирует рантайм
+волны 5.
+
+**Маскирование** — `agent_builder/domain/masking.py` (чистый домен, stdlib):
+`mask_secrets(value, *, max_length=1000)` рекурсивно по `dict`/`list`/`tuple`/
+`str` (типы контейнеров и несекретные значения сохраняются; исходный объект
+не меняется): значения полей с чувствительными именами (`authorization`,
+`api_key`/`apikey`/`X-Api-Key`, `token`, `access_token`/`refresh_token`,
+`password`/`passwd`, `secret`/`client_secret`, `cookie`/`set-cookie`,
+`private_key`, `credentials` и т.п. — словарная проверка, счётчики
+`tokens_in`/`max_tokens`/`token_count` не маскируются) → `***`; в строках
+маскируются `Bearer <...>`, `Basic <base64>`, `gAAAA…`, `sk-…`, JWT `eyJ…`,
+фрагменты `api_key=...`/`"password": "..."`/`Authorization: ...`; строки
+длиннее `max_length` усекаются с маркером `…[truncated N chars]`
+(`max_length=None` — без лимита). `mask_headers(headers)` — то же для
+HTTP-заголовков. `truncate_text`, `is_sensitive_key`, `MASK='***'`,
+`DEFAULT_MAX_LENGTH=1000`. Рантайм волны 5 пишет `AgentTraceSpan.meta`,
+`AgentRunEvent.payload`, `AgentAuditLog.details` только через
+`mask_secrets`/`mask_headers`; API-уровень проверяется в волне 6.
+
+Тесты волны 4B: `test_llm_adapter.py` (11, fake + `StubLLMProvider`,
+`ai_config_error`/`llm_error`, отсутствие текстов в полях `LLMCallLog`),
+`test_guardrails.py` (29, `guardrail_blocked`/допустимые случаи/отсутствие
+downstream-вызова), `test_masking.py` (20, включая запись `AgentTraceSpan`
+в тестовую БД и перечитывание `meta`). Публичный API — реэкспорт в
+`agent_builder/domain/services/__init__.py` (`MASKING_MAX_LENGTH` — лимит
+маскирования, `DEFAULT_GUARD_LENGTH` — лимит правила `max_length`).
+
+## Доменный рантайм (волна 5A)
+
+Пакет `agent_builder/domain/runtime/` — чистый пошаговый детерминированный
+интерпретатор графа (только stdlib; без Django/ORM/Celery/сети — страж
+`test_domain_boundary.py`). Персистентность, Celery, события `AgentRunEvent`
+и `AgentTraceSpan` пишет драйвер волны 5B; движок возвращает состояние и
+список событий шага. Публичный API реэкспортирован в
+`agent_builder/domain/services/__init__.py` и `agent_builder/domain/__init__.py`.
+
+Модули (все ≤800 строк, страж — `RuntimeExportsAndSizeTests`):
+`statuses.py` (машина статусов), `conditions.py` (условия), `state.py`
+(чекпоинт), `outcome.py` (`StepOutcome`/kind), `common.py` (константы),
+`agent.py` + `tooling.py` + `engine.py` (движок и его миксины).
+
+### API
+
+```python
+from agent_builder.domain.runtime import RuntimeEngine, apply_human_decision
+
+engine = RuntimeEngine(
+    graph_json,                     # нормализуется normalize_graph(); ошибка → GraphRuntimeError(code, message)
+    llm_call=callable,              # llm_call(messages, *, model, json_mode) -> LLMCallResult-подобный
+    tool_call=callable,             # tool_call(name, arguments, timeout_ms) -> ToolResult-подобный
+    clock=callable,                 # () -> float (секунды), по умолчанию time.monotonic
+    sleep=callable,                 # (seconds), по умолчанию time.sleep
+    tool_specs=None,                # {имя: объект/dict с idempotent/dangerous/requires_approval}
+    retry_backoff_ms=100,           # база экспоненциальной задержки повтора
+    event_text_limit=1000,          # лимит длины строк в событиях (mask_secrets)
+)
+state = engine.start({"query": "..."})      # queued → running, current_node = start
+outcome = engine.step(state)                # одно действие; входное state не изменяется
+while outcome.kind == "continue":
+    driver.persist(outcome.state, outcome.events)   # 5B: чекпоинт + события
+    outcome = engine.step(outcome.state)
+```
+
+* `StepOutcome(kind, state, events, code, message, details)`; `kind` ∈
+  `continue | finished | paused_human | failed | guardrail_blocked |
+  budget_exceeded`. `state.status` после шага: `running`, `succeeded`,
+  `paused_human`, `failed`, `guardrail_blocked`, `budget_exceeded`.
+  `details` — безопасные детали (`limit`, `rule`, `stage`, `node_id`,
+  `guardrail_node_id`, `edge_id`). `engine.final_output(state)` — итог.
+* `step()` на состоянии не в `running` (в т.ч. `paused_human`, `cancelled`)
+  поднимает `InvalidTransition`; `step()` чист: возвращает новое состояние,
+  входное не мутирует.
+* Ошибки компиляции (`GraphRuntimeError.code`): `missing_start`,
+  `multiple_start`, коды `GraphSchemaError`, `unknown_node`.
+* Внедряемые callables: `llm_call` может бросить исключение с `.code`
+  (`ai_config_error`, `llm_error`) → `failed` с этим кодом; `tool_call` может
+  бросить `TimeoutError` (транзиентный сбой → `error_code='timeout'`) или иное
+  исключение → `tool_error`. Без `llm_call`/`tool_call` — `failed` с
+  `llm_not_configured`/`tool_unavailable` (`tool_call` → наблюдение-ошибка).
+
+### Машина статусов (5.2)
+
+Статусы: `queued, running, paused_human, succeeded, failed, cancelled,
+budget_exceeded, guardrail_blocked` (`RUN_STATUSES`, `TERMINAL_STATUSES`,
+`ACTIVE_STATUSES`, `ALLOWED_TRANSITIONS`). Разрешены: `queued → running |
+cancelled | failed`; `running → paused_human | succeeded | failed | cancelled |
+budget_exceeded | guardrail_blocked`; `paused_human → running | failed |
+cancelled`; из терминальных — ничего. `can_transition(current, target)` →
+`bool`; `transition(current, target)` → `target` или `InvalidTransition`
+(`.current`, `.target`; resume отменённого запрещён).
+
+### Состояние-чекпоинт (5.2)
+
+`state` — JSON-сериализуемый dict (`state_to_json` → строка,
+`state_from_json` / `restore_state` → dict, `StateError` на битый чекпоинт;
+`REQUIRED_STATE_KEYS`, `STATE_SCHEMA_VERSION = 1`). Поля: `schema_version`,
+`status`, `mode`, `graph_id`, `input`, `output`, `vars` (вход + переменные
+узлов + `last_output`/`answer`), `messages` (`{role, content}`), `current_node`,
+`steps` (int), `handoffs` (`{from, to, port, payload(mask), step}`),
+`budgets` (`tokens_in`, `tokens_out`, `tokens`, `cost` — десятичная строка или
+`null`, `elapsed_ms`, `llm_calls`, `tool_calls`, `node_tokens`),
+`tool_results` (`{node_id, tool_name, ok, output(mask), error_code,
+error_message(mask), duration_ms, attempts}`), `pending_human`, `human_decisions`,
+`memory`, `agent` (`{node_id, iterations}`), `started`, `error_code`,
+`error_message`. Подробная схема — docstring `state.py`.
+
+* `steps`: в `workflow` — число исполненных узлов `llm/tool/router/memory/
+  guardrail` (start/end не считаются); в `agent`/`multi-agent` — число
+  итераций LLM (решение «думай» считается шагом; start/end не считаются).
+* `output`: `end`/finish агента → `{"answer": ...}` (finish-ответ агента) или
+  `{"result": ...}` (последний `last_output` workflow); при `budget_exceeded`
+  → `{"partial": true, "answer": ..., "last_output": ..., "tool_results_count": n}`.
+  При `guardrail_blocked`/`failed` — то, что успело сохраниться (обычно `{}`).
+* Восстановление: `state = state_from_json(checkpoint)` → новый
+  `RuntimeEngine(тот же graph_json, ...)` → `engine.step(state)` продолжает с
+  сохранённого места (тест: агент после tool-итерации).
+
+### Условия router (5.3)
+
+`evaluate_condition(expression, variables)` — безопасный AST-вычислитель без
+`eval`/`exec`: литералы (числа, строки, `true/false/null`, `True/False/None`),
+имена = `state.vars` (`score`), `vars`/`state.vars` целиком, `a.b`/`a['b']`,
+сравнения `== != < <= > >= in not in is is not`, `and/or/not` (короткое
+замыкание), арифметика `+ - * / // % **` (`|показатель| <= 1000`), белый
+список функций `len, abs, min, max, int, float, str, bool` и методов строк
+`lower, upper, strip, startswith, endswith`. Отсутствующее имя → `None`;
+запрещённая конструкция/ошибка → `ConditionError` → запуск `failed` с
+`invalid_condition` (в `details.edge_id` — ребро). Ребро `default`
+(регистр не важен) и пустое условие — «всегда истинно», проверяются в порядке
+объявления; первое подходящее ребро выбирается; нет подходящего →
+`failed`/`no_matching_edge`. У не-router узлов берётся первое исходящее ребро
+по порядку объявления; нет исходящего ребра → `failed`/`no_matching_edge`
+(исключение: `finish` агента без исходящих рёбер → `finished`).
+Шаблоны промпта: `{{ имя }}` подставляется из `vars` (dotted-путь
+допустим), неизвестный плейсхолдер остаётся как есть.
+
+### Режим workflow
+
+Узел `llm` (вне agent-режима): сообщения = `system_prompt` (если задан) +
+`prompt` (с подстановкой) + блок «Вход:» с JSON входа; `json_mode=False`;
+`model` — `data.model` (может быть пустым — модель компании, решает драйвер).
+Текст ответа не попадает в события; в состоянии — `vars.last_output`,
+`vars.answer` (workflow-ответ — в `last_output`, не в `answer`), `messages`.
+Узел `tool`: аргументы — `data.arguments` (dict), иначе `vars.last_output`
+(dict), иначе `{}`; результат/ошибка — в `vars.last_output` (ошибка:
+`{error_code, error_message}`), `messages` (наблюдение), `tool_results`.
+Узел `end` → `succeeded` + `output`. Узел `memory`: `operation` `read`
+(по умолчанию: `vars[key] = memory.get(key)`, `last_output` = значение) |
+`write` (`memory[key] = data.value` или `last_output`) | `append` (список
+`memory[key]`).
+
+### Режим agent: протокол JSON (5.4)
+
+LLM-узел в режиме `agent`/`multi-agent` вызывается с `json_mode=True`; ответ —
+JSON-объект действия (`action`):
+
+```json
+{"action": "tool", "tool": "search", "arguments": {"query": "..."}}
+{"action": "finish", "answer": "любой JSON-ответ"}
+{"action": "handoff", "target": "<id узла-получателя>", "port": "<порт>", "payload": {...}}
+```
+
+* `tool` — инструмент только из `data.tools` узла; иначе наблюдение-ошибка
+  `tool_not_allowed` без вызова (события `tool.called` нет). Аргументы —
+  dict. Результат/ошибка возвращаются наблюдением в `messages` (роль `user`,
+  «Наблюдение инструмента <имя>: <JSON>», маскировано, ≤4000 симв.) и в
+  `vars.last_output` (успех — `output`, ошибка — `{error_code, error_message}`);
+  ошибка инструмента не завершает запуск (возврат `tool_error` в граф).
+  После `tools`-итерации цикл продолжает тот же узел (одна итерация = один
+  `step()`, один вызов LLM; `node.started` — один раз при входе в узел).
+* `finish` — `vars.answer` = `answer` (если нет — `text`), узел завершается и
+  переходит по первому исходящему ребру к `end`; `output = {"answer": ...}`.
+* `handoff` (только `multi-agent`): получатель и порт обязаны быть объявлены в
+  `data.handoffs` текущего узла (строка — target; dict `{target|to, port,
+  label, condition}`; если порт указан и в объявлении, и в действии — должны
+  совпасть; порт в действии можно опустить). Не объявлено/нет узла/не
+  multi-agent → `failed`/`invalid_handoff` без вызова получателя. Запись в
+  `state.handoffs` (payload маскирован) + событие `handoff` с `{from, to,
+  port, payload, step}`; получатель при входе получает в первом user-сообщении
+  «Передано от <from> по порту <port>: <payload>». `len(handoffs) >=
+  max_handoffs` → `budget_exceeded` (`details.limit='max_handoffs'`).
+  `max_steps` в agent-режиме ограничивает число итераций LLM (включая
+  завершающую); исчерпание → `budget_exceeded`, `output.partial=true`,
+  `tool_results`/`messages`/`last_output` сохраняются.
+* Невалидный JSON/неизвестный `action` → `failed`/`invalid_agent_output`.
+* Ошибка LLM-вызова: исключение с `.code` (`ai_config_error`, `llm_error`)
+  → `failed` с этим кодом; прочее → `llm_error`.
+
+### Лимиты, инструменты, повторы (5.6)
+
+* `max_steps` — см. выше (`workflow`: исполненные узлы действий; `agent`:
+  итерации LLM). `max_tokens` — токены графа (сумма `prompt+completion` всех
+  LLM-вызовов) и лимит узла (`data.max_tokens`, переопределяет граф; счётчик
+  `budgets.node_tokens[node_id]`); превышение (строго `>`) →
+  `budget_exceeded`, `details.limit='max_tokens'`, `node_id` при узле.
+  `max_cost` (если задан) — сумма `LLMCallResult.cost_estimate` в Decimal
+  (хранится строкой); `cost_estimate=None` не учитывается; превышение →
+  `budget_exceeded`/`max_cost`. `timeout_ms` — накопленное `budgets.elapsed_ms`
+  (по внедряемым часам) против `settings.timeout_ms`; проверяется перед шагом,
+  после LLM-вызова и после вызова инструмента (в т.ч. после повторов);
+  превышение → `budget_exceeded`/`timeout_ms`, частичный результат сохранён.
+  `max_handoffs` — см. handoff. Превышение любого лимита → статус
+  `budget_exceeded`, события: `token.usage` уже состоявшихся вызовов +
+  `node.finished(budget_exceeded)` + `run.finished` с `limit`.
+* Узел `tool`: `tool_call(name, arguments, timeout_ms)`; `timeout_ms` =
+  `data.timeout_ms` (иначе `settings.timeout_ms`) передаётся в callable
+  (реальный таймаут обеспечивает драйвер/адаптер; `TimeoutError` от callable
+  трактуется как транзиентный сбой `timeout`). `tool_specs` объединяет флаги
+  `dangerous`/`requires_approval`/`idempotent` с флагами узла по ИЛИ.
+* Ретраи: `attempts_max = 1 + retries` (`retries` — число повторов;
+  `data.retries` переопределяет `settings.retries`, по умолчанию 1 → до 2
+  попыток). Повтор только если инструмент идемпотентен (`idempotent=true` у
+  узла или в `tool_specs`) И ошибка транзиентна: `error_code` ∈
+  `{'timeout', 'network_error', 'rate_limited'}` либо у результата поднят
+  флаг `transient`/`retryable` (duck-typing; `ToolResult` порта их не имеет —
+  коды используются). Задержка перед повтором `retry_backoff_ms *
+  2**(attempt-1)` мс через внедряемый `sleep` (по умолчанию 100 мс, 200 мс…),
+  без реальных пауз в тестах. Неидемпотентный инструмент не повторяется;
+  нетранзиентная ошибка не повторяется. Каждая попытка — событие
+  `tool.called` (`attempt`) и `tool.result` (`attempts` = номер попытки);
+  итог — в `step.state.tool_results[].attempts` и `budgets.tool_calls`.
+  Исчерпание попыток → `tool_error`-наблюдение, запуск продолжается.
+
+### Ограждения в рантайме
+
+* Узел `guardrail`, `stage='input'` (по умолчанию): `check_input(текст входа,
+  data)`; текст = `input.query|text|message|prompt` (строка) или JSON входа.
+  Блок → `guardrail_blocked` (LLM/downstream не вызываются), событие
+  `guardrail.triggered` `{rule, reason, stage, code, guardrail_node_id?}`,
+  `details` `{rule, stage, guardrail_node_id}`; сырой текст в события/ошибку
+  не попадает.
+* `stage='output'`: `check_output` применяется к `vars.last_output` при
+  выполнении узла-ограждения, а также автоматически в точке вызова: к тексту
+  ответа LLM и к `output` результата инструмента, если узел `guardrail` со
+  `stage='output'` является предком (достигает текущего узла по графу, в т.ч.
+  в обратном направлении). Блок LLM-вывода → `guardrail_blocked` без
+  downstream. Блок вывода инструмента → результат заменяется безопасной
+  ошибкой `_ToolOutcome(ok=False, error_code='guardrail_blocked',
+  error_message='Результат инструмента заблокирован ограждением.')`
+  (`tool.result` с ней, запись в `tool_results`, `vars.last_output`), далее
+  `guardrail_blocked`, downstream не вызывается.
+* `stage='tool'`: узел сам ничего не проверяет (проходит дальше); его правила
+  применяются в точках вызова инструмента — `check_tool_call(tool_name,
+  {dangerous, requires_approval}, data)` для всех предков-ограждений
+  `stage='tool'`. Если таких предков нет — `check_tool_call(..., None)`:
+  опасный/требующий одобрения инструмент без allowlist блокируется
+  (fail-closed), безопасный проходит. Отказ → `guardrail_blocked` без вызова
+  инструмента. `action='mask'` рантаймом 5A не исполняется (проверка идёт как
+  block) — задел волны 5B.
+* `allowed_tools` узла-агента — отдельный allowlist доступных инструментов
+  (не путать с guardrail-allowlist опасных).
+
+### HITL-примитивы (5.8, доменная часть)
+
+Узел `human-in-the-loop`: `step()` → `kind='paused_human'`, `status=
+'paused_human'`, `current_node` = узел, событие `human.requested` `{message,
+options}` (без `run.finished`: запуск не терминален), `pending_human =
+{node_id, message, options, data, next_node, requested_at_step,
+approval_timeout_ms}` (`data` = `last_output`, иначе `input`).
+`apply_human_decision(state, decision)` — чистая функция (возвращает новое
+состояние): `approve | reject | edit` строкой или `{"decision": ...,
+"data": ..., "actor": ..., "comment": ...}`.
+`approve` → `paused_human → running`, `current_node = pending.next_node`,
+данные в `vars.human_result_<node>` и `vars.last_output`; `edit` → то же с
+заменой данных на `decision.data` (`edited`); при наличии `vars.answer` он
+тоже заменяется; `reject` → `paused_human → failed`, `error_code=
+'human_rejected'`, `output={'decision': 'reject', 'data': ...}`; решение
+всегда пишется в `human_decisions` (`{node_id, decision, data, actor,
+comment}`). Неизвестное решение → `ValueError`; состояние не в
+`paused_human` → `InvalidTransition`. Таймаут ожидания (`human_timeout`),
+новая постановка задачи и запись событий решения — волна 5B.
+
+### События шага
+
+`StepOutcome.events` — список `{"type", "node_id", "payload"}` (JSON-safe,
+без `seq`/времени — их добавит драйвер 5B). Типы: `run.started` (`mode`,
+`graph_id`), `node.started` (`node_type`), `node.finished` (`node_type`,
+`status`, `duration_ms`, опц. `action`), `tool.called` (`tool_name`,
+`arguments` маскированные, `attempt`), `tool.result` (`tool_name`, `ok`,
+`status`, `duration_ms`, `attempts`, `error_code`, `error_message`, `output`
+маскированные/усечённые), `token.usage` (`model`, `prompt_tokens`,
+`completion_tokens`, `total_tokens`, `cost_estimate` строка|null,
+`duration_ms`), `human.requested` (`message`, `options`), `guardrail.triggered`
+(`rule`, `reason`, `stage`, `code`, опц. `guardrail_node_id`), `handoff`
+(`from`, `to`, `port`, `payload` маскированный, `step`), `run.finished`
+(`status`, `duration_ms`, `tokens_in`, `tokens_out`, `total_tokens`,
+`cost_estimate`, `error_code`, `steps`, опц. `limit`/`rule`/`stage`).
+Тексты промптов и ответов LLM в события не попадают; аргументы/результаты
+инструментов и тексты ошибок — только через `mask_secrets` с лимитом длины
+(`event_text_limit`, по умолчанию `MASKING_MAX_LENGTH=1000`). Сумма токенов
+`run.finished.total_tokens` = сумме `total_tokens` всех `token.usage` = сумме
+`prompt_tokens+completion_tokens` всех LLM-вызовов (`budgets.tokens`).
+
+### Отклонения/трактовки волны 5A
+
+1. `steps` в `workflow` не считает `start`/`end`; в `agent` считает итерации
+   LLM, а не отдельные вызовы инструментов (инструмент — часть итерации).
+2. `agent`-узел: при ошибке инструмента (кроме guardrail) запуск не падает —
+   наблюдение `tool_error` уходит в `messages`; невалидный JSON агента —
+   `failed`/`invalid_agent_output`.
+3. Ограждение `stage='output'` действует и как отдельный узел (проверяет
+   `vars.last_output`), и как фильтр вывода LLM/инструмента для узлов, для
+   которых узел-ограждение является предком. Блок вывода инструмента даёт
+   `guardrail_blocked` с безопасной ошибкой (а не продолжение выполнения).
+4. `action='mask'` у ограждений не исполняется (проверка = block).
+5. `timeout_ms` узла в рантайме 5A — это только `timeout_ms` графа для
+   бюджета времени; `data.timeout_ms` используется как таймаут вызова
+   инструмента (передаётся в `tool_call`). Реальные таймауты LLM/инструмента
+   обеспечивает драйвер (5B).
+6. `retries` — число повторов (всего попыток `1 + retries`), только для
+   идемпотентных и транзиентных ошибок; признак транзиентности — код
+   `timeout`/`network_error`/`rate_limited` или флаг `transient`/`retryable`.
+7. `max_cost` сравнивается с суммой `cost_estimate` (Decimal, строка);
+   `None` не считается. `max_tokens` проверяется строго `>`.
+8. `apply_human_decision` меняет `vars.answer` при `edit`, если он был задан
+   (чтобы отредактированные данные попали в `output`).
+9. `memory` — минимальная трактовка (см. выше), спецификацией не задана.
+10. `guardrail.triggered`/`handoff` — дополнительные типы событий сверх
+    минимального списка `run-observability`; `tool.result.status` —
+    `ok|error` (блок ограждением — `error` с `error_code='guardrail_blocked'`).
+
+Тесты волны 5A (72, pure `SimpleTestCase`, без БД/сети):
+`test_runtime_statuses.py` (17: статусы, чекпоинт, условия),
+`test_runtime_engine.py` (34: workflow/router, agent, handoff, лимиты,
+ретраи, события), `test_runtime_guardrails_hitl.py` (21: ограждения, HITL,
+memory, восстановление из JSON-чекпоинта, реэкспорт, страж размера).
+Fake-зависимости — `agent_builder/tests/runtime_helpers.py`.
+
+## Сервисы запуска, задачи и сторож (волна 5B)
+
+`agent_builder/services/` — слой приложения поверх доменного рантайма
+(`domain/runtime/`): персистентность запуска, события, Celery, отмена, HITL,
+таймауты. Задачи Celery (`agent_builder/tasks.py`) тонкие — только вызов сервисов.
+
+### Публичный API (`agent_builder.services`)
+
+```python
+from agent_builder.services import (
+    create_run, cancel_run, resume_run, execute_run, sweep_runs,
+)
+create_run(graph_version, input=None, *, user=None, company=None, project=None, created_by=None)
+cancel_run(run_id, actor=None)
+resume_run(run_id, decision, actor=None)
+execute_run(run_id)
+sweep_runs(now=None)
+```
+
+* `create_run` — повторная `validate_graph(graph_version.graph_json)`: ошибки →
+  `InvalidGraphError` (`.issues`, `code='invalid_graph'`, 422), запись не
+  создаётся. Компания — `company` или профиль `user` (иначе компания графа;
+  чужая → `RunServiceError` `graph_forbidden` 403). `project` — аргумент или
+  проект графа (чужой → `project_forbidden` 403). Создаёт `AgentRun(status='queued',
+  input=..., state={})` и ставит `agent_builder.tasks.execute_run.delay(run.pk)`
+  через `transaction.on_commit`: при откате транзакции задача не ставится, при
+  коммите — ровно один раз. Patchable: `patch('agent_builder.tasks.execute_run.delay')`.
+* `cancel_run` — активный (`queued`/`running`/`paused_human`) → `cancelled`
+  (терминальный), `cancel_requested=True`, `finished_at`, событие `run.finished`
+  (`reason='cancelled'`, `actor`) + чекпоинт `state.status='cancelled'`;
+  терминальный → `InvalidRunStateError` (`code='run_terminal'`, 409) без
+  изменений. Воркер проверяет статус/`cancel_requested` ПЕРЕД каждым шагом;
+  шаг, успевший начаться до отмены, отбрасывается (`_checkpoint` видит отмену
+  и не пишет событие/чекпоинт), новые вызовы LLM/инструментов не идут.
+* `resume_run(run_id, decision, actor)` — только `paused_human` (иначе
+  `InvalidRunStateError` `run_not_paused` 409); `decision` — `'approve'` |
+  `'reject'` | `'edit'` или dict `{"decision": ..., "data": ..., "comment": ...}`
+  (неверное → `invalid_human_decision` 422 без изменений). Актор и решение
+  сохраняются в `state.human_decisions`, событие `human.decision`.
+  approve/edit: `running`, чекпоинт с `current_node=next_node`, новая
+  `execute_run` через `on_commit`. reject: `failed`/`human_rejected`,
+  `output={"decision": "reject", "data": ...}`, `run.finished`, задача не
+  ставится. Истёкший `approval_timeout_ms` → `failed`/`human_timeout`
+  (`HumanTimeoutError` 409), `run.finished`.
+* `execute_run(run_id)` — исполняет запуск: `_claim` (queued → running,
+  `started_at`/`heartbeat_at`, под `select_for_update(of=('self',))`), движок
+  `RuntimeEngine` с внедрёнными callable: LLM — `adapters.llm.call_llm(company=run.company,
+  model=(model or '').strip() or None, json_mode=..., user=run.created_by,
+  correlation_id=f'agent-run-{run.pk}')` (пустая модель узла → `None` → модель
+  компании; `AIConfigError` → `failed`/`ai_config_error` без частичного
+  ответа); инструменты — `build_default_tools(project_id=run.project_id,
+  company_id=run.company_id, user=run.created_by)`, неизвестный инструмент →
+  `tool_unavailable`, исключение адаптера → `tool_error` (кроме
+  `TimeoutError` — транзиентный); `tool_specs` из `registry.specs()`.
+  Состояние: `run.state` пуст → `engine.start(run.input)`; иначе
+  `state_from_json(json.dumps(run.state))` и проверка `state.status == 'running'`
+  (битый чекпоинт → `failed`/`invalid_state`); отсутствующая версия →
+  `failed`/`graph_version_missing`; ошибка компиляции →
+  `failed` с кодом `GraphRuntimeError.code`; терминальный/`paused_human` запуск
+  не переисполняется. После каждого `step(state)` в одной `transaction.atomic()`
+  под блокировкой строки запуска: события шага `AgentRunEvent` с
+  `seq = MAX(seq)+1` (без пропусков/дублей, `node_id` — в `payload`), базовые
+  `AgentTraceSpan` (см. ниже) и чекпоинт: `state` (JSON-roundtrip),
+  `status` (доменный `transition`), `error_code`/`error_message`, `output`,
+  `tokens_in/out`, `cost_estimate`, `started_at`/`finished_at`/`heartbeat_at`.
+  Шаг с терминальным kind сохраняется как есть; kind `continue` → `running`.
+* `sweep_runs(now=None)` — сторож: `paused_human` с истёкшим
+  `approval_timeout_ms` → `failed`/`human_timeout`; `running` с
+  `heartbeat_at` (fallback `started_at`/`created_at`) старше
+  `AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS` → `failed`/`worker_lost`;
+  `paused_human` сторож `worker_lost` не трогает; свежий `running` не
+  трогается; каждое завершение пишет `run.finished` и чекпоинт. Возвращает
+  `{'human_timeout': n, 'worker_lost': m}`; повторный вызов идемпотентен.
+
+### Ошибки
+
+`RunServiceError` (`.code`, `.http_status`, `.details`; подсказка для API
+волны 6): `RunNotFoundError` (`run_not_found`/`graph_version_not_found`, 404),
+`InvalidGraphError` (`invalid_graph`, 422, `.issues`), `InvalidRunStateError`
+(`run_terminal`/`run_not_paused`/`invalid_human_decision`/`invalid_state`,
+409/422), `HumanTimeoutError` (`human_timeout`, 409).
+
+### События, чекпоинт и спаны
+
+* `services/events.py` — `append_events(run_id, events)`: `seq = MAX(seq)+1`
+  под блокировкой строки запуска; payload JSON-нормализуется; `node_id` события
+  переносится в `payload['node_id']`. Все писатели событий (`_checkpoint`,
+  `cancel_run`, `resume_run`, `sweep_runs`, `_claim`, `_fail_run`) работают
+  под `select_for_update(of=('self',))` в `transaction.atomic()`.
+* `services/finalize.py` — `finalize_run(run, *, target, error_code, ...)`:
+  доменный переход, обновление `state.status/error_code/error_message`, полей
+  запуска и событие `run.finished` (форма как у рантайма: `status`,
+  `duration_ms`, токены, `cost_estimate`, `error_code`, `steps` + `reason`/`actor`
+  у сервисных завершений); повторный вызов для терминального — no-op.
+* `services/spans.py` — `record_step_spans(run, events, now)` (базовый уровень,
+  углубит волна 8): `node` — из `node.finished` (`started_at=now-duration_ms`,
+  `ended_at=now`, `status`, `meta={'node_type','node_status'}`); `llm` — из
+  `token.usage` (`model`, `tokens_in/out`, `duration_ms`, `parent` — спан узла
+  этого или предыдущего шага; при ошибке LLM без `token.usage` — спан
+  `status='error'`); `tool` — из `tool.result` (`meta`: имя, попытки,
+  код/текст ошибки, маскированные `arguments`/`output`); `guardrail` — из
+  `guardrail.triggered`; `human` — из `human.requested`. Тексты промптов/ответов
+  LLM не пишутся; `meta` проходит `mask_secrets(max_length=1000)`.
+* Дополнительные типы событий сервисов: `human.decision`
+  (`node_id`, `decision`, `actor`, `comment`); `run.finished` у сервисных
+  завершений несёт `reason` (`cancelled`/`human_timeout`/`worker_lost`/
+  `human_rejected`) и `actor`, где применимо.
+
+### Задачи и настройки
+
+* `agent_builder/tasks.py`: `agent_builder.execute_run(run_id)` (вызывает
+  `services.execute_run`, возвращает `run.pk|None`), `agent_builder.sweep_runs()`
+  (вызывает `services.sweep_runs`, возвращает счётчики). Обе
+  `@shared_task(ignore_result=True)`; `CELERY_TASK_ALWAYS_EAGER=True` по
+  умолчанию — брокер в тестах не нужен.
+* `CELERY_BEAT_SCHEDULE['agent-builder-sweep-runs']` — задача
+  `agent_builder.sweep_runs`, `crontab(minute='*/1')` (раз в минуту; существующие
+  записи расписания не изменены).
+* Настройки (`sod_core/settings.py`): `AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS`
+  (env, по умолчанию 300) — порог `worker_lost`; `AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS`
+  (env, по умолчанию 3600) — `approval_timeout_ms` по умолчанию, если он не
+  задан у узла (`data.approval_timeout_ms`) или у графа
+  (`settings.approval_timeout_ms`). Момент паузы — `created_at` последнего
+  события `human.requested`.
+
+### Тесты волны 5B
+
+`test_run_create.py` (9: on_commit/откат/невалидный граф/чужие компания и
+проект), `test_run_cancel.py` (7: отмена queued и во время шага, терминальный
+отказ, paused_human), `test_run_hitl.py` (7: пауза, approve, reject, edit,
+продолжение с чекпоинта, отказы), `test_run_sweep.py` (10: human_timeout
+(узел/граф/настройка), resume после таймаута, worker_lost, paused_human не
+worker_lost, свежий running, beat), `test_run_company.py` (5: компании A/B,
+пустая модель → None, ai_config_error, фабрика `get_llm_provider(company=...)`),
+`test_run_execution.py` (14: seq/события, токены, статусы/ошибки, спаны,
+восстановление после сбоя не с начала, коды компиляции/версии/чекпоинта).
+Fake-LLM/инструменты — `tests/service_helpers.py` (`fake_llm`, `FakeTool`,
+`registry_with`); сеть не используется.
+
