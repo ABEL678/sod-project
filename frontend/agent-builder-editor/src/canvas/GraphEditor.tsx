@@ -41,7 +41,8 @@ import { EditorNotices } from './EditorNotices';
 import { EdgeEditor } from './EdgeEditor';
 import { NodePalette } from './NodePalette';
 import { NODE_TYPES_MAP } from './nodeTypes';
-import { omitPosition, sameIds, savedText, toFlowEdges } from './flowMapping';
+import { omitPosition, sameIds, savedText } from './flowMapping';
+import { buildFlowEdges, buildFlowNodes, issueLevelForNode } from './flowView';
 import { exportGraphFile, importGraphFromFile } from './transferActions';
 import { NodeInspector } from '../inspector/NodeInspector';
 import { ExecutionPanel } from '../execution/ExecutionPanel';
@@ -58,7 +59,6 @@ import { useGraphStore } from '../graph/useGraphStore';
 import { useServerValidation, VALIDATE_DEBOUNCE_MS } from '../graph/useServerValidation';
 import {
   countErrors,
-  issueNodeId,
   localValidateGraph,
   mergeIssues,
 } from '../graph/localValidation';
@@ -167,51 +167,28 @@ function GraphEditorInner({
   }, [state.graph, state.dirty, config.graphId, version, draftStore]);
 
   const nodeIssueLevel = useCallback(
-    (nodeId: string): 'error' | 'warning' | undefined => {
-      let level: 'error' | 'warning' | undefined;
-      for (const item of allIssues) {
-        if (issueNodeId(item, graph) !== nodeId) continue;
-        if (item.severity === 'error') return 'error';
-        if (item.severity === 'warning') level = 'warning';
-      }
-      return level;
-    },
+    (nodeId: string) => issueLevelForNode(allIssues, graph, nodeId),
     [allIssues, graph],
   );
 
   const flowNodes = useMemo<AgentFlowNode[]>(
     () =>
-      graph.nodes.map((node) => ({
-        id: node.id,
-        type: node.type,
-        position: dragPositions[node.id] ?? node.position,
-        data: {
-          ...(node.data as Record<string, unknown>),
-          issueLevel: nodeIssueLevel(node.id),
-          isMultiAgent: graph.mode === 'multi-agent',
-          runState:
-            runHighlight && runHighlight.nodeId === node.id
-              ? runHighlight.tone === 'replay'
-                ? 'replay'
-                : 'running'
-              : undefined,
-        } as AgentFlowNode['data'],
-        selected: selectedNodeIds.has(node.id),
-        draggable: canWrite,
-        connectable: canWrite,
-      })),
+      buildFlowNodes({
+        nodes: graph.nodes,
+        mode: graph.mode,
+        dragPositions,
+        selectedNodeIds,
+        canWrite,
+        nodeIssueLevel,
+        runHighlight,
+      }),
     [graph.nodes, graph.mode, dragPositions, selectedNodeIds, canWrite, nodeIssueLevel, runHighlight],
   );
 
-  const flowEdges = useMemo<AgentFlowEdge[]>(() => {
-    const base = toFlowEdges(graph.nodes, graph.edges, selectedEdgeIds, graph.mode);
-    const edgeIds = runHighlight?.edgeIds;
-    if (!edgeIds || edgeIds.length === 0) return base;
-    const highlighted = new Set(edgeIds);
-    return base.map((edge) =>
-      highlighted.has(edge.id) ? { ...edge, className: 'is-replay-edge', animated: true } : edge,
-    );
-  }, [graph.nodes, graph.edges, selectedEdgeIds, graph.mode, runHighlight]);
+  const flowEdges = useMemo<AgentFlowEdge[]>(
+    () => buildFlowEdges(graph.nodes, graph.edges, selectedEdgeIds, graph.mode, runHighlight),
+    [graph.nodes, graph.edges, selectedEdgeIds, graph.mode, runHighlight],
+  );
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<AgentFlowNode>[]) => {

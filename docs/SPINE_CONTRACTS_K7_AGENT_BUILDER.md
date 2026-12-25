@@ -1,4 +1,4 @@
-# SPINE_CONTRACTS_K7_AGENT_BUILDER — контракт К7 «Конструктор агентов», редакция 1.2
+# SPINE_CONTRACTS_K7_AGENT_BUILDER — контракт К7 «Конструктор агентов», редакция 1.3
 
 **Статус:** действует (спецификация-источник для волны 2.1B change `gip-agent-builder-integration`).
 **Дата:** 25.12.2026. **Автор:** backend-инженер (волна 2.1A, ветка `feat/agent-builder-k7`).
@@ -36,6 +36,12 @@ scopes §2.1 и идемпотентность §7 основного докум
 (`external_api/tests/test_k7_contract_fixtures.py`), раздел §12 «Выкатка, откат и
 smoke»; на стороне GIP — сквозной сценарий BFF → мок СОД, страж токена/URL СОД в
 бандле и ответах BFF (см. `docs/AGENT_BUILDER_INTEGRATION.md` GIP-репозитория, §8).
+
+**Редакция 1.3 (26.12.2026, необязательные находки аудита этапа 2 — F-2/F-3):** маршруты,
+поля и коды К7 не менялись. §3.1: `templates/` отдаёт только глобальные встроенные шаблоны —
+шаблоны своей компании вне объёма v1 (отдельное изменение). §5.1: зафиксирован фактический
+порядок проверок `POST runs/` — разбор тела и валидация схемы (`parse_run_create`) выполняются
+до быстрого пути идемпотентности (повтор с невалидным телом → `422`, а не `409`/`200`).
 
 ---
 
@@ -100,7 +106,7 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 |---|---|---|---|---|
 | GET | `graphs/` | `agent:read` | Список графов компании (краткие карточки) | `200 {schema_version, graphs: [...], count}` |
 | GET | `graphs/{id}/` | `agent:read` | Граф с текущей версией и `graph_json` | `200 {schema_version, graph: {...}}` |
-| GET | `templates/` | `agent:read` | Глобальные шаблоны и шаблоны компании (без чужих) | `200 {schema_version, templates: [...], count}` |
+| GET | `templates/` | `agent:read` | Только глобальные встроенные шаблоны (шаблоны своей компании — вне объёма v1) | `200 {schema_version, templates: [...], count}` |
 | POST | `graphs/` | `agent:write` | Создать граф и версию 1 | `201 {schema_version, graph: {...}}` |
 | PUT | `graphs/{id}/` | `agent:write` | Сохранить новую версию графа (`base_version`) | `200 {schema_version, graph: {...}, version: N}` |
 | POST | `validate/` | `agent:write` | Валидация документа графа без сохранения | `200 {schema_version, valid, errors: [...], warnings: [...]}` |
@@ -133,9 +139,9 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
   выражается полем `valid`).
 - `templates/`: только глобальные встроенные шаблоны (источник — библиотека
   `frontend/agent-builder/src/templates/data/*.json`, читается сервером на чтении,
-  `builtin: true`, `id: "builtin:<slug>"`); компанийских шаблонов в модели данных СОД нет и
-  чужие данные не отдаются. Карточка шаблона: `{id, name, description, mode, builtin,
-  graph_json}`.
+  `builtin: true`, `id: "builtin:<slug>"`); шаблоны своей компании — **вне объёма v1**
+  (отдельное изменение): компанийских шаблонов в модели данных СОД нет и чужие данные не
+  отдаются. Карточка шаблона: `{id, name, description, mode, builtin, graph_json}`.
 - Время в ответах К7 — ISO-8601 UTC с `Z`.
 - `mode`, `project` и `graph_json` — те же значения, что у внутреннего конструктора
   (`AgentGraph.Mode`, `agent_builder/domain/graph_schema.py`); К7 их не переопределяет.
@@ -315,9 +321,14 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 
 **Порядок проверок на маршрутах К7:** аутентификация (`401`) → scope (`403`) → схема
 запроса/`context` (`422`) → объект компании (`404`) → доменные правила состояния
-(`409`/`422`). На `POST runs/`: токен → `agent:run` → `Idempotency-Key` (`422`) и хеш
-тела (повтор/`409`) → `context.source` (`422`) → `project_external_id` по реестру (`404`)
-→ версия графа (`404`) → валидация графа (`422`) → создание запуска (`201`).
+(`409`/`422`). На `POST runs/` (фактический порядок, сверено с `external_api/views_k7.py`
+`K7RunListCreateView.post`, ред. 1.3): токен (`401`) → `agent:run` (`403`) → `Idempotency-Key`
+(нет/пуст → `422 idempotency_key_required`, длиннее 100 → `422 payload_rejected`) → разбор тела
+`parse_run_create` и валидация схемы (`graph_version` либо `graph`+`version`, `input`/`context` —
+объекты; `422`) → хеш `payload_hash` и поиск ключа (тот же хеш → `200` повтор, другой →
+`409 idempotency_conflict`) → `parse_context` (`422`) → `project_external_id` по реестру
+(`404 project_not_found`) → версия графа (`404`) → валидация графа и создание запуска
+(`422 invalid_graph` / `201`).
 
 ## 6. Идемпотентность `POST runs/`
 
@@ -485,3 +496,4 @@ response`, 8 ошибок `401/403/404/409×2/422×3` + `manifest.json` с SHA-2
 | 25.12.2026 | 2.1B (план) | `external_api` сериализаторы/вьюхи/URL `/api/v1/agent-builder/*`, идемпотентность, реестр `project_external_id`, аудит, контрактные тесты `external_api/tests/test_k7_agent_builder_api.py`; `docs/ARCHITECTURE.md` — маршруты К7. |
 | 25.12.2026 | 2.1B (факт, ред. 1.1) | Маршруты К7 реализованы (`external_api/views_k7.py`, `k7_*.py`, `external_api/urls.py`); идемпотентность — модель `AgentRunIdempotency` (`external_api.0003`, окно 24 ч, `(company, call_key)`); реестр проектов — выбор `SpineExternalId.ObjectType.PROJECT` (`storage.0076`, только choices); аудит — `external_api/k7_audit.py` (`agent.graph.create/update`, `agent.validate`, `agent.run.create/cancel/resume`, `actor=None`); тесты — `external_api/tests/test_k7_agent_builder_api.py` (51, OK). Уточнения: `invalid_graph.errors` — список замечаний; `templates/` — встроенные шаблоны библиотеки; `cancel/resume` принимают `actor_external_id`/`on_behalf_of` в теле. |
 | 25.12.2026 | 2.6 (факт, ред. 1.2) | Контракт не менялся. Общие фикстуры К7 `agent_builder/contracts/k7/` (19 файлов + `manifest.json`, копия в GIP `backend/tests/fixtures/k7/`), `external_api/tests/test_k7_contract_fixtures.py` (16 OK; реальные ответы К7 соответствуют фикстурам), §12 «Выкатка, откат и smoke». Проверки СОД: `manage.py check` — 0 issues; `makemigrations --check --dry-run` — `No changes detected`; `manage.py test external_api.tests.test_k7_agent_builder_api agent_builder --parallel 4 --verbosity=1` — Ran 915 tests, `OK (skipped=1)`. GIP-сторона — `docs/AGENT_BUILDER_INTEGRATION.md` §8. |
+| 26.12.2026 | 2.7 (факт, ред. 1.3; F-2/F-3) | Необязательные находки аудита этапа 2. F-2: `templates/` — только глобальные встроенные шаблоны; шаблоны своей компании **вне объёма v1** (отдельное изменение) — §3, §3.1 (код не менялся, спека ГИП синхронизирована). F-3: §5.1 — зафиксирован фактический порядок `POST runs/`: `Idempotency-Key` (наличие/длина) → `parse_run_create` (схема тела, `422`) → хеш/идемпотентность (повтор `200` / `409`) → `parse_context` → реестр проекта → версия графа → валидация/создание; повтор с невалидным телом → `422`. Код, маршруты и коды не менялись. |
