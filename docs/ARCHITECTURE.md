@@ -2221,8 +2221,6 @@ Golden set `tests/golden_scenarios.json` (15 сценариев / 19 вариа�
 
 ### 12.16. Инструменты GIP для агентов СОД (волна 2.3, задачи 4.3–4.6, 25.12.2026)
 
-### 12.16. Инструменты GIP для агентов СОД (волна 2.3, задачи 4.3–4.6, 25.12.2026)
-
 Адаптер `agent_builder/adapters/tools/gip_tools.py` (порт `Tool`) вызывает сервисный gateway GIP `{base}/api/agent-gateway/agent-tools/*` (контракт — `docs/AGENT_BUILDER_INTEGRATION.md` GIP-репозитория, §4) через `httpx.Client(transport=..., follow_redirects=False, timeout=httpx.Timeout(...))`, заголовок `Authorization: Bearer <сервисный JWT>`; новый зависимостей нет.
 
 | Инструмент | Метод и путь (после `/api/agent-gateway/agent-tools`) | Scope | idempotent / dangerous / requires_approval |
