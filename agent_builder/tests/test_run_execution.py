@@ -1,8 +1,11 @@
 """Тесты исполнения запуска execute_run (шаг 5.11): события/seq, чекпоинт, спаны."""
 
 import json
+from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
+
+from django.utils import timezone
 
 from agent_builder.adapters.llm import LLMProviderError
 from agent_builder.models import AgentRun, AgentRunEvent, AgentTraceSpan
@@ -283,11 +286,11 @@ class ExecuteRunAgentTests(ServiceTestBase):
         original = execution._checkpoint
         counter = {'n': 0}
 
-        def flaky_checkpoint(run_id, outcome):
+        def flaky_checkpoint(run_id, outcome, token):
             counter['n'] += 1
             if counter['n'] == 4:
                 raise RuntimeError('сбой воркера после сохранения шага')
-            return original(run_id, outcome)
+            return original(run_id, outcome, token)
 
         with patch('agent_builder.adapters.llm.call_llm', fake):
             with patch(
@@ -308,6 +311,10 @@ class ExecuteRunAgentTests(ServiceTestBase):
                 self.assertEqual([e['seq'] for e in self.event_rows(crashed)],
                                  list(range(1, len(self.event_rows(crashed)) + 1)))
                 # «новая задача»: свежий движок, состояние из БД → продолжение с end
+                # (воркер упал: к приходу новой задачи heartbeat устарел — fencing)
+                AgentRun.objects.filter(pk=run.pk).update(
+                    heartbeat_at=timezone.now() - timedelta(seconds=3600),
+                )
                 restored = execute_run(run.pk)
         self.assertEqual(restored.status, 'succeeded')
         self.assertEqual(restored.output, {'answer': 'итог'})
@@ -351,7 +358,14 @@ class ExecuteRunFailureTests(ServiceTestBase):
         self.assertEqual(result.status, 'failed')
         self.assertEqual(result.error_code, 'missing_start')
         self.assertEqual(calls, [])
-        self.assertEqual(result.state, {})
+        # Чекпоинт рантайма не создан; в state — только служебный токен и
+        # поля завершения от finalize_run.
+        self.assertNotIn('schema_version', result.state)
+        self.assertNotIn('steps', result.state)
+        self.assertEqual(
+            set(result.state),
+            {'execution_token', 'status', 'error_code', 'error_message'},
+        )
         self.assertEqual(self.event_types(result), ['run.finished'])
         self.assertEqual(self.event_rows(result)[0]['payload']['error_code'],
                          'missing_start')

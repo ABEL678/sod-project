@@ -25,6 +25,7 @@ from agent_builder.models import (
     AgentTraceSpan,
 )
 from agent_builder.services import purge_traces, retention_days
+from agent_builder.services.events import append_events
 from agent_builder.services.retention import DEFAULT_TRACE_RETENTION_DAYS
 from agent_builder.tests.api_helpers import APITestBase
 from agent_builder.tests.service_helpers import ServiceTestBase
@@ -180,6 +181,29 @@ class PurgeTracesTests(ServiceTestBase):
         outcome = tasks.purge_traces()
         self.assertGreaterEqual(outcome['events_deleted'], 1)
         self.assertFalse(AgentRunEvent.objects.filter(pk=old_event.pk).exists())
+        run.refresh_from_db()
+        self.assertIsNotNone(run.trace_purged_at)
+
+    def test_new_event_after_purge_clears_outdated_marker(self):
+        now = timezone.now()
+        run = self.make_run(self.version, status='paused_human')
+        make_event(run, 1, now - timedelta(days=45))
+        purge_traces(now=now)
+        run.refresh_from_db()
+        self.assertIsNotNone(run.trace_purged_at)
+        # Возобновление/новая запись трассы (human.decision, шаг воркера):
+        # пометка «трасса очищена» устарела и снимается.
+        append_events(run.pk, [{
+            'type': 'human.decision', 'node_id': None,
+            'payload': {'decision': 'approve'},
+        }])
+        run.refresh_from_db()
+        self.assertIsNone(run.trace_purged_at)
+        self.assertTrue(
+            AgentRunEvent.objects.filter(run_id=run.pk, seq=1).exists(),
+        )
+        # Следующая очистка удаляет и новое событие — пометка ставится снова.
+        purge_traces(now=now + timedelta(days=31))
         run.refresh_from_db()
         self.assertIsNotNone(run.trace_purged_at)
 

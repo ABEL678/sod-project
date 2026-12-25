@@ -28,6 +28,7 @@ from .errors import (
     RunServiceError,
 )
 from .events import append_events
+from .execution import EXECUTION_TOKEN_KEY
 from .finalize import decimal_or_none, finalize_run, finished_payload
 from .audit import record_human_decision_audit
 from .timeouts import HUMAN_TIMEOUT_MESSAGE, human_timeout_expired
@@ -223,6 +224,9 @@ def _apply_resume(run, decision, actor, now):
             current=run.status, target='running',
         ) from exc
     safe_state = json.loads(state_to_json(new_state))
+    # Возобновлённый запуск ещё не захвачен новым воркером: снимаем токен
+    # прошлого исполнения, чтобы _claim выдал свой (fencing) и пустил задачу.
+    safe_state.pop(EXECUTION_TOKEN_KEY, None)
     pending = state.get('pending_human') or {}
     node_id = pending.get('node_id') if isinstance(pending, dict) else None
     decisions = new_state.get('human_decisions') or []

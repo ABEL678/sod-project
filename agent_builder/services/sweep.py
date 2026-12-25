@@ -29,6 +29,7 @@ from .timeouts import HUMAN_TIMEOUT_MESSAGE, human_timeout_expired
 __all__ = [
     'DEFAULT_HEARTBEAT_TIMEOUT_SECONDS',
     'WORKER_LOST_MESSAGE',
+    'heartbeat_timeout_seconds',
     'sweep_runs',
 ]
 
@@ -36,7 +37,8 @@ DEFAULT_HEARTBEAT_TIMEOUT_SECONDS = 300
 WORKER_LOST_MESSAGE = 'Воркер потерял связь с запуском (heartbeat устарел).'
 
 
-def _heartbeat_timeout_seconds():
+def heartbeat_timeout_seconds():
+    """Порог устаревания heartbeat, сек (общий для сторожа и fencing-захвата)."""
     raw = getattr(
         settings, 'AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS',
         DEFAULT_HEARTBEAT_TIMEOUT_SECONDS,
@@ -46,6 +48,9 @@ def _heartbeat_timeout_seconds():
     except (TypeError, ValueError):
         return DEFAULT_HEARTBEAT_TIMEOUT_SECONDS
     return value if value > 0 else DEFAULT_HEARTBEAT_TIMEOUT_SECONDS
+
+
+_heartbeat_timeout_seconds = heartbeat_timeout_seconds
 
 
 def sweep_runs(now=None):
@@ -84,7 +89,7 @@ def _sweep_human_timeouts(now):
 
 
 def _sweep_lost_workers(now):
-    threshold = now - timedelta(seconds=_heartbeat_timeout_seconds())
+    threshold = now - timedelta(seconds=heartbeat_timeout_seconds())
     count = 0
     ids = list(
         AgentRun.objects.filter(status=AgentRun.Status.RUNNING)

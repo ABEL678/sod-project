@@ -253,8 +253,12 @@ JS/CSS и `manifest.json` в `static/agent_builder/`. Это сгенериро�
   `input` — JSON-объект (по умолчанию `{}`). Создаётся `AgentRun(status='queued')`
   компанией пользователя; `created_by` — пользователь. Постановка
   `agent_builder.tasks.execute_run.delay(run.pk)` — только сервисом через
-  `transaction.on_commit`, в HTTP-запросе задача не исполняется (eager-тесты мокают
-  `delay`). Проект запуска — проект графа (API-параметра проекта нет).
+  `transaction.on_commit`; в HTTP-запросе сервис задачу не исполняет (eager-тесты
+  мокают `delay`). При `CELERY_TASK_ALWAYS_EAGER=False` (прод; обязателен явный
+  `false` + `CELERY_BROKER_URL`) задача уходит в очередь, в dev-дефолте
+  `CELERY_TASK_ALWAYS_EAGER=True` eager-режим исполняет весь запуск
+  (LLM/инструменты) синхронно внутри `POST .../runs/` и `resume/`.
+  Проект запуска — проект графа (API-параметра проекта нет).
 - `GET .../runs/`: только своя компания, новые сверху; `?status=` — значение из
   `AgentRun.Status` (иначе 400 `invalid_filter`); `?graph=<id>` — граф своей компании
   (чужой/неизвестный → 404 `graph_not_found`).
@@ -732,7 +736,11 @@ LLM-judge. API: 13 маршрутов `/agent-builder/api/...` + 4 Django-стр
 `agent_builder.purge_traces` (beat 03:15), `AgentRun.trace_purged_at`.
 Сторож: `agent_builder.sweep_runs` (beat каждую минуту,
 `AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS`=3600,
-`AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS`=300). Внешние HTTP-инструменты:
+`AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS`=300). Fencing: на захват выдаётся
+UUID `state['execution_token']`; повторная доставка при свежем heartbeat — no-op,
+`running` перехватывается только по устаревшему heartbeat, поздний чекпоинт
+старого воркера отбрасывается; heartbeat продлевают обёртки LLM/инструментов.
+Внешние HTTP-инструменты:
 allowlist `AGENT_BUILDER_HTTP_ALLOWED_DOMAINS` (пусто = отказ всем). React-остров
 `frontend/agent-builder/` (React 19, TypeScript 6, Vite 8, `@xyflow/react` 12,
 ESLint, Vitest + RTL, Playwright, бюджет бандла gzip) — только в этом каталоге;

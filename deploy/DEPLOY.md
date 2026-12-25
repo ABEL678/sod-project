@@ -106,6 +106,12 @@ React-остров конструктора (`frontend/agent-builder/`) соби
 `package-lock.json`. Пользователь `soduser` должен иметь право записи в
 `/opt/sod/static/agent_builder/` (каталог создаёт сама сборка).
 
+> **Примечание (рантайм запусков).** Для `agent_builder` в проде обязателен
+> `CELERY_TASK_ALWAYS_EAGER=false` (dev-дефолт — `True`) и настроенный
+> `CELERY_BROKER_URL`: при eager-режиме `POST .../runs/` и `resume/` выполняют
+> весь запуск (LLM/инструменты) синхронно в веб-воркере, а `sweep_runs`/beat
+> не работают.
+
 ```bash
 # 1. Сборка острова (на машине сборки или на VPS на время обновления)
 sudo -u soduser bash -c 'cd /opt/sod/frontend/agent-builder && npm ci && npm run build'

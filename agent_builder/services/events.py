@@ -13,7 +13,7 @@ import json
 
 from django.db.models import Max
 
-from agent_builder.models import AgentRunEvent
+from agent_builder.models import AgentRun, AgentRunEvent
 
 __all__ = ['next_seq', 'append_events']
 
@@ -56,4 +56,8 @@ def append_events(run_id, events):
         ))
     if objects:
         AgentRunEvent.objects.bulk_create(objects)
+        # Новая трасса после очистки: пометка «трасса удалена» устарела.
+        AgentRun.objects.filter(pk=run_id, trace_purged_at__isnull=False).update(
+            trace_purged_at=None,
+        )
     return seq

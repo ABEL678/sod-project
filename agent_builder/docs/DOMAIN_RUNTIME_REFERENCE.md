@@ -571,8 +571,15 @@ sweep_runs(now=None)
   `output={"decision": "reject", "data": ...}`, `run.finished`, задача не
   ставится. Истёкший `approval_timeout_ms` → `failed`/`human_timeout`
   (`HumanTimeoutError` 409), `run.finished`.
-* `execute_run(run_id)` — исполняет запуск: `_claim` (queued → running,
-  `started_at`/`heartbeat_at`, под `select_for_update(of=('self',))`), движок
+* `execute_run(run_id)` — исполняет запуск: `_claim` под
+  `select_for_update(of=('self',))` — `queued → running` (первый захват),
+  `running` — только при устаревшем `heartbeat_at` (порог
+  `AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS`, как у сторожа; свежий heartbeat —
+  чужой активный воркер, no-op без шагов), `running` без `execution_token`
+  (возобновлён `resume_run`) — захват; терминальный/`paused_human`/отмена —
+  no-op. Захват выдаёт UUID `state['execution_token']` (служебный ключ
+  чекпоинта; в движок идёт `state` без него) и обновляет
+  `started_at`/`heartbeat_at`. Движок
   `RuntimeEngine` с внедрёнными callable: LLM — `adapters.llm.call_llm(company=run.company,
   model=(model or '').strip() or None, json_mode=..., user=run.created_by,
   correlation_id=f'agent-run-{run.pk}')` (пустая модель узла → `None` → модель
@@ -593,6 +600,16 @@ sweep_runs(now=None)
   `status` (доменный `transition`), `error_code`/`error_message`, `output`,
   `tokens_in/out`, `cost_estimate`, `started_at`/`finished_at`/`heartbeat_at`.
   Шаг с терминальным kind сохраняется как есть; kind `continue` → `running`.
+  **Fencing:** перед каждым шагом и в `_checkpoint`/`_fail_run` под
+  `select_for_update` сверяется `state['execution_token']` с токеном воркера
+  (и нетерминальный статус); при несовпадении шаг старого воркера
+  отбрасывается без записи событий, спанов и состояния. **Heartbeat длинных
+  шагов:** обёртки `llm_call`/`tool_call` до и после внешнего вызова
+  продлевают только `heartbeat_at` (`UPDATE` по `pk`, `status='running'`,
+  `cancel_requested=false`, `state->>'execution_token'=<токен>`; state и
+  счётчики не перезаписываются); нет владения — `StaleExecution`, шаг не
+  сохраняется. `resume_run` снимает `execution_token` из чекпоинта — запуск
+  ждёт нового захвата.
 * `sweep_runs(now=None)` — сторож: `paused_human` с истёкшим
   `approval_timeout_ms` → `failed`/`human_timeout`; `running` с
   `heartbeat_at` (fallback `started_at`/`created_at`) старше
@@ -665,4 +682,3 @@ worker_lost, свежий running, beat), `test_run_company.py` (5: компан
 восстановление после сбоя не с начала, коды компиляции/версии/чекпоинта).
 Fake-LLM/инструменты — `tests/service_helpers.py` (`fake_llm`, `FakeTool`,
 `registry_with`); сеть не используется.
-
