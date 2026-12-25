@@ -151,6 +151,7 @@ def trace_payload(run):
             'tokens_in': run.tokens_in,
             'tokens_out': run.tokens_out,
             'cost_estimate': cost,
+            'trace_purged_at': _iso(run.trace_purged_at),
             'cancel_requested': run.cancel_requested,
             'created_at': _iso(run.created_at),
             'started_at': _iso(run.started_at),

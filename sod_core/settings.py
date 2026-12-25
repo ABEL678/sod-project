@@ -396,6 +396,12 @@ AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS = env_int(
 AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS = env_int(
     'AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS', 3600,
 )
+# Ретеншн трасс конструктора ИИ-агентов (волна 8, шаг 8.5): события и спаны
+# старше N дней удаляет задача agent_builder.purge_traces; AgentRun остаётся
+# с пометкой trace_purged_at. Дни; по умолчанию 30.
+AGENT_BUILDER_TRACE_RETENTION_DAYS = env_int(
+    'AGENT_BUILDER_TRACE_RETENTION_DAYS', 30,
+)
 
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md
@@ -607,6 +613,13 @@ CELERY_BEAT_SCHEDULE = {
     'agent-builder-sweep-runs': {
         'task': 'agent_builder.sweep_runs',
         'schedule': crontab(minute='*/1'),
+    },
+    # Конструктор ИИ-агентов (волна 8, шаг 8.5): очистка событий и спанов
+    # старше AGENT_BUILDER_TRACE_RETENTION_DAYS раз в сутки; AgentRun
+    # сохраняется с пометкой trace_purged_at; идемпотентно.
+    'agent-builder-purge-traces': {
+        'task': 'agent_builder.purge_traces',
+        'schedule': crontab(hour=3, minute=15),
     },
 }
 

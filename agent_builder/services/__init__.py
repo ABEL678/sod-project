@@ -36,6 +36,7 @@ from .graphs import (
     validate_document,
 )
 from .queries import get_run, list_runs, read_events, trace_payload
+from .retention import purge_traces, retention_days
 from .runs import cancel_run, create_run, resume_run
 from .sweep import sweep_runs
 
@@ -53,6 +54,8 @@ __all__ = [
     'cancel_run',
     'resume_run',
     'sweep_runs',
+    'purge_traces',
+    'retention_days',
     'execute_run',
     'validate_document',
     'list_graphs',

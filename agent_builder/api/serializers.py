@@ -155,6 +155,7 @@ def run_summary(run):
         'cost_estimate': (
             float(run.cost_estimate) if run.cost_estimate is not None else None
         ),
+        'trace_purged_at': _iso(run.trace_purged_at),
         'cancel_requested': run.cancel_requested,
         'created_by': _username(created_by),
         'created_at': _iso(run.created_at),

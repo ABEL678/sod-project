@@ -173,6 +173,11 @@ class AgentRun(models.Model):
         blank=True,
         verbose_name='Оценка стоимости',
     )
+    trace_purged_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name='Трасса очищена',
+    )
     started_at = models.DateTimeField(null=True, blank=True, verbose_name='Начат')
     finished_at = models.DateTimeField(null=True, blank=True, verbose_name='Завершён')
     heartbeat_at = models.DateTimeField(

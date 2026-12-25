@@ -23,3 +23,11 @@ def sweep_runs():
     from agent_builder.services import sweep_runs as sweep_runs_service
 
     return sweep_runs_service()
+
+
+@shared_task(ignore_result=True, name='agent_builder.purge_traces')
+def purge_traces():
+    """Ретеншн трасс (beat раз в сутки): события/спаны старше срока хранения."""
+    from agent_builder.services import purge_traces as purge_traces_service
+
+    return purge_traces_service()
