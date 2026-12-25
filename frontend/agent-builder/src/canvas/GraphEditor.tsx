@@ -35,15 +35,17 @@ import {
   ReactFlowProvider,
   useReactFlow,
 } from '@xyflow/react';
-import type { Connection, EdgeChange, NodeChange, NodeTypes, OnNodeDrag } from '@xyflow/react';
-import { AgentNode } from './AgentNode';
+import type { Connection, EdgeChange, NodeChange, OnNodeDrag } from '@xyflow/react';
 import type { AgentFlowEdge, AgentFlowNode } from './AgentNode';
 import { EditorNotices } from './EditorNotices';
 import { EdgeEditor } from './EdgeEditor';
 import { NodePalette } from './NodePalette';
+import { NODE_TYPES_MAP } from './nodeTypes';
 import { omitPosition, sameIds, savedText, toFlowEdges } from './flowMapping';
 import { exportGraphFile, importGraphFromFile } from './transferActions';
 import { NodeInspector } from '../inspector/NodeInspector';
+import { ExecutionPanel } from '../execution/ExecutionPanel';
+import type { RunHighlight } from '../execution/types';
 import {
   createEdgeFromConnection,
   reconnectEdgeLogic,
@@ -77,17 +79,6 @@ import { TemplateLibrary } from '../templates/TemplateLibrary';
 import { GRAPH_MODE_LABELS, isNodeType } from '../schema/constants';
 import type { NodeType } from '../schema/constants';
 
-const NODE_TYPES_MAP: NodeTypes = {
-  start: AgentNode,
-  llm: AgentNode,
-  tool: AgentNode,
-  router: AgentNode,
-  memory: AgentNode,
-  guardrail: AgentNode,
-  'human-in-the-loop': AgentNode,
-  end: AgentNode,
-};
-
 export interface GraphEditorProps {
   config: IslandConfig;
   initialGraph: GraphJson | null;
@@ -114,6 +105,7 @@ function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphE
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dragPositions, setDragPositions] = useState<Record<string, Position>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  const [runHighlight, setRunHighlight] = useState<RunHighlight | null>(null);
 
   const [version, setVersion] = useState<number | null>(config.graphVersion);
   const [savedInfo, setSavedInfo] = useState<SavedInfo | null>(null);
@@ -183,18 +175,29 @@ function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphE
           ...(node.data as Record<string, unknown>),
           issueLevel: nodeIssueLevel(node.id),
           isMultiAgent: graph.mode === 'multi-agent',
+          runState:
+            runHighlight && runHighlight.nodeId === node.id
+              ? runHighlight.tone === 'replay'
+                ? 'replay'
+                : 'running'
+              : undefined,
         } as AgentFlowNode['data'],
         selected: selectedNodeIds.has(node.id),
         draggable: canWrite,
         connectable: canWrite,
       })),
-    [graph.nodes, graph.mode, dragPositions, selectedNodeIds, canWrite, nodeIssueLevel],
+    [graph.nodes, graph.mode, dragPositions, selectedNodeIds, canWrite, nodeIssueLevel, runHighlight],
   );
 
-  const flowEdges = useMemo<AgentFlowEdge[]>(
-    () => toFlowEdges(graph.nodes, graph.edges, selectedEdgeIds, graph.mode),
-    [graph.nodes, graph.edges, selectedEdgeIds, graph.mode],
-  );
+  const flowEdges = useMemo<AgentFlowEdge[]>(() => {
+    const base = toFlowEdges(graph.nodes, graph.edges, selectedEdgeIds, graph.mode);
+    const edgeIds = runHighlight?.edgeIds;
+    if (!edgeIds || edgeIds.length === 0) return base;
+    const highlighted = new Set(edgeIds);
+    return base.map((edge) =>
+      highlighted.has(edge.id) ? { ...edge, className: 'is-replay-edge', animated: true } : edge,
+    );
+  }, [graph.nodes, graph.edges, selectedEdgeIds, graph.mode, runHighlight]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<AgentFlowNode>[]) => {
@@ -419,8 +422,8 @@ function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphE
     setSaveMessage(message);
   }
 
-  async function handleSave() {
-    if (!canWrite || busy) return;
+  async function handleSave(): Promise<number | null> {
+    if (!canWrite || busy) return null;
     setBusy(true);
     setSaveError(null);
     setConflict(null);
@@ -434,6 +437,7 @@ function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphE
         baseVersion ?? 0,
       );
       applySaveSuccess(response.version, baseVersion, savedText('Сохранено', response.version));
+      return response.version.version;
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'version_conflict') {
         setConflict({ message: error.message });
@@ -443,6 +447,7 @@ function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphE
       } else {
         setSaveError(`Не удалось сохранить граф: ${describeError(error)}`);
       }
+      return null;
     } finally {
       setBusy(false);
     }
@@ -699,6 +704,16 @@ function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphE
           validationStatus={validationStatus}
           validationError={serverValidation.error}
           issues={allIssues}
+        />
+        <ExecutionPanel
+          config={config}
+          version={version}
+          canWrite={canWrite}
+          dirty={state.dirty}
+          errorCount={errorCount}
+          graphEdges={graph.edges}
+          onSaveForRun={handleSave}
+          onHighlight={setRunHighlight}
         />
         <div className="agent-builder__workspace">
           {canWrite ? <NodePalette onAdd={addNodeAtCenter} /> : null}

@@ -23,6 +23,8 @@ export type AgentNodeData = BaseNodeData & {
   issueLevel?: 'error' | 'warning';
   /** Только представление: граф в режиме multi-agent (шаг 7.10). */
   isMultiAgent?: boolean;
+  /** Только представление: активный узел запуска или шаг воспроизведения (7.11, 7.13). */
+  runState?: 'running' | 'replay';
 };
 export type AgentFlowNode = Node<AgentNodeData, NodeType>;
 export type AgentFlowEdge = Edge;
@@ -42,11 +44,25 @@ function issueBadge(issueLevel: 'error' | 'warning' | undefined) {
   );
 }
 
+function runBadge(runState: 'running' | 'replay' | undefined) {
+  if (!runState) return null;
+  return (
+    <span
+      className="agent-node__run-badge"
+      role="img"
+      aria-label={runState === 'running' ? 'Узел выполняется' : 'Шаг воспроизведения'}
+    >
+      {runState === 'running' ? '▶' : '↻'}
+    </span>
+  );
+}
+
 export function AgentNode({ id, type, selected, data }: NodeProps) {
   const nodeType = type as NodeType;
   const label = NODE_TYPE_LABELS[nodeType] ?? type;
   const nodeData = data as AgentNodeData | undefined;
   const issueLevel = nodeData?.issueLevel;
+  const runState = nodeData?.runState;
   const isAgentGroup = nodeType === 'llm' && nodeData?.isMultiAgent === true;
   const className = [
     'agent-node',
@@ -54,6 +70,8 @@ export function AgentNode({ id, type, selected, data }: NodeProps) {
     isAgentGroup ? 'agent-node--group' : '',
     selected ? 'is-selected' : '',
     issueLevel ? `has-${issueLevel}` : '',
+    runState === 'running' ? 'is-run-active' : '',
+    runState === 'replay' ? 'is-replay' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -70,6 +88,7 @@ export function AgentNode({ id, type, selected, data }: NodeProps) {
         data-group="true"
         data-selected={selected ? 'true' : 'false'}
         data-issue-level={issueLevel ?? undefined}
+        data-run-state={runState ?? undefined}
         aria-label={`Группа агента «${id}»`}
       >
         <Handle
@@ -84,6 +103,7 @@ export function AgentNode({ id, type, selected, data }: NodeProps) {
           <span className="agent-node__id">{id}</span>
           {model ? <span className="agent-node__model small">{model}</span> : null}
           {issueBadge(issueLevel)}
+          {runBadge(runState)}
         </div>
         <ul
           className="agent-node__ports list-unstyled mb-0"
@@ -140,6 +160,7 @@ export function AgentNode({ id, type, selected, data }: NodeProps) {
       data-node-type={nodeType}
       data-selected={selected ? 'true' : 'false'}
       data-issue-level={issueLevel ?? undefined}
+      data-run-state={runState ?? undefined}
       aria-label={`Узел «${label}» (${id})`}
     >
       {hasInputPort(nodeType) ? (
@@ -154,6 +175,7 @@ export function AgentNode({ id, type, selected, data }: NodeProps) {
       <span className="agent-node__type">{label}</span>
       <span className="agent-node__id">{id}</span>
       {issueBadge(issueLevel)}
+      {runBadge(runState)}
       {hasOutputPort(nodeType) ? (
         <Handle
           type="source"

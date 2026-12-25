@@ -34,3 +34,7 @@ tmp*/
 # сгенерированные ассеты не коммитятся (собираются `npm ci && npm run build`).
 frontend/agent-builder/node_modules/
 static/agent_builder/
+
+# Playwright (волна 7, шаг 7.11)
+frontend/agent-builder/playwright-report/
+frontend/agent-builder/test-results/

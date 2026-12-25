@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>E2E-стенд React-острова конструктора ИИ-агентов</title>
+  </head>
+  <body>
+    <!--
+      Стенд для Playwright (шаг 7.11): тот же контракт data-*, что у Django-шаблона
+      agent_builder/editor.html, но без Django. API замокан через page.route в
+      e2e/human-approval.spec.ts; в сборку Vite (entry index.html) не входит.
+    -->
+    <div
+      id="agent-builder-root"
+      data-graph-id="1"
+      data-graph-name="E2E-граф"
+      data-graph-mode="workflow"
+      data-graph-version="1"
+      data-graph-url="/agent-builder/api/graphs/1/"
+      data-versions-url="/agent-builder/api/graphs/1/versions/"
+      data-validate-url="/agent-builder/api/validate/"
+      data-export-url="/agent-builder/api/graphs/1/export/"
+      data-import-url="/agent-builder/api/import/"
+      data-runs-url="/agent-builder/api/runs/"
+      data-csrf-token="e2e-csrf-token"
+      data-user-id="1"
+      data-user-role="gip"
+      data-can-write="true"
+      data-initial-graph-el="agent-builder-initial-graph"
+    ></div>
+    <script id="agent-builder-initial-graph" type="application/json">{"schema_version":1,"id":"1","name":"E2E-граф","mode":"workflow","nodes":[{"id":"start_1","type":"start","data":{},"position":{"x":40,"y":100}},{"id":"llm_1","type":"llm","data":{"model":"gpt-4o-mini","prompt":"Ответь клиенту: {{ query }}"},"position":{"x":280,"y":100}},{"id":"end_1","type":"end","data":{},"position":{"x":520,"y":100}}],"edges":[{"id":"edge_1","source":"start_1","target":"llm_1","condition":null,"label":null},{"id":"edge_2","source":"llm_1","target":"end_1","condition":null,"label":null}],"settings":{"max_steps":20,"max_tokens":100000,"timeout_ms":60000,"retries":1,"max_handoffs":5,"max_cost":null,"stop_rule":null}}</script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
