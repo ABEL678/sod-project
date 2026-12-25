@@ -11,11 +11,17 @@
 
 from django.urls import path
 
+from agent_builder import views
 from agent_builder.api import graphs, runs
 
 app_name = 'agent_builder'
 
 urlpatterns = [
+    # Страница редактора графа (волна 7, шаг 7.1): React-остров в шаблоне.
+    path(
+        'graphs/<int:graph_id>/edit/',
+        views.editor_view, name='editor',
+    ),
     path('api/graphs/', graphs.GraphListView.as_view(), name='api-graphs'),
     path(
         'api/graphs/<int:graph_id>/',

@@ -1,0 +1,49 @@
+{% extends 'storage/base.html' %}
+{% load agent_builder_tags %}
+{% comment %}
+Страница редактора графа ИИ-агента (волна 7, шаг 7.1).
+React-остров монтируется в #agent-builder-root; контракт data-* и
+элемент #agent-builder-initial-graph (json_script) читает
+frontend/agent-builder/src/island/config.ts. Сборка острова — {% vite_asset %}.
+{% endcomment %}
+{% block title %}{{ graph.name }} — конструктор ИИ-агентов — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3">
+  <header class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <div>
+      <h1 class="h4 mb-1">Редактор графа: {{ graph.name }}</h1>
+      <div class="text-secondary small" data-role="editor-summary">
+        Режим: {{ graph.get_mode_display }}
+        {% if current_version %}· версия {{ current_version }}{% else %}· версий ещё нет{% endif %}
+        {% if not can_write %}· только просмотр{% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main id="agent-builder-root"
+        class="agent-builder-host"
+        data-graph-id="{{ graph.pk }}"
+        data-graph-name="{{ graph.name }}"
+        data-graph-mode="{{ graph.mode }}"
+        data-graph-version="{{ current_version|default_if_none:'' }}"
+        data-graph-url="{{ api.graph }}"
+        data-versions-url="{{ api.versions }}"
+        data-validate-url="{{ api.validate }}"
+        data-export-url="{{ api.export }}"
+        data-import-url="{{ api.import }}"
+        data-runs-url="{{ api.runs }}"
+        data-csrf-token="{{ csrf_token }}"
+        data-user-id="{{ user.pk }}"
+        data-user-role="{{ user_role }}"
+        data-can-write="{% if can_write %}true{% else %}false{% endif %}"
+        data-initial-graph-el="agent-builder-initial-graph">
+    <noscript>
+      <div class="alert alert-warning mb-0" role="alert">
+        Для работы редактора графов нужен JavaScript.
+      </div>
+    </noscript>
+  </main>
+  {{ graph_json|json_script:"agent-builder-initial-graph" }}
+</div>
+{% endblock %}
+{% block extra_js %}{% vite_asset %}{% endblock %}

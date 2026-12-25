@@ -31,10 +31,17 @@ class AgentBuilderAppConfigTests(SimpleTestCase):
         self.assertIn(agent_builder.urls, modules)
 
     def test_urls_module_has_wave6_api_routes(self):
-        # волна 6 (шаг 6.1–6.4): маршруты /agent-builder/api/... добавлены
-        self.assertEqual(len(agent_builder.urls.urlpatterns), 13)
+        # волна 6 (шаг 6.1–6.4): 13 маршрутов /agent-builder/api/...;
+        # волна 7 (шаг 7.1): + страница редактора графа (всего 14)
+        self.assertEqual(len(agent_builder.urls.urlpatterns), 14)
         self.assertEqual(reverse('agent_builder:api-graphs'), '/agent-builder/api/graphs/')
         self.assertEqual(reverse('agent_builder:api-runs'), '/agent-builder/api/runs/')
+
+    def test_urls_module_has_editor_page_route(self):
+        self.assertEqual(
+            reverse('agent_builder:editor', args=[5]),
+            '/agent-builder/graphs/5/edit/',
+        )
 
     def test_existing_routes_are_not_shadowed(self):
         self.assertEqual(reverse('login'), '/login/')
