@@ -1,0 +1,61 @@
+{% comment %}
+Фрагмент таблицы запусков (волна 7, шаг 7.12): вставляется в #runs-table
+как обычным GET-рендером страницы, так и HTMX-ответом (HX-Request).
+{% endcomment %}
+{% if filter_error %}
+<div class="alert alert-warning py-2" role="alert" data-role="runs-filter-error">{{ filter_error }}</div>
+{% endif %}
+{% if rows %}
+<div class="table-responsive">
+  <table class="table table-sm table-hover align-middle" data-role="runs-table">
+    <thead>
+      <tr>
+        <th scope="col">Статус</th>
+        <th scope="col">Граф / версия</th>
+        <th scope="col">Начало</th>
+        <th scope="col">Длительность</th>
+        <th scope="col">Токены (вх / вых)</th>
+        <th scope="col">Ошибка</th>
+        <th scope="col"><span class="visually-hidden">Трасса</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr data-run-id="{{ row.run.pk }}" data-status="{{ row.run.status }}">
+        <td>
+          <span class="badge text-bg-secondary" data-role="run-status">{{ row.run.get_status_display }}</span>
+        </td>
+        <td>
+          {% if row.graph %}
+            <a href="{{ row.graph_edit_url }}">{{ row.graph.name }}</a>
+            <span class="text-secondary small">v{{ row.run.graph_version.version }}</span>
+          {% else %}
+            <span class="text-secondary">граф удалён</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if row.run.started_at %}{{ row.run.started_at|date:"d.m.Y H:i:s" }}{% else %}<span class="text-secondary">—</span>{% endif %}
+        </td>
+        <td>
+          {% if row.duration_ms is not None %}{{ row.duration_ms }} мс{% else %}<span class="text-secondary">—</span>{% endif %}
+        </td>
+        <td>{{ row.run.tokens_in }} / {{ row.run.tokens_out }}</td>
+        <td>
+          {% if row.run.error_code or row.run.error_message %}
+            {% if row.run.error_code %}<code>{{ row.run.error_code }}</code>{% endif %}
+            {% if row.run.error_message %}<span class="small">{{ row.run.error_message }}</span>{% endif %}
+          {% else %}
+            <span class="text-secondary">—</span>
+          {% endif %}
+        </td>
+        <td class="text-end">
+          <a href="{{ row.trace_url }}" class="btn btn-sm btn-outline-primary" data-role="run-trace-link">Трасса</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="alert alert-light border" data-role="runs-empty">Запусков не найдено.</div>
+{% endif %}

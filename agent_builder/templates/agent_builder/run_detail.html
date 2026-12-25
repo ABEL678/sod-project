@@ -1,0 +1,145 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Детальная трасса запуска ИИ-агента (волна 7, шаг 7.12).
+Данные готовит agent_builder.services.queries.trace_payload: payload событий
+и meta спанов уже маскированы; сырые вход/выход/чекпоинт не выводятся.
+{% endcomment %}
+{% block title %}Запуск #{{ run.pk }} — ИИ-агенты — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3">
+  <header class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+      <h1 class="h4 mb-1">
+        Запуск #{{ run.pk }}
+        <span class="badge text-bg-secondary align-middle" data-role="run-status" data-status="{{ run.status }}">{{ run.get_status_display }}</span>
+      </h1>
+      <div class="text-secondary small">
+        {% if graph %}
+          <a href="{{ editor_url }}">{{ graph.name }}</a> · версия {{ info.graph_version }}
+        {% else %}
+          граф удалён
+        {% endif %}
+        · создан {{ run.created_at|date:"d.m.Y H:i:s" }}
+        {% if info.created_by %}· автор {{ info.created_by }}{% endif %}
+        {% if run.cancel_requested %}· запрошена отмена{% endif %}
+      </div>
+    </div>
+    <a href="{% url 'agent_builder:runs' %}" class="btn btn-sm btn-outline-secondary" data-role="run-back-to-list">← К списку запусков</a>
+  </header>
+
+  {% if info.error_code or info.error_message %}
+  <div class="alert alert-danger" role="alert" data-role="run-error">
+    <strong>Ошибка{% if info.error_code %} (<code>{{ info.error_code }}</code>){% endif %}:</strong>
+    {{ info.error_message|default:"—" }}
+  </div>
+  {% endif %}
+
+  <section class="row g-2 mb-4" data-role="run-summary" aria-label="Итог запуска">
+    <div class="col-sm-6 col-lg-3">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="small text-secondary">Статус</div>
+        <div class="fw-semibold">{{ run.get_status_display }} <span class="text-secondary small">({{ run.status }})</span></div>
+      </div></div>
+    </div>
+    <div class="col-sm-6 col-lg-3">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="small text-secondary">Время</div>
+        <div class="small">начало: {% if run.started_at %}{{ run.started_at|date:"d.m.Y H:i:s" }}{% else %}—{% endif %}</div>
+        <div class="small">завершение: {% if run.finished_at %}{{ run.finished_at|date:"d.m.Y H:i:s" }}{% else %}—{% endif %}</div>
+      </div></div>
+    </div>
+    <div class="col-sm-6 col-lg-3">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="small text-secondary">Длительность</div>
+        <div class="fw-semibold">{% if summary.duration_ms is not None %}{{ summary.duration_ms }} мс{% else %}—{% endif %}</div>
+      </div></div>
+    </div>
+    <div class="col-sm-6 col-lg-3">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="small text-secondary">Токены (вход / выход)</div>
+        <div class="fw-semibold">{{ summary.tokens_in }} / {{ summary.tokens_out }}</div>
+      </div></div>
+    </div>
+    <div class="col-sm-6 col-lg-3">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="small text-secondary">Стоимость</div>
+        <div class="fw-semibold">{% if summary.cost_estimate is not None %}{{ summary.cost_estimate }}{% else %}<span class="text-secondary small fw-normal">цена не задана</span>{% endif %}</div>
+      </div></div>
+    </div>
+    <div class="col-sm-6 col-lg-3">
+      <div class="card h-100"><div class="card-body py-2">
+        <div class="small text-secondary">Спанов / событий</div>
+        <div class="fw-semibold">{{ summary.spans_count }} / {{ summary.events_count }}</div>
+      </div></div>
+    </div>
+  </section>
+
+  <section class="mb-4" data-role="run-spans">
+    <h2 class="h5">Трасса: спаны ({{ summary.spans_count }})</h2>
+    {% if span_rows %}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead>
+          <tr>
+            <th scope="col">Шаг</th>
+            <th scope="col">Вид</th>
+            <th scope="col">Узел</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Длительность</th>
+            <th scope="col">Токены (вх / вых)</th>
+            <th scope="col">Модель</th>
+            <th scope="col">Метаданные</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in span_rows %}
+          <tr data-span-id="{{ row.span.id }}" data-parent-id="{{ row.span.parent_id|default_if_none:'' }}" data-depth="{{ row.depth }}" data-kind="{{ row.span.kind }}">
+            <td style="padding-left: {{ row.indent_px }}px">{% if row.depth %}<span class="text-secondary" aria-hidden="true">↳</span> {% endif %}{{ row.span.name }}</td>
+            <td>{{ row.span.kind }}</td>
+            <td>{{ row.span.node_id|default:"—" }}</td>
+            <td>{{ row.span.status }}</td>
+            <td>{% if row.span.duration_ms is not None %}{{ row.span.duration_ms }} мс{% else %}—{% endif %}</td>
+            <td>{{ row.span.tokens_in }} / {{ row.span.tokens_out }}</td>
+            <td>{{ row.span.model|default:"—" }}</td>
+            <td>{% if row.meta_json %}<details><summary class="small">JSON</summary><pre class="small mb-0">{{ row.meta_json }}</pre></details>{% else %}<span class="text-secondary">—</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="alert alert-light border">Спанов пока нет.</div>
+    {% endif %}
+  </section>
+
+  <section data-role="run-events">
+    <h2 class="h5">События по seq ({{ summary.events_count }})</h2>
+    {% if event_rows %}
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead>
+          <tr>
+            <th scope="col">seq</th>
+            <th scope="col">Тип</th>
+            <th scope="col">Время (UTC)</th>
+            <th scope="col">Данные (маскированы)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in event_rows %}
+          <tr data-event-seq="{{ item.event.seq }}" data-event-type="{{ item.event.type }}">
+            <td>{{ item.event.seq }}</td>
+            <td><code>{{ item.event.type }}</code></td>
+            <td class="small">{% if item.event.created_at %}{{ item.event.created_at|slice:":19" }}{% else %}—{% endif %}</td>
+            <td>{% if item.payload_json %}<details><summary class="small">JSON</summary><pre class="small mb-0">{{ item.payload_json }}</pre></details>{% else %}<span class="text-secondary">—</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="alert alert-light border">Событий пока нет.</div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

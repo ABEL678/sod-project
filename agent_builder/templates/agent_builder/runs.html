@@ -1,0 +1,53 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Список запусков ИИ-агентов (волна 7, шаг 7.12).
+Форма фильтров — обычный GET (работает без JS); при HTMX запрос уходит
+на тот же URL и в #runs-table подменяется только фрагмент таблицы
+(agent_builder/_runs_table.html), адрес обновляется через hx-push-url.
+{% endcomment %}
+{% block title %}Запуски ИИ-агентов — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3">
+  <header class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+      <h1 class="h4 mb-1">Запуски ИИ-агентов</h1>
+      <div class="text-secondary small">
+        Запуски компании: статус, граф и версия, время начала, длительность, токены, ошибка.
+      </div>
+    </div>
+  </header>
+
+  <form id="runs-filter" class="row g-2 align-items-end mb-3"
+        method="get" action="{% url 'agent_builder:runs' %}"
+        hx-get="{% url 'agent_builder:runs' %}"
+        hx-target="#runs-table" hx-swap="innerHTML"
+        hx-push-url="true" hx-trigger="change, submit">
+    <div class="col-auto">
+      <label class="form-label small mb-1" for="runs-filter-status">Статус</label>
+      <select id="runs-filter-status" name="status" class="form-select form-select-sm">
+        <option value="">Все статусы</option>
+        {% for value, label in statuses %}
+          <option value="{{ value }}"{% if value == selected_status %} selected{% endif %}>{{ label }} ({{ value }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-auto">
+      <label class="form-label small mb-1" for="runs-filter-graph">Граф</label>
+      <select id="runs-filter-graph" name="graph" class="form-select form-select-sm">
+        <option value="">Все графы</option>
+        {% for graph in graphs %}
+          <option value="{{ graph.pk }}"{% if graph.pk|stringformat:"s" == selected_graph %} selected{% endif %}>{{ graph.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-auto">
+      <button type="submit" class="btn btn-sm btn-primary" data-role="runs-filter-submit">Показать</button>
+      <a class="btn btn-sm btn-outline-secondary" href="{% url 'agent_builder:runs' %}">Сбросить</a>
+    </div>
+  </form>
+
+  <div id="runs-table" data-role="runs-table-container">
+    {% include 'agent_builder/_runs_table.html' %}
+  </div>
+</div>
+{% endblock %}

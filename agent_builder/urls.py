@@ -7,6 +7,10 @@
 Графы и версии (6.1): список/создание, детали, версии, validate, экспорт, импорт.
 Запуски (6.3): список/создание, детали, cancel, resume.
 Наблюдение (6.4): события ``?after_seq=N`` и трасса.
+
+Страницы волны 7 (7.1, 7.12): редактор графа, список запусков с фильтрами
+``?status=&graph=`` (HTMX-фрагмент при ``HX-Request: true``), детальная
+трасса запуска; ``/agent-builder/`` ведёт на список запусков.
 """
 
 from django.urls import path
@@ -22,6 +26,10 @@ urlpatterns = [
         'graphs/<int:graph_id>/edit/',
         views.editor_view, name='editor',
     ),
+    # Страницы запусков (волна 7, шаг 7.12).
+    path('', views.runs_index, name='runs-index'),
+    path('runs/', views.runs_view, name='runs'),
+    path('runs/<int:run_id>/', views.run_detail_view, name='run-detail'),
     path('api/graphs/', graphs.GraphListView.as_view(), name='api-graphs'),
     path(
         'api/graphs/<int:graph_id>/',
