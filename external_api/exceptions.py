@@ -28,6 +28,14 @@ CONTRACT_ERROR_CODES = frozenset({
     'internal_error',
     'unavailable',
     'not_implemented',
+    # Коды К7 «Конструктор агентов» (§5.1 SPINE_CONTRACTS_K7_AGENT_BUILDER.md):
+    # расширяют перечень §2.3, К0–К6 не затрагивают.
+    'graph_not_found',
+    'graph_version_not_found',
+    'run_not_found',
+    'project_not_found',
+    'invalid_graph',
+    'human_timeout',
 })
 
 STATUS_CODES = {

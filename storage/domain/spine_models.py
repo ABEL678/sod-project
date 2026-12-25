@@ -71,6 +71,9 @@ class SpineExternalId(models.Model):
         (``residential``/``public``/…); имя совпадает, множества разные.
         """
 
+        # Проект ГИП-Ассистента в реестре (К7, волна 2.1B): привязка
+        # внешнего project_external_id к проекту СОД для запусков агентов.
+        PROJECT = 'project', 'Проект (ГИП-Ассистент)'
         BACKLOG_ITEM = 'backlog_item', 'Задача бэклога'
         INCREMENT = 'increment', 'Предъявляемый комплект'
         PRESENTATION = 'presentation', 'Предъявление'

@@ -20,10 +20,14 @@ scopes §2.1 и идемпотентность §7 основного докум
   `source` по перечню и фильтрацией инструментов по `source` в реестре
   (`adapters/tools/registry.py`, `Tool.sources`) и в исполнении (`services/execution.py`).
 
-**Что реализует волна 2.1B:** сериализаторы, вьюхи, URL `/api/v1/agent-builder/*`,
-идемпотентность `POST runs/`, проверка `project_external_id` по реестру, аудит внешних
-действий, контрактные тесты `external_api/tests/test_k7_agent_builder_api.py`.
-До реализации 2.1B маршруты К7 не существуют (404); этот документ — их спецификация.
+**Что реализовала волна 2.1B (ред. 1.1, 25.12.2026):** сериализаторы и вьюхи
+`external_api/k7_*.py`, `external_api/views_k7.py`, URL `/api/v1/agent-builder/*`
+(`external_api/urls.py`), идемпотентность `POST runs/` (модель `AgentRunIdempotency`,
+миграция `external_api.0003`), запись реестра `object_type="project"` (выбор в
+`SpineExternalId.ObjectType`, миграция `storage.0076`), проверка `project_external_id`
+по реестру, аудит внешних действий, контрактные тесты
+`external_api/tests/test_k7_agent_builder_api.py` (51 тест). Уточнения реализации
+(ред. 1.1) отмечены ниже в §3.1, §3.4, §5, §6, §7; маршруты и коды — как в ред. 1.
 
 ---
 
@@ -106,17 +110,25 @@ scopes §2.1 и идемпотентность §7 основного докум
   created_at, updated_at}`; `GET graphs/{id}/` дополнительно отдаёт `graph_json`
   текущей (или запрошенной `?version=N`) версии и `version`.
 - `POST graphs/`: `{name (≤255, обязательно), description?, mode? (workflow|agent|multi-agent,
-  default workflow), project? (id проекта СОД своей компании; чужой → 403/404), graph (документ
-  `schema_version: 1` агентного графа)}`; создаётся граф + версия 1; документ проходит
-  доменную `validate_graph` → ошибки `422 invalid_graph` со списком `errors[]` (формат
-  замечаний конструктора: `severity`, `code`, `message`, `node_id`, `path`), граф не создаётся.
+  default workflow), project? (id проекта СОД своей компании; в К7 чужой/несуществующий →
+  `404 project_not_found` без раскрытия), graph (документ `schema_version: 1` агентного
+  графа)}`; создаётся граф + версия 1; документ проходит доменную `validate_graph` → ошибки
+  `422 invalid_graph` со списком `errors[]` (формат замечаний конструктора: `severity`,
+  `code`, `message`, `node_id`, `path`), граф не создаётся. Ответ `201`: `graph` —
+  карточка + `version: 1` + `graph_json`, и `version: 1` верхним уровнем. `created_by`
+  графа/версии при внешнем создании = `NULL` (инициатор — токен в аудите).
 - `PUT graphs/{id}/`: `{graph_json, base_version}`; `base_version` ≠ текущей → `409
-  state_conflict` (`details.reason="version_conflict"`), версия не создаётся.
+  state_conflict` (`details.reason="version_conflict"`, `details.current_version`), версия
+  не создаётся. Ответ `200`: `{graph (карточка + version + graph_json), version: N}`.
 - `POST validate/`: `{graph_json}` → `{valid, errors[], warnings[]}` (+ `count`), ничего не
   сохраняет; результат идентичен доменной валидации (`invalid_graph` не отдаётся — валидность
   выражается полем `valid`).
-- `templates/`: только глобальные шаблоны и шаблоны компании токена; шаблоны других компаний
-  не видны (фильтр по компании/глобальности, чужие данные не раскрываются).
+- `templates/`: только глобальные встроенные шаблоны (источник — библиотека
+  `frontend/agent-builder/src/templates/data/*.json`, читается сервером на чтении,
+  `builtin: true`, `id: "builtin:<slug>"`); компанийских шаблонов в модели данных СОД нет и
+  чужие данные не отдаются. Карточка шаблона: `{id, name, description, mode, builtin,
+  graph_json}`.
+- Время в ответах К7 — ISO-8601 UTC с `Z`.
 - `mode`, `project` и `graph_json` — те же значения, что у внутреннего конструктора
   (`AgentGraph.Mode`, `agent_builder/domain/graph_schema.py`); К7 их не переопределяет.
 
@@ -175,6 +187,10 @@ scopes §2.1 и идемпотентность §7 основного докум
 
 ### 3.4. Управление: `cancel/`, `resume/`
 
+- Тело `cancel/` и `resume/` (оба необязательны) может нести внешнего инициатора:
+  `actor_external_id` (≤100) и `on_behalf_of` (≤255) — строки/null; невалидны → `422
+  validation_error` (`details.reason="invalid_initiator"`). Значения пишутся в аудит, а
+  для `resume/` — в `actor` события `human.decision` (приоритет: тело → поля запуска).
 - `POST runs/{id}/cancel/` (`agent:run`): активный запуск (`queued`|`running`|`paused_human`)
   → `cancelled` + `cancel_requested=true`; воркер не инициирует новые шаги. Терминальный
   запуск → `409 state_conflict` (`details.reason="run_terminal"`), состояние не меняется.
@@ -260,6 +276,9 @@ scopes §2.1 и идемпотентность §7 основного докум
 ```
 
 `details` необязателен; `errors` — карта поле→сообщения (для 422) или `{"non_field_errors": [...]}`.
+Исключение — `422 invalid_graph`: `errors` (и дубль `details.issues`) — **список** замечаний
+конструктора `[{severity, code, message, node_id, path, ...}]` (§3.1, §5.1); это
+уточнено реализацией 2.1B (ред. 1.1).
 Токен, заголовок `Authorization`, тексты промптов/ответов LLM и сырые секреты в конверт,
 ответы и аудит **не попадают**; значения маскируются `mask_secrets`.
 
@@ -308,8 +327,13 @@ scopes §2.1 и идемпотентность §7 основного докум
   (canonical JSON: ключи сортированы, без пробелов, `ensure_ascii=false`, как §2 основного
   документа); в хеш входят все поля, влияющие на запуск, включая `context`.
 - Область ключа — компания токена и маршрут `POST runs/`; TTL — 24 часа (§7.3).
-- Хранение ключа и хеша — на стороне реализации 2.1B (реестр `external_id` с `call_key`
-  или отдельное поле запуска); контрактный минимум — семантика выше.
+- Хранение (реализовано, 2.1B): модель `AgentRunIdempotency` (`external_api/models.py`,
+  миграция `external_api.0003`): `company` FK, `token` FK (SET_NULL, для трассировки),
+  `run` OneToOne `AgentRun` (CASCADE), `call_key` (≤100), `payload_hash` (64 hex),
+  `created_at`; уникальность `(company, call_key)` — `uniq_ext_agent_run_idem_key`.
+  Окно 24 ч считается по `created_at`: по истечении тот же ключ снова создаёт новый запуск
+  (запись ключа заменяется в транзакции). Сырой ключ в аудит не пишется — только его
+  SHA-256 (`details.idempotency_key_hash`).
 - `GET`-маршруты, `cancel/`, `resume/`, `validate/`, `PUT graphs/{id}/` идемпотентны
   по природе/доменным правилам (повтор cancel терминального → `409 state_conflict`;
   повтор resume после перехода из `paused_human` → `409 state_conflict`); `POST graphs/`
@@ -331,6 +355,12 @@ scopes §2.1 и идемпотентность §7 основного докум
 | `agent.run.create` | `{"type": "run", "id": ...}` | то же + `project_external_id`, `idempotency_key_hash` (хеш, не сырой ключ) |
 | `agent.run.cancel` | `{"type": "run", "id": ...}` | `token_id`, `token_prefix`, `source`, `actor_external_id`, `on_behalf_of` |
 | `agent.run.resume` | `{"type": "run", "id": ..., "decision": "..."}` | то же + `decision` |
+
+Уточнение 2.1B: `details.source` — `context.source` для `agent.run.create`, `run.source`
+для cancel/resume и `"external_api"` для графовых действий/`validate` (у токена нет
+собственного поля source); `details.company_id` дублирует колонку `company`. В
+`details.token_id`/`token_prefix` добавляются после `mask_secrets` (имена ключей содержат
+слово `token` и иначе были бы замаскированы); сам токен и `token_hash` не пишутся.
 
 Требования: `details` содержит идентификатор токена (числовой `token_id` и `token_prefix`,
 **не** сам токен и не `token_hash`), компанию (колонка `company`), действие, объект,
@@ -384,3 +414,4 @@ scopes §2.1 и идемпотентность §7 основного докум
 |---|---|---|
 | 25.12.2026 | 2.1A | Контракт К7 описан (этот файл) — спецификация-источник для 2.1B; указатель в `docs/SPINE_CONTRACTS_K1_K5.md`. Код: scopes `agent:*` (`external_api/models.py`, миграция `external_api.0002` — только choices), контекст `AgentRun` (`agent_builder/models.py`, миграция `agent_builder.0005`), доменный `ExecutionContext` и фильтрация инструментов по `source`. Маршруты К7 — 2.1B. |
 | 25.12.2026 | 2.1B (план) | `external_api` сериализаторы/вьюхи/URL `/api/v1/agent-builder/*`, идемпотентность, реестр `project_external_id`, аудит, контрактные тесты `external_api/tests/test_k7_agent_builder_api.py`; `docs/ARCHITECTURE.md` — маршруты К7. |
+| 25.12.2026 | 2.1B (факт, ред. 1.1) | Маршруты К7 реализованы (`external_api/views_k7.py`, `k7_*.py`, `external_api/urls.py`); идемпотентность — модель `AgentRunIdempotency` (`external_api.0003`, окно 24 ч, `(company, call_key)`); реестр проектов — выбор `SpineExternalId.ObjectType.PROJECT` (`storage.0076`, только choices); аудит — `external_api/k7_audit.py` (`agent.graph.create/update`, `agent.validate`, `agent.run.create/cancel/resume`, `actor=None`); тесты — `external_api/tests/test_k7_agent_builder_api.py` (51, OK). Уточнения: `invalid_graph.errors` — список замечаний; `templates/` — встроенные шаблоны библиотеки; `cancel/resume` принимают `actor_external_id`/`on_behalf_of` в теле. |

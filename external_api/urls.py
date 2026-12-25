@@ -18,6 +18,18 @@ from external_api.views_k4 import ProjectSpeedView
 from external_api.views_k5 import ProjectPresentationsView
 from external_api.views_backlog import ProjectBacklogSyncView
 from external_api.views_release_stage import ProjectReleaseStageSyncView
+from external_api.views_k7 import (
+    K7GraphDetailView,
+    K7GraphListView,
+    K7RunCancelView,
+    K7RunDetailView,
+    K7RunEventsView,
+    K7RunListView,
+    K7RunResumeView,
+    K7RunTraceView,
+    K7TemplateListView,
+    K7ValidateView,
+)
 
 urlpatterns = [
     path(
@@ -113,6 +125,59 @@ urlpatterns = [
         "projects/<str:code>/presentations/",
         ProjectPresentationsView.as_view(),
         name="api_project_presentations",
+    ),
+    # К7 «Конструктор агентов» (волна 2.1B, docs/SPINE_CONTRACTS_K7_AGENT_BUILDER.md):
+    # внешний REST-доступ ГИП-Ассистента к графам, шаблонам, запускам, событиям,
+    # трассе, отмене и HITL. Bearer ApiToken + scope agent:*.
+    path(
+        "agent-builder/graphs/",
+        K7GraphListView.as_view(),
+        name="api_k7_graphs",
+    ),
+    path(
+        "agent-builder/graphs/<str:graph_id>/",
+        K7GraphDetailView.as_view(),
+        name="api_k7_graph_detail",
+    ),
+    path(
+        "agent-builder/templates/",
+        K7TemplateListView.as_view(),
+        name="api_k7_templates",
+    ),
+    path(
+        "agent-builder/validate/",
+        K7ValidateView.as_view(),
+        name="api_k7_validate",
+    ),
+    path(
+        "agent-builder/runs/",
+        K7RunListView.as_view(),
+        name="api_k7_runs",
+    ),
+    path(
+        "agent-builder/runs/<str:run_id>/",
+        K7RunDetailView.as_view(),
+        name="api_k7_run_detail",
+    ),
+    path(
+        "agent-builder/runs/<str:run_id>/events/",
+        K7RunEventsView.as_view(),
+        name="api_k7_run_events",
+    ),
+    path(
+        "agent-builder/runs/<str:run_id>/trace/",
+        K7RunTraceView.as_view(),
+        name="api_k7_run_trace",
+    ),
+    path(
+        "agent-builder/runs/<str:run_id>/cancel/",
+        K7RunCancelView.as_view(),
+        name="api_k7_run_cancel",
+    ),
+    path(
+        "agent-builder/runs/<str:run_id>/resume/",
+        K7RunResumeView.as_view(),
+        name="api_k7_run_resume",
     ),
     # Автозаведение демо-доступа (внутренний маршрут, не контракт спайна):
     # заголовок `X-Demo-Token` из env `DEMO_ACCESS_TOKEN`, DRF-аутентификация

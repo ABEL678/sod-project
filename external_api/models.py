@@ -98,3 +98,56 @@ class ApiToken(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.token_prefix}…)"
+
+
+class AgentRunIdempotency(models.Model):
+    """Ключ ``Idempotency-Key`` внешнего запуска агента (К7, волна 2.1B).
+
+    Реестр идемпотентности ``POST /api/v1/agent-builder/runs/``: ключ в
+    области компании токена (``(company, call_key)`` уникален) хранит хеш
+    канонического тела запуска и ссылку на созданный запуск. Тот же ключ с
+    тем же хешем → воспроизведение того же запуска без второго создания и
+    постановки ``execute_run``; тот же ключ с другим хешем → ``409
+    idempotency_conflict``. Сырой ключ в аудит не пишется (только хеш).
+    """
+
+    company = models.ForeignKey(
+        "storage.Company",
+        on_delete=models.CASCADE,
+        related_name="agent_run_idempotency",
+        verbose_name="Компания",
+    )
+    token = models.ForeignKey(
+        ApiToken,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        verbose_name="API-токен",
+    )
+    run = models.OneToOneField(
+        "agent_builder.AgentRun",
+        on_delete=models.CASCADE,
+        related_name="external_idempotency",
+        verbose_name="Запуск",
+    )
+    call_key = models.CharField(
+        max_length=100, verbose_name="Idempotency-Key (значение заголовка)",
+    )
+    payload_hash = models.CharField(
+        max_length=64, verbose_name="SHA-256 канонического тела запуска",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="Создан")
+
+    class Meta:
+        verbose_name = "Ключ идемпотентности внешнего запуска"
+        verbose_name_plural = "Ключи идемпотентности внешних запусков"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "call_key"],
+                name="uniq_ext_agent_run_idem_key",
+            ),
+        ]
+
+    def __str__(self):
+        return f"run #{self.run_id} ← {self.call_key[:12]}…"
