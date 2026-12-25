@@ -1,0 +1,14 @@
+{
+  "status": "error",
+  "code": "validation_error",
+  "error": "Допустимые решения: approve, reject, edit.",
+  "details": {
+    "reason": "invalid_human_decision",
+    "field": "decision"
+  },
+  "errors": {
+    "decision": [
+      "Ожидается approve/reject/edit."
+    ]
+  }
+}

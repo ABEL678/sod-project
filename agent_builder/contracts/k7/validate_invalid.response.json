@@ -1,0 +1,15 @@
+{
+  "schema_version": "agent-builder-v1",
+  "valid": false,
+  "errors": [
+    {
+      "severity": "error",
+      "code": "invalid_graph",
+      "message": "Поле nodes графа должно быть списком.",
+      "node_id": null,
+      "path": "nodes"
+    }
+  ],
+  "warnings": [],
+  "count": 1
+}

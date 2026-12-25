@@ -1,0 +1,12 @@
+{
+  "graph_version": 5,
+  "input": {
+    "query": "проверь проект"
+  },
+  "context": {
+    "source": "gip",
+    "project_external_id": "gip-project-a",
+    "actor_external_id": "user-uuid-1",
+    "on_behalf_of": "ivan@example.com"
+  }
+}

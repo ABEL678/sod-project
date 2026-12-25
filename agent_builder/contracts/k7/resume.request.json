@@ -1,0 +1,6 @@
+{
+  "decision": "approve",
+  "comment": "Согласовано",
+  "actor_external_id": "user-uuid-1",
+  "on_behalf_of": "ivan@example.com"
+}

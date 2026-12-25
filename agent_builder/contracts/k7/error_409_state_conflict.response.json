@@ -1,0 +1,13 @@
+{
+  "status": "error",
+  "code": "state_conflict",
+  "error": "Возобновить можно только запуск в paused_human (сейчас 'queued').",
+  "details": {
+    "reason": "run_not_paused"
+  },
+  "errors": {
+    "non_field_errors": [
+      "Возобновить можно только запуск в paused_human (сейчас 'queued')."
+    ]
+  }
+}

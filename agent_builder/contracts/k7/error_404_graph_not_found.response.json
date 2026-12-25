@@ -1,0 +1,10 @@
+{
+  "status": "error",
+  "code": "graph_not_found",
+  "error": "Граф не найден.",
+  "errors": {
+    "non_field_errors": [
+      "Граф не найден."
+    ]
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "schema_version": "agent-builder-v1",
+  "run": {
+    "id": 1,
+    "status": "queued",
+    "graph_id": 1,
+    "graph_version": 1,
+    "project": 1,
+    "input": {
+      "query": "проверь проект"
+    },
+    "output": {},
+    "error_code": "",
+    "error_message": "",
+    "tokens_in": 0,
+    "tokens_out": 0,
+    "cost_estimate": null,
+    "trace_purged_at": null,
+    "cancel_requested": false,
+    "created_by": null,
+    "created_at": "2026-12-25T19:14:48.895485Z",
+    "started_at": null,
+    "finished_at": null,
+    "context": {
+      "source": "gip",
+      "project_external_id": "gip-project-a",
+      "actor_external_id": "user-uuid-1",
+      "on_behalf_of": "ivan@example.com"
+    }
+  }
+}

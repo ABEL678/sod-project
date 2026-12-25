@@ -1,0 +1,14 @@
+{
+  "status": "error",
+  "code": "validation_error",
+  "error": "Укажите graph_version или пару graph+version.",
+  "details": {
+    "reason": "graph_version_required",
+    "field": "graph_version"
+  },
+  "errors": {
+    "graph_version": [
+      "Обязательно graph_version или graph+version."
+    ]
+  }
+}

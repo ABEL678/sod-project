@@ -1,0 +1,26 @@
+{
+  "status": "error",
+  "code": "invalid_graph",
+  "error": "Граф не прошёл валидацию: Поле nodes графа должно быть списком.",
+  "details": {
+    "reason": "invalid_graph",
+    "issues": [
+      {
+        "severity": "error",
+        "code": "invalid_graph",
+        "message": "Поле nodes графа должно быть списком.",
+        "node_id": null,
+        "path": "nodes"
+      }
+    ]
+  },
+  "errors": [
+    {
+      "severity": "error",
+      "code": "invalid_graph",
+      "message": "Поле nodes графа должно быть списком.",
+      "node_id": null,
+      "path": "nodes"
+    }
+  ]
+}

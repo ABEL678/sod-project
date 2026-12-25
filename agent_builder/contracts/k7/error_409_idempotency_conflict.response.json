@@ -1,0 +1,13 @@
+{
+  "status": "error",
+  "code": "idempotency_conflict",
+  "error": "Idempotency-Key уже использован с другим телом запроса.",
+  "details": {
+    "reason": "idempotency_conflict"
+  },
+  "errors": {
+    "non_field_errors": [
+      "Idempotency-Key уже использован с другим телом запроса."
+    ]
+  }
+}

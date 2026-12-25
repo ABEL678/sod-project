@@ -1,0 +1,25 @@
+{
+  "contract": "K7 agent-builder external API",
+  "schema_version": "agent-builder-v1",
+  "files": {
+    "error_401_unauthorized.response.json": "503237ec9b381e09a3a5f5a713b9f66da634a3f9493e734082974bc04f72bcc4",
+    "error_403_forbidden.response.json": "f1446c577a84c30115f782831f0a1ef3246ba81be39757a2ad9f6d664a8f0513",
+    "error_404_graph_not_found.response.json": "cdace1db7a68b3efeed72ad750a4a1ae8ecad479bc75e14e5688a569676c0268",
+    "error_409_idempotency_conflict.response.json": "1e35fcd7e7d0624cb609928cf70948b45f3833a789a9666e0ac9f0250e815941",
+    "error_409_state_conflict.response.json": "76ca3549053089704d15fca82e1462526be2f8034e8343f0d86883972691cd39",
+    "error_422_invalid_graph.response.json": "f61d2cedf75579cc04c92c4b0894a6d0058194a46c004203a87dc48dc5942f0d",
+    "error_422_invalid_human_decision.response.json": "a16733a1e6fec4b819dbf84b949e1ec1594efcc3dd76fb0ce58f6425c39c2420",
+    "error_422_validation_error.response.json": "05ea2010ced2abde6a7287f7c9307e9d882c3a8a4f2f64fb822cd6c711e9945d",
+    "events.response.json": "a1d680df873c5bab2cadcc920e3d3b513648595267d6824e87779c6dd23f4824",
+    "graph_detail.response.json": "948f6202568706e21962638588338d62a0433fd59eadf55b03a4392c6228f43f",
+    "graph_list.response.json": "ae281b7cea0f65521b4d6d524b7a5758cfd6b2ef8cc3a877cfaffcdd3db3540b",
+    "resume.request.json": "99015cf64d9c97ad811ce54982a6f2f7ef57bd7c432698cc77115562ac5053f3",
+    "resume.response.json": "ba50fef6d0904044a89fce92690bc47c08cda46278aae1bb822f19e5475775c4",
+    "run_create.request.json": "87e8c3c93aa0e4025176fd4ce8fed969306db95b927e6c06a043a36eb52dfbb5",
+    "run_create.response.json": "2fe911793e6252dfa9590667bd64b919c79cd02f090591038a34469e461babf1",
+    "run_detail.response.json": "2fe911793e6252dfa9590667bd64b919c79cd02f090591038a34469e461babf1",
+    "run_list.response.json": "caaac90ab1e67a39eb700386f270785f2a224a68f01de60466c00f9ff3c19ddb",
+    "validate.response.json": "2453ef97c081f81e2ba00dc3b12ab817e8cb6b2fd0bf96bbcb27a415939daeef",
+    "validate_invalid.response.json": "cc3c2287f71fee8a23aaab2156e3ffa20dc5c6bc52722fe1d35ab0e25b522991"
+  }
+}
