@@ -94,6 +94,14 @@
                     <i class="bi bi-question-circle me-2" aria-hidden="true"></i>Помощь
                 </a>
             </li>
+            {# Волна 7 (шаг 7.14): конструктор ИИ-агентов — только роли с доступом на запись (admin/gip). #}
+            {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' %}
+            <li>
+                <a class="dropdown-item" href="{% url 'agent_builder:runs' %}" data-role="agent-builder-nav-mobile">
+                    <i class="bi bi-diagram-3 me-2" aria-hidden="true"></i>ИИ-агенты
+                </a>
+            </li>
+            {% endif %}
         </ul>
     </div>
 
@@ -175,6 +183,18 @@
             <i class="bi bi-question-circle" aria-hidden="true"></i>
             <span class="d-none d-xl-inline ms-1">Помощь</span>
         </a>
+
+        {# Волна 7 (шаг 7.14): конструктор ИИ-агентов — только роли с доступом на запись (admin/gip). #}
+        {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' %}
+        <a href="{% url 'agent_builder:runs' %}"
+           class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+           data-role="agent-builder-nav"
+           title="Конструктор ИИ-агентов — запуски и трассы"
+           aria-label="ИИ-агенты">
+            <i class="bi bi-diagram-3" aria-hidden="true"></i>
+            <span class="d-none d-xl-inline ms-1">ИИ-агенты</span>
+        </a>
+        {% endif %}
 
         {# 2B: кнопка обратной связи #}
         <button type="button"
