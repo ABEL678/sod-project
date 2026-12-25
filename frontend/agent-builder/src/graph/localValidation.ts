@@ -11,6 +11,7 @@
  */
 
 import type { ApiIssue } from '../island/api';
+import { declaredHandoffs } from './handoffs';
 import type { EditorGraphJson, GraphEdge } from './types';
 
 const NODE_LIMIT_KEYS = ['max_steps', 'max_tokens', 'timeout_ms', 'retries'] as const;
@@ -82,6 +83,45 @@ export function localValidateGraph(graph: EditorGraphJson): ApiIssue[] {
               );
             }
           });
+        }
+        if (graph.mode === 'multi-agent') {
+          const handoffs = d.handoffs;
+          if (!Array.isArray(handoffs)) {
+            issues.push(
+              issue(
+                'missing_required_field',
+                `Узел llm «${id}»: в режиме multi-agent обязателен список портов передачи работы data.handoffs.`,
+                id,
+                'data.handoffs',
+              ),
+            );
+          } else {
+            const nodeIds = new Set(graph.nodes.map((node) => node.id));
+            handoffs.forEach((item, index) => {
+              let target: string | null = null;
+              if (typeof item === 'string') target = item;
+              else if (isRecord(item) && typeof item.target === 'string') target = item.target;
+              if (!nonEmptyString(target)) {
+                issues.push(
+                  issue(
+                    'invalid_handoff',
+                    `Узел llm «${id}»: элемент data.handoffs[${index}] должен быть id узла или объектом с непустым target.`,
+                    id,
+                    `data.handoffs[${index}]`,
+                  ),
+                );
+              } else if (!nodeIds.has(target.trim())) {
+                issues.push(
+                  issue(
+                    'invalid_handoff',
+                    `Узел llm «${id}»: порт передачи работы data.handoffs[${index}] указывает на несуществующий узел «${target}».`,
+                    id,
+                    `data.handoffs[${index}].target`,
+                  ),
+                );
+              }
+            });
+          }
         }
         break;
       }
@@ -197,6 +237,28 @@ export function localValidateGraph(graph: EditorGraphJson): ApiIssue[] {
             `Узел ${id}: data.approval_timeout_ms должен быть положительным числом.`,
             id,
             'data.approval_timeout_ms',
+          ),
+        );
+      }
+    }
+  }
+
+  if (graph.mode === 'multi-agent') {
+    const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+    for (const edge of graph.edges) {
+      const source = byId.get(edge.source);
+      const target = byId.get(edge.target);
+      if (!source || !target || source.type !== 'llm' || target.type !== 'llm') continue;
+      const declared = declaredHandoffs(source.data as Record<string, unknown>).some(
+        (item) => item.target === target.id,
+      );
+      if (!declared) {
+        issues.push(
+          issue(
+            'handoff_not_declared',
+            `Связь handoff ${edge.id} («${source.id}» → «${target.id}») не разрешена: узел «${source.id}» не объявил получателя «${target.id}» в data.handoffs.`,
+            source.id,
+            'data.handoffs',
           ),
         );
       }

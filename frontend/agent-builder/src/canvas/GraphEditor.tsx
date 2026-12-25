@@ -38,13 +38,14 @@ import {
 import type { Connection, EdgeChange, NodeChange, NodeTypes, OnNodeDrag } from '@xyflow/react';
 import { AgentNode } from './AgentNode';
 import type { AgentFlowEdge, AgentFlowNode } from './AgentNode';
-import { EditorNotices, formatSavedAt } from './EditorNotices';
+import { EditorNotices } from './EditorNotices';
 import { EdgeEditor } from './EdgeEditor';
 import { NodePalette } from './NodePalette';
+import { omitPosition, sameIds, savedText, toFlowEdges } from './flowMapping';
+import { exportGraphFile, importGraphFromFile } from './transferActions';
 import { NodeInspector } from '../inspector/NodeInspector';
 import {
   createEdgeFromConnection,
-  formatEdgeLabel,
   reconnectEdgeLogic,
   updateEdgeFields,
 } from '../graph/edges';
@@ -66,21 +67,13 @@ import {
   describeError,
   fetchGraphDetail,
   fetchGraphVersion,
-  importGraphDocument,
   saveGraphVersion,
   versionDetailUrl,
 } from '../island/api';
-import type { ApiIssue, VersionSummary } from '../island/api';
-import {
-  buildExportDocument,
-  buildExportFileName,
-  documentToEditorGraph,
-  downloadJsonFile,
-  parseImportDocument,
-  readFileText,
-} from '../island/transfer';
-import type { GraphEdge, GraphJson, Position } from '../graph/types';
+import type { ImportResponse, VersionSummary } from '../island/api';
+import type { GraphJson, Position } from '../graph/types';
 import type { IslandConfig } from '../island/config';
+import { TemplateLibrary } from '../templates/TemplateLibrary';
 import { GRAPH_MODE_LABELS, isNodeType } from '../schema/constants';
 import type { NodeType } from '../schema/constants';
 
@@ -99,6 +92,8 @@ export interface GraphEditorProps {
   config: IslandConfig;
   initialGraph: GraphJson | null;
   canWrite: boolean;
+  /** Переход после создания нового графа из шаблона (по умолчанию location.assign). */
+  onNavigate?: (url: string) => void;
 }
 
 interface SavedInfo {
@@ -107,44 +102,7 @@ interface SavedInfo {
   createdBy: string | null;
 }
 
-function omitPosition(map: Record<string, Position>, id: string): Record<string, Position> {
-  if (!(id in map)) return map;
-  const next = { ...map };
-  delete next[id];
-  return next;
-}
-
-function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const id of a) {
-    if (!b.has(id)) return false;
-  }
-  return true;
-}
-
-function toFlowEdges(edges: readonly GraphEdge[], selected: ReadonlySet<string>): AgentFlowEdge[] {
-  return edges.map((edge) => ({
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    sourceHandle: 'out',
-    targetHandle: 'in',
-    label: formatEdgeLabel(edge),
-    selected: selected.has(edge.id),
-  }));
-}
-
-function savedText(prefix: string, version: VersionSummary): string {
-  const when = version.created_at ? `, ${formatSavedAt(version.created_at)}` : '';
-  const who = version.created_by ? ` (${version.created_by})` : '';
-  return `${prefix}: версия ${version.version}${when}${who}`;
-}
-
-function formatIssue(issue: ApiIssue): string {
-  return issue.node_id ? `Узел ${issue.node_id}: ${issue.message}` : issue.message;
-}
-
-function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) {
+function GraphEditorInner({ config, initialGraph, canWrite, onNavigate }: GraphEditorProps) {
   const store = useGraphStore(initialGraph ?? createEmptyGraph(config.graphName));
   const { state, dispatch } = store;
   const graph = state.graph;
@@ -221,17 +179,21 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
         id: node.id,
         type: node.type,
         position: dragPositions[node.id] ?? node.position,
-        data: { ...(node.data as Record<string, unknown>), issueLevel: nodeIssueLevel(node.id) } as AgentFlowNode['data'],
+        data: {
+          ...(node.data as Record<string, unknown>),
+          issueLevel: nodeIssueLevel(node.id),
+          isMultiAgent: graph.mode === 'multi-agent',
+        } as AgentFlowNode['data'],
         selected: selectedNodeIds.has(node.id),
         draggable: canWrite,
         connectable: canWrite,
       })),
-    [graph.nodes, dragPositions, selectedNodeIds, canWrite, nodeIssueLevel],
+    [graph.nodes, graph.mode, dragPositions, selectedNodeIds, canWrite, nodeIssueLevel],
   );
 
   const flowEdges = useMemo<AgentFlowEdge[]>(
-    () => toFlowEdges(graph.edges, selectedEdgeIds),
-    [graph.edges, selectedEdgeIds],
+    () => toFlowEdges(graph.nodes, graph.edges, selectedEdgeIds, graph.mode),
+    [graph.nodes, graph.edges, selectedEdgeIds, graph.mode],
   );
 
   const handleNodesChange = useCallback(
@@ -354,7 +316,9 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (!canWrite) return;
-      const result = createEdgeFromConnection(graph.nodes, graph.edges, connection);
+      const result = createEdgeFromConnection(graph.nodes, graph.edges, connection, {
+        mode: graph.mode,
+      });
       if (!result.ok) {
         setNotice(result.message);
         return;
@@ -362,13 +326,15 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
       setNotice(null);
       dispatch({ type: 'addEdge', edge: result.edge });
     },
-    [canWrite, dispatch, graph.edges, graph.nodes],
+    [canWrite, dispatch, graph.edges, graph.mode, graph.nodes],
   );
 
   const handleReconnect = useCallback(
     (oldEdge: AgentFlowEdge, connection: Connection) => {
       if (!canWrite) return;
-      const result = reconnectEdgeLogic(graph.nodes, graph.edges, oldEdge.id, connection);
+      const result = reconnectEdgeLogic(graph.nodes, graph.edges, oldEdge.id, connection, {
+        mode: graph.mode,
+      });
       if (!result.ok) {
         setNotice(result.message);
         return;
@@ -380,7 +346,7 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
         patch: { source: result.edge.source, target: result.edge.target },
       });
     },
-    [canWrite, dispatch, graph.edges, graph.nodes],
+    [canWrite, dispatch, graph.edges, graph.mode, graph.nodes],
   );
 
   const handleDeleteSelected = useCallback(() => {
@@ -398,7 +364,9 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
   const handleEdgeUpdate = useCallback(
     (patch: { label?: string | null; condition?: string | null }) => {
       if (!selectedEdge) return { ok: false, error: 'Связь не выбрана.' };
-      const result = updateEdgeFields(graph.nodes, graph.edges, selectedEdge.id, patch);
+      const result = updateEdgeFields(graph.nodes, graph.edges, selectedEdge.id, patch, {
+        mode: graph.mode,
+      });
       if (!result.ok) return { ok: false, error: result.message };
       if (result.edge.label !== selectedEdge.label || result.edge.condition !== selectedEdge.condition) {
         dispatch({
@@ -409,7 +377,7 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
       }
       return { ok: true };
     },
-    [dispatch, graph.edges, graph.nodes, selectedEdge],
+    [dispatch, graph.edges, graph.mode, graph.nodes, selectedEdge],
   );
 
   const handleEdgeDelete = useCallback(() => {
@@ -542,84 +510,43 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
   }
 
   function handleExport() {
-    const name = (graph.name || config.graphName || '').trim() || 'graph';
-    const fileName = buildExportFileName(name, version);
-    const document = buildExportDocument(graph, {
-      name,
-      graphId: config.graphId,
-      version,
+    exportGraphFile({ config, graph, version, setTransferMessage });
+  }
+
+  function applyImportedGraph(response: ImportResponse) {
+    const imported = response.version;
+    removeDraft(config.graphId, version);
+    dispatch({ type: 'replaceGraph', graph: imported.graph_json });
+    setVersion(imported.version);
+    setSavedInfo({
+      version: imported.version,
+      createdAt: imported.created_at ?? null,
+      createdBy: imported.created_by ?? null,
     });
-    downloadJsonFile(fileName, document);
-    setTransferMessage(`Экспортирован файл ${fileName}`);
+    setTransferMessage(`Импорт выполнен: граф открыт как версия ${imported.version}, флаг изменений сброшен.`);
+    setImportErrors([]);
+    setConflict(null);
+    setDraftOffer(null);
+    setSaveError(null);
+    setSelectedNodeIds(new Set());
+    setSelectedEdgeIds(new Set());
+    setDragPositions({});
   }
 
   async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
     const input = event.target;
     const file = input.files && input.files[0] ? input.files[0] : null;
     input.value = '';
-    if (!file || !canWrite) return;
-    setImportErrors([]);
-    setTransferMessage(null);
-    setSaveError(null);
-    let text: string;
-    try {
-      text = await readFileText(file);
-    } catch (error) {
-      setImportErrors([`Не удалось прочитать файл: ${describeError(error)}`]);
-      return;
-    }
-    const parsed = parseImportDocument(text);
-    if (!parsed.ok) {
-      setImportErrors(parsed.errors);
-      return;
-    }
-    const candidate = documentToEditorGraph(parsed.document);
-    const localErrors = localValidateGraph(candidate).filter((item) => item.severity === 'error');
-    if (localErrors.length > 0) {
-      setImportErrors(localErrors.map(formatIssue));
-      return;
-    }
-    setBusy(true);
-    try {
-      const response = await importGraphDocument(config.api.import, config.csrfToken, {
-        graph: parsed.document,
-        target_graph_id: config.graphId,
-        base_version: version ?? 0,
-      });
-      const imported = response.version;
-      removeDraft(config.graphId, version);
-      dispatch({ type: 'replaceGraph', graph: imported.graph_json });
-      setVersion(imported.version);
-      setSavedInfo({
-        version: imported.version,
-        createdAt: imported.created_at ?? null,
-        createdBy: imported.created_by ?? null,
-      });
-      setTransferMessage(`Импорт выполнен: граф открыт как версия ${imported.version}, флаг изменений сброшен.`);
-      setImportErrors([]);
-      setConflict(null);
-      setDraftOffer(null);
-      setSaveError(null);
-      setSelectedNodeIds(new Set());
-      setSelectedEdgeIds(new Set());
-      setDragPositions({});
-    } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.code === 'version_conflict') {
-          setImportErrors([
-            `${error.message} Загрузите актуальную версию или повторите импорт.`,
-          ]);
-        } else if (error.issues.length > 0) {
-          setImportErrors(error.issues.map(formatIssue));
-        } else {
-          setImportErrors([error.message]);
-        }
-      } else {
-        setImportErrors([`Не удалось импортировать граф: ${describeError(error)}`]);
-      }
-    } finally {
-      setBusy(false);
-    }
+    await importGraphFromFile(file, {
+      config,
+      version,
+      canWrite,
+      setImportErrors,
+      setTransferMessage,
+      setSaveError,
+      setBusy,
+      onImported: applyImportedGraph,
+    });
   }
 
   const versionLabel = version === null ? 'версий ещё нет' : `версия ${version}`;
@@ -692,6 +619,21 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
                 >
                   Сохранить
                 </button>
+                <TemplateLibrary
+                  config={config}
+                  graph={graph}
+                  dirty={state.dirty}
+                  version={version}
+                  busy={busy}
+                  onSaved={(response, oldVersion) =>
+                    applySaveSuccess(
+                      response.version,
+                      oldVersion,
+                      savedText('Сохранено', response.version),
+                    )
+                  }
+                  onNavigate={onNavigate}
+                />
                 <button
                   type="button"
                   className="btn btn-sm btn-outline-secondary"

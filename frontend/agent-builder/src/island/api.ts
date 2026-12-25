@@ -182,11 +182,13 @@ export function versionDetailUrl(versionsUrl: string, version: number): string {
 
 export interface ImportPayload {
   graph: Record<string, unknown>;
-  target_graph_id: number;
-  base_version: number;
+  /** Без `target_graph_id` импорт создаёт НОВЫЙ граф компании (`created: true`). */
+  target_graph_id?: number;
+  base_version?: number;
+  name?: string;
 }
 
-/** `POST /agent-builder/api/import/` — атомарный импорт (новая версия целевого графа). */
+/** `POST /agent-builder/api/import/` — атомарный импорт (новая версия или новый граф). */
 export function importGraphDocument(
   url: string,
   csrfToken: string,
@@ -197,4 +199,15 @@ export function importGraphDocument(
     body: payload,
     csrfToken,
   });
+}
+
+/**
+ * URL страницы редактора нового графа по URL API графа (шаг 7.9):
+ * `/agent-builder/api/graphs/<id>/` → `/agent-builder/graphs/<newId>/edit/`
+ * (маршруты `agent_builder:api-graph-detail` и `agent_builder:editor`).
+ */
+export function graphEditUrl(graphApiUrl: string, graphId: number): string {
+  const match = /^(.*)\/api\/graphs\/[^/]+\/?$/.exec(graphApiUrl);
+  const base = match ? match[1] : graphApiUrl.replace(/\/+$/, '').replace(/\/api\/graphs\/[^/]+$/, '');
+  return `${base}/graphs/${graphId}/edit/`;
 }

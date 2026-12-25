@@ -11,11 +11,19 @@
  *   (нормализация: trim + схлопывание повторных пробелов); при переподвязке и
  *   редактировании сама изменяемая связь исключается из проверки дублей;
  * - оба конца должны существовать в графе.
+ * - multi-agent (шаг 7.10): связь между двумя агентами (llm → llm) — это
+ *   handoff, и она допустима только к получателю, объявленному в
+ *   `data.handoffs` узла-источника. Порт-ручка `handoff:<target>:<port>`
+ *   дополнительно требует совпадения получателя и объявленного порта;
+ *   порт handoff нельзя вести к не-агенту. Связи start → агент, агент → end,
+ *   агент → не-агент по ручке `out` проверяются как обычные.
  *
  * Все функции не мутируют входные данные и возвращают `{ok: true, edge}` либо
  * `{ok: false, code, message}` с понятной пользователю причиной отказа.
  */
 
+import type { GraphMode } from '../schema/constants';
+import { declaredHandoffs, findHandoffDeclaration, parseHandoffHandleId } from './handoffs';
 import type { EditorGraphNode, GraphEdge, NodeType } from './types';
 
 export const INPUT_PORT = 'in';
@@ -30,6 +38,15 @@ export interface ConnectionInput {
   label?: string | null;
 }
 
+/** Узел для проверки связи: id, тип и (для multi-agent) data с handoffs. */
+export type ConnectionNode = Pick<EditorGraphNode, 'id' | 'type'> & {
+  data?: Record<string, unknown>;
+};
+
+export interface ConnectionOptions {
+  mode?: GraphMode;
+}
+
 export type EdgeErrorCode =
   | 'missing_node'
   | 'missing_edge'
@@ -38,7 +55,10 @@ export type EdgeErrorCode =
   | 'target_is_start'
   | 'invalid_source_port'
   | 'invalid_target_port'
-  | 'duplicate_edge';
+  | 'duplicate_edge'
+  | 'handoff_not_declared'
+  | 'handoff_port_mismatch'
+  | 'handoff_to_non_agent';
 
 export interface EdgeError {
   ok: false;
@@ -58,10 +78,15 @@ export const EDGE_ERROR_MESSAGES: Record<EdgeErrorCode, string> = {
   invalid_target_port: 'Связь должна заканчиваться на входном порте.',
   duplicate_edge:
     'Такая связь уже есть: источник, приёмник, метка и условие совпадают с существующей связью.',
+  handoff_not_declared:
+    'Связь handoff не разрешена: узел-источник не объявил получателя в data.handoffs.',
+  handoff_port_mismatch: 'Порт handoff объявлен для другого агента или другого порта.',
+  handoff_to_non_agent:
+    'Порт handoff можно вести только к агенту-получателю (узел llm) в режиме multi-agent.',
 };
 
-function fail(code: EdgeErrorCode): EdgeError {
-  return { ok: false, code, message: EDGE_ERROR_MESSAGES[code] };
+function fail(code: EdgeErrorCode, message?: string): EdgeError {
+  return { ok: false, code, message: message ?? EDGE_ERROR_MESSAGES[code] };
 }
 
 export function hasInputPort(type: NodeType): boolean {
@@ -104,10 +129,10 @@ export type ConnectionCheck = { ok: true } | EdgeError;
 
 /** Проверяет допустимость связи (создание или переподвязка) без изменения графа. */
 export function validateConnection(
-  nodes: readonly Pick<EditorGraphNode, 'id' | 'type'>[],
+  nodes: readonly ConnectionNode[],
   edges: readonly GraphEdge[],
   connection: ConnectionInput,
-  options: { ignoreEdgeId?: string } = {},
+  options: ConnectionOptions & { ignoreEdgeId?: string } = {},
 ): ConnectionCheck {
   const { source, target } = connection;
   if (!source || !target) return fail('missing_node');
@@ -117,8 +142,49 @@ export function validateConnection(
   if (source === target) return fail('self_loop');
   if (!hasOutputPort(sourceNode.type)) return fail('source_is_end');
   if (!hasInputPort(targetNode.type)) return fail('target_is_start');
-  if ((connection.sourceHandle ?? null) !== OUTPUT_PORT) return fail('invalid_source_port');
   if ((connection.targetHandle ?? null) !== INPUT_PORT) return fail('invalid_target_port');
+  const sourceHandle = connection.sourceHandle ?? null;
+  const handoffHandle = parseHandoffHandleId(sourceHandle);
+  const multiAgent = options.mode === 'multi-agent';
+  const bothAgents = sourceNode.type === 'llm' && targetNode.type === 'llm';
+  if (multiAgent && bothAgents) {
+    const sourceData = sourceNode.data as Record<string, unknown> | undefined;
+    if (handoffHandle) {
+      if (handoffHandle.target !== target) {
+        return fail(
+          'handoff_port_mismatch',
+          `Порт handoff узла «${source}» объявлен для агента «${handoffHandle.target}», а не для «${target}».`,
+        );
+      }
+      const declared = declaredHandoffs(sourceData).some(
+        (item) => item.target === target && item.port === handoffHandle.port,
+      );
+      if (!declared) {
+        return fail(
+          'handoff_not_declared',
+          `Порт handoff «${handoffHandle.port ?? 'любой'}» к агенту «${target}» не объявлен в data.handoffs узла «${source}».`,
+        );
+      }
+    } else if (sourceHandle !== OUTPUT_PORT) {
+      return fail('invalid_source_port');
+    } else if (!findHandoffDeclaration(sourceData, target)) {
+      return fail(
+        'handoff_not_declared',
+        `Связь handoff «${source}» → «${target}» не разрешена: узел «${source}» не объявил получателя «${target}» в data.handoffs. Добавьте порт в инспекторе узла-источника.`,
+      );
+    }
+  } else if (handoffHandle) {
+    if (!multiAgent) return fail('invalid_source_port');
+    if (!bothAgents) {
+      return fail(
+        'handoff_to_non_agent',
+        `Порт handoff узла «${source}» ведёт только к агенту-получателю (узел llm), а не к узлу «${target}» (${targetNode.type}).`,
+      );
+    }
+    return fail('invalid_source_port');
+  } else if (sourceHandle !== OUTPUT_PORT) {
+    return fail('invalid_source_port');
+  }
   if (
     isDuplicateEdge(
       edges,
@@ -141,11 +207,12 @@ export function nextEdgeId(edges: readonly Pick<GraphEdge, 'id'>[]): string {
 
 /** Логика onConnect: проверить связь и вернуть новое ребро (id уникален). */
 export function createEdgeFromConnection(
-  nodes: readonly Pick<EditorGraphNode, 'id' | 'type'>[],
+  nodes: readonly ConnectionNode[],
   edges: readonly GraphEdge[],
   connection: ConnectionInput,
+  options: ConnectionOptions = {},
 ): EdgeResult {
-  const check = validateConnection(nodes, edges, connection);
+  const check = validateConnection(nodes, edges, connection, options);
   if (!check.ok) return check;
   return {
     ok: true,
@@ -161,10 +228,11 @@ export function createEdgeFromConnection(
 
 /** Логика onReconnect: меняет концы связи, сохраняя id, метку и условие. */
 export function reconnectEdgeLogic(
-  nodes: readonly Pick<EditorGraphNode, 'id' | 'type'>[],
+  nodes: readonly ConnectionNode[],
   edges: readonly GraphEdge[],
   edgeId: string,
   connection: ConnectionInput,
+  options: ConnectionOptions = {},
 ): EdgeResult {
   const current = edges.find((edge) => edge.id === edgeId);
   if (!current) return fail('missing_edge');
@@ -172,7 +240,7 @@ export function reconnectEdgeLogic(
     nodes,
     edges,
     { ...connection, label: current.label, condition: current.condition },
-    { ignoreEdgeId: edgeId },
+    { ...options, ignoreEdgeId: edgeId },
   );
   if (!check.ok) return check;
   return {
@@ -183,10 +251,11 @@ export function reconnectEdgeLogic(
 
 /** Редактирование метки/условия выбранной связи с проверкой дублей. */
 export function updateEdgeFields(
-  nodes: readonly Pick<EditorGraphNode, 'id' | 'type'>[],
+  nodes: readonly ConnectionNode[],
   edges: readonly GraphEdge[],
   edgeId: string,
   patch: { label?: string | null; condition?: string | null },
+  options: ConnectionOptions = {},
 ): EdgeResult {
   const current = edges.find((edge) => edge.id === edgeId);
   if (!current) return fail('missing_edge');
@@ -199,7 +268,7 @@ export function updateEdgeFields(
     nodes,
     edges,
     { ...candidate, sourceHandle: OUTPUT_PORT, targetHandle: INPUT_PORT },
-    { ignoreEdgeId: edgeId },
+    { ...options, ignoreEdgeId: edgeId },
   );
   if (!check.ok) return check;
   return { ok: true, edge: candidate };

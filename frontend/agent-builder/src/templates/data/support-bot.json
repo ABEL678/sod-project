@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "name": "Чат-бот поддержки",
+  "mode": "agent",
+  "nodes": [
+    {
+      "id": "start_1",
+      "type": "start",
+      "data": { "max_steps": 12, "max_tokens": 20000, "timeout_ms": 60000, "retries": 1 },
+      "position": { "x": 40, "y": 220 }
+    },
+    {
+      "id": "support_bot",
+      "type": "llm",
+      "data": {
+        "model": "gpt-4o-mini",
+        "system_prompt": "Ты — вежливый оператор поддержки клиентов. Отвечай кратко и по-русски. Если данных для ответа не хватает, задай один уточняющий вопрос. Не выдумывай факты и не обещай того, чего не можешь выполнить.",
+        "prompt": "Ответь пользователю на обращение: {{ query }}. Если нужен инструмент, вызови его действием tool; когда ответ готов — действием finish.",
+        "temperature": 0.2,
+        "tools": [],
+        "max_steps": 12,
+        "max_tokens": 20000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": { "x": 320, "y": 220 }
+    },
+    {
+      "id": "end_1",
+      "type": "end",
+      "data": { "max_steps": 12, "max_tokens": 20000, "timeout_ms": 60000, "retries": 1 },
+      "position": { "x": 620, "y": 220 }
+    }
+  ],
+  "edges": [
+    { "id": "edge_1", "source": "start_1", "target": "support_bot", "condition": null, "label": null },
+    { "id": "edge_2", "source": "support_bot", "target": "end_1", "condition": null, "label": null }
+  ],
+  "settings": {
+    "max_steps": 12,
+    "max_tokens": 20000,
+    "timeout_ms": 60000,
+    "retries": 1,
+    "max_handoffs": 5,
+    "max_cost": null,
+    "stop_rule": null
+  }
+}

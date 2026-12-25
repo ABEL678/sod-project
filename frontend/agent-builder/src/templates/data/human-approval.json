@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "name": "Подтверждение человеком",
+  "mode": "workflow",
+  "nodes": [
+    {
+      "id": "start_1",
+      "type": "start",
+      "data": { "max_steps": 20, "max_tokens": 20000, "timeout_ms": 60000, "retries": 1 },
+      "position": { "x": 40, "y": 220 }
+    },
+    {
+      "id": "draft_reply",
+      "type": "llm",
+      "data": {
+        "model": "gpt-4o-mini",
+        "system_prompt": "Ты — сотрудник поддержки. Подготовь вежливый черновик ответа клиенту. Ответ будет отправлен только после одобрения человеком.",
+        "prompt": "Подготовь черновик ответа клиенту по обращению: {{ query }}",
+        "temperature": 0.2,
+        "max_steps": 20,
+        "max_tokens": 20000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": { "x": 300, "y": 220 }
+    },
+    {
+      "id": "approve_reply",
+      "type": "human-in-the-loop",
+      "data": {
+        "message": "Проверьте черновик ответа клиенту. Отправка выполнится только после одобрения.",
+        "approval_timeout_ms": 3600000,
+        "options": ["approve", "reject"],
+        "max_steps": 20,
+        "max_tokens": 20000,
+        "timeout_ms": 60000,
+        "retries": 1
+      },
+      "position": { "x": 560, "y": 220 }
+    },
+    {
+      "id": "send_reply",
+      "type": "tool",
+      "data": {
+        "tool_name": "http_request",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "url": { "type": "string" },
+            "method": { "type": "string" },
+            "body": { "type": "string" }
+          },
+          "required": ["url", "method"]
+        },
+        "arguments": {
+          "url": "https://example.com/api/support/reply",
+          "method": "POST",
+          "body": "Ответ клиенту согласован и отправлен из конструктора ИИ-агентов."
+        },
+        "dangerous": true,
+        "requires_approval": true,
+        "idempotent": false,
+        "max_steps": 20,
+        "max_tokens": 20000,
+        "timeout_ms": 15000,
+        "retries": 1
+      },
+      "position": { "x": 820, "y": 220 }
+    },
+    {
+      "id": "end_1",
+      "type": "end",
+      "data": { "max_steps": 20, "max_tokens": 20000, "timeout_ms": 60000, "retries": 1 },
+      "position": { "x": 1080, "y": 220 }
+    }
+  ],
+  "edges": [
+    { "id": "edge_1", "source": "start_1", "target": "draft_reply", "condition": null, "label": null },
+    { "id": "edge_2", "source": "draft_reply", "target": "approve_reply", "condition": null, "label": null },
+    { "id": "edge_3", "source": "approve_reply", "target": "send_reply", "condition": null, "label": null },
+    { "id": "edge_4", "source": "send_reply", "target": "end_1", "condition": null, "label": null }
+  ],
+  "settings": {
+    "max_steps": 20,
+    "max_tokens": 20000,
+    "timeout_ms": 60000,
+    "retries": 1,
+    "max_handoffs": 5,
+    "max_cost": null,
+    "stop_rule": null
+  }
+}

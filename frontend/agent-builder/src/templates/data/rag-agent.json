@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "name": "RAG-агент",
+  "mode": "agent",
+  "nodes": [
+    {
+      "id": "start_1",
+      "type": "start",
+      "data": { "max_steps": 10, "max_tokens": 30000, "timeout_ms": 90000, "retries": 1 },
+      "position": { "x": 40, "y": 220 }
+    },
+    {
+      "id": "guardrail_1",
+      "type": "guardrail",
+      "data": {
+        "rule": "injection_defense",
+        "stage": "input",
+        "action": "block",
+        "max_steps": 10,
+        "max_tokens": 30000,
+        "timeout_ms": 90000,
+        "retries": 1
+      },
+      "position": { "x": 300, "y": 220 }
+    },
+    {
+      "id": "rag_agent",
+      "type": "llm",
+      "data": {
+        "model": "gpt-4o-mini",
+        "system_prompt": "Ты — ассистент по документам проекта. Ищи ответ только в документах проекта с помощью инструмента search_project_documents. В ответе ссылайся на найденные источники. Если в документах нет ответа — так и скажи.",
+        "prompt": "Ответь на вопрос сотрудника по документам проекта: {{ query }}. Сначала вызови инструмент search_project_documents действием tool, затем сформулируй ответ действием finish.",
+        "temperature": 0.1,
+        "tools": ["search_project_documents"],
+        "max_steps": 10,
+        "max_tokens": 30000,
+        "timeout_ms": 90000,
+        "retries": 1
+      },
+      "position": { "x": 560, "y": 220 }
+    },
+    {
+      "id": "end_1",
+      "type": "end",
+      "data": { "max_steps": 10, "max_tokens": 30000, "timeout_ms": 90000, "retries": 1 },
+      "position": { "x": 860, "y": 220 }
+    }
+  ],
+  "edges": [
+    { "id": "edge_1", "source": "start_1", "target": "guardrail_1", "condition": null, "label": null },
+    { "id": "edge_2", "source": "guardrail_1", "target": "rag_agent", "condition": null, "label": null },
+    { "id": "edge_3", "source": "rag_agent", "target": "end_1", "condition": null, "label": null }
+  ],
+  "settings": {
+    "max_steps": 10,
+    "max_tokens": 30000,
+    "timeout_ms": 90000,
+    "retries": 1,
+    "max_handoffs": 5,
+    "max_cost": null,
+    "stop_rule": null
+  }
+}

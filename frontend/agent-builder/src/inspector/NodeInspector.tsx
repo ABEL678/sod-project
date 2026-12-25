@@ -13,7 +13,8 @@ import { useState } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
 import type { ApiIssue } from '../island/api';
 import { fieldIssues } from '../graph/localValidation';
-import type { EditorGraphJson, EditorGraphNode } from '../graph/types';
+import { formatHandoffsText, parseHandoffsText } from '../graph/handoffs';
+import type { EditorGraphJson, EditorGraphNode, HandoffPort } from '../graph/types';
 import { NODE_TYPE_LABELS } from '../schema/constants';
 
 export interface NodeInspectorProps {
@@ -191,6 +192,38 @@ function LinesField({
                 .map((line) => line.trim())
                 .filter((line) => line !== ''),
             )
+          }
+        />
+      )}
+    </Wrapper>
+  );
+}
+
+/**
+ * Handoff-порты multi-agent (шаг 7.10): текст `получатель | порт | подпись | условие`,
+ * по одному порту в строке; значение пишется в `data.handoffs` массивом.
+ */
+function HandoffsField({
+  base,
+  value,
+  onChange,
+}: {
+  base: FieldBaseProps;
+  value: unknown;
+  onChange: (items: HandoffPort[]) => void;
+}) {
+  return (
+    <Wrapper base={base}>
+      {({ id, describedBy, invalid }) => (
+        <textarea
+          id={id}
+          rows={4}
+          value={formatHandoffsText(value)}
+          disabled={base.disabled}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
+          onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
+            onChange(parseHandoffsText(event.target.value))
           }
         />
       )}
@@ -386,6 +419,13 @@ export function NodeInspector({ node, graph, issues, canWrite, onChange }: NodeI
           <TextField base={base('system_prompt', 'Системный промпт')} value={textValue(d.system_prompt)} multiline onChange={(value) => update({ system_prompt: value })} />
           <NumberField base={base('temperature', 'Температура')} value={d.temperature} onChange={(value) => update({ temperature: value })} />
           <LinesField base={base('tools', 'Инструменты (по одному в строке)')} value={d.tools} onChange={(lines) => update({ tools: lines })} />
+          {graph.mode === 'multi-agent' ? (
+            <HandoffsField
+              base={base('handoffs', 'Handoff-порты (получатель | порт | подпись | условие)')}
+              value={d.handoffs}
+              onChange={(items) => update({ handoffs: items })}
+            />
+          ) : null}
           {limits}
         </>
       ) : null}

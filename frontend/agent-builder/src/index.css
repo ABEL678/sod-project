@@ -493,3 +493,113 @@
     max-height: none;
   }
 }
+
+/* Библиотека шаблонов (шаг 7.9): кнопка в тулбаре + раскрывающаяся панель. */
+.agent-templates {
+  position: relative;
+}
+
+.agent-templates__panel {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  z-index: 20;
+  width: min(26rem, 90vw);
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 0.75rem;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+}
+
+.agent-templates__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.agent-templates__item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.agent-templates__item button {
+  align-self: flex-start;
+}
+
+.agent-templates__error {
+  margin: 0.5rem 0 0;
+  color: #991b1b;
+  font-size: 0.8125rem;
+}
+
+.agent-templates__dialog {
+  margin-top: 0.6rem;
+  padding: 0.6rem;
+  border: 1px solid #d97706;
+  border-radius: 6px;
+  background: #fffbeb;
+  font-size: 0.8125rem;
+}
+
+.agent-templates__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+
+/* Группа агента multi-agent (шаг 7.10): контейнер с объявленными handoff-портами. */
+.agent-node--group {
+  min-width: 220px;
+  align-items: stretch;
+  gap: 0.35rem;
+  border-width: 2px;
+  border-style: dashed;
+  border-radius: 10px;
+  background: #eff6ff;
+}
+
+.agent-node__group-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.agent-node__model {
+  color: #475569;
+}
+
+.agent-node__ports {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.agent-node__port {
+  position: relative;
+  padding: 0.15rem 0.35rem;
+  border: 1px solid #bfdbfe;
+  border-radius: 4px;
+  background: #ffffff;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.agent-node__port--empty {
+  color: #64748b;
+  border-style: dotted;
+}
+
+.agent-node__handle--handoff {
+  background: #2563eb;
+}
