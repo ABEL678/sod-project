@@ -90,6 +90,43 @@ Node нужен **только на этапе сборки/CI**, не в про
 - Шаблоны, роли, CSRF и изоляция компаний остаются серверными; остров — только
   слой представления редактора.
 
+## Проверки и факты острова (актуализировано 25.12.2026, волна 9B)
+
+- **Стек острова:** React 19.2, TypeScript 6.0, Vite 8.4, `@xyflow/react` 12.12;
+  ESLint 10.17 (flat config: `@eslint/js`, `typescript-eslint` 8.77,
+  `eslint-plugin-react-hooks` 7.1, `eslint-plugin-react-refresh` 0.5); Vitest 5.1 +
+  React Testing Library 16.3 + jsdom 31 (компонентные и reducer-тесты);
+  Playwright 1.66 (chromium). Node ≥ 24 (`engines`), версии зафиксированы
+  `package-lock.json`.
+- **Команды проверок** (в `frontend/agent-builder/`, локально и в CI): `npm ci`,
+  `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run size`,
+  `npm run test:e2e`.
+- **Бюджет бандла** — `scripts/check-bundle-size.mjs` читает `manifest.json` и
+  считает gzip (Node stdlib, без новых зависимостей): JS ≤ 250 KiB (256 000 Б),
+  CSS ≤ 50 KiB (51 200 Б); при превышении или отсутствии манифеста — exit 1.
+  Факт 25.12.2026: JS 494 965 Б raw / 151 070 Б gzip (147.5 KiB), CSS 26 699 Б raw /
+  4 822 Б gzip (4.7 KiB) — PASS.
+- **CI-файл:** `.github/workflows/agent-builder-frontend.yml` (Node 24, 11 шагов:
+  `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`,
+  `npm run size`, проверка `static/agent_builder/manifest.json`,
+  `npx playwright install --with-deps chromium`, `npm run test:e2e`); `tests.yml`
+  не изменён, Django-шагов и полного Django-suite в этом workflow нет.
+  На GitHub Actions не запускался (пуша нет) — локальное воспроизведение зелёное.
+- **Факты финальных локальных проверок (25.12.2026, волна 9B):** `npm ci` — OK;
+  `npm run lint` / `npm run typecheck` — чисто; `npm test` — 24 файла / 273 теста OK;
+  `npm run build` — OK (entry `index.html`, `index-*.js` + `index-*.css`);
+  `npm run size` — PASS; `npm run test:e2e` — 2 passed. Django:
+  `manage.py test agent_builder --parallel 4 --verbosity=1` — 773 OK (skipped=1,
+  LLM-judge без ключа); `collectstatic --dry-run --noinput` видит
+  `static/agent_builder/manifest.json`, `index.html` и `assets/index-*.js|css`.
+- **Тест-страж границы** `agent_builder/tests/test_react_island_boundary.py`
+  (26 тестов) — React/JSX/импорты React только в `frontend/agent-builder/`;
+  `static/agent_builder/` не отслеживается git и есть в `.gitignore`.
+- **Известное ограничение проверок:** Playwright-сценарии идут на Vite-стенде
+  `e2e/harness.html` с замоканным через `page.route` API, а не против реального
+  Django-сервера и PostgreSQL; ручные остатки — drag узла мышью, переподключение
+  ребра мышью, нативный диалог выбора файла (см. пакет приёмки).
+
 ## Ссылки
 
 - `openspec/changes/visual-agent-builder/design.md` (решение 4, риски)

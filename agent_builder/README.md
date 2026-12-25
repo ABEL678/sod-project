@@ -49,11 +49,37 @@ Django-приложение в составе `sod-project`: визуальны�
 
 ```powershell
 .venv\Scripts\python.exe manage.py check
+.venv\Scripts\python.exe manage.py makemigrations --check --dry-run
 .venv\Scripts\python.exe manage.py test agent_builder --parallel 4 --verbosity=1
 ```
 
 Полный и серийные прогоны тестов запрещены (AGENTS.md, п. 4) — локально
 запускаются только затронутые приложения.
+
+Точечные проверки затронутого `storage` (навигация/sw-bypass):
+
+```powershell
+.venv\Scripts\python.exe manage.py test storage.tests.test_td3_js_critical storage.tests.test_views storage.tests.test_feedback_ui --parallel 4 --verbosity=1
+```
+
+Фронтенд острова (из `frontend/agent-builder/`, Node >= 24):
+
+```powershell
+npm ci
+npm run lint        # ESLint (flat config)
+npm run typecheck   # tsc --noEmit
+npm test            # Vitest + React Testing Library (jsdom)
+npm run build       # Vite → static/agent_builder/
+npm run size        # бюджет бандла gzip: JS <= 250 KiB, CSS <= 50 KiB
+npm run test:e2e    # Playwright (chromium, Vite-стенд + замоканный API)
+```
+
+Статику после сборки проверяет `manage.py collectstatic --dry-run --noinput`
+(должны быть видны `static/agent_builder/manifest.json` и `assets/index-*.js|css`).
+CI: `.github/workflows/agent-builder-frontend.yml` (Node 24: `npm ci`, lint,
+typecheck, test, build, size, проверка манифеста, Playwright); `tests.yml` не
+меняется, Django-шагов и полного Django-suite в этом workflow нет. На GitHub
+Actions workflow ещё не запускался (пуша нет) — локальное воспроизведение зелёное.
 
 ## Сборка фронтенда
 
@@ -1323,9 +1349,15 @@ OK. Не покрыто автотестами: реальный браузер 
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
+- Архитектура: `docs/ARCHITECTURE.md` §12 (приложение целиком: модели, домен,
+  рантайм, API, права, React-остров, наблюдаемость, ретеншн, аудит)
+- Пакет работ: `docs/MASTER_SPEC_4.0.md` §13 (статус волн 1–9, 77/77)
+- Матрица покрытия требований: `agent_builder/tests/REQUIREMENTS_COVERAGE.md`
 - Change: `openspec/changes/visual-agent-builder/`
 - Записи журнала: `docs/PROGRESS.md`, раздел «Конструктор ИИ-агентов
   (agent_builder)»
+- Пакет на приёмочный аудит (вне git):
+  `C:\Users\abelo\Stream Harness\_analysis\agent-builder-acceptance-package.md`
 
 ## Golden set, LLM-judge, контрактные фикстуры и матрица покрытия (волна 9, шаги 9.1–9.4)
 
@@ -1334,3 +1366,62 @@ OK. Не покрыто автотестами: реальный браузер 
 **9.3. Контрактные тесты и общие фикстуры.** `agent_builder/contracts/graphs/`: `workflow_all_nodes.json` (все 8 типов узлов, router с условием и default, HITL), `agent_tool_loop.json` (agent), `multi_agent_handoff.json` (multi-agent); все — канонические (`normalize_graph == fixture`), у всех узлов есть `position`, `validate_graph` без ошибок и предупреждений. `agent_builder/contracts/graph_contract.json` — общие метаданные (`node_types`, `modes`, `node_limit_keys`, виды `settings`, `required`/`any_of`/`fields` по типам узлов). Django: `tests/test_graph_contracts.py` (8) — контракт ↔ `NODE_TYPES`/`GRAPH_MODES`/`SETTINGS_KEYS`/`NODE_LIMIT_KEYS`, валидность/каноничность/покрытие/position/виды полей; `tests/test_contract_export_import_run.py` (4) — `create_graph → export_graph → import_graph` (новый граф, `graph_json` равен фикстуре) → `create_run → execute_run` с fake-LLM и `CalculatorFakeTool` до `succeeded` для всех трёх режимов (workflow — HITL approve + `resume_run` + повторный `execute_run`; `execute_run.delay` замокан и не вызывается). Фронтенд: `src/graph/contract.ts` — `parseGraphDocument` (`GraphJson`: поля, уникальные id, ссылки рёбер `condition`/`label`, settings ровно с ключами `SETTINGS_FIELD_KINDS`, router-условия, обязательные поля и виды data), `parseEditorGraphDocument` (доп. обязательная `position`), `GraphContractError`; исчерпывающие `SETTINGS_FIELD_KINDS: Record<keyof GraphSettings, ...>` и `NODE_DATA_RULES: Record<NodeType, ...>`; `src/graph/contract.test.ts` (20) — контракт ↔ TS-типы, фикстуры как `GraphJson`/`EditorGraphJson`, покрытие 3 режимов и 8 типов, 14 негативных проб и «position обязательна только для EditorGraphJson». Дрейф: доменная схема → Django-тест → контракт/фикстуры → TS-тест/`tsc`.
 **9.4. Матрица покрытия.** `tests/REQUIREMENTS_COVERAGE.md` — 44 Requirement и 89 Scenario пяти спек (`agent-graph-model` 9/17, `graph-runtime` 11/23, `graph-validation` 7/13, `run-observability` 8/17, `visual-graph-editor` 9/19): covered 86, partial 3, manual 0, gap 0. Partial: «Возобновление после перезапуска сервера» (эмуляция новым `execute_run` из чекпоинта; реальный перезапуск сервера — ручной сценарий), «Перемещение узла» и «Отмена удаления» (reducer/undo покрыт; перетаскивание мышью и кнопка «Отменить» в UI — ручной сценарий). `tests/test_requirements_coverage.py` (6): ровно одна строка матрицы на сценарий, все Requirement покрыты, статусы и обоснования валидны (covered/partial — ссылка на тест, partial/manual — «ручн…»), gap-строк нет, сводка совпадает с подсчётом. Вне матрицы: Playwright e2e (2 спеки, `npm run test:e2e`), реальный Celery beat/воркер, реальный перезапуск сервера, реальный LLM-judge с ключом, реальный прогон CI.
 **Проверки (25.12.2026).** `manage.py check` — 0 issues; `makemigrations --check --dry-run` — No changes detected; `manage.py test agent_builder --parallel 4 --verbosity=1` — Ran 773 tests, OK (skipped=1) (729 + 44); фронтенд: `npm run lint` — чисто, `npm run typecheck` — чисто, `npm test` — 23 файла / 272 теста OK (252 + 20), `npm run build` — OK. Сеть/реальные LLM не использовались, dev-база не затрагивалась, зависимости/модели/миграции не менялись.
+
+## Финальная синхронизация: сводка и проверки (волна 9, шаги 9.5–9.8)
+
+**Состав.** Приложение `agent_builder`: модели `AgentGraph`, `AgentGraphVersion`,
+`AgentRun`, `AgentRunEvent`, `AgentTraceSpan`, `AgentAuditLog`; миграции
+`agent_builder.0001`–`0004` (`0004_agentrun_trace_purged_at`) и `ai_checks.0022`
+(`LLMCallLog.Purpose.AGENT_BUILDER`). Домен (`domain/`): схема графа и валидация,
+инструменты, LLM-адаптер, ограждения, маскирование, рантайм. Сервисы: графы и
+версии, запуск/отмена/resume, исполнение, запросы, спаны, ретеншн, аудит,
+LLM-judge. API: 13 маршрутов `/agent-builder/api/...` + 4 Django-страницы
+(`/agent-builder/` → редирект, `/agent-builder/graphs/<id>/edit/`,
+`/agent-builder/runs/`, `/agent-builder/runs/<id>/`). Права: чтение — `admin`,
+`gip`, `developer`, `viewer`, `manager`, `normocontrol`, `checker` своей
+компании; запись/запуск/отмена/resume — `admin`/`gip`; компания — только из
+`request.user.userprofile.company`, чужой id → 404. Лента/трасса: события по
+`after_seq`, маскирование при записи и чтении, тексты промптов/ответов LLM не
+хранятся. Ретеншн: `AGENT_BUILDER_TRACE_RETENTION_DAYS` (по умолчанию 30),
+`agent_builder.purge_traces` (beat 03:15), `AgentRun.trace_purged_at`.
+Сторож: `agent_builder.sweep_runs` (beat каждую минуту,
+`AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS`=3600,
+`AGENT_BUILDER_HEARTBEAT_TIMEOUT_SECONDS`=300). Внешние HTTP-инструменты:
+allowlist `AGENT_BUILDER_HTTP_ALLOWED_DOMAINS` (пусто = отказ всем). React-остров
+`frontend/agent-builder/` (React 19, TypeScript 6, Vite 8, `@xyflow/react` 12,
+ESLint, Vitest + RTL, Playwright, бюджет бандла gzip) — только в этом каталоге;
+`static/agent_builder/` в git не коммитится; ADR —
+`docs/adr/0001-react-island-agent-builder.md`.
+
+**Фактические проверки (25.12.2026, волна 9B).** `manage.py check` — 0 issues;
+`makemigrations --check --dry-run` — No changes detected;
+`manage.py test agent_builder --parallel 4 --verbosity=1` — Ran 773 tests, OK
+(skipped=1, LLM-judge без ключа); точечно `storage.tests.test_td3_js_critical
+storage.tests.test_views storage.tests.test_feedback_ui --parallel 4` — Ran 90
+tests, OK; фронтенд: `npm ci` — OK (241 пакет), `npm run lint` — чисто,
+`npm run typecheck` — чисто, `npm test` — 24 файла / 273 теста OK (272 + 1 новый
+регресс-тест StrictMode), `npm run build` — OK (entry `index.html`,
+`assets/index-*`), `npm run size` — PASS (JS 494 965 Б raw / 151 070 Б gzip =
+147.5 KiB ≤ 250 KiB; CSS 26 699 Б raw / 4 822 Б gzip = 4.7 KiB ≤ 50 KiB),
+`npm run test:e2e` — 2 passed; `collectstatic --dry-run --noinput` — видны
+`static/agent_builder/manifest.json`, `index.html` и `assets/index-*.js|css`
+(12 файлов к копированию, 245 без изменений, exit 0); оба workflow валидны
+(PyYAML: `agent-builder-frontend.yml` 11 шагов, `tests.yml` 8 шагов); diff
+`tests.yml` против `fdc0c3e` пуст; `openspec validate visual-agent-builder` —
+valid; `tasks.md` — 77/77 `[x]`. CI на GitHub не запускался (пуша нет).
+
+**Найдено и исправлено при финальном прогоне.** `npm run test:e2e` сначала дал
+1 failed / 1 passed: в `human-approval.spec.ts` после загрузки редактора
+уходил лишний `POST /validate/` (React `StrictMode` в dev дважды запускает
+эффект на монтировании, и `firstRender`-гард в `useServerValidation` срабатывал
+только один раз). Исправлено в `src/graph/useServerValidation.ts`: стартовый
+граф сравнивается по ссылке (`initialGraph`/`graphChanged` — «граф ещё не
+меняли»), добавлен регресс-тест `src/graph/useServerValidation.test.tsx`
+(под `StrictMode`). После исправления `npm test` — 273 OK, `test:e2e` — 2 passed.
+Поведение в production не менялось (StrictMode — только dev), контракт API нет.
+
+**Не проверялось вручную / внешние остатки.** Реальный браузер против
+Django-сервера и PostgreSQL (WebSocket-less опрос на живом сервере): drag узла
+мышью, переподключение ребра мышью, нативный диалог выбора файла; боевой
+Celery beat/реальная очередь; реальный ключ LLM-judge; реальный прогон GitHub
+Actions; внешний приёмочный аудит; push/merge/деплой/миграции прода.
