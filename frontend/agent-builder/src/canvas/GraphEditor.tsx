@@ -1,9 +1,11 @@
 /**
- * Холст редактора графа (волна 7, шаги 7.3–7.5): React Flow поверх
- * reducer-хранилища useGraphStore.
+ * Холст редактора графа (волна 7, шаги 7.3–7.8): React Flow поверх
+ * reducer-хранилища useGraphStore + инспектор узла, сохранение версии,
+ * черновик в localStorage, импорт/экспорт JSON.
  *
  * Поток данных:
- * - store.graph → flowNodes/flowEdges (позиции, выделение, подписи);
+ * - store.graph → flowNodes/flowEdges (позиции, выделение, подписи, уровень
+ *   замечаний валидации для подсветки узла);
  * - onNodesChange: position — локальный оверлей во время перетаскивания,
  *   фиксация в store в onNodeDragStop (updateNodePosition, dirty/history);
  *   remove — dispatch removeNode (уносит инцидентные рёбра);
@@ -11,11 +13,19 @@
  * - onConnect/onReconnect — чистые правила graph/edges.ts; отказ показывается
  *   пользователю в role="alert" (петля, дубль, несовместимые порты);
  * - onSelectionChange — локальное выделение (в граф не пишется), выбранное
- *   ребро открывает мини-форму метки/условия (EdgeEditor).
+ *   ребро открывает мини-форму метки/условия (EdgeEditor), выбранный узел —
+ *   инспектор свойств (NodeInspector);
+ * - валидация: локальные правила мгновенно (localValidateGraph) + debounce
+ *   POST /validate/ (useServerValidation); замечания подсвечивают узлы и поля;
+ * - сохранение: POST .../versions/ с base_version; 409 → выбор «загрузить
+ *   актуальную версию» / «сохранить как новую»; черновик — только граф;
+ * - экспорт: текущий граф → файл `<имя>-v<версия>.json`; импорт: файл →
+ *   структурная и локальная проверка → атомарный POST /import/ в новую
+ *   версию открытого графа (при ошибке граф не меняется).
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
-import type { DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, DragEvent } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -28,8 +38,10 @@ import {
 import type { Connection, EdgeChange, NodeChange, NodeTypes, OnNodeDrag } from '@xyflow/react';
 import { AgentNode } from './AgentNode';
 import type { AgentFlowEdge, AgentFlowNode } from './AgentNode';
+import { EditorNotices, formatSavedAt } from './EditorNotices';
 import { EdgeEditor } from './EdgeEditor';
 import { NodePalette } from './NodePalette';
+import { NodeInspector } from '../inspector/NodeInspector';
 import {
   createEdgeFromConnection,
   formatEdgeLabel,
@@ -37,8 +49,36 @@ import {
   updateEdgeFields,
 } from '../graph/edges';
 import { createNode, NODE_DRAG_MIME, NODE_DROP_OFFSET } from '../graph/nodes';
-import { createEmptyGraph } from '../graph/defaults';
+import { createEmptyGraph, toEditorGraph } from '../graph/defaults';
+import { deepEqual } from '../graph/reducer';
 import { useGraphStore } from '../graph/useGraphStore';
+import { useServerValidation, VALIDATE_DEBOUNCE_MS } from '../graph/useServerValidation';
+import {
+  countErrors,
+  issueNodeId,
+  localValidateGraph,
+  mergeIssues,
+} from '../graph/localValidation';
+import { readDraft, removeDraft, writeDraft } from '../graph/draft';
+import type { DraftRecord } from '../graph/draft';
+import {
+  ApiError,
+  describeError,
+  fetchGraphDetail,
+  fetchGraphVersion,
+  importGraphDocument,
+  saveGraphVersion,
+  versionDetailUrl,
+} from '../island/api';
+import type { ApiIssue, VersionSummary } from '../island/api';
+import {
+  buildExportDocument,
+  buildExportFileName,
+  documentToEditorGraph,
+  downloadJsonFile,
+  parseImportDocument,
+  readFileText,
+} from '../island/transfer';
 import type { GraphEdge, GraphJson, Position } from '../graph/types';
 import type { IslandConfig } from '../island/config';
 import { GRAPH_MODE_LABELS, isNodeType } from '../schema/constants';
@@ -59,6 +99,12 @@ export interface GraphEditorProps {
   config: IslandConfig;
   initialGraph: GraphJson | null;
   canWrite: boolean;
+}
+
+interface SavedInfo {
+  version: number;
+  createdAt: string | null;
+  createdBy: string | null;
 }
 
 function omitPosition(map: Record<string, Position>, id: string): Record<string, Position> {
@@ -88,17 +134,86 @@ function toFlowEdges(edges: readonly GraphEdge[], selected: ReadonlySet<string>)
   }));
 }
 
+function savedText(prefix: string, version: VersionSummary): string {
+  const when = version.created_at ? `, ${formatSavedAt(version.created_at)}` : '';
+  const who = version.created_by ? ` (${version.created_by})` : '';
+  return `${prefix}: версия ${version.version}${when}${who}`;
+}
+
+function formatIssue(issue: ApiIssue): string {
+  return issue.node_id ? `Узел ${issue.node_id}: ${issue.message}` : issue.message;
+}
+
 function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) {
   const store = useGraphStore(initialGraph ?? createEmptyGraph(config.graphName));
   const { state, dispatch } = store;
   const graph = state.graph;
   const flow = useReactFlow<AgentFlowNode, AgentFlowEdge>();
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dragPositions, setDragPositions] = useState<Record<string, Position>>({});
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [version, setVersion] = useState<number | null>(config.graphVersion);
+  const [savedInfo, setSavedInfo] = useState<SavedInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [transferMessage, setTransferMessage] = useState<string | null>(null);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [conflict, setConflict] = useState<{ message: string } | null>(null);
+  const [draftOffer, setDraftOffer] = useState<DraftRecord | null>(() => {
+    const draft = readDraft(config.graphId, config.graphVersion);
+    if (!draft) return null;
+    const baseline = toEditorGraph(initialGraph ?? createEmptyGraph(config.graphName));
+    if (deepEqual(toEditorGraph(draft.graph), baseline)) {
+      removeDraft(config.graphId, config.graphVersion);
+      return null;
+    }
+    return draft;
+  });
+
+  const serverValidation = useServerValidation(
+    config.api.validate,
+    config.csrfToken,
+    graph,
+    canWrite,
+  );
+  const setServerIssues = serverValidation.setIssues;
+  const localIssues = useMemo(() => localValidateGraph(graph), [graph]);
+  const allIssues = useMemo(
+    () => mergeIssues(localIssues, serverValidation.issues),
+    [localIssues, serverValidation.issues],
+  );
+  const errorCount = useMemo(() => countErrors(allIssues), [allIssues]);
+  const warningCount = allIssues.length - errorCount;
+
+  // Черновик: первая запись эффекта пропускается (черновик только что прочитан).
+  const draftEffectReady = useRef(false);
+  useEffect(() => {
+    if (!draftEffectReady.current) {
+      draftEffectReady.current = true;
+      return;
+    }
+    if (state.dirty) writeDraft(config.graphId, version, state.graph);
+    else removeDraft(config.graphId, version);
+  }, [state.graph, state.dirty, config.graphId, version]);
+
+  const nodeIssueLevel = useCallback(
+    (nodeId: string): 'error' | 'warning' | undefined => {
+      let level: 'error' | 'warning' | undefined;
+      for (const item of allIssues) {
+        if (issueNodeId(item, graph) !== nodeId) continue;
+        if (item.severity === 'error') return 'error';
+        if (item.severity === 'warning') level = 'warning';
+      }
+      return level;
+    },
+    [allIssues, graph],
+  );
 
   const flowNodes = useMemo<AgentFlowNode[]>(
     () =>
@@ -106,12 +221,12 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
         id: node.id,
         type: node.type,
         position: dragPositions[node.id] ?? node.position,
-        data: node.data as AgentFlowNode['data'],
+        data: { ...(node.data as Record<string, unknown>), issueLevel: nodeIssueLevel(node.id) } as AgentFlowNode['data'],
         selected: selectedNodeIds.has(node.id),
         draggable: canWrite,
         connectable: canWrite,
       })),
-    [graph.nodes, dragPositions, selectedNodeIds, canWrite],
+    [graph.nodes, dragPositions, selectedNodeIds, canWrite, nodeIssueLevel],
   );
 
   const flowEdges = useMemo<AgentFlowEdge[]>(
@@ -278,6 +393,7 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
   }, [canWrite, dispatch, selectedEdgeIds, selectedNodeIds]);
 
   const selectedEdge = graph.edges.find((edge) => selectedEdgeIds.has(edge.id)) ?? null;
+  const selectedNode = graph.nodes.find((node) => selectedNodeIds.has(node.id)) ?? null;
 
   const handleEdgeUpdate = useCallback(
     (patch: { label?: string | null; condition?: string | null }) => {
@@ -302,8 +418,224 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
     setSelectedEdgeIds(new Set());
   }, [dispatch, selectedEdge]);
 
-  const versionLabel = config.graphVersion === null ? 'версий ещё нет' : `версия ${config.graphVersion}`;
+  function handleNodeDataChange(patch: Record<string, unknown>) {
+    if (!canWrite || !selectedNode) return;
+    dispatch({ type: 'updateNodeData', id: selectedNode.id, patch });
+  }
+
+  function handleRestoreDraft() {
+    if (!draftOffer) return;
+    dispatch({ type: 'restoreDraft', graph: draftOffer.graph });
+    setSelectedNodeIds(new Set());
+    setSelectedEdgeIds(new Set());
+    setDraftOffer(null);
+  }
+
+  function handleDiscardDraft() {
+    removeDraft(config.graphId, config.graphVersion);
+    setDraftOffer(null);
+  }
+
+  function applySaveSuccess(savedVersion: VersionSummary, oldVersion: number | null, message: string) {
+    removeDraft(config.graphId, oldVersion);
+    dispatch({ type: 'markSaved' });
+    setVersion(savedVersion.version);
+    setSavedInfo({
+      version: savedVersion.version,
+      createdAt: savedVersion.created_at ?? null,
+      createdBy: savedVersion.created_by ?? null,
+    });
+    setConflict(null);
+    setDraftOffer(null);
+    setSaveError(null);
+    setSaveMessage(message);
+  }
+
+  async function handleSave() {
+    if (!canWrite || busy) return;
+    setBusy(true);
+    setSaveError(null);
+    setConflict(null);
+    setSaveMessage(null);
+    const baseVersion = version;
+    try {
+      const response = await saveGraphVersion(
+        config.api.versions,
+        config.csrfToken,
+        graph,
+        baseVersion ?? 0,
+      );
+      applySaveSuccess(response.version, baseVersion, savedText('Сохранено', response.version));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'version_conflict') {
+        setConflict({ message: error.message });
+      } else if (error instanceof ApiError) {
+        if (error.issues.length > 0) setServerIssues(error.issues);
+        setSaveError(error.message);
+      } else {
+        setSaveError(`Не удалось сохранить граф: ${describeError(error)}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLoadActual() {
+    if (!canWrite || busy) return;
+    setBusy(true);
+    setSaveError(null);
+    try {
+      const detail = await fetchGraphDetail(config.api.graph);
+      const actual = detail.current_version;
+      if (typeof actual !== 'number') {
+        throw new Error('На сервере нет сохранённых версий графа.');
+      }
+      const response = await fetchGraphVersion(versionDetailUrl(config.api.versions, actual));
+      const loaded = response.version;
+      removeDraft(config.graphId, version);
+      dispatch({ type: 'replaceGraph', graph: loaded.graph_json });
+      setVersion(loaded.version);
+      setSavedInfo({
+        version: loaded.version,
+        createdAt: loaded.created_at ?? null,
+        createdBy: loaded.created_by ?? null,
+      });
+      setConflict(null);
+      setDraftOffer(null);
+      setSaveError(null);
+      setSaveMessage(`Загружена актуальная версия ${loaded.version}. Несохранённые изменения отброшены.`);
+      setSelectedNodeIds(new Set());
+      setSelectedEdgeIds(new Set());
+      setDragPositions({});
+    } catch (error) {
+      setSaveError(`Не удалось загрузить актуальную версию: ${describeError(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveAsNew() {
+    if (!canWrite || busy) return;
+    setBusy(true);
+    setSaveError(null);
+    try {
+      const detail = await fetchGraphDetail(config.api.graph);
+      const latest = typeof detail.current_version === 'number' ? detail.current_version : 0;
+      const response = await saveGraphVersion(config.api.versions, config.csrfToken, graph, latest);
+      applySaveSuccess(
+        response.version,
+        version,
+        savedText('Конфликт обработан: сохранено как новая версия', response.version),
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'version_conflict') {
+        setConflict({ message: error.message });
+      } else if (error instanceof ApiError) {
+        if (error.issues.length > 0) setServerIssues(error.issues);
+        setSaveError(error.message);
+      } else {
+        setSaveError(`Не удалось сохранить граф: ${describeError(error)}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleExport() {
+    const name = (graph.name || config.graphName || '').trim() || 'graph';
+    const fileName = buildExportFileName(name, version);
+    const document = buildExportDocument(graph, {
+      name,
+      graphId: config.graphId,
+      version,
+    });
+    downloadJsonFile(fileName, document);
+    setTransferMessage(`Экспортирован файл ${fileName}`);
+  }
+
+  async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.target;
+    const file = input.files && input.files[0] ? input.files[0] : null;
+    input.value = '';
+    if (!file || !canWrite) return;
+    setImportErrors([]);
+    setTransferMessage(null);
+    setSaveError(null);
+    let text: string;
+    try {
+      text = await readFileText(file);
+    } catch (error) {
+      setImportErrors([`Не удалось прочитать файл: ${describeError(error)}`]);
+      return;
+    }
+    const parsed = parseImportDocument(text);
+    if (!parsed.ok) {
+      setImportErrors(parsed.errors);
+      return;
+    }
+    const candidate = documentToEditorGraph(parsed.document);
+    const localErrors = localValidateGraph(candidate).filter((item) => item.severity === 'error');
+    if (localErrors.length > 0) {
+      setImportErrors(localErrors.map(formatIssue));
+      return;
+    }
+    setBusy(true);
+    try {
+      const response = await importGraphDocument(config.api.import, config.csrfToken, {
+        graph: parsed.document,
+        target_graph_id: config.graphId,
+        base_version: version ?? 0,
+      });
+      const imported = response.version;
+      removeDraft(config.graphId, version);
+      dispatch({ type: 'replaceGraph', graph: imported.graph_json });
+      setVersion(imported.version);
+      setSavedInfo({
+        version: imported.version,
+        createdAt: imported.created_at ?? null,
+        createdBy: imported.created_by ?? null,
+      });
+      setTransferMessage(`Импорт выполнен: граф открыт как версия ${imported.version}, флаг изменений сброшен.`);
+      setImportErrors([]);
+      setConflict(null);
+      setDraftOffer(null);
+      setSaveError(null);
+      setSelectedNodeIds(new Set());
+      setSelectedEdgeIds(new Set());
+      setDragPositions({});
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.code === 'version_conflict') {
+          setImportErrors([
+            `${error.message} Загрузите актуальную версию или повторите импорт.`,
+          ]);
+        } else if (error.issues.length > 0) {
+          setImportErrors(error.issues.map(formatIssue));
+        } else {
+          setImportErrors([error.message]);
+        }
+      } else {
+        setImportErrors([`Не удалось импортировать граф: ${describeError(error)}`]);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const versionLabel = version === null ? 'версий ещё нет' : `версия ${version}`;
   const selectedCount = selectedNodeIds.size + selectedEdgeIds.size;
+  const displayMode = graph.mode ?? config.graphMode;
+
+  const validationStatus =
+    errorCount > 0
+      ? `Ошибок валидации: ${errorCount}${warningCount > 0 ? `, предупреждений: ${warningCount}` : ''}`
+      : serverValidation.status === 'pending'
+        ? 'Проверка графа на сервере…'
+        : serverValidation.status === 'error'
+          ? 'Серверная проверка недоступна'
+          : warningCount > 0
+            ? `Предупреждений валидации: ${warningCount}`
+            : 'Ошибок валидации нет';
 
   return (
     <section
@@ -318,8 +650,9 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
               Редактор графа «{config.graphName}»
             </h2>
             <p className="agent-builder__meta small mb-0">
-              № {config.graphId} · {GRAPH_MODE_LABELS[config.graphMode]} · {versionLabel} ·{' '}
+              № {config.graphId} · {GRAPH_MODE_LABELS[displayMode]} · {versionLabel} ·{' '}
               {config.userRole} · {canWrite ? 'редактирование' : 'только просмотр'}
+              {savedInfo ? ` · сохранено: версия ${savedInfo.version}` : ''}
             </p>
           </div>
           <div className="agent-builder__toolbar" role="toolbar" aria-label="Действия с холстом">
@@ -327,15 +660,68 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
               {state.dirty ? 'Есть несохранённые изменения' : 'Изменений нет'}
             </span>
             {canWrite ? (
-              <button
-                type="button"
-                className="btn btn-sm btn-outline-danger"
-                onClick={handleDeleteSelected}
-                disabled={selectedCount === 0}
-              >
-                Удалить выделенное
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={() => dispatch({ type: 'undo' })}
+                  disabled={!store.canUndo}
+                >
+                  Отменить
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={() => dispatch({ type: 'redo' })}
+                  disabled={!store.canRedo}
+                >
+                  Повторить
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={handleSave}
+                  disabled={busy || errorCount > 0 || !state.dirty}
+                  title={
+                    errorCount > 0
+                      ? 'Исправьте ошибки валидации перед сохранением'
+                      : !state.dirty
+                        ? 'Нет несохранённых изменений'
+                        : undefined
+                  }
+                >
+                  Сохранить
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={busy}
+                >
+                  Импорт JSON
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="visually-hidden"
+                  aria-label="Файл импорта JSON"
+                  data-testid="import-file-input"
+                  onChange={handleImportFile}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger"
+                  onClick={handleDeleteSelected}
+                  disabled={selectedCount === 0}
+                >
+                  Удалить выделенное
+                </button>
+              </>
             ) : null}
+            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={handleExport}>
+              Экспорт JSON
+            </button>
           </div>
         </header>
 
@@ -356,6 +742,22 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
           </div>
         ) : null}
 
+        <EditorNotices
+          draftOffer={draftOffer}
+          onRestoreDraft={handleRestoreDraft}
+          onDiscardDraft={handleDiscardDraft}
+          conflict={conflict}
+          busy={busy}
+          onLoadActual={handleLoadActual}
+          onSaveAsNew={handleSaveAsNew}
+          saveError={saveError}
+          saveMessage={saveMessage}
+          transferMessage={transferMessage}
+          importErrors={importErrors}
+          validationStatus={validationStatus}
+          validationError={serverValidation.error}
+          issues={allIssues}
+        />
         <div className="agent-builder__workspace">
           {canWrite ? <NodePalette onAdd={addNodeAtCenter} /> : null}
           <div
@@ -390,6 +792,16 @@ function GraphEditorInner({ config, initialGraph, canWrite }: GraphEditorProps) 
               <Controls />
             </ReactFlow>
           </div>
+          {selectedNode ? (
+            <NodeInspector
+              key={selectedNode.id}
+              node={selectedNode}
+              graph={graph}
+              issues={allIssues}
+              canWrite={canWrite}
+              onChange={handleNodeDataChange}
+            />
+          ) : null}
           {canWrite && selectedEdge ? (
             <EdgeEditor
               key={selectedEdge.id}
@@ -411,3 +823,5 @@ export function GraphEditor(props: GraphEditorProps) {
     </ReactFlowProvider>
   );
 }
+
+export { VALIDATE_DEBOUNCE_MS };

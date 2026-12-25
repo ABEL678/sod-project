@@ -260,6 +260,212 @@
   width: 100%;
 }
 
+/* Инспектор узла, валидация и подсветка проблемных узлов (шаг 7.6). */
+.agent-node.has-error {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.35);
+}
+
+.agent-node.has-warning {
+  border-color: #d97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.3);
+}
+
+.agent-node__issue {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  background: #dc2626;
+}
+
+.agent-node.has-warning .agent-node__issue {
+  background: #d97706;
+}
+
+.agent-builder__validation {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.agent-builder__issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+
+.agent-builder__issue-severity {
+  font-weight: 600;
+}
+
+.agent-builder__issues .is-error {
+  color: #991b1b;
+}
+
+.agent-builder__issues .is-warning {
+  color: #92400e;
+}
+
+.agent-builder__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.agent-builder__draft,
+.agent-builder__conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.agent-builder__warning {
+  color: #92400e;
+}
+
+.agent-inspector {
+  flex: 0 0 280px;
+  max-height: 70vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0.75rem;
+  background: #f8fafc;
+}
+
+.agent-inspector__title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-inspector__readonly {
+  color: #64748b;
+  margin: 0;
+}
+
+.agent-inspector__section {
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.agent-inspector__section legend {
+  font-size: 0.75rem;
+  color: #475569;
+  padding: 0 0.25rem;
+}
+
+.agent-inspector__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.8125rem;
+  color: #334155;
+}
+
+.agent-inspector__field label {
+  font-weight: 500;
+}
+
+.agent-inspector__field--check label {
+  font-weight: 400;
+}
+
+.agent-inspector__check {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.agent-inspector__field input[type='text'],
+.agent-inspector__field select,
+.agent-inspector__field textarea {
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid #94a3b8;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.8125rem;
+  font-family: inherit;
+}
+
+.agent-inspector__field textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.agent-inspector__field [aria-invalid='true'] {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.35);
+}
+
+.agent-inspector__field input:focus-visible,
+.agent-inspector__field select:focus-visible,
+.agent-inspector__field textarea:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+}
+
+.agent-inspector__errors {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.agent-inspector__error,
+.agent-inspector__warning {
+  margin: 0;
+  padding: 0.25rem 0.4rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+}
+
+.agent-inspector__error {
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.agent-inspector__warning {
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.agent-inspector__hint {
+  color: #475569;
+}
+
+.agent-inspector__hint ul {
+  padding-left: 1.1rem;
+}
+
 @media (max-width: 900px) {
   .agent-builder__workspace {
     flex-direction: column;
@@ -278,7 +484,12 @@
     width: auto;
   }
 
-  .agent-edge-editor {
+  .agent-edge-editor,
+  .agent-inspector {
     flex: 0 0 auto;
+  }
+
+  .agent-inspector {
+    max-height: none;
   }
 }

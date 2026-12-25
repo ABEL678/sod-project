@@ -23,6 +23,9 @@
  * - `removeEdge` — удаляет ребро по id;
  * - `replaceGraph` — загружает другой граф (новая версия/импорт): история
  *   очищается, dirty = false;
+ * - `restoreDraft` — подставляет черновик из localStorage (шаг 7.7):
+ *   savedGraph остаётся сохранённым графом, dirty пересчитывается (обычно true),
+ *   история очищается;
  * - `markSaved` — запоминает текущий граф как сохранённый (dirty = false),
  *   история отмены/повтора сохраняется;
  * - `undo` / `redo` — переход по истории; пустая история — состояние то же.
@@ -63,6 +66,7 @@ export type GraphAction =
   | { type: 'updateEdge'; id: string; patch: GraphEdgePatch }
   | { type: 'removeEdge'; id: string }
   | { type: 'replaceGraph'; graph: GraphJson | EditorGraphJson }
+  | { type: 'restoreDraft'; graph: GraphJson | EditorGraphJson }
   | { type: 'markSaved' }
   | { type: 'undo' }
   | { type: 'redo' };
@@ -235,6 +239,19 @@ export function graphReducer(state: GraphState, action: GraphAction): GraphState
       return applyRemoveEdge(state, action.id);
     case 'replaceGraph':
       return createGraphState(action.graph);
+    case 'restoreDraft': {
+      const restored = toEditorGraph(action.graph);
+      if (deepEqual(restored, state.graph)) {
+        return { ...state, dirty: !deepEqual(restored, state.savedGraph) };
+      }
+      return {
+        graph: restored,
+        savedGraph: state.savedGraph,
+        dirty: !deepEqual(restored, state.savedGraph),
+        past: [],
+        future: [],
+      };
+    }
     case 'markSaved': {
       if (!state.dirty) return state;
       return { ...state, savedGraph: structuredClone(state.graph), dirty: false };
