@@ -1044,6 +1044,75 @@ api_post /runs/10/resume/ '{"decision": "approve", "comment": "ок"}'
 `tasks.py`/`api/*.py` по AST), `test_api_docs_examples.py` (6.6: сценарий README).
 Помощники — `tests/api_helpers.py` (`APITestBase`: компании A/B, мок `execute_run.delay`).
 
+## Страница редактора и React-остров (волна 7, шаги 7.1–7.2)
+
+**Маршрут страницы.** `GET /agent-builder/graphs/<graph_id>/edit/` — имя `agent_builder:editor`
+(`agent_builder/urls.py`), вьюха `agent_builder/views.py::editor_view` (тонкая, только GET;
+`@login_required` → аноним 302 на `/login/?next=...`). Права чтения — `resolve_access` из
+`agent_builder/api/base.py` (компания — только `request.user.userprofile.company`, роли
+`READ_ROLES`); нет профиля/компании или роль вне `READ_ROLES` → 403; чужой или несуществующий
+граф → 404 (через `graph_service.get_graph`, имя графа не раскрывается). Страница доступна на
+чтение всем ролям `READ_ROLES`; признак `canWrite` (`admin`/`gip`) уходит острову.
+
+**Шаблон** `agent_builder/templates/agent_builder/editor.html` наследует `storage/base.html`
+(блоки `title`, `content`, `extra_js`): Bootstrap-оболочка `container-fluid` + заголовок, контейнер
+`<main id="agent-builder-root">` и `{{ graph_json|json_script:"agent-builder-initial-graph" }}`
+(канонический `graph_json` текущей версии; `{}` — если версий ещё нет). `{% vite_asset %}` —
+в `extra_js` (entry `index.html` из `manifest.json`).
+
+**Контракт `data-*` контейнера `#agent-builder-root`** (dataset-ключи — camelCase;
+читает `frontend/agent-builder/src/island/config.ts::readIslandConfig/parseIslandConfig`,
+ошибка контракта → понятное сообщение в `role="alert"`):
+
+| data-* | значение |
+|---|---|
+| `data-graph-id`, `data-graph-name` | PK и имя графа (`AgentGraph.pk`, `name`) |
+| `data-graph-mode` | `workflow` \| `agent` \| `multi-agent` |
+| `data-graph-version` | номер текущей версии или пусто (версий нет) |
+| `data-graph-url`, `data-versions-url`, `data-validate-url`, `data-export-url`, `data-import-url`, `data-runs-url` | URL API (`/agent-builder/api/...`, `reverse`) |
+| `data-csrf-token` | CSRF-токен сессии (только заголовок `X-CSRFToken`, не в localStorage) |
+| `data-user-id`, `data-user-role` | PK пользователя и роль профиля |
+| `data-can-write` | `true` — роль `admin`/`gip` (`WRITE_ROLES`), иначе `false` |
+| `data-initial-graph-el` | id элемента `json_script` с исходным графом (`agent-builder-initial-graph`) |
+
+**TypeScript (шаг 7.2).** `frontend/agent-builder/src/graph/types.ts` — `GraphJson`
+(`schema_version: 1`, `id`, `name`, `mode`, `nodes`, `edges`, `settings`), `GraphJsonInput`
+(необязательные поля входа API), `GraphNode`/`EditorGraphNode` (дискриминированное объединение
+по 8 типам; у редакторного `position` обязательна, у канонического — нет: `normalize_graph`
+сохраняет её, только если передали), `GraphEdge` (`condition`/`label`: строка или `null`),
+`GraphSettings` (7 ключей `SETTINGS_KEYS`), `NodeDataMap` (data по типам: `llm` — `model`,
+`prompt`, `system_prompt`, `output_schema`, `tools`, `temperature`, `handoffs`; `tool` —
+`tool_name`, `input_schema`, `dangerous`, `requires_approval`, `idempotent`, `config`; `router` —
+`conditions`, `default_edge`; `memory` — `key`, `operation`; `guardrail` — `rule`/`rules`,
+`stage`, `action`; `human-in-the-loop` — `message`, `approval_timeout_ms`, `options`; общие лимиты
+`max_steps`/`max_tokens`/`timeout_ms`/`retries`). `src/graph/defaults.ts` — `LIMIT_DEFAULTS`,
+`DEFAULT_GRAPH_SETTINGS`, `NODE_TYPE_DEFAULTS` (зеркало `graph_schema.py`), `createEmptyGraph()`,
+`toEditorGraph()` (глубокая копия; узлам без `position` — детерминированная сетка `autoPosition`).
+`src/schema/constants.ts` — `GRAPH_MODES`, `GraphMode`, `isGraphMode`, `NODE_TYPE_LABELS`,
+`GRAPH_MODE_LABELS`.
+
+**Reducer (шаг 7.2).** `src/graph/reducer.ts` — чистый `graphReducer(state, action)` и
+`createGraphState(graph?)`: `GraphState = {graph, savedGraph, dirty, past, future}`,
+`HISTORY_LIMIT = 100` (≥50). Действия: `addNode`, `updateNodeData` (поверхностный merge в `data`),
+`updateNodePosition`, `removeNode`, `addEdge`, `updateEdge`, `removeEdge`, `replaceGraph`
+(сброс истории, `dirty=false`), `markSaved` (история сохраняется), `undo`, `redo`.
+`dirty = !deepEqual(graph, savedGraph)` — пересчитывается на каждом шаге, поэтому undo/redo к
+сохранённому содержимому снимают флаг, а откат за сохранение снова его ставит. `removeNode`
+удаляет узел и все инцидентные рёбра (`source`/`target`), `undo` возвращает узел вместе с ними
+(снимок состояния). No-op действия (дубль id, неизвестный узел/ребро, неизменившееся значение)
+не пишут шаг в историю и возвращают тот же state. Петля `source === target` reducer-ом не
+запрещается (запрет — UI шага 7.5 и валидатор). Хук `src/graph/useGraphStore.ts::useGraphStore`
+— `useReducer(graphReducer)` без внешних стейт-библиотек. `App.tsx` — заглушка острова: читает
+`data-*` и встроенный граф, показывает граф/режим/версию/роль/доступ и число узлов и связей;
+холст, палитра, инспектор, сохранение — шаги 7.3+.
+
+**Тесты.** `agent_builder/tests/test_editor_page.py` (17: маршрут, наследование base, `data-*`,
+CSRF, Vite-скрипт и стиль из фикстуры манифеста, `json_script` и экранирование `</script>`,
+граф без версий, чужой/несуществующий → 404, аноним → 302, роли и `can_write`, 403 без
+компании/суперпользователь без компании, POST → 405); `test_app.py` обновлён (маршрутов 14).
+Vitest: `src/graph/reducer.test.ts` (29), `src/graph/defaults.test.ts` (9),
+`src/island/config.test.ts` (13), `src/schema/constants.test.ts` (8).
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
