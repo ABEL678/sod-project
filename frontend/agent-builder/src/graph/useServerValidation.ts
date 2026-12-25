@@ -42,6 +42,9 @@ export function useServerValidation(
       return;
     }
     if (typeof fetch !== 'function') {
+      // Единственный синхронный setState в эффекте: констатация факта окружения
+      // (fetch недоступен), а не каскадный рендер по изменившимся данным.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setStatus('skipped');
       return;
     }

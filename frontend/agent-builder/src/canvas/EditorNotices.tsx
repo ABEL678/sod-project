@@ -7,6 +7,7 @@
 
 import type { ApiIssue } from '../island/api';
 import type { DraftRecord } from '../graph/draft';
+import { formatSavedAt } from './format';
 
 export interface EditorNoticesProps {
   draftOffer: DraftRecord | null;
@@ -23,17 +24,6 @@ export interface EditorNoticesProps {
   validationStatus: string;
   validationError: string | null;
   issues: readonly ApiIssue[];
-}
-
-/** Человекочитаемое время (ISO → локальное); нераспознанное — как есть. */
-export function formatSavedAt(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  try {
-    return date.toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'medium' });
-  } catch {
-    return iso;
-  }
 }
 
 export function EditorNotices({

@@ -12,7 +12,7 @@ import { formatEdgeLabel, INPUT_PORT, OUTPUT_PORT } from '../graph/edges';
 import { findHandoffDeclaration, handoffHandleId } from '../graph/handoffs';
 import type { EditorGraphNode, GraphEdge, GraphMode, Position } from '../graph/types';
 import type { ApiIssue, VersionSummary } from '../island/api';
-import { formatSavedAt } from './EditorNotices';
+import { formatSavedAt } from './format';
 
 export function omitPosition(map: Record<string, Position>, id: string): Record<string, Position> {
   if (!(id in map)) return map;

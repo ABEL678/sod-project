@@ -32,7 +32,7 @@ function loadIsland(): IslandLoadResult {
 }
 
 export function App() {
-  const result = useMemo(loadIsland, []);
+  const result = useMemo(() => loadIsland(), []);
 
   if (!result.ok) {
     return (

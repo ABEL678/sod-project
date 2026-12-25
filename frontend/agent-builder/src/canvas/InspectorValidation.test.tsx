@@ -112,12 +112,17 @@ describe('Инспектор в редакторе: debounce-проверка PO
 
     fireEvent.change(within(form).getByLabelText('Промпт'), { target: { value: 'Другой промпт' } });
 
+    // Волна 7, шаг 7.16: текст ошибки и подсветка узла (React Flow) могут
+    // прийти в разных коммитах рендера после холодного старта — ждём оба
+    // признака в одном waitFor, а не читаем атрибут узла сразу после текста.
     await waitFor(
-      () => expect(within(form).getByTestId('field-error-llm_1-prompt').textContent).toContain('Сервер: проверьте промпт'),
-      { timeout: 2500 },
+      () => {
+        expect(within(form).getByTestId('field-error-llm_1-prompt').textContent).toContain('Сервер: проверьте промпт');
+        expect(screen.getByTestId('agent-node-llm_1').getAttribute('data-issue-level')).toBe('error');
+      },
+      { timeout: 5000 },
     );
     expect(within(form).getByLabelText('Промпт').getAttribute('aria-invalid')).toBe('true');
-    expect(screen.getByTestId('agent-node-llm_1').getAttribute('data-issue-level')).toBe('error');
     expect(screen.getByTestId('validation-issues').textContent).toContain('Сервер: проверьте промпт');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

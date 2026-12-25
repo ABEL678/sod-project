@@ -73,7 +73,9 @@ Node нужен **только на этапе сборки/CI**, не в про
 
 В CI (шаг 1.9) создан отдельный workflow `.github/workflows/agent-builder-frontend.yml`
 только с Node-шагами для фронтенда острова (кэш npm, `npm ci`, `npm run typecheck`,
-`npm test`, `npm run build`); существующий `tests.yml` и его Django-job не изменяются
+`npm test`, `npm run build`); шаг 7.16 расширил его: `npm run lint` (ESLint flat config),
+`npm run size` (бюджет бандла по gzip), `npx playwright install --with-deps chromium`
+и `npm run test:e2e`; существующий `tests.yml` и его Django-job не изменяются
 и полный Django-suite не запускают.
 
 ## Последствия

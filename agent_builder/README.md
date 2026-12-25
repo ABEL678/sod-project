@@ -1278,6 +1278,23 @@ OK. Не покрыто автотестами: реальный браузер 
 
 **Тесты 7.12/7.14.** `agent_builder/tests/test_runs_pages.py` (39: маршруты, оболочка, колонки, фильтры GET/HTMX, частичный шаблон, неизвестный статус, чужой/несуществующий граф → 404, изоляция компаний, экранирование, удалённый граф, роли/компания/аноним/405, детали: сводка, цена, порядок событий и дерево спанов, маскирование секретов, отсутствие сырых input/output/state), `agent_builder/tests/test_nav_link.py` (7), `agent_builder/tests/test_app.py` (маршрутов 14 → 17). Прогон `manage.py test agent_builder --parallel 4 --verbosity=1` — 676 OK (629 прежних + 47 новых).
 
+## Проверки фронтенда: ESLint, бюджет бандла, Playwright, CI (волна 7, шаг 7.16)
+
+Команды — из `frontend/agent-builder/` (Node 24 / npm 11; перед первым запуском — `npm ci`).
+
+| Команда | Что проверяет |
+|---|---|
+| `npm run lint` | ESLint 10, flat config `eslint.config.js`: `@eslint/js` recommended + `typescript-eslint` recommended (без type-aware — типы проверяет `tsc --noEmit`), для `src/**` дополнительно `eslint-plugin-react-hooks` recommended (rules-of-hooks, exhaustive-deps и правила React Compiler) и `eslint-plugin-react-refresh` (`only-export-components`). Линтуются `src/**`, `e2e/**`, `vite.config.ts`, `playwright.config.ts`, `scripts/**` и сам конфиг; игнорируются `node_modules`, `test-results`, `playwright-report`, `../../static/agent_builder`. Единственное точечное отключение — `react-hooks/set-state-in-effect` для `setStatus('skipped')` в `src/graph/useServerValidation.ts` (констатация отсутствия `fetch`, не каскадный рендер) с обоснованием в коде. |
+| `npm run typecheck` | `tsc --noEmit` (strict; `src`, `vite.config.ts`) |
+| `npm test` | Vitest + React Testing Library: 22 файла, 252 теста; общая настройка `src/testSetup.ts` (`configure({ asyncUtilTimeout: 5000 })`, подключена через `test.setupFiles` в `vite.config.ts`) — запас на холодный старт после `npm ci` |
+| `npm run build` | Vite → `static/agent_builder/` (`manifest.json`, хешированные JS/CSS, без sourcemap) |
+| `npm run size` | бюджет размера бандла по манифесту (см. ниже; запускать после `build`) |
+| `npm run test:e2e` | Playwright (chromium, headless, workers=1): `e2e/human-approval.spec.ts` (HITL до `succeeded`) и `e2e/editor-edit.spec.ts` (узел «Router» из палитры + связь `llm_1 → router_1`); webServer — Vite dev на 127.0.0.1:5179, стенд `e2e/harness.html`, API замокан `page.route` (без сети, LLM и БД). Браузер: `npx playwright install chromium` (в CI — `--with-deps chromium`). |
+
+**Бюджет размера бандла.** `frontend/agent-builder/scripts/check-bundle-size.mjs` (только stdlib Node: `fs`, `path`, `zlib.gzipSync` уровня 9; новых зависимостей нет) читает `static/agent_builder/manifest.json`, собирает уникальные файлы (`file`/`css`/`assets`), печатает raw/gzip по каждому и сверяет суммы по типам. Лимиты (gzip): **JS ≤ 256 000 Б (250 KiB)**, **CSS ≤ 51 200 Б (50 KiB)**. Факт после сборки 25.12.2026: `assets/index-Dooz1QlJ.js` — 494 965 Б raw / **151 070 Б gzip** (147.5 KiB, запас ~41%); `assets/index-Biyalhdl.css` — 26 699 Б raw / **4 822 Б gzip** (4.7 KiB, запас ~91%). При превышении, отсутствии манифеста или файла из манифеста скрипт завершается с кодом 1 и сообщением `[bundle-size] FAIL: ...`. Лимиты заданы в `BUDGETS` скрипта и меняются осознанно вместе с этим разделом.
+
+**Состав CI.** `.github/workflows/agent-builder-frontend.yml` (workflow «Agent Builder Frontend», job `frontend`, `ubuntu-latest`, timeout 20 мин, `working-directory: frontend/agent-builder`, только Node): `actions/checkout@v4` → `actions/setup-node@v4` (Node 24 по `.nvmrc`, кэш npm) → `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` → `npm run build` → `npm run size` → `test -f ../../static/agent_builder/manifest.json` → `npx playwright install --with-deps chromium` → `npm run test:e2e`. Триггеры — push в `main`/`p2`/`feat/**`/`fix/**`/`docs/**`/`chore/**`/`refactor/**` и `pull_request` по paths `frontend/agent-builder/**` и самого workflow. Django и полный suite в этом workflow не запускаются; существующий `tests.yml` не изменялся. Реальный прогон на GitHub на момент шага 7.16 не выполнялся (пуша не было) — все шаги воспроизведены локально.
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
