@@ -3,7 +3,8 @@
  * изменение графа → пауза `VALIDATE_DEBOUNCE_MS` → `POST /validate/`
  * с телом `{graph_json}`. Предыдущий запрос отменяется (AbortController),
  * устаревший ответ не применяется. Первый рендер не проверяется: граф только
- * что получен с сервера. Сетевые ошибки не блокируют работу — показывается
+ * что получен с сервера (включая повторный запуск эффекта в StrictMode на том
+ * же стартовом графе). Сетевые ошибки не блокируют работу — показывается
  * сообщение, локальные правила продолжают работать.
  */
 
@@ -34,6 +35,8 @@ export function useServerValidation(
   const [status, setStatus] = useState<ValidationStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const firstRender = useRef(true);
+  const initialGraph = useRef(graph);
+  const graphChanged = useRef(false);
 
   useEffect(() => {
     if (!enabled) return;
@@ -41,6 +44,11 @@ export function useServerValidation(
       firstRender.current = false;
       return;
     }
+    // StrictMode в dev дважды запускает эффект на монтировании: без этой
+    // проверки «первый рендер» пропускался бы только один раз, и остров
+    // отправлял бы POST /validate/ на граф, только что полученный с сервера.
+    if (graph === initialGraph.current && !graphChanged.current) return;
+    if (graph !== initialGraph.current) graphChanged.current = true;
     if (typeof fetch !== 'function') {
       // Единственный синхронный setState в эффекте: констатация факта окружения
       // (fetch недоступен), а не каскадный рендер по изменившимся данным.
