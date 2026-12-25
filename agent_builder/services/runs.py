@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
@@ -28,6 +29,7 @@ from .errors import (
 )
 from .events import append_events
 from .finalize import decimal_or_none, finalize_run, finished_payload
+from .audit import record_human_decision_audit
 from .timeouts import HUMAN_TIMEOUT_MESSAGE, human_timeout_expired
 
 __all__ = ['create_run', 'cancel_run', 'resume_run']
@@ -238,6 +240,11 @@ def _apply_resume(run, decision, actor, now):
             ),
         },
     }])
+    actor_user = actor if isinstance(actor, get_user_model()) else None
+    record_human_decision_audit(
+        run, decision=decision_name, node_id=node_id or '',
+        actor=actor_user, actor_name=payload.get('actor') or '',
+    )
     budgets = new_state.get('budgets') or {}
     output = new_state.get('output')
     run.state = safe_state

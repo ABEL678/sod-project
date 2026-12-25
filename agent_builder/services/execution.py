@@ -31,6 +31,7 @@ from agent_builder.domain.runtime import (
 from agent_builder.models import AgentRun
 from agent_builder.ports.tool import ToolResult
 
+from .audit import record_guardrail_audit
 from .events import append_events
 from .finalize import decimal_or_none, finalize_run
 from .spans import record_step_spans
@@ -193,6 +194,7 @@ def _checkpoint(run_id, outcome):
         now = timezone.now()
         append_events(run.pk, outcome.events)
         record_step_spans(run, outcome.events, now)
+        record_guardrail_audit(run, outcome.events)
         run.state = safe_state
         run.status = target
         run.error_code = str(state.get('error_code') or '')[:64]

@@ -16,6 +16,7 @@ from django.urls import reverse
 
 from agent_builder.adapters.llm import LLMProviderError, call_llm
 from agent_builder.models import (
+    AgentAuditLog,
     AgentRunEvent,
     AgentTraceSpan,
 )
@@ -137,12 +138,14 @@ class PrivacyTraceTests(APITestBase):
         result = self._run()
         events = list(AgentRunEvent.objects.filter(run=result))
         spans = list(AgentTraceSpan.objects.filter(run=result))
+        audits = list(AgentAuditLog.objects.filter(run=result))
         logs = list(LLMCallLog.objects.all())
         self.assertTrue(events)
         self.assertTrue(spans)
+        self.assertTrue(audits)
         self.assertEqual(logs, [])  # fake-адаптер: журнал LLM не писался
         blob = '\n'.join([
-            _model_blob(events), _model_blob(spans),
+            _model_blob(events), _model_blob(spans), _model_blob(audits),
         ])
         for raw in RAW_VALUES:
             self.assertNotIn(raw, blob)
