@@ -6,10 +6,11 @@
  * форма HITL при paused_human и блок воспроизведения завершённого запуска.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { GraphEdge } from '../graph/types';
 import type { IslandConfig } from '../island/config';
 import { HitlForm } from './HitlForm';
+import { ReplayPanel } from './ReplayPanel';
 import { TraceList } from './TraceList';
 import {
   describeRunEvent,
@@ -55,6 +56,7 @@ export function ExecutionPanel({
   canWrite,
   dirty,
   errorCount,
+  graphEdges,
   onHighlight,
   onSaveForRun,
   pollIntervalMs,
@@ -71,10 +73,19 @@ export function ExecutionPanel({
   const [dirtyDialog, setDirtyDialog] = useState(false);
   const [savingForRun, setSavingForRun] = useState(false);
   const [dirtyError, setDirtyError] = useState<string | null>(null);
+  const [replayHighlight, setReplayHighlight] = useState<RunHighlight | null>(null);
+
+  const handleReplayHighlight = useCallback((highlight: RunHighlight | null) => {
+    setReplayHighlight(highlight);
+  }, []);
 
   useEffect(() => {
+    if (replayHighlight) {
+      onHighlight(replayHighlight);
+      return;
+    }
     onHighlight(execution.activeNodeId ? { nodeId: execution.activeNodeId, tone: 'run' } : null);
-  }, [execution.activeNodeId, onHighlight]);
+  }, [replayHighlight, execution.activeNodeId, onHighlight]);
 
   useEffect(() => () => onHighlight(null), [onHighlight]);
 
@@ -344,6 +355,14 @@ export function ExecutionPanel({
         </div>
       ) : null}
 
+      <ReplayPanel
+        key={execution.runId ?? 'no-run'}
+        runsUrl={config.api.runs}
+        graphId={config.graphId}
+        graphEdges={graphEdges}
+        onHighlight={handleReplayHighlight}
+        completedRunId={execution.runId !== null && execution.terminal ? execution.runId : null}
+      />
     </section>
   );
 }
