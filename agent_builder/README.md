@@ -1113,6 +1113,31 @@ CSRF, Vite-скрипт и стиль из фикстуры манифеста, 
 Vitest: `src/graph/reducer.test.ts` (29), `src/graph/defaults.test.ts` (9),
 `src/island/config.test.ts` (13), `src/schema/constants.test.ts` (8).
 
+## Холст, кастомные узлы, палитра и связи (волна 7, шаги 7.3–7.5)
+
+**Структура фронтенда (новое в 7.3–7.5).** `src/canvas/GraphEditor.tsx` — `GraphEditor` (`ReactFlowProvider`) и `GraphEditorInner`: холст `@xyflow/react` v12 + `Background` (сетка), `MiniMap`, `Controls`, поверх `useGraphStore`; `src/canvas/AgentNode.tsx` — кастомный узел для всех 8 типов; `src/canvas/NodePalette.tsx` — палитра; `src/canvas/EdgeEditor.tsx` — мини-форма выбранной связи; `src/graph/edges.ts` — чистые правила связей; `src/graph/nodes.ts` — фабрика узлов (id, дефолты); `src/canvas/flowTestSetup.ts` — заглушки jsdom для React Flow. `App.tsx` читает контракт `data-*`/`graph_json` (без изменений) и рендерит `GraphEditor`; `main.tsx` подключает `@xyflow/react/dist/style.css` и `index.css` (стили замкнуты в `.agent-builder`/`.agent-node`/`.agent-palette`/`.agent-edge-editor`, Bootstrap вне острова не затронут). При `data-can-write=false` (viewer) холст только для просмотра: без палитры, перетаскивания, соединения, переподключения и удаления.
+
+**Поток данных store ↔ React Flow.** `store.graph.nodes/edges` → `flowNodes/flowEdges` (`selected` — из локального UI-выделения, в граф не пишется); `onNodesChange`: `position` во время перетаскивания — локальный оверлей `dragPositions`, фиксация в store в `onNodeDragStop` (`updateNodePosition` → dirty/история), `remove` → `removeNode` (уносит инцидентные рёбра), `select` → локальное множество выделенных; `onEdgesChange`: `remove` → `removeEdge`, `select` → выделение; `onSelectionChange` синхронизирует выделение. Кнопка «Удалить выделенное» и клавиши `Delete`/`Backspace` (штатный `deleteKeyCode` React Flow) удаляют выделенные узлы/связи. Undo/redo — в reducer-хуке, кнопок в 7.3–7.5 нет.
+
+**Узлы (7.4).** `AgentNode` рендерит `data-node-type`, `data-node-id`, `data-selected`, заголовок `NODE_TYPE_LABELS[type]` и id. Порты: `Handle` `id="in"` (`target`, слева) у всех, кроме `start`; `id="out"` (`source`, справа) у всех, кроме `end`. Палитра — 8 кнопок (`draggable`): drag-and-drop несёт MIME `application/x-agent-builder-node`, сброс на холст ставит узел в точку курсора (со смещением к центру `NODE_DROP_OFFSET`), клик — в центр видимой области (`useReactFlow().screenToFlowPosition`). `createNode(type, position, existing)` → `nextNodeId`: `<prefix>_N` (префиксы: start/llm/tool/router/memory/guardrail/hitl/end), первый свободный N; `data` — копия `NODE_TYPE_DEFAULTS[type]` (tool/memory/guardrail) или `{}`. Новый узел выделяется.
+
+**Связи (7.5) — правила `src/graph/edges.ts`.** Создание — протягиванием от `out` к `in` (`onConnect` → `createEdgeFromConnection`), переподключение — `onReconnect` → `reconnectEdgeLogic` (меняет концы, сохраняет id/метку/условие). Запреты (возвращают `{ok:false, code, message}`, холст показывает `message` в `role="alert"` и не меняет граф):
+
+| правило | код | сообщение (кратко) |
+|---|---|---|
+| источник/приёмник не найден | `missing_node` | один из узлов не найден |
+| `source === target` | `self_loop` | петля не допускается |
+| источник `end` | `source_is_end` | у «Завершения» нет выхода |
+| приёмник `start` | `target_is_start` | у «Старта» нет входа |
+| `sourceHandle !== 'out'` (выход→выход, вход→вход и т.п.) | `invalid_source_port` | связь начинается с выходного порта |
+| `targetHandle !== 'in'` | `invalid_target_port` | связь заканчивается на входном порте |
+| дубль: те же `source`, `target` и нормализованные `condition` и `label` (trim + схлопывание пробелов, null ≡ пустая строка) | `duplicate_edge` | такая связь уже есть |
+| изменяемое ребро не найдено (reconnect/редактирование) | `missing_edge` | связь не найдена |
+
+Разные условия/метки при тех же концах допустимы (ветвление router); при переподключении и редактировании сама связь исключается из проверки дублей. id ребра — первый свободный `edge_N`. Выбранное ребро (клик по нему) открывает `EdgeEditor`: поля «Метка» и «Условие» (`updateEdgeFields`: trim, пустое → null, проверка дублей с показом причины в форме) и кнопка «Удалить связь»; подпись ребра на холсте — `label` и/или `condition` (`formatEdgeLabel`). Валидация UI не заменяет серверную (`validate_graph`).
+
+**Тесты 7.3–7.5.** Vitest: `src/graph/edges.test.ts` (38), `src/graph/nodes.test.ts` (7), `src/canvas/GraphEditor.test.tsx` (18, jsdom: холст/фон/миникарта/контролы, 8 типов узлов и порты, палитра клик/drag&drop/уникальные id, выделение и удаление, viewer, рёбра с подписью/форма метки+условия/отказ дубля/удаление, протягивание связи с созданием ребра и отказом петли с подсказкой), `src/App.test.tsx` (3: контракт `data-*` + `graph_json`, viewer, ошибка без контейнера). Итого 8 файлов, 125 тестов (прежние 59 сохранены). DevDependencies: `jsdom`, `@testing-library/react`, `@testing-library/user-event` (lock обновлён). Автотестами не покрыты жесты перетаскивания узла мышью (фиксация позиции в `onNodeDragStop`) и переподключения ребра мышью (правила покрыты `reconnectEdgeLogic`); в реальном браузере сценарий не проверялся.
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
