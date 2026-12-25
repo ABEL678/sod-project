@@ -1,4 +1,4 @@
-# SPINE_CONTRACTS_K7_AGENT_BUILDER — контракт К7 «Конструктор агентов», редакция 1
+# SPINE_CONTRACTS_K7_AGENT_BUILDER — контракт К7 «Конструктор агентов», редакция 1.2
 
 **Статус:** действует (спецификация-источник для волны 2.1B change `gip-agent-builder-integration`).
 **Дата:** 25.12.2026. **Автор:** backend-инженер (волна 2.1A, ветка `feat/agent-builder-k7`).
@@ -28,6 +28,14 @@ scopes §2.1 и идемпотентность §7 основного докум
 по реестру, аудит внешних действий, контрактные тесты
 `external_api/tests/test_k7_agent_builder_api.py` (51 тест). Уточнения реализации
 (ред. 1.1) отмечены ниже в §3.1, §3.4, §5, §6, §7; маршруты и коды — как в ред. 1.
+
+**Редакция 1.2 (25.12.2026, волна 2.6):** маршруты, поля и коды К7 не менялись.
+Добавлены общие JSON-фикстуры запросов/ответов К7 (`agent_builder/contracts/k7/`,
+19 файлов + `manifest.json` с SHA-256; байт-в-байт копия в GIP
+`backend/tests/fixtures/k7/`), контрактные тесты формы реальных ответов
+(`external_api/tests/test_k7_contract_fixtures.py`), раздел §12 «Выкатка, откат и
+smoke»; на стороне GIP — сквозной сценарий BFF → мок СОД, страж токена/URL СОД в
+бандле и ответах BFF (см. `docs/AGENT_BUILDER_INTEGRATION.md` GIP-репозитория, §8).
 
 ---
 
@@ -408,6 +416,67 @@ scopes §2.1 и идемпотентность §7 основного докум
 | Аудит внешних действий (токен, компания, действие, объект, инициатор; без секретов) | §7, §8 |
 | Версионирование и конверт ошибок (`schema_version`, `{status, code, error, details?, errors}`, неизвестное необязательное поле) | §5, §9 |
 
+## 12. Выкатка, откат и smoke (волна 2.6, задачи 7.4, 7.7)
+
+Прод-действия выполняет владелец (или агент — только с его явным подтверждением);
+в волне 2.6 они не выполнялись. Порядок:
+
+1. **СОД API (+миграции).** Выкатить ветку `feat/agent-builder-k7`; `manage.py migrate`
+   (К7 добавляет: `external_api.0002` — только choices scope, `external_api.0003` —
+   таблица `AgentRunIdempotency`, `storage.0076` — только choices `object_type=project`,
+   `agent_builder.0005` — поля контекста запуска `source`/`project_external_id`/
+   `actor_external_id`/`on_behalf_of`). Проверка готовности:
+   `GET {SPINE_BASE_URL}/agent-builder/graphs/` с действующим токеном →
+   `200` и `schema_version: "agent-builder-v1"`.
+2. **Сервисный токен со scopes.** Выпустить `ApiToken` компании-владельца с
+   `agent:read`, `agent:write`, `agent:run`, `agent:resume`; значение — только в
+   окружение GIP (`SOD_AGENT_BUILDER_TOKEN`), не в репозиторий и не в браузер.
+   Для инструментов GIP (обратное направление) — отдельный сервисный токен GIP со
+   scope `agent-tools:*` и `SOD_AGENT_BUILDER_PROJECT_MAP` (привязка проекта GIP к
+   `project_external_id` реестра СОД).
+3. **GIP backend (+alembic).** Выкатить ветку `feat/agent-builder-integration`;
+   из `backend/` — `alembic upgrade head` (голова `b1c2d3e4f5a6`, таблица
+   `agent_tool_audit`); задать `SOD_BASE_URL`, `SOD_AGENT_BUILDER_TOKEN`,
+   `SOD_AGENT_BUILDER_SCOPES`, `SOD_AGENT_BUILDER_PROJECT_MAP`; флаг
+   `SOD_AGENT_BUILDER_ENABLED` на первом шаге — `false`.
+4. **GIP frontend.** `cd frontend; npm ci; npm run build` → выкатить `dist/`.
+   Страж `backend/tests/test_agent_builder_secret_guard.py` (порядок build→test)
+   подтверждает, что в бандле нет токена и URL СОД.
+5. **Включение флага.** `SOD_AGENT_BUILDER_ENABLED=true` (GIP) → перезапуск GIP
+   backend; при использовании инструментов GIP — `AGENT_BUILDER_GIP_ENABLED=true`
+   и `AGENT_BUILDER_GIP_*` в СОД.
+
+**Откат.**
+
+- Быстрый: `SOD_AGENT_BUILDER_ENABLED=false` → вкладка «Агенты» недоступна,
+  BFF-маршруты отвечают `503` (`agent_builder_disabled`), запросов в СОД нет.
+- Полный: деактивировать/отозвать сервисный токен СОД (`ApiToken.is_active=false`)
+  → СОД отвечает `401`, BFF — `403`/`503`; при необходимости снять привязку
+  `SOD_AGENT_BUILDER_PROJECT_MAP` и выкатить предыдущие версии GIP/СОД.
+- **Данные в СОД остаются** (графы, версии, запуски, события, аудит, записи
+  идемпотентности); откат миграций не требуется, удаление данных не выполняется.
+
+**Smoke после включения флага** (в тестах покрыто; живой прогон — на приёмке):
+вкладка «Агенты» → список графов → запуск (с `context`: `source='gip'`,
+`project_external_id`, `actor_external_id`, `on_behalf_of`) → опрос событий
+`after_seq` → HITL `resume approve` → `succeeded`. При выключенном флаге вкладка и
+действия недоступны (GIP-тесты 6.5), при включённом сценарий проходит в
+`frontend/e2e/agent-workspace.spec.ts` (Playwright, замоканный BFF) и
+`backend/tests/test_agent_builder_contract_flow.py` (BFF → мок СОД).
+
+**Контрактные фикстуры и страж (7.1, 7.3).** Общие фикстуры —
+`agent_builder/contracts/k7/` (19 JSON: `graph_list`, `graph_detail`, `validate`,
+`run_create.request/response`, `run_detail`, `run_list`, `events`, `resume.request/
+response`, 8 ошибок `401/403/404/409×2/422×3` + `manifest.json` с SHA-256).
+`external_api/tests/test_k7_contract_fixtures.py` (16 тестов) сверяет форму
+реальных ответов К7 — набор полей и типы значений на всех уровнях, стабильные
+`schema_version`/`code`/`status`/`reason` — и ловит переименование поля в
+самопроверке. GIP `backend/tests/test_agent_builder_k7_contract.py` разбирает те же
+файлы DTO/адаптером/клиентом (16 тестов) и падает при мутации поля фикстуры в
+памяти. `backend/tests/test_agent_builder_secret_guard.py` сканирует
+`frontend/dist/assets/*.js|css` и ответы BFF на значение токена/URL СОД из env
+(синтетическая канарейка — в самопроверке).
+
 ## 11. Журнал
 
 | Дата | Волна | Что |
@@ -415,3 +484,4 @@ scopes §2.1 и идемпотентность §7 основного докум
 | 25.12.2026 | 2.1A | Контракт К7 описан (этот файл) — спецификация-источник для 2.1B; указатель в `docs/SPINE_CONTRACTS_K1_K5.md`. Код: scopes `agent:*` (`external_api/models.py`, миграция `external_api.0002` — только choices), контекст `AgentRun` (`agent_builder/models.py`, миграция `agent_builder.0005`), доменный `ExecutionContext` и фильтрация инструментов по `source`. Маршруты К7 — 2.1B. |
 | 25.12.2026 | 2.1B (план) | `external_api` сериализаторы/вьюхи/URL `/api/v1/agent-builder/*`, идемпотентность, реестр `project_external_id`, аудит, контрактные тесты `external_api/tests/test_k7_agent_builder_api.py`; `docs/ARCHITECTURE.md` — маршруты К7. |
 | 25.12.2026 | 2.1B (факт, ред. 1.1) | Маршруты К7 реализованы (`external_api/views_k7.py`, `k7_*.py`, `external_api/urls.py`); идемпотентность — модель `AgentRunIdempotency` (`external_api.0003`, окно 24 ч, `(company, call_key)`); реестр проектов — выбор `SpineExternalId.ObjectType.PROJECT` (`storage.0076`, только choices); аудит — `external_api/k7_audit.py` (`agent.graph.create/update`, `agent.validate`, `agent.run.create/cancel/resume`, `actor=None`); тесты — `external_api/tests/test_k7_agent_builder_api.py` (51, OK). Уточнения: `invalid_graph.errors` — список замечаний; `templates/` — встроенные шаблоны библиотеки; `cancel/resume` принимают `actor_external_id`/`on_behalf_of` в теле. |
+| 25.12.2026 | 2.6 (факт, ред. 1.2) | Контракт не менялся. Общие фикстуры К7 `agent_builder/contracts/k7/` (19 файлов + `manifest.json`, копия в GIP `backend/tests/fixtures/k7/`), `external_api/tests/test_k7_contract_fixtures.py` (16 OK; реальные ответы К7 соответствуют фикстурам), §12 «Выкатка, откат и smoke». Проверки СОД: `manage.py check` — 0 issues; `makemigrations --check --dry-run` — `No changes detected`; `manage.py test external_api.tests.test_k7_agent_builder_api agent_builder --parallel 4 --verbosity=1` — Ran 915 tests, `OK (skipped=1)`. GIP-сторона — `docs/AGENT_BUILDER_INTEGRATION.md` §8. |
