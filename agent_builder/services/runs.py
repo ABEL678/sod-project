@@ -7,6 +7,7 @@ import json
 from django.db import transaction
 from django.utils import timezone
 
+from agent_builder.domain.masking import mask_secrets
 from agent_builder.domain.runtime import (
     ACTIVE_STATUSES,
     InvalidTransition,
@@ -30,6 +31,8 @@ from .finalize import decimal_or_none, finalize_run, finished_payload
 from .timeouts import HUMAN_TIMEOUT_MESSAGE, human_timeout_expired
 
 __all__ = ['create_run', 'cancel_run', 'resume_run']
+
+COMMENT_TEXT_LIMIT = 500
 
 
 def _graph_version(graph_version):
@@ -230,7 +233,9 @@ def _apply_resume(run, decision, actor, now):
             'node_id': node_id,
             'decision': decision_name,
             'actor': payload.get('actor') or '',
-            'comment': str(record.get('comment') or ''),
+            'comment': mask_secrets(
+                str(record.get('comment') or ''), max_length=COMMENT_TEXT_LIMIT,
+            ),
         },
     }])
     budgets = new_state.get('budgets') or {}

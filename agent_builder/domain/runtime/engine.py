@@ -36,7 +36,7 @@ import time
 
 from ..graph_schema import GraphSchemaError, normalize_graph
 from ..guardrails import check_input, check_output
-from ..masking import DEFAULT_MAX_LENGTH as MASKING_MAX_LENGTH
+from ..masking import DEFAULT_MAX_LENGTH as MASKING_MAX_LENGTH, mask_secrets
 from .agent import _AgentMixin
 from .common import (
     AGENT_ACTIONS,
@@ -560,7 +560,9 @@ class RuntimeEngine(_AgentMixin, _ToolMixin):
         }
         st['pending_human'] = pending
         ctx.emit('human.requested', node_id, {
-            'message': pending['message'],
+            'message': mask_secrets(
+                pending['message'], max_length=MASKING_MAX_LENGTH,
+            ),
             'options': pending['options'],
         })
         return _Result(KIND_PAUSED_HUMAN)
