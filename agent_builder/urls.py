@@ -1,9 +1,59 @@
 """URL-маршруты приложения agent_builder.
 
-Каркас волны 1: маршрутов нет, префикс `/agent-builder/` уже подключён
-в `sod_core/urls.py`. Страницы и API добавляются в волнах 6–7.
+Волна 6: внутренний JSON API конструктора по префиксу
+``/agent-builder/api/`` (в `sod_core/urls.py` подключён префикс
+`/agent-builder/`). Страницы интерфейса — волна 7.
+
+Графы и версии (6.1): список/создание, детали, версии, validate, экспорт, импорт.
+Запуски (6.3): список/создание, детали, cancel, resume.
+Наблюдение (6.4): события ``?after_seq=N`` и трасса.
 """
+
+from django.urls import path
+
+from agent_builder.api import graphs, runs
 
 app_name = 'agent_builder'
 
-urlpatterns = []
+urlpatterns = [
+    path('api/graphs/', graphs.GraphListView.as_view(), name='api-graphs'),
+    path(
+        'api/graphs/<int:graph_id>/',
+        graphs.GraphDetailView.as_view(), name='api-graph-detail',
+    ),
+    path(
+        'api/graphs/<int:graph_id>/versions/',
+        graphs.GraphVersionListView.as_view(), name='api-graph-versions',
+    ),
+    path(
+        'api/graphs/<int:graph_id>/versions/<int:version>/',
+        graphs.GraphVersionDetailView.as_view(), name='api-graph-version',
+    ),
+    path(
+        'api/graphs/<int:graph_id>/export/',
+        graphs.GraphExportView.as_view(), name='api-graph-export',
+    ),
+    path('api/import/', graphs.GraphImportView.as_view(), name='api-import'),
+    path('api/validate/', graphs.ValidateView.as_view(), name='api-validate'),
+    path('api/runs/', runs.RunListView.as_view(), name='api-runs'),
+    path(
+        'api/runs/<int:run_id>/',
+        runs.RunDetailView.as_view(), name='api-run-detail',
+    ),
+    path(
+        'api/runs/<int:run_id>/cancel/',
+        runs.RunCancelView.as_view(), name='api-run-cancel',
+    ),
+    path(
+        'api/runs/<int:run_id>/resume/',
+        runs.RunResumeView.as_view(), name='api-run-resume',
+    ),
+    path(
+        'api/runs/<int:run_id>/events/',
+        runs.RunEventsView.as_view(), name='api-run-events',
+    ),
+    path(
+        'api/runs/<int:run_id>/trace/',
+        runs.RunTraceView.as_view(), name='api-run-trace',
+    ),
+]

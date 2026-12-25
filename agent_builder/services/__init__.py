@@ -1,4 +1,4 @@
-"""Сервисы запусков agent_builder (волна 5B, шаги 5.1, 5.7–5.11).
+"""Сервисы запусков и графов agent_builder (волны 5B и 6).
 
 Слой приложения: связывает доменный рантайм (``domain/runtime``), модели
 запусков, адаптеры LLM/инструментов и Celery. Публичный API:
@@ -12,6 +12,10 @@
 """
 
 from .errors import (
+    GraphNotFoundError,
+    GraphServiceError,
+    GraphVersionConflictError,
+    GraphVersionNotFoundError,
     HumanTimeoutError,
     InvalidGraphError,
     InvalidRunStateError,
@@ -19,6 +23,19 @@ from .errors import (
     RunServiceError,
 )
 from .execution import execute_run
+from .graphs import (
+    create_graph,
+    export_graph,
+    get_graph,
+    get_version,
+    graph_versions,
+    import_graph,
+    list_graphs,
+    resolve_project,
+    save_version,
+    validate_document,
+)
+from .queries import get_run, list_runs, read_events, trace_payload
 from .runs import cancel_run, create_run, resume_run
 from .sweep import sweep_runs
 
@@ -28,9 +45,27 @@ __all__ = [
     'InvalidGraphError',
     'InvalidRunStateError',
     'HumanTimeoutError',
+    'GraphServiceError',
+    'GraphNotFoundError',
+    'GraphVersionNotFoundError',
+    'GraphVersionConflictError',
     'create_run',
     'cancel_run',
     'resume_run',
     'sweep_runs',
     'execute_run',
+    'validate_document',
+    'list_graphs',
+    'get_graph',
+    'graph_versions',
+    'get_version',
+    'create_graph',
+    'save_version',
+    'export_graph',
+    'import_graph',
+    'resolve_project',
+    'get_run',
+    'list_runs',
+    'read_events',
+    'trace_payload',
 ]

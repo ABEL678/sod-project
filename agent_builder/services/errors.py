@@ -13,6 +13,10 @@ __all__ = [
     'InvalidGraphError',
     'InvalidRunStateError',
     'HumanTimeoutError',
+    'GraphServiceError',
+    'GraphNotFoundError',
+    'GraphVersionNotFoundError',
+    'GraphVersionConflictError',
 ]
 
 
@@ -73,3 +77,39 @@ class HumanTimeoutError(InvalidRunStateError):
     """Ожидание человека истекло — запуск переведён в failed/human_timeout."""
 
     code = 'human_timeout'
+
+
+class GraphServiceError(Exception):
+    """Ошибка сервиса графов: ``code`` — машинный код, ``http_status`` — подсказка API."""
+
+    code = 'graph_error'
+    http_status = 400
+
+    def __init__(self, message, *, code=None, http_status=None, details=None):
+        if code is not None:
+            self.code = code
+        if http_status is not None:
+            self.http_status = http_status
+        self.message = str(message)
+        self.details = dict(details or {})
+        super().__init__(self.message)
+
+
+class GraphNotFoundError(GraphServiceError):
+    """Граф не найден (или принадлежит другой компании — без раскрытия)."""
+
+    code = 'graph_not_found'
+    http_status = 404
+
+
+class GraphVersionNotFoundError(GraphNotFoundError):
+    """Версия графа не найдена (или граф чужой компании)."""
+
+    code = 'graph_version_not_found'
+
+
+class GraphVersionConflictError(GraphServiceError):
+    """``base_version`` не совпадает с текущей версией графа (409)."""
+
+    code = 'version_conflict'
+    http_status = 409
