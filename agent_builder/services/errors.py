@@ -13,6 +13,7 @@ __all__ = [
     'InvalidGraphError',
     'InvalidRunStateError',
     'HumanTimeoutError',
+    'InvalidContextError',
     'GraphServiceError',
     'GraphNotFoundError',
     'GraphVersionNotFoundError',
@@ -77,6 +78,24 @@ class HumanTimeoutError(InvalidRunStateError):
     """Ожидание человека истекло — запуск переведён в failed/human_timeout."""
 
     code = 'human_timeout'
+
+
+class InvalidContextError(RunServiceError):
+    """Контекст внешнего запуска недопустим (неизвестный source и т.п.) — 422."""
+
+    code = 'validation_error'
+    http_status = 422
+
+    def __init__(self, message, *, code=None, http_status=None,
+                 field='context.source'):
+        self.issues = [{
+            'severity': 'error', 'code': 'invalid_field',
+            'message': str(message), 'node_id': None, 'path': field,
+        }]
+        super().__init__(
+            message, code=code, http_status=http_status,
+            details={'issues': self.issues},
+        )
 
 
 class GraphServiceError(Exception):

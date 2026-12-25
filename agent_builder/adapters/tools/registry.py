@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from agent_builder.domain.runtime.context import SOURCE_SOD, tool_allowed_for_source
 from agent_builder.ports.tool import Tool
 
 from .calculator import CalculatorTool
@@ -79,6 +80,19 @@ class ToolRegistry:
         """Объявления инструментов для LLM/UI (см. ``Tool.spec``)."""
         return [tool.spec() for tool in self._tools.values()]
 
+    def for_source(self, source: str) -> 'ToolRegistry':
+        """Копия реестра только с инструментами, доступными при ``source``.
+
+        Нейтральные инструменты (``sources is None``) остаются; инструменты с
+        перечнем источников (например, ``('gip',)``) при чужом ``source``
+        отфильтровываются — и из ``specs()`` (LLM не видит объявления), и из
+        ``get()``/``require()`` (``tool_call`` вернёт ``tool_unavailable``).
+        """
+        return ToolRegistry(
+            tool for tool in self._tools.values()
+            if tool_allowed_for_source(tool, source)
+        )
+
     def __contains__(self, name: object) -> bool:
         return name in self._tools
 
@@ -95,8 +109,13 @@ def build_default_tools(
     company_id: int | None = None,
     user: Any = None,
     extra_tools: Iterable[Tool] = (),
+    source: str = SOURCE_SOD,
 ) -> ToolRegistry:
-    """Реестр встроенных инструментов с контекстом запуска."""
+    """Реестр встроенных инструментов с контекстом запуска.
+
+    ``source`` — источник исполнения (``sod`` | ``gip``): дополнительные
+    инструменты с объявленным ``sources`` подключаются только при совпадении.
+    """
     registry = ToolRegistry([
         CalculatorTool(),
         SearchProjectDocumentsTool(
@@ -107,8 +126,9 @@ def build_default_tools(
         HttpRequestTool(),
     ])
     for tool in extra_tools:
-        registry.register(tool)
-    return registry
+        if tool_allowed_for_source(tool, source):
+            registry.register(tool)
+    return registry.for_source(source)
 
 
 def get_tool(
@@ -117,10 +137,12 @@ def get_tool(
     project_id: int | None = None,
     company_id: int | None = None,
     user: Any = None,
+    source: str = SOURCE_SOD,
 ) -> Tool:
     """Встроенный инструмент по имени (``ValueError`` для неизвестного)."""
     return build_default_tools(
         project_id=project_id,
         company_id=company_id,
         user=user,
+        source=source,
     ).require(name)

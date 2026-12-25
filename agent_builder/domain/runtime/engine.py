@@ -55,6 +55,7 @@ from .common import (
     _Result,
     _StepContext,
 )
+from .context import ExecutionContext
 from .conditions import ConditionError, evaluate_condition
 from .outcome import (
     KIND_BUDGET_EXCEEDED,
@@ -178,6 +179,7 @@ class RuntimeEngine(_AgentMixin, _ToolMixin):
         tool_specs=None,
         retry_backoff_ms=DEFAULT_RETRY_BACKOFF_MS,
         event_text_limit=MASKING_MAX_LENGTH,
+        context=None,
     ):
         try:
             graph = normalize_graph(graph_json)
@@ -206,6 +208,9 @@ class RuntimeEngine(_AgentMixin, _ToolMixin):
         self.tool_specs = tool_specs or {}
         self.retry_backoff_ms = retry_backoff_ms
         self.event_text_limit = event_text_limit
+        # Контекст внешнего запуска (К7): от source зависит доступность
+        # инструментов; в state-чекпоинт контекст не пишется.
+        self.context = context if context is not None else ExecutionContext()
         order = {node['id']: index for index, node in enumerate(graph['nodes'])}
         self._ancestors = {
             node_id: self._compute_ancestors(node_id, order)

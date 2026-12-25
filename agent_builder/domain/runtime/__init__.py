@@ -8,6 +8,14 @@ from .conditions import (
     evaluate_condition,
     is_default_condition,
 )
+from .context import (
+    ALLOWED_SOURCES,
+    SOURCE_GIP,
+    SOURCE_SOD,
+    ExecutionContext,
+    ExecutionContextError,
+    tool_allowed_for_source,
+)
 from .engine import (
     AGENT_ACTIONS,
     AGENT_PROTOCOL_VERSION,
@@ -61,6 +69,12 @@ __all__ = [
     'ConditionError',
     'evaluate_condition',
     'is_default_condition',
+    'ALLOWED_SOURCES',
+    'SOURCE_GIP',
+    'SOURCE_SOD',
+    'ExecutionContext',
+    'ExecutionContextError',
+    'tool_allowed_for_source',
     'KIND_BUDGET_EXCEEDED',
     'KIND_CONTINUE',
     'KIND_FAILED',

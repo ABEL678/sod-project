@@ -32,6 +32,7 @@ from agent_builder.domain.masking import mask_secrets
 from agent_builder.domain.runtime import (
     STATUS_BY_KIND,
     TERMINAL_STATUSES,
+    ExecutionContextError,
     GraphRuntimeError,
     InvalidTransition,
     RuntimeEngine,
@@ -100,6 +101,8 @@ def execute_run(run_id):
         engine = _build_engine(run, graph_json, token)
     except GraphRuntimeError as exc:
         return _fail_run(run.pk, exc.code, exc.message, token)
+    except ExecutionContextError as exc:
+        return _fail_run(run.pk, 'invalid_context', str(exc), token)
     runtime_state = _runtime_state(run.state)
     if runtime_state:
         try:
@@ -204,8 +207,10 @@ def _claim(run_id):
 
 def _build_engine(run, graph_json, token):
     """Движок запуска с адаптерами LLM/инструментов и heartbeat владения."""
+    context = run.execution_context()
     registry = build_default_tools(
         project_id=run.project_id, company_id=run.company_id, user=run.created_by,
+        source=context.source,
     )
 
     def touch_heartbeat():
@@ -263,6 +268,7 @@ def _build_engine(run, graph_json, token):
     tool_specs = {spec['name']: spec for spec in registry.specs()}
     return RuntimeEngine(
         graph_json, llm_call=llm_call, tool_call=tool_call, tool_specs=tool_specs,
+        context=context,
     )
 
 

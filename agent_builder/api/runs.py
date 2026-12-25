@@ -150,8 +150,16 @@ class RunListView(AgentBuilderAPIView):
                 issues=_issue('input', 'Ожидается JSON-объект.'),
             )
         version = _version_for_company(company, data)
+        context = data.get('context')
+        if 'context' in data and not isinstance(context, dict):
+            raise APIRequestError(
+                'context должен быть JSON-объектом.', code='invalid_request',
+                status=400,
+                issues=_issue('context', 'Ожидается JSON-объект.'),
+            )
         run = create_run(
             version, input=run_input, user=request.user, company=company,
+            context=context,
         )
         return Response({'run': run_summary(run)}, status=201)
 

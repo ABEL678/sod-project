@@ -73,12 +73,14 @@ class ValidateSerializer(serializers.Serializer):
 
 
 class RunCreateSerializer(serializers.Serializer):
-    """Создание запуска: ``graph_version`` или пара ``graph`` + ``version``, ``input``."""
+    """Создание запуска: ``graph_version`` или пара ``graph`` + ``version``,
+    ``input`` и необязательный контекст ``context`` (К7, волна 2.1A)."""
 
     graph_version = serializers.IntegerField(required=False)
     graph = serializers.IntegerField(required=False)
     version = serializers.IntegerField(required=False)
     input = serializers.JSONField(required=False, default=dict)
+    context = serializers.JSONField(required=False)
 
 
 class ResumeSerializer(serializers.Serializer):

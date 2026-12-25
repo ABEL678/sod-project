@@ -227,6 +227,10 @@ class Tool(ABC):
     dangerous: ClassVar[bool] = False
     requires_approval: ClassVar[bool] = False
     timeout_ms: ClassVar[int] = DEFAULT_TOOL_TIMEOUT_MS
+    #: Источники исполнения, которым доступен инструмент (К7, волна 2.1A):
+    #: ``None`` — нейтрален (доступен всем, в т.ч. ``sod``); ``('gip',)`` —
+    #: только запуски из ГИП-Ассистента (фильтрует реестр по source).
+    sources: ClassVar[tuple[str, ...] | None] = None
 
     def validate(self, arguments: Any) -> dict[str, Any]:
         """Провалидировать аргументы по ``input_schema`` (или поднять

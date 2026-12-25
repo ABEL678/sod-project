@@ -11,7 +11,10 @@ from django.test import TransactionTestCase
 
 from ai_checks.domain.models import LLMCallLog
 
-AB_LATEST = ('agent_builder', '0004_agentrun_trace_purged_at')
+AB_LATEST = (
+    'agent_builder',
+    '0005_agentrun_actor_external_id_agentrun_on_behalf_of_and_more',
+)
 AB_0001 = ('agent_builder', '0001_agentgraph_agentgraphversion')
 AI_LATEST = ('ai_checks', '0022_llmcalllog_purpose_agent_builder')
 AI_PREV = ('ai_checks', '0021_alter_llmcalllog_purpose_skill_step')
@@ -41,7 +44,7 @@ class AgentBuilderMigrationTests(TransactionTestCase):
 
     def test_up_down_reup_agent_builder(self):
         self.assertTrue(AB_TABLES <= self._tables())
-        self.assertEqual(len(self._applied('agent_builder')), 4)
+        self.assertEqual(len(self._applied('agent_builder')), 5)
 
         self._migrate([('agent_builder', None)])
         self.assertFalse(AB_TABLES & self._tables())
@@ -59,7 +62,7 @@ class AgentBuilderMigrationTests(TransactionTestCase):
 
         self._migrate([AB_LATEST])
         self.assertTrue(AB_TABLES <= self._tables())
-        self.assertEqual(len(self._applied('agent_builder')), 4)
+        self.assertEqual(len(self._applied('agent_builder')), 5)
 
     def test_ai_checks_purpose_migration_reversible(self):
         self.assertIn(AI_LATEST[1], self._applied('ai_checks'))

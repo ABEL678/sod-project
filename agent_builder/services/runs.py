@@ -11,6 +11,8 @@ from django.utils import timezone
 from agent_builder.domain.masking import mask_secrets
 from agent_builder.domain.runtime import (
     ACTIVE_STATUSES,
+    ExecutionContext,
+    ExecutionContextError,
     InvalidTransition,
     apply_human_decision,
     state_from_json,
@@ -22,6 +24,7 @@ from agent_builder.models import AgentGraphVersion, AgentRun
 
 from .errors import (
     HumanTimeoutError,
+    InvalidContextError,
     InvalidGraphError,
     InvalidRunStateError,
     RunNotFoundError,
@@ -61,7 +64,7 @@ def _enqueue_execute(run_id):
 
 
 def create_run(graph_version, input=None, *, user=None, company=None,
-               project=None, created_by=None):
+               project=None, created_by=None, context=None):
     """Создать запуск ``queued`` и поставить ``execute_run`` после коммита.
 
     * повторная валидация графа версии (``validate_graph``): ошибки →
@@ -72,7 +75,15 @@ def create_run(graph_version, input=None, *, user=None, company=None,
     * ``input`` сохраняется как есть (``None`` → ``{}``);
     * ``execute_run.delay(run.pk)`` ставится через ``transaction.on_commit``:
       при откате транзакции задача не ставится, при коммите — ровно один раз.
+    * ``context`` — контекст запуска (К7: ``source``, ``project_external_id``,
+      ``actor_external_id``, ``on_behalf_of``); ``None`` — внутренний запуск
+      СОД (``source='sod'``). Недопустимый контекст → :class:`InvalidContextError`
+      (422 ``validation_error``) без создания запуска.
     """
+    try:
+        execution_context = ExecutionContext.from_data(context)
+    except ExecutionContextError as exc:
+        raise InvalidContextError(str(exc)) from exc
     version = _graph_version(graph_version)
     graph = version.graph
     graph_company = graph.company
@@ -109,6 +120,10 @@ def create_run(graph_version, input=None, *, user=None, company=None,
             graph_version=version, company=owner, project=target_project,
             status=AgentRun.Status.QUEUED, input=run_input, state={},
             created_by=author,
+            source=execution_context.source,
+            project_external_id=execution_context.project_external_id,
+            actor_external_id=execution_context.actor_external_id,
+            on_behalf_of=execution_context.on_behalf_of,
         )
         run_id = run.pk
         transaction.on_commit(lambda: _enqueue_execute(run_id))

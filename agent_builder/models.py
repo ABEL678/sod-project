@@ -122,6 +122,12 @@ class AgentRun(models.Model):
         BUDGET_EXCEEDED = 'budget_exceeded', 'Бюджет исчерпан'
         GUARDRAIL_BLOCKED = 'guardrail_blocked', 'Ограждение сработало'
 
+    class Source(models.TextChoices):
+        """Источник запуска (К7, волна 2.1A): внутренний СОД или ГИП-Ассистент."""
+
+        SOD = 'sod', 'СОД'
+        GIP = 'gip', 'ГИП-Ассистент'
+
     graph_version = models.ForeignKey(
         AgentGraphVersion,
         on_delete=models.SET_NULL,
@@ -143,6 +149,30 @@ class AgentRun(models.Model):
         blank=True,
         related_name='agent_runs',
         verbose_name='Проект',
+    )
+    source = models.CharField(
+        max_length=8,
+        choices=Source.choices,
+        default=Source.SOD,
+        verbose_name='Источник запуска',
+    )
+    project_external_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        verbose_name='Внешний идентификатор проекта',
+    )
+    actor_external_id = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        verbose_name='Внешний инициатор',
+    )
+    on_behalf_of = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        verbose_name='Действие от имени',
     )
     status = models.CharField(
         max_length=24,
@@ -209,6 +239,17 @@ class AgentRun(models.Model):
 
     def __str__(self):
         return f'Запуск #{self.pk} ({self.status})'
+
+    def execution_context(self):
+        """Доменный контекст исполнения запуска (``ExecutionContext``)."""
+        from agent_builder.domain.runtime import ExecutionContext
+
+        return ExecutionContext(
+            source=self.source,
+            project_external_id=self.project_external_id,
+            actor_external_id=self.actor_external_id,
+            on_behalf_of=self.on_behalf_of,
+        )
 
 
 class AgentRunEvent(models.Model):
