@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { NODE_TYPES, SUPPORTED_SCHEMA_VERSION, isNodeType } from './constants';
+import {
+  GRAPH_MODES,
+  GRAPH_MODE_LABELS,
+  NODE_TYPES,
+  NODE_TYPE_LABELS,
+  SUPPORTED_SCHEMA_VERSION,
+  isGraphMode,
+  isNodeType,
+} from './constants';
 
 describe('schema/constants', () => {
   it('поддерживаемая версия схемы — 1', () => {
@@ -36,5 +44,31 @@ describe('schema/constants', () => {
     expect(isNodeType(null)).toBe(false);
     expect(isNodeType(1)).toBe(false);
     expect(isNodeType({ type: 'start' })).toBe(false);
+  });
+
+  it('режимы графа совпадают с GRAPH_MODES доменной схемы', () => {
+    expect([...GRAPH_MODES]).toEqual(['workflow', 'agent', 'multi-agent']);
+  });
+
+  it('isGraphMode принимает известный режим и отклоняет неизвестный', () => {
+    for (const mode of GRAPH_MODES) expect(isGraphMode(mode)).toBe(true);
+    expect(isGraphMode('chat')).toBe(false);
+    expect(isGraphMode('')).toBe(false);
+    expect(isGraphMode(undefined)).toBe(false);
+    expect(isGraphMode(null)).toBe(false);
+    expect(isGraphMode(1)).toBe(false);
+  });
+
+  it('подписи заданы для каждого типа узла и режима', () => {
+    for (const type of NODE_TYPES) {
+      expect(typeof NODE_TYPE_LABELS[type]).toBe('string');
+      expect(NODE_TYPE_LABELS[type].length).toBeGreaterThan(0);
+    }
+    expect(Object.keys(NODE_TYPE_LABELS).sort()).toEqual([...NODE_TYPES].sort());
+    for (const mode of GRAPH_MODES) {
+      expect(typeof GRAPH_MODE_LABELS[mode]).toBe('string');
+      expect(GRAPH_MODE_LABELS[mode].length).toBeGreaterThan(0);
+    }
+    expect(Object.keys(GRAPH_MODE_LABELS).sort()).toEqual([...GRAPH_MODES].sort());
   });
 });

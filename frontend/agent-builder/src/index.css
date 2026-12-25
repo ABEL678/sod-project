@@ -6,3 +6,8 @@
 .agent-builder {
   padding: 1rem;
 }
+
+/* Контейнер монтирования острова: резервирует высоту до отрисовки React. */
+.agent-builder-host {
+  min-height: 12rem;
+}
