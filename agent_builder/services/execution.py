@@ -47,6 +47,7 @@ from agent_builder.ports.tool import ToolResult
 from .audit import record_guardrail_audit
 from .events import append_events
 from .finalize import decimal_or_none, finalize_run
+from .hitl_approvals import resolve_run_approval
 from .spans import record_step_spans
 from .sweep import heartbeat_timeout_seconds
 
@@ -211,6 +212,9 @@ def _build_engine(run, graph_json, token):
     registry = build_default_tools(
         project_id=run.project_id, company_id=run.company_id, user=run.created_by,
         source=context.source,
+        project_external_id=context.project_external_id,
+        approval_provider=lambda: resolve_run_approval(run.pk),
+        run_id=run.pk,
     )
 
     def touch_heartbeat():

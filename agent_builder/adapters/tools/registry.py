@@ -22,10 +22,15 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from agent_builder.domain.runtime.context import SOURCE_SOD, tool_allowed_for_source
+from agent_builder.domain.runtime.context import (
+    SOURCE_GIP,
+    SOURCE_SOD,
+    tool_allowed_for_source,
+)
 from agent_builder.ports.tool import Tool
 
 from .calculator import CalculatorTool
+from .gip_tools import build_gip_tools
 from .http_request import HttpRequestTool
 from .search_project_documents import SearchProjectDocumentsTool
 
@@ -110,11 +115,19 @@ def build_default_tools(
     user: Any = None,
     extra_tools: Iterable[Tool] = (),
     source: str = SOURCE_SOD,
+    project_external_id: str | None = None,
+    approval_provider: Any = None,
+    run_id: int | None = None,
 ) -> ToolRegistry:
     """Реестр встроенных инструментов с контекстом запуска.
 
     ``source`` — источник исполнения (``sod`` | ``gip``): дополнительные
     инструменты с объявленным ``sources`` подключаются только при совпадении.
+    GIP-инструменты (``adapters/tools/gip_tools.py``) регистрируются только
+    при ``source='gip'``, включённой и настроенной интеграции и непустом
+    ``project_external_id`` из контекста запуска (fail-closed: иначе их нет
+    в реестре вовсе, сеть не вызывается). ``approval_provider`` и ``run_id``
+    передаются пишущим GIP-инструментам (approval_id и Idempotency-Key).
     """
     registry = ToolRegistry([
         CalculatorTool(),
@@ -128,6 +141,15 @@ def build_default_tools(
     for tool in extra_tools:
         if tool_allowed_for_source(tool, source):
             registry.register(tool)
+    if source == SOURCE_GIP:
+        gip_tools = build_gip_tools(
+            project_external_id=project_external_id,
+            approval_provider=approval_provider,
+            run_id=run_id,
+        )
+        for tool in gip_tools:
+            if tool.name not in registry:
+                registry.register(tool)
     return registry.for_source(source)
 
 
@@ -138,6 +160,9 @@ def get_tool(
     company_id: int | None = None,
     user: Any = None,
     source: str = SOURCE_SOD,
+    project_external_id: str | None = None,
+    approval_provider: Any = None,
+    run_id: int | None = None,
 ) -> Tool:
     """Встроенный инструмент по имени (``ValueError`` для неизвестного)."""
     return build_default_tools(
@@ -145,4 +170,7 @@ def get_tool(
         company_id=company_id,
         user=user,
         source=source,
+        project_external_id=project_external_id,
+        approval_provider=approval_provider,
+        run_id=run_id,
     ).require(name)

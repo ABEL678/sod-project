@@ -402,6 +402,42 @@ AGENT_BUILDER_HUMAN_TIMEOUT_SECONDS = env_int(
 AGENT_BUILDER_TRACE_RETENTION_DAYS = env_int(
     'AGENT_BUILDER_TRACE_RETENTION_DAYS', 30,
 )
+# Конструктор ИИ-агентов + GIP-Ассистент (волна 2.3, задачи 4.3–4.6):
+# инструменты GIP для запусков с context.source='gip' — сервисный gateway
+# GIP /api/agent-gateway/agent-tools/*. Fail-closed: флаг выключен, пуст
+# базовый URL или пуст сервисный токен → инструменты GIP не регистрируются
+# и сеть не вызывается. Токен — только секрет окружения деплоя, не .env;
+# не логируется и не попадает в трассы/аудит.
+AGENT_BUILDER_GIP_ENABLED = env_bool('AGENT_BUILDER_GIP_ENABLED', False)
+# Корень API GIP (например, http://gip-backend:8000); путь gateway
+# /api/agent-gateway/agent-tools добавляет адаптер. Только http(s), без
+# userinfo/query/fragment.
+AGENT_BUILDER_GIP_BASE_URL = os.environ.get(
+    'AGENT_BUILDER_GIP_BASE_URL', '',
+).strip()
+# Сервисный JWT HS256 GIP (iss=gip-assistant, aud=gip-backend, jti в
+# реестре gateway_service_tokens), Bearer.
+AGENT_BUILDER_GIP_TOKEN = os.environ.get(
+    'AGENT_BUILDER_GIP_TOKEN', '',
+).strip()
+# Ожидаемые scopes сервисного токена (CSV); пусто → ни один инструмент
+# GIP не разрешён (preflight до сети). По умолчанию — все четыре по
+# контракту gateway.
+AGENT_BUILDER_GIP_SCOPES = env_list(
+    'AGENT_BUILDER_GIP_SCOPES',
+    (
+        'agent-tools:project:read',
+        'agent-tools:tasks:read',
+        'agent-tools:tasks:write',
+        'agent-tools:rfi:read',
+    ),
+)
+# Таймаут одной попытки вызова инструмента GIP (мс). Ретраи — только у
+# чтения (idempotent=True) и по политике рантайма (retries узла/графа,
+# экспоненциальный бэкофф); запись не ретраится.
+AGENT_BUILDER_GIP_TIMEOUT_MS = env_int(
+    'AGENT_BUILDER_GIP_TIMEOUT_MS', 10000,
+)
 
 # S3 Data Lake (ГИП-Ассистент) — MinIO (dev) / Cloud.ru (prod)
 # docs/S3_SYNC_PLAN.md, docs/S3_MAPPING_EXPORT_PLAN.md

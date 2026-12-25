@@ -51,6 +51,8 @@
 - ``http_error`` — ответ HTTP со статусом >= 400;
 - ``tool_unavailable`` — инструмент недоступен (нет сервиса/конфигурации:
   RAG-поиск, эмбеддинги и т. п.);
+- ``approval_required`` — пишущему инструменту нужно зафиксированное
+  решение человека ``approve`` в этом запуске (запрос не выполнялся);
 - ``tool_error`` — прочая ошибка инструмента;
 - ``invalid_expression``, ``division_by_zero``, ``value_too_large``,
   ``calculation_error`` — ошибки вычислителя ``calculator``.
@@ -90,6 +92,7 @@ from typing import Any, ClassVar
 
 __all__ = [
     'DEFAULT_TOOL_TIMEOUT_MS',
+    'ERROR_APPROVAL_REQUIRED',
     'ERROR_CALCULATION',
     'ERROR_DIVISION_BY_ZERO',
     'ERROR_HTTP_STATUS',
@@ -112,6 +115,7 @@ __all__ = [
 DEFAULT_TOOL_TIMEOUT_MS = 60_000
 
 ERROR_INVALID_ARGUMENTS = 'invalid_arguments'
+ERROR_APPROVAL_REQUIRED = 'approval_required'
 ERROR_URL_NOT_ALLOWED = 'url_not_allowed'
 ERROR_TIMEOUT = 'timeout'
 ERROR_NETWORK = 'network_error'
