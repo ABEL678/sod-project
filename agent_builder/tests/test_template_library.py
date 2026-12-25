@@ -21,7 +21,7 @@ from agent_builder.domain.validation import validate_graph
 TEMPLATES_DIR = (
     Path(__file__).resolve().parents[2]
     / 'frontend'
-    / 'agent-builder'
+    / 'agent-builder-editor'
     / 'src'
     / 'templates'
     / 'data'

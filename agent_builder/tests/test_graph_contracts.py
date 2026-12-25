@@ -3,7 +3,7 @@
 Общие фикстуры ``agent_builder/contracts/graphs/*.json`` и описание контракта
 ``agent_builder/contracts/graph_contract.json`` читают оба стека: Django
 (этот модуль — normalize/validate, полнота контракта, canonical-форма) и
-фронтенд (``frontend/agent-builder/src/graph/contract.test.ts`` — TS-типы
+фронтенд (``frontend/agent-builder-editor/src/graph/contract.test.ts`` — TS-типы
 ``GraphJson``/``EditorGraphNode`` и type-guard ``contract.ts``). Расхождение
 TS-типов с доменной схемой ломает один из тестов.
 """

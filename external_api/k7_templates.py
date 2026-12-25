@@ -1,7 +1,7 @@
 """Встроенные шаблоны графов для К7 ``GET templates/`` (волна 2.1B).
 
 Единственный источник данных — библиотека шаблонов острова
-``frontend/agent-builder/src/templates/data/*.json`` (её же проверяет
+``frontend/agent-builder-editor/src/templates/data/*.json`` (её же проверяет
 ``agent_builder/tests/test_template_library.py``). Сервер читает файлы на
 чтении и отдаёт их как глобальные шаблоны (``builtin: true``); моделей
 «шаблон компании» в СОД нет — собственных шаблонов компании токена
@@ -22,7 +22,7 @@ __all__ = ['builtin_templates']
 logger = logging.getLogger(__name__)
 
 _TEMPLATES_DIR = (
-    Path(settings.BASE_DIR) / 'frontend' / 'agent-builder' / 'src' / 'templates' / 'data'
+    Path(settings.BASE_DIR) / 'frontend' / 'agent-builder-editor' / 'src' / 'templates' / 'data'
 )
 
 
