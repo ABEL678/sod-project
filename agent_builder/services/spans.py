@@ -1,10 +1,18 @@
-"""Базовые ``AgentTraceSpan`` по событиям шага (шаг 5.11; углубит волна 8).
+"""Спаны ``AgentTraceSpan`` по событиям шага (шаг 5.11, волна 8 шаги 8.2–8.3).
 
 Спаны пишутся в той же транзакции, что события и чекпоинт шага. Тексты
 промптов и ответы LLM не сохраняются (только модель/токены/длительность);
 метаданные инструментов, ограждений и человека маскируются ``mask_secrets``
-и ограничиваются по длине. Родитель — спан узла (``kind='node'``) этого шага,
-дети — спаны LLM, инструментов, ограждений и человека.
+и ограничиваются по длине.
+
+Иерархия: спан узла (``kind='node'``) открывается событием ``node.started``
+и закрывается ``node.finished`` (статус, длительность, ``ended_at``). Если
+узел работает в несколько шагов (цикл agent: LLM-вызовы и инструменты разных
+шагов до ``node.finished``), его спан остаётся открытым между шагами, и все
+LLM/инструментальные спаны этих шагов вкладываются в него как в родителя.
+Узел, который не завершился к паузе (human-in-the-loop), остаётся открытым
+спаном с ``ended_at=None``. Спаны LLM, инструментов, ограждений и человека —
+дети спана своего узла.
 """
 
 from __future__ import annotations
@@ -34,47 +42,40 @@ def _safe(value):
     return mask_secrets(value, max_length=META_TEXT_LIMIT)
 
 
+def _latest_node_span(run, node_id):
+    return (
+        AgentTraceSpan.objects.filter(
+            run=run, node_id=node_id[:120], kind='node', parent__isnull=True,
+        ).order_by('-pk').first()
+    )
+
+
+def _open_step_node_span(run, node_id):
+    """Открытый (не закрытый) спан узла из предыдущего шага, если есть."""
+    return (
+        AgentTraceSpan.objects.filter(
+            run=run, node_id=node_id[:120], kind='node',
+            parent__isnull=True, ended_at__isnull=True,
+        ).order_by('-pk').first()
+    )
+
+
 def record_step_spans(run, events, now):
-    """Создать базовые спаны по событиям шага; вернуть список созданных."""
+    """Создать/закрыть спаны по событиям шага; вернуть список затронутых."""
     events = [item for item in (events or ()) if isinstance(item, dict)]
     created = []
     node_spans = {}
+    parent_cache = {}
     node_finished = []
-    for event in events:
-        if event.get('type') != 'node.finished':
-            continue
-        node_id = str(event.get('node_id') or '')
-        payload = event.get('payload') or {}
-        duration = _int(payload.get('duration_ms'))
-        node_type = str(payload.get('node_type') or '')
-        span = AgentTraceSpan.objects.create(
-            run=run, parent=None, node_id=node_id[:120], kind='node',
-            name=(node_type or node_id or 'node')[:255],
-            status=_status(payload.get('status')),
-            started_at=now - timedelta(milliseconds=duration), ended_at=now,
-            duration_ms=duration,
-            meta={
-                'node_type': node_type,
-                'node_status': str(payload.get('status') or ''),
-            },
-        )
-        node_spans[node_id] = span
-        node_finished.append((node_id, payload, duration))
-        created.append(span)
     tool_args = {}
     llm_spanned = set()
-    parent_cache = {}
 
     def _parent(node_id):
         if node_id in node_spans:
             return node_spans[node_id]
         if node_id in parent_cache:
             return parent_cache[node_id]
-        previous = (
-            AgentTraceSpan.objects.filter(
-                run=run, node_id=node_id[:120], kind='node', parent__isnull=True,
-            ).order_by('-pk').first()
-        )
+        previous = _latest_node_span(run, node_id)
         parent_cache[node_id] = previous
         return previous
 
@@ -82,14 +83,54 @@ def record_step_spans(run, events, now):
         etype = event.get('type')
         node_id = str(event.get('node_id') or '')
         payload = event.get('payload') or {}
-        parent = _parent(node_id)
-        if etype == 'tool.called':
+        if etype == 'node.started':
+            ntype = str(payload.get('node_type') or '')
+            span = AgentTraceSpan.objects.create(
+                run=run, parent=None, node_id=node_id[:120], kind='node',
+                name=(ntype or node_id or 'node')[:255], status='ok',
+                started_at=now, ended_at=None, duration_ms=None,
+                meta={'node_type': ntype, 'node_status': ''},
+            )
+            node_spans[node_id] = span
+            parent_cache[node_id] = span
+            created.append(span)
+        elif etype == 'node.finished':
+            duration = _int(payload.get('duration_ms'))
+            ntype = str(payload.get('node_type') or '')
+            status = _status(payload.get('status'))
+            node_status = str(payload.get('status') or '')
+            span = node_spans.get(node_id)
+            if span is None:
+                span = _open_step_node_span(run, node_id)
+            if span is None:
+                span = AgentTraceSpan.objects.create(
+                    run=run, parent=None, node_id=node_id[:120], kind='node',
+                    name=(ntype or node_id or 'node')[:255], status=status,
+                    started_at=now - timedelta(milliseconds=duration),
+                    ended_at=now, duration_ms=duration,
+                    meta={'node_type': ntype, 'node_status': node_status},
+                )
+                created.append(span)
+            else:
+                previous_meta = span.meta if isinstance(span.meta, dict) else {}
+                span.status = status
+                span.ended_at = now
+                span.duration_ms = duration
+                span.meta = {
+                    'node_type': ntype or str(previous_meta.get('node_type') or ''),
+                    'node_status': node_status,
+                }
+                span.save(update_fields=['status', 'ended_at', 'duration_ms', 'meta'])
+            node_spans[node_id] = span
+            parent_cache[node_id] = span
+            node_finished.append((node_id, payload, duration))
+        elif etype == 'tool.called':
             tool_args[node_id] = payload.get('arguments')
         elif etype == 'tool.result':
             duration = _int(payload.get('duration_ms'))
             span = AgentTraceSpan.objects.create(
-                run=run, parent=parent, node_id=node_id[:120], kind='tool',
-                name=str(payload.get('tool_name') or 'tool')[:255],
+                run=run, parent=_parent(node_id), node_id=node_id[:120],
+                kind='tool', name=str(payload.get('tool_name') or 'tool')[:255],
                 status='ok' if payload.get('ok') else 'error',
                 started_at=now - timedelta(milliseconds=duration), ended_at=now,
                 duration_ms=duration,
@@ -106,8 +147,8 @@ def record_step_spans(run, events, now):
         elif etype == 'token.usage':
             duration = _int(payload.get('duration_ms'))
             span = AgentTraceSpan.objects.create(
-                run=run, parent=parent, node_id=node_id[:120], kind='llm',
-                name='llm', status='ok',
+                run=run, parent=_parent(node_id), node_id=node_id[:120],
+                kind='llm', name='llm', status='ok',
                 started_at=now - timedelta(milliseconds=duration), ended_at=now,
                 duration_ms=duration,
                 model=str(payload.get('model') or '')[:100],
@@ -122,7 +163,7 @@ def record_step_spans(run, events, now):
             created.append(span)
         elif etype == 'guardrail.triggered':
             span = AgentTraceSpan.objects.create(
-                run=run, parent=parent, node_id=node_id[:120],
+                run=run, parent=_parent(node_id), node_id=node_id[:120],
                 kind='guardrail', name='guardrail', status='error',
                 started_at=now, ended_at=now, duration_ms=0,
                 meta=_safe({
@@ -136,7 +177,7 @@ def record_step_spans(run, events, now):
             created.append(span)
         elif etype == 'human.requested':
             span = AgentTraceSpan.objects.create(
-                run=run, parent=parent, node_id=node_id[:120],
+                run=run, parent=_parent(node_id), node_id=node_id[:120],
                 kind='human', name='human.requested', status='ok',
                 started_at=now, ended_at=now, duration_ms=0,
                 meta=_safe({
