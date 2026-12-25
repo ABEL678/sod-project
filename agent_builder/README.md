@@ -1295,6 +1295,17 @@ OK. Не покрыто автотестами: реальный браузер 
 
 **Состав CI.** `.github/workflows/agent-builder-frontend.yml` (workflow «Agent Builder Frontend», job `frontend`, `ubuntu-latest`, timeout 20 мин, `working-directory: frontend/agent-builder`, только Node): `actions/checkout@v4` → `actions/setup-node@v4` (Node 24 по `.nvmrc`, кэш npm) → `npm ci` → `npm run lint` → `npm run typecheck` → `npm test` → `npm run build` → `npm run size` → `test -f ../../static/agent_builder/manifest.json` → `npx playwright install --with-deps chromium` → `npm run test:e2e`. Триггеры — push в `main`/`p2`/`feat/**`/`fix/**`/`docs/**`/`chore/**`/`refactor/**` и `pull_request` по paths `frontend/agent-builder/**` и самого workflow. Django и полный suite в этом workflow не запускаются; существующий `tests.yml` не изменялся. Реальный прогон на GitHub на момент шага 7.16 не выполнялся (пуша не было) — все шаги воспроизведены локально.
 
+## Страж границы React-острова и генерируемых ассетов (волна 7, шаг 7.17)
+
+`agent_builder/tests/test_react_island_boundary.py` (Django `SimpleTestCase`, без БД/сети) — тест-страж правила AGENTS.md v1.7 / ADR 0001 «React/JSX только в `frontend/agent-builder/`». Сканируются видимые git файлы (отслеживаемые + неотслеживаемые без ignored), кроме острова:
+
+- `package.json` вне острова: в `dependencies`/`devDependencies`/`peerDependencies`/`optionalDependencies` нет `react`, `react-dom`, `@xyflow/react`, `next`, `preact`, производных `react-*`, `@xyflow/*`, `@types/react*`, `@testing-library/react*`;
+- исходники `.js/.jsx/.ts/.tsx/.mjs/.cjs/.mts/.cts` вне острова: нет статических `import`/`export … from`, динамических `import()`, `require()`/`require.resolve()`, `importScripts()` React-пакетов и URL с `react`/`preact`/`xyflow`; файлы `.jsx`/`.tsx` вне острова — нарушение сами по себе; комментарии и обычные строковые литералы не флагуются;
+- шаблоны `.html/.htm` вне острова: нет `<script src=…react…>`, инлайновых импортов React и `importmap` с React-пакетом; `{% vite_asset %}` в `editor.html`/`stub.html` нарушением не считается;
+- `static/agent_builder/` не отслеживается git (`git ls-files` пуст), строка `static/agent_builder/` есть в `.gitignore`, `git check-ignore static/agent_builder/manifest.json` подтверждает игнорирование манифеста.
+
+Само-проверка в том же модуле доказывает, что детектор падает на синтетическом `import React from 'react'` в `static/js/evil.jsx`: файл создаётся во временном каталоге `%TEMP%` (реальные файлы не редактируются), сканер возвращает нарушение «JSX/TSX-файл вне острова» и «импорт react». Негативы (комментарии, строки, относительные импорты `./react-utils`) — чисто. Запуск: `.venv\Scripts\python.exe manage.py test agent_builder.tests.test_react_island_boundary --parallel 4 --verbosity=1`.
+
 ## Документы
 
 - ADR о React-острове: `docs/adr/0001-react-island-agent-builder.md`
