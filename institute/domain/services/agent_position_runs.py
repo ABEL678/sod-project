@@ -136,6 +136,10 @@ def resolve_position_run_context(position, project, *, section_code=None,
                 'step_id': step.step_id,
                 'prompt_ref': step.prompt_ref,
                 'description': (step.description or '').strip(),
+                'tools': [
+                    str(name).strip() for name in (step.tools or ())
+                    if str(name or '').strip()
+                ],
             }
             for step in skill.steps.all()
             if step.kind == 'llm'
@@ -152,6 +156,7 @@ def resolve_position_run_context(position, project, *, section_code=None,
             'skill_status': skill.status,
             'grant_id': grant.pk,
             'prompt_refs': [step['prompt_ref'] for step in steps],
+            'tools': sorted({name for step in steps for name in step['tools']}),
             'description': (skill.description or '').strip(),
             'steps': steps,
         })

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from institute.domain import agent_registry
 from institute.domain import agent_skills as matrix
+from institute.domain import agent_tools
 from institute.domain.models import Position, Skill, SkillGrant
 
 ORIGIN_LABELS = {
@@ -168,9 +169,12 @@ def _grant_row(grant: SkillGrant) -> dict:
     }
 
 
-def _policy(position: Position | None) -> dict:
+def _policy(position: Position | None, position_code: str = '') -> dict:
     """Политика должности: факт из БД, иначе — проект v2 (ждёт владельца)."""
     if position is not None:
+        allowed, ignored = agent_tools.effective_tools(
+            position.code, list(position.tools or ()),
+        )
         return {
             'source': 'registry',
             'source_label': 'реестр БД (факт)',
@@ -179,7 +183,8 @@ def _policy(position: Position | None) -> dict:
             'task_cost_limit': position.task_cost_limit,
             'task_time_limit_seconds': position.task_time_limit_seconds,
             'parallel_tasks': position.parallel_tasks,
-            'tools': list(position.tools or ()),
+            'tools': list(allowed),
+            'tools_ignored': [dict(item) for item in ignored],
             'propose_artifacts': list(position.propose_artifacts or ()),
             'proposal': False,
         }
@@ -191,7 +196,8 @@ def _policy(position: Position | None) -> dict:
         'task_cost_limit': agent_registry.PROPOSAL_TASK_COST_LIMIT,
         'task_time_limit_seconds': agent_registry.PROPOSAL_TASK_TIME_LIMIT_SECONDS,
         'parallel_tasks': agent_registry.PROPOSAL_PARALLEL_TASKS,
-        'tools': list(agent_registry.PROPOSAL_TOOLS),
+        'tools': list(agent_tools.POSITION_TOOLS.get(position_code, ())),
+        'tools_ignored': [],
         'propose_artifacts': list(agent_registry.PROPOSAL_ARTIFACTS),
         'proposal': True,
     }
@@ -275,6 +281,6 @@ def build_detail(position_code: str) -> dict | None:
         'grants': grants,
         'active_grants': [row for row in grants if row['status'] == 'active'],
         'attestation_history': grants,
-        'policy': _policy(position),
+        'policy': _policy(position, spec.code),
         'position_pk': position.pk if position is not None else None,
     }

@@ -91,6 +91,13 @@
                         Инструменты:
                         {% if policy.tools %}<code>{{ policy.tools|join:"</code>, <code>" }}</code>{% else %}<span class="text-muted">не выданы (fail-closed — доступ закрыт)</span>{% endif %}
                     </div>
+                    {% if policy.tools_ignored %}
+                    <div class="mb-1" data-role="agent-detail-policy-tools-ignored">
+                        <span class="text-muted">Объявлены в реестре, но не выданы (fail-closed):</span>
+                        {% for item in policy.tools_ignored %}<code>{{ item.name }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}
+                        <span class="text-muted">— адаптер отсутствует или имя вне минимального allowlist должности</span>
+                    </div>
+                    {% endif %}
                     <div class="mb-1">
                         Полномочия «предлагать артефакты»:
                         {% if policy.propose_artifacts %}<code>{{ policy.propose_artifacts|join:"</code>, <code>" }}</code>{% else %}<span class="text-muted">не выданы (fail-closed)</span>{% endif %}

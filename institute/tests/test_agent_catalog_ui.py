@@ -374,6 +374,10 @@ class AgentDetailTests(AgentCatalogBase):
         html = self.get_detail('architect')
         self.assertIn('реестр БД (факт)', html)
         self.assertIn('GigaChat-2-Max', html)
+        # Волна 4 (fail-closed): объявленный в БД mcp-sod.read не выдаётся —
+        # адаптера нет; показывается как отклонённый, доступ закрыт.
+        self.assertIn('не выданы (fail-closed — доступ закрыт)', html)
+        self.assertIn('data-role="agent-detail-policy-tools-ignored"', html)
         self.assertIn('<code>mcp-sod.read</code>', html)
         # не-администратор не видит ссылок управления
         self.assertNotIn('data-role="agent-detail-manage"', html)

@@ -175,10 +175,12 @@ class PositionPromptAuditTests(PositionRunBase):
 
 
 class PositionToolsTests(PositionRunBase):
-    def _tool_run(self, tools):
+    def _tool_run(self, tools, tool_name='calc'):
         self.position.tools = list(tools)
         self.position.save(update_fields=['tools'])
-        graph, run = self.bound_run(graph_tool('calc', settings=valid_settings()))
+        graph, run = self.bound_run(
+            graph_tool(tool_name, settings=valid_settings()),
+        )
         self.tool = FakeTool()
         return run
 
@@ -199,7 +201,10 @@ class PositionToolsTests(PositionRunBase):
         self.assertEqual(denied.first().details['tool_name'], 'calc')
 
     def test_allowlisted_tool_is_called(self):
-        run = self._tool_run(['calc'])
+        # Волна 4: allowlist должности дополнительно сужается минимальным
+        # набором должности (архитектору разрешён только поиск по проекту).
+        run = self._tool_run(['search_project_documents'], 'search_project_documents')
+        self.tool.name = 'search_project_documents'
         with patch('agent_builder.services.execution.build_default_tools',
                    return_value=registry_with(self.tool)):
             result = execute_run(run.pk)
@@ -209,6 +214,30 @@ class PositionToolsTests(PositionRunBase):
         self.assertTrue(tool_results[0]['ok'])
         self.assertFalse(
             AgentAuditLog.objects.filter(run=result, action='position.tool_denied').exists()
+        )
+
+    def test_declared_tool_outside_minimal_allowlist_is_denied(self):
+        # Волна 4: имя, объявленное в Position.tools, но не входящее в
+        # минимальный allowlist должности, не выдаётся (fail-closed).
+        run = self._tool_run(['calc'])
+        with patch('agent_builder.services.execution.build_default_tools',
+                   return_value=registry_with(self.tool)):
+            result = execute_run(run.pk)
+        self.assertEqual(result.status, 'succeeded')
+        self.assertEqual(self.tool.calls, [])
+        tool_results = result.state.get('tool_results') or []
+        self.assertTrue(tool_results)
+        self.assertEqual(tool_results[0]['error_code'], 'tool_not_allowed')
+        granted = AgentAuditLog.objects.get(
+            run=result, action='position.tools_granted',
+        )
+        self.assertEqual(granted.details['allowed_tools'], [])
+        self.assertEqual(
+            granted.details['ignored_tools'][0]['name'], 'calc',
+        )
+        # «calc» — не адаптер рантайма, поэтому причина adapter_absent (fail-closed)
+        self.assertEqual(
+            granted.details['ignored_tools'][0]['reason'], 'adapter_absent',
         )
 
 

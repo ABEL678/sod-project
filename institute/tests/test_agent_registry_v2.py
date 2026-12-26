@@ -69,8 +69,13 @@ class RegistryDocumentTests(SimpleTestCase):
         self.assertEqual(origins, {
             'new': 12, 'merged': 3, 'renamed': 1,
         })
+        from institute.domain import agent_tools
+
         for entry in doc['positions']:
-            self.assertEqual(entry['tools'], [])
+            self.assertEqual(
+                entry['tools'],
+                list(agent_tools.POSITION_TOOLS[entry['code']]),
+            )
             self.assertEqual(entry['propose_artifacts'], [])
             self.assertEqual(
                 entry['primary_model'], agent_registry.PROPOSAL_PRIMARY_MODEL,
@@ -124,7 +129,8 @@ class RegistryDocumentTests(SimpleTestCase):
             self.assertEqual(entry['eval_ref'], '')
             self.assertIn(entry['code'], matrix.SKILL_BY_CODE)
             self.assertTrue(entry['owner'].strip())
-            self.assertIn('заготовка', entry['steps'][0]['description'].lower())
+            self.assertIn('черновик', entry['steps'][0]['description'].lower())
+            self.assertIn('владельца-человека', entry['steps'][0]['description'].lower())
             self.assertEqual(
                 entry['steps'][0]['prompt_ref'], f"{entry['code']}/s1-v1",
             )

@@ -24,6 +24,8 @@ from decimal import Decimal, InvalidOperation
 __all__ = [
     'ALLOWLIST_EMPTY_DIAGNOSTIC',
     'normalize_allowlist',
+    'narrow_by_skill_steps',
+    'effective_tools',
     'effective_limits',
     'apply_position_policy',
 ]
@@ -43,6 +45,35 @@ def normalize_allowlist(tools) -> tuple[str, ...]:
         if name and name not in result:
             result.append(name)
     return tuple(result)
+
+
+def narrow_by_skill_steps(allowlist, skill_step_tools=()) -> tuple[str, ...]:
+    """Сузить allowlist должности инструментами шагов навыков (волна 4).
+
+    Инструменты ``SkillStep.tools`` могут только сузить allowlist должности
+    (пересечение), но не расширить его: имя шага, которого нет в allowlist
+    должности, отбрасывается. Пустой перечень шагов — allowlist без изменений.
+    """
+    base = normalize_allowlist(allowlist)
+    declared = normalize_allowlist(skill_step_tools)
+    if not declared:
+        return base
+    declared_set = set(declared)
+    return tuple(name for name in base if name in declared_set)
+
+
+def effective_tools(position_code, declared_tools, skill_step_tools=()):
+    """Фактический allowlist должности (волна 4): политика ∩ шаги навыков.
+
+    Возвращает ``(allowed, ignored, declared_step_tools)``; ``ignored`` —
+    имена, отброшенные политикой должности (fail-closed, без секретов).
+    """
+    from institute.domain.agent_tools import effective_tools as policy_tools
+
+    allowed, ignored = policy_tools(position_code, declared_tools)
+    declared_steps = normalize_allowlist(skill_step_tools)
+    narrowed = narrow_by_skill_steps(allowed, declared_steps)
+    return narrowed, ignored, declared_steps
 
 
 def _cost(value):
@@ -84,6 +115,8 @@ def apply_position_policy(
     tools_allowlist=(),
     cost_limit=None,
     time_limit_seconds=None,
+    primary_model: str = '',
+    fallback_model: str = '',
 ) -> dict:
     """Вернуть ``{'graph': новый graph_json, 'limits': {...}, 'tools': [...]}``.
 
@@ -103,6 +136,13 @@ def apply_position_policy(
         if block:
             role = str(data.get('system_prompt') or '').strip()
             data['system_prompt'] = f'{role}\n\n{block}' if role else block
+        # Волна 4: модель должности подставляется только если узел не задаёт
+        # модель явно; fallback в рантайме agent_builder не поддерживается —
+        # остаётся политикой должности (см. справку, ограничения).
+        if not str(data.get('model') or '').strip():
+            model = str(primary_model or fallback_model or '').strip()
+            if model:
+                data['model'] = model
         if graph.get('mode') in ('agent', 'multi-agent') and isinstance(
             data.get('tools'), (list, tuple)
         ):

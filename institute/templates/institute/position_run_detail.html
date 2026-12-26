@@ -1,0 +1,119 @@
+{% extends 'storage/base.html' %}
+{% block title %}Трасса запуска #{{ run.id }} — Наблюдаемость — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Трасса запуска должности" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Трасса запуска #{{ run.id }}: должность → навык → промпт → инструмент</h1>
+            <div class="small text-muted">Только имена, ids, хеши/ссылки и метрики: без сырых промптов, ответов и секретов. Только чтение.</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:position_runs' %}" class="btn btn-sm btn-outline-secondary">← Запуски должностей</a>
+            <a href="{% url 'agent_builder:run-detail' run.id %}" class="btn btn-sm btn-outline-secondary">Запуск в конструкторе</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-body">
+            <div class="row g-3 small">
+                <div class="col-md-3"><div class="text-muted">Должность</div><div class="fw-semibold">{{ run.position_title|default:"—" }} <span class="text-muted">({{ run.position_code|default:"—" }})</span></div></div>
+                <div class="col-md-3"><div class="text-muted">Статус</div><div><span class="cde-chip">{{ run.status_label }}</span>{% if run.error_code %} <span class="text-danger">{{ run.error_code }}</span>{% endif %}</div></div>
+                <div class="col-md-3"><div class="text-muted">Проект / граф</div><div>{{ run.project_code|default:"—" }} · {{ run.graph_name|default:"—" }}</div></div>
+                <div class="col-md-3"><div class="text-muted">Создан</div><div>{{ run.created_at|date:"d.m.Y H:i:s" }}</div></div>
+                <div class="col-md-3"><div class="text-muted">Токены (вход / выход)</div><div class="cde-tnum">{{ run.tokens_in }} / {{ run.tokens_out }}</div></div>
+                <div class="col-md-3"><div class="text-muted">Стоимость</div><div class="cde-tnum">{% if run.cost_status == 'unknown' %}<span class="text-warning-emphasis">{{ run.cost_display }}</span> (cost_estimate не задан){% else %}{{ run.cost_display }}{% endif %}</div></div>
+                <div class="col-md-3"><div class="text-muted">Латентность</div><div class="cde-tnum">{% if run.latency_ms is not None %}{{ run.latency_ms }} мс{% else %}—{% endif %}</div></div>
+                <div class="col-md-3"><div class="text-muted">Стадия / разделы</div><div>{{ context.stage|default:"—" }} · {{ context.section_codes|join:", "|default:"—" }}</div></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold">Должность → навыки → промпты</div>
+        {% if context.skills %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr><th>Навык</th><th>Функция</th><th>Дисциплина</th><th>Skill v / grant</th><th>prompt_ref</th></tr></thead>
+                <tbody>
+                {% for skill in context.skills %}
+                    <tr>
+                        <td><code>{{ skill.code }}</code> <span class="small text-muted">{{ skill.title }}</span></td>
+                        <td>{{ skill.function }}</td>
+                        <td>{{ skill.discipline }}</td>
+                        <td class="cde-tnum">v{{ skill.skill_version }} / #{{ skill.grant_id }}</td>
+                        <td class="small">{% for ref in skill.prompt_refs %}<code>{{ ref }}</code>{% if not forloop.last %}<br>{% endif %}{% empty %}—{% endfor %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-muted small">Событие position.context не записано (запуск без контекста должности или до исполнения).</div>
+        {% endif %}
+        <div class="card-body border-top small">
+            <div><span class="text-muted">Дисциплины:</span> {{ context.disciplines|join:", "|default:"—" }}</div>
+            <div><span class="text-muted">Allowlist инструментов должности:</span> {% for name in context.tools_allowlist %}<code>{{ name }}</code>{% if not forloop.last %}, {% endif %}{% empty %}— (fail-closed: доступ к инструментам закрыт){% endfor %}</div>
+            {% if context.tools_ignored %}
+            <div><span class="text-muted">Отброшено политикой (fail-closed):</span> {% for item in context.tools_ignored %}<code>{{ item.name }}</code> — {{ item.reason }}{% if not forloop.last %}; {% endif %}{% endfor %}</div>
+            {% endif %}
+            {% if context.limits %}<div><span class="text-muted">Лимиты:</span> timeout_ms={{ context.limits.timeout_ms|default:"—" }}, max_cost={{ context.limits.max_cost|default:"—" }}</div>{% endif %}
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold">Спаны трассы (узлы, LLM, инструменты, ограждения, человек)</div>
+        {% if trace.spans %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr><th>Вид</th><th>Узел</th><th>Название</th><th>Статус</th><th>Модель</th><th class="text-end">Длительность</th><th class="text-end">Токены вх/вых</th></tr></thead>
+                <tbody>
+                {% for span in trace.spans %}
+                    <tr>
+                        <td><span class="cde-chip">{{ span.kind }}</span></td>
+                        <td class="small"><code>{{ span.node_id|default:"—" }}</code></td>
+                        <td class="small">{{ span.name }}</td>
+                        <td>{{ span.status }}</td>
+                        <td class="small">{{ span.model|default:"—" }}</td>
+                        <td class="text-end cde-tnum">{% if span.duration_ms is not None %}{{ span.duration_ms }} мс{% else %}—{% endif %}</td>
+                        <td class="text-end cde-tnum">{{ span.tokens_in }} / {{ span.tokens_out }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-muted small">Спанов нет (трасса не записана или очищена ретеншеном).</div>
+        {% endif %}
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold">Журнал аудита запуска (whitelisted-поля)</div>
+        {% if trace.audit %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light"><tr><th>Время</th><th>Действие</th><th>Детали</th></tr></thead>
+                <tbody>
+                {% for entry in trace.audit %}
+                    <tr>
+                        <td class="small">{{ entry.created_at|date:"d.m.Y H:i:s" }}</td>
+                        <td><code>{{ entry.action }}</code></td>
+                        <td class="small">
+                            {% if 'allowed_tools' in entry.details %}выдано: {{ entry.details.allowed_tools|join:", "|default:"—" }}{% endif %}
+                            {% for item in entry.details.ignored_tools %} · отброшено: {{ item.name }} ({{ item.reason }}){% endfor %}
+                            {% if entry.details.tool_name %}инструмент: {{ entry.details.tool_name }} · узел: {{ entry.details.node_id|default:"—" }} · причина: {{ entry.details.reason }}{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-muted small">Записей аудита нет.</div>
+        {% endif %}
+    </div>
+</main>
+{% endblock %}

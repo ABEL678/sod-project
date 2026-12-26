@@ -12,7 +12,9 @@ from __future__ import annotations
 from urllib.parse import urlencode
 
 from django.core.paginator import Paginator
+from django.http import HttpResponse
 from django.shortcuts import render
+from django.urls import reverse
 from django.views.decorators.http import require_GET
 
 from institute.domain import access
@@ -25,6 +27,8 @@ from institute.domain.services.observability import (
     filter_runs,
 )
 from institute.views import _gated
+from institute.domain.services import skill_coverage
+from institute.domain.services.observability import position_runs as position_runs_service
 
 PAGE_SIZE = 20
 
@@ -88,3 +92,89 @@ def observability_run_detail(request, pk: int):
     return render(
         request, 'institute/observability_run_detail.html', {'trace': trace},
     )
+
+
+def _attestation_links(request) -> dict:
+    """Ссылки человеческого пути аттестации/переаттестации — только персоналу."""
+    user = request.user
+    if not (user.is_staff and access.can_manage_attestation(user)):
+        return {'can_manage': False, 'manage_urls': {}}
+    return {
+        'can_manage': True,
+        'manage_urls': {
+            'grants': reverse('admin:institute_skillgrant_changelist'),
+            'attestation_cycles': reverse(
+                'admin:institute_attestationcycle_changelist'),
+            'skills': reverse('admin:institute_skill_changelist'),
+        },
+    }
+
+
+@_gated
+@require_GET
+def skill_coverage_panel(request):
+    """``GET /institute/observability/skill-coverage/`` — покрытие навыков (4.3)."""
+    access.ensure_panel_access(request.user)
+    data = skill_coverage.build_coverage(request.GET)
+    context = {**data, **_attestation_links(request), 'coverage_url': True}
+    return render(request, 'institute/skill_coverage.html', context)
+
+
+@_gated
+@require_GET
+def position_runs_panel(request):
+    """``GET /institute/observability/position-runs/`` — запуски должностей (4.4)."""
+    access.ensure_panel_access(request.user)
+    accessible = access.accessible_agent_runs(request.user)
+    data = position_runs_service.build_position_runs_page(accessible, request.GET)
+    filters = data['filters']
+    qs = position_runs_service.filter_position_runs(accessible, filters).select_related(
+        'graph_version__graph__position', 'project',
+    ).order_by('-created_at', '-pk')
+    page_obj = Paginator(qs, PAGE_SIZE).get_page(request.GET.get('page'))
+    rows = position_runs_service.position_run_rows(
+        page_obj.object_list, data['context_cache'],
+    )
+    query = urlencode({
+        key: value for key, value in request.GET.items()
+        if key in ('position', 'status', 'date_from', 'date_to', 'period')
+        and value
+    })
+    context = {
+        **data,
+        'rows': rows,
+        'page_obj': page_obj,
+        'total_count': page_obj.paginator.count,
+        'page_query': query,
+        'position_runs_url': True,
+    }
+    return render(request, 'institute/position_runs.html', context)
+
+
+@_gated
+@require_GET
+def position_run_detail(request, pk: int):
+    """``GET /institute/observability/position-runs/<pk>/`` — трасса запуска."""
+    access.ensure_panel_access(request.user)
+    run = access.get_visible_agent_run(request.user, pk)
+    detail = position_runs_service.build_position_run_detail(run)
+    return render(
+        request, 'institute/position_run_detail.html',
+        {
+            'detail': detail, 'run': detail['run'], 'trace': detail,
+            'context': detail['context'],
+        },
+    )
+
+
+@_gated
+@require_GET
+def position_runs_export(request):
+    """``GET /institute/observability/position-runs/export.csv`` — CSV-выгрузка."""
+    access.ensure_panel_access(request.user)
+    csv_text = position_runs_service.export_position_runs_csv(
+        access.accessible_agent_runs(request.user), request.GET,
+    )
+    response = HttpResponse(csv_text, content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = 'attachment; filename="position-runs.csv"'
+    return response

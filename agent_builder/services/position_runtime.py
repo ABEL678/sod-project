@@ -22,6 +22,7 @@ from agent_builder.services.events import append_events
 __all__ = [
     'AUDIT_POSITION_RUN_STARTED',
     'AUDIT_POSITION_TOOL_DENIED',
+    'AUDIT_POSITION_TOOLS_GRANTED',
     'EVENT_POSITION_CONTEXT',
     'PositionRuntimeError',
     'build_position_runtime',
@@ -31,6 +32,7 @@ __all__ = [
 
 AUDIT_POSITION_RUN_STARTED = 'position.run_started'
 AUDIT_POSITION_TOOL_DENIED = 'position.tool_denied'
+AUDIT_POSITION_TOOLS_GRANTED = 'position.tools_granted'
 EVENT_POSITION_CONTEXT = 'position.context'
 
 
@@ -59,7 +61,10 @@ def build_position_runtime(run, graph_json):
     position = _position_for_run(run)
     if position is None:
         return None
-    from institute.domain.agent_run_policy import apply_position_policy
+    from institute.domain.agent_run_policy import (
+        apply_position_policy,
+        effective_tools as effective_position_tools,
+    )
     from institute.domain.services.agent_position_runs import (
         PositionRunError,
         build_prompt_block,
@@ -75,18 +80,30 @@ def build_position_runtime(run, graph_json):
         context = resolve_position_run_context(position, run.project)
     except PositionRunError as exc:
         raise PositionRuntimeError(exc.code, exc.message) from exc
+    declared_step_tools = sorted({
+        name for entry in context['skills'] for name in entry.get('tools') or ()
+    })
+    allowed_tools, ignored_tools, narrowed_step_tools = (
+        effective_position_tools(
+            position.code, list(position.tools or []), declared_step_tools,
+        )
+    )
     policy = apply_position_policy(
         graph_json,
         skills_block=build_prompt_block(context),
-        tools_allowlist=list(position.tools or []),
+        tools_allowlist=list(allowed_tools),
         cost_limit=position.task_cost_limit,
         time_limit_seconds=position.task_time_limit_seconds,
+        primary_model=getattr(position, 'primary_model', '') or '',
+        fallback_model=getattr(position, 'fallback_model', '') or '',
     )
     return {
         'graph_json': policy['graph'],
         'allowed_tools': frozenset(policy['tools']),
         'limits': policy['limits'],
         'context': context,
+        'tools_ignored': [dict(item) for item in ignored_tools],
+        'declared_step_tools': list(narrowed_step_tools),
     }
 
 
@@ -115,6 +132,8 @@ def position_payload(runtime: dict) -> dict:
         'granted_skill_codes': list(context['granted_skill_codes']),
         'grants': list(context['grants']),
         'tools_allowlist': sorted(runtime['allowed_tools']),
+        'tools_ignored': [dict(item) for item in runtime.get('tools_ignored', ())],
+        'declared_step_tools': list(runtime.get('declared_step_tools', ())),
         'limits': dict(runtime['limits']),
     }
 
@@ -136,6 +155,19 @@ def record_position_start(run, runtime: dict) -> None:
             company_id=run.company_id, run_id=run.pk,
             actor_id=getattr(run, 'created_by_id', None),
             action=AUDIT_POSITION_RUN_STARTED, details=payload,
+        )
+        # Аудит выдачи инструментов должности: только имена/причины, без секретов.
+        AgentAuditLog.objects.create(
+            company_id=run.company_id, run_id=run.pk,
+            actor_id=getattr(run, 'created_by_id', None),
+            action=AUDIT_POSITION_TOOLS_GRANTED,
+            details={
+                'position_code': payload['position_code'],
+                'allowed_tools': payload['tools_allowlist'],
+                'ignored_tools': payload['tools_ignored'],
+                'declared_step_tools': payload['declared_step_tools'],
+                'policy': 'institute-v2-minimal-allowlist',
+            },
         )
 
 

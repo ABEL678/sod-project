@@ -32,7 +32,9 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from institute.domain import agent_prompts_v2 as prompts
 from institute.domain import agent_skills as matrix
+from institute.domain import agent_tools
 from institute.domain.invariant_config import (
     PositionConfig,
     SkillConfig,
@@ -42,7 +44,7 @@ from institute.domain.invariant_config import (
 )
 
 REGISTRY_VERSION = 2
-DRAFT_OWNER = 'Институт (владелец промпта не назначен — черновик v2)'
+DRAFT_OWNER = prompts.OWNER_PENDING
 POSITION_DEPARTMENT = 'Институт'
 #: Сентинел старой заглушки политики: валидатор распознаёт его и предупреждает.
 POLICY_PENDING_MODEL = 'policy-pending'
@@ -55,8 +57,9 @@ PROPOSAL_FALLBACK_MODEL = 'GigaChat-2-Max'
 PROPOSAL_TASK_COST_LIMIT = '150.00'
 PROPOSAL_TASK_TIME_LIMIT_SECONDS = 1800
 PROPOSAL_PARALLEL_TASKS = 3
-#: Инструменты и полномочия — пустые (fail-closed); выдача — волна 4.
-PROPOSAL_TOOLS: tuple[str, ...] = ()
+#: Инструменты — минимальные allowlist-наборы по должностям (волна 4, только
+#: реальные адаптеры); полномочия (propose_artifacts) остаются пустыми.
+PROPOSAL_TOOLS: tuple[str, ...] = agent_tools.GRANTED_TOOL_NAMES
 PROPOSAL_ARTIFACTS: tuple[str, ...] = ()
 
 _ALLOWED_TOP_KEYS = frozenset({
@@ -67,36 +70,9 @@ _SKILL_CODE_RE = re.compile(
     r'^[А-ЯЁA-Z0-9]+-(PP|PD|RD)-(development|calculation|drawing|normcontrol|review)$'
 )
 
-#: Базовые промпт-заготовки пяти функций (наполнение — владелец, волна 4).
-FUNCTION_BASE_PROMPTS = {
-    'development': (
-        'Разработай проектное решение по разделу «{discipline}» '
-        '({discipline_title}) на стадии {stage}: опирайся на задание, '
-        'исходные данные и нормативные требования, зафиксируй допущения и '
-        'сформируй артефакт раздела.'
-    ),
-    'calculation': (
-        'Выполни расчёт по разделу «{discipline}» ({discipline_title}) на '
-        'стадии {stage}: зафиксируй исходные данные, методику, допущения и '
-        'проверку результата; при нехватке данных воздержись.'
-    ),
-    'drawing': (
-        'Подготовь графический материал (чертёж) по разделу «{discipline}» '
-        '({discipline_title}) на стадии {stage}: состав листов, оформление по '
-        'ГОСТ, условные обозначения и ссылки на расчёты и нормативы.'
-    ),
-    'normcontrol': (
-        'Проверь комплектность, оформление и соответствие нормативам '
-        'материалов раздела «{discipline}» ({discipline_title}) на стадии '
-        '{stage}: замечания — со ссылкой на НТД и место в материале.'
-    ),
-    'review': (
-        'Проверь решение по разделу «{discipline}» ({discipline_title}) на '
-        'стадии {stage} на соответствие заданию, нормативам и расчётам; каждое '
-        'замечание — с дословной цитатой, реквизитами НТД и местом; при '
-        'недостатке данных воздержись.'
-    ),
-}
+#: Базовые промпты пяти функций (черновики волны 4, наполнены Институтом;
+#: владелец-человек и eval_ref ожидаются — см. ``agent_prompts_v2``).
+FUNCTION_BASE_PROMPTS = prompts.FUNCTION_BASE_PROMPTS
 
 FUNCTION_INPUTS = {
     'development': ('project_assignment', 'source_data', 'section_documents'),
@@ -145,11 +121,14 @@ def build_position_entry(spec: matrix.PositionSpec) -> dict:
         note_parts.append(f'Заменяет: {", ".join(spec.replaces)}.')
     if spec.note:
         note_parts.append(spec.note)
+    tools = list(agent_tools.POSITION_TOOLS.get(spec.code, ()))
     note_parts.append(
-        'Политика должности — проект v2 (волна 2): модели, лимиты И8 и '
-        'полномочия требуют подтверждения владельца; инструменты и полномочия '
-        'не выданы (fail-closed); навыки не выданы (аттестация — человек); '
-        'в прод не импортировано.'
+        'Политика должности — проект v2 (волны 2 и 4): модели и лимиты И8 '
+        'требуют подтверждения владельца; инструменты — минимальный allowlist '
+        f'по функции должности ({", ".join(tools) or "пусто — fail-closed"}); '
+        'адаптеров норм/CAD/Office нет, http_request не выдаётся; полномочия '
+        'пусты (агент только предлагает результат); навыки не выданы '
+        '(аттестация — человек); в прод не импортировано.'
     )
     return {
         'code': spec.code,
@@ -159,7 +138,7 @@ def build_position_entry(spec: matrix.PositionSpec) -> dict:
         'primary_model': PROPOSAL_PRIMARY_MODEL,
         'fallback_model': PROPOSAL_FALLBACK_MODEL,
         'propose_artifacts': list(PROPOSAL_ARTIFACTS),
-        'tools': list(PROPOSAL_TOOLS),
+        'tools': tools,
         'task_cost_limit': PROPOSAL_TASK_COST_LIMIT,
         'task_time_limit_seconds': PROPOSAL_TASK_TIME_LIMIT_SECONDS,
         'parallel_tasks': PROPOSAL_PARALLEL_TASKS,
@@ -170,26 +149,22 @@ def build_position_entry(spec: matrix.PositionSpec) -> dict:
 
 
 def build_skill_entry(spec: matrix.SkillSpec) -> dict:
-    """Запись навыка (версия 1, draft): базовый промпт функции + профиль."""
-    discipline = matrix.DISCIPLINE_BY_CODE[spec.discipline]
-    prompt = FUNCTION_BASE_PROMPTS[spec.function].format(
-        discipline=spec.discipline,
-        discipline_title=discipline.title,
-        stage=matrix.STAGE_LABELS[spec.stage],
-    )
-    profile = (
-        f'Профиль: дисциплина {spec.discipline} «{discipline.title}», '
-        f'стадия {matrix.STAGE_LABELS[spec.stage]}; применимость функции: '
-        f'{matrix.APPLICABILITY_MARKS[spec.applicability]}.'
-    )
+    """Запись навыка (версия 1, draft): базовый промпт функции + профиль Д×С."""
+    description = prompts.build_skill_description(spec)
     return {
         'code': spec.code,
         'title': spec.title,
         'version': 1,
         'status': 'draft',
         'owner': DRAFT_OWNER,
-        'description': f'{prompt} {profile}',
-        'changelog': 'v1: черновик реестра v2 (матрица института, волна 1)',
+        'description': description,
+        'changelog': (
+            'v1: черновик v2 (матрица института; промпты функций и профили '
+            '«дисциплина × стадия» — волна 4; статус draft, не аттестован; '
+            'владелец-человек и eval_ref ожидают человека — D-08/S-43a, И6)'
+        ),
+        # eval_ref заполняет только человек при утверждении (approve_skill, И6);
+        # «ожидает человека» отмечено в changelog и owner.
         'eval_ref': '',
         'inputs': list(FUNCTION_INPUTS[spec.function]),
         'outputs': list(FUNCTION_OUTPUTS[spec.function]),
@@ -204,8 +179,10 @@ def build_skill_entry(spec: matrix.SkillSpec) -> dict:
             'tools': [],
             'requires_citations': spec.function in _CITATION_FUNCTIONS,
             'description': (
-                f'Заготовка промпта функции «{matrix.FUNCTION_TITLES[spec.function]}» '
-                f'+ профиль {spec.discipline} / {spec.stage}; наполняет владелец.'
+                f'Черновик промпта функции «{matrix.FUNCTION_TITLES[spec.function]}» '
+                f'+ профиль {spec.discipline} / {spec.stage}: роль, границы, '
+                'источники, формат результата и эскалация человеку; ждёт '
+                'владельца-человека (D-08/S-43a) и eval_ref.'
             ),
         }],
         # Метаданные матрицы — для ревью и трассировки; institute_seed их
@@ -228,7 +205,7 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
         'version': REGISTRY_VERSION,
         'meta': {
             'name': 'institute-agent-skills-v2',
-            'wave': 2,
+            'wave': 4,
             'source': 'institute.domain.agent_skills (матрица v2, утв. владельцем)',
             'generated_by': 'manage.py institute_registry_v2 generate',
             'stages': list(matrix.STAGES),
@@ -255,6 +232,16 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
                 'task_time_limit_seconds': PROPOSAL_TASK_TIME_LIMIT_SECONDS,
                 'parallel_tasks': PROPOSAL_PARALLEL_TASKS,
                 'tools': list(PROPOSAL_TOOLS),
+                'tools_by_position': {
+                    code: list(tools)
+                    for code, tools in agent_tools.POSITION_TOOLS.items()
+                },
+                'tools_note': (
+                    'Минимальные allowlist-наборы: search_project_documents — '
+                    'чтение документов проекта; calculator — расчётчик и '
+                    'сметчик; адаптеров норм/CAD/Office нет, http_request не '
+                    'выдаётся; неизвестные имена отбрасываются (fail-closed).'
+                ),
                 'propose_artifacts': list(PROPOSAL_ARTIFACTS),
                 'note': (
                     'Проект политики волны 2: требует подтверждения владельца; '
@@ -262,22 +249,30 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
                 ),
             },
             'draft_only': True,
+            'prompts_status': 'draft',
+            'prompts_owner': 'pending_human',
+            'eval_ref': 'pending_human',
         },
         'notes': [
             'Черновик реестра института v2 (волна 1; политика — проект волны 2). Должности: новые, '
             'объединённые и переименованная; сохранённые должности v2 в файл '
             'не входят — они уже в реестре.',
-            'Политика должностей — ПРОЕКТ волны 2: приоритетная модель '
+            'Политика должностей — ПРОЕКТ волн 2 и 4: приоритетная модель '
             'GigaChat-4-708B-A41 (решение владельца; доступна на Cloud.ru в '
             'тестовом бесплатном режиме), резервная — GigaChat-2-Max; лимиты '
             '150.00 / 1800 с / 3 (не выше действующих аналогов '
-            'прод-реестра), инструменты и полномочия не выданы '
-            '(fail-closed). Требует финального подтверждения владельца — до '
+            'прод-реестра); инструменты — минимальный allowlist по функции '
+            'должности (search_project_documents — чтение проекта, calculator — '
+            'расчётчик и сметчик; пусто — fail-closed), полномочия не выданы. '
+            'Требует финального подтверждения владельца — до '
             'утверждения импортировать в прод нельзя.',
             'Навыки — только черновики (draft) версии 1: базовый промпт '
-            'функции + профиль «дисциплина × стадия»; выдачи не создаются.',
-            'Промпты функций — заготовки; аттестация и утверждение — за '
-            'человеком (волны 2–4).',
+            'функции (роль, границы, источники, запрет выдумывать нормы, '
+            'формат, эскалация) + профиль «дисциплина × стадия»; выдачи не '
+            'создаются.',
+            'Промпты — черновики волны 4: владелец-человек (D-08/S-43a) и '
+            'eval_ref ожидаются; аттестация и утверждение — только человек '
+            '(И6).',
         ],
         'positions': [build_position_entry(p) for p in positions],
         'skills': [build_skill_entry(s) for s in matrix.SKILLS],
@@ -350,6 +345,10 @@ def _validate_position_entry(entry, index: int, errors: list[str]) -> int:
     )
     for violation in validate_position(config):
         errors.append(f'Должность {code}: [{violation.code}] {violation.message}')
+    for message in agent_tools.validate_position_tools(
+        code, entry.get('tools') if isinstance(entry.get('tools'), list) else [],
+    ):
+        errors.append(message)
     pending = 0
     if config.primary_model == POLICY_PENDING_MODEL:
         pending = 1

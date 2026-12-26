@@ -36,6 +36,27 @@ urlpatterns = [
         views_observability.observability_run_detail,
         name='observability_run_detail',
     ),
+    # Волна 4: покрытие навыков (4.3) и запуски агентов должностей (4.4).
+    path(
+        'observability/skill-coverage/',
+        views_observability.skill_coverage_panel,
+        name='skill_coverage',
+    ),
+    path(
+        'observability/position-runs/',
+        views_observability.position_runs_panel,
+        name='position_runs',
+    ),
+    path(
+        'observability/position-runs/export.csv',
+        views_observability.position_runs_export,
+        name='position_runs_export',
+    ),
+    path(
+        'observability/position-runs/<int:pk>/',
+        views_observability.position_run_detail,
+        name='position_run_detail',
+    ),
     path('reviews/', views.review_list, name='review_list'),
     path('reviews/<int:pk>/', views.review_detail, name='review_detail'),
     path(

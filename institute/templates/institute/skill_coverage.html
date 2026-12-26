@@ -1,0 +1,171 @@
+{% extends 'storage/base.html' %}
+{% block title %}Покрытие навыков — Наблюдаемость — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Покрытие навыков" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Покрытие навыков: должность × дисциплина × стадия × функция</h1>
+            <div class="small text-muted">Матрица v2 ({{ counts.skills_total }} навыков) и факт реестра БД: Skill (последняя версия), SkillGrant (активная аттестованная выдача). Только чтение.</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:observability_dashboard' %}" class="btn btn-sm btn-outline-secondary">Сводка</a>
+            <a href="{% url 'institute:observability_traces' %}" class="btn btn-sm btn-outline-secondary">Трассы</a>
+            <a href="{% url 'institute:position_runs' %}" class="btn btn-sm btn-outline-secondary">Запуски должностей</a>
+            <a href="{% url 'institute:agent_catalog' %}" class="btn btn-sm btn-outline-secondary">Агенты института</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get"
+              action="{% url 'institute:skill_coverage' %}"
+              hx-get="{% url 'institute:skill_coverage' %}" hx-target="#coverage-table"
+              hx-select="#coverage-table" hx-swap="outerHTML" hx-push-url="true">
+            <div class="filter-field">
+                <label class="form-label small" for="covPosition">Должность</label>
+                <select class="form-select form-select-sm" id="covPosition" name="position">
+                    <option value="">Все должности</option>
+                    {% for item in position_choices %}
+                    <option value="{{ item.code }}" {% if filters.position == item.code %}selected{% endif %}>{{ item.title }} ({{ item.code }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="covDiscipline">Дисциплина</label>
+                <select class="form-select form-select-sm" id="covDiscipline" name="discipline">
+                    <option value="">Все дисциплины</option>
+                    {% for item in discipline_choices %}
+                    <option value="{{ item.code }}" {% if filters.discipline == item.code %}selected{% endif %}>{{ item.code }} — {{ item.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="covStage">Стадия</label>
+                <select class="form-select form-select-sm" id="covStage" name="stage">
+                    <option value="">Все стадии</option>
+                    {% for item in stage_choices %}
+                    <option value="{{ item.code }}" {% if filters.stage == item.code %}selected{% endif %}>{{ item.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="covFunction">Функция</label>
+                <select class="form-select form-select-sm" id="covFunction" name="function">
+                    <option value="">Все функции</option>
+                    {% for item in function_choices %}
+                    <option value="{{ item.code }}" {% if filters.function == item.code %}selected{% endif %}>{{ item.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="covStatus">Статус</label>
+                <select class="form-select form-select-sm" id="covStatus" name="status">
+                    <option value="">Все статусы</option>
+                    {% for item in status_choices %}
+                    <option value="{{ item.code }}" {% if filters.status == item.code %}selected{% endif %}>{{ item.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary">Применить</button>
+            {% if has_filters %}<a href="{% url 'institute:skill_coverage' %}" class="btn btn-sm btn-outline-secondary">Сбросить</a>{% endif %}
+        </form>
+    </div>
+
+    <div id="coverage-table">
+        <div class="row g-2 mb-3">
+            <div class="col-6 col-md-3 col-xl-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Пар должность × навык</div><div class="h5 mb-0 cde-tnum">{{ counts.pairs_total }}</div></div></div></div>
+            <div class="col-6 col-md-3 col-xl-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Активных выдач</div><div class="h5 mb-0 cde-tnum text-success">{{ counts.active_grants }}</div></div></div></div>
+            <div class="col-6 col-md-3 col-xl-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Утверждено без выдачи</div><div class="h5 mb-0 cde-tnum">{{ counts.by_status.approved }}</div></div></div></div>
+            <div class="col-6 col-md-3 col-xl-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Черновиков (draft)</div><div class="h5 mb-0 cde-tnum">{{ counts.by_status.draft }}</div></div></div></div>
+            <div class="col-6 col-md-3 col-xl-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Нет в реестре БД</div><div class="h5 mb-0 cde-tnum text-danger">{{ counts.by_status.missing }}</div></div></div></div>
+            <div class="col-6 col-md-3 col-xl-2"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Не аттестовано (пар)</div><div class="h5 mb-0 cde-tnum">{{ counts.not_attested_rows }}</div></div></div></div>
+        </div>
+
+        <div class="small text-muted mb-2">
+            Навыков матрицы: {{ counts.skills_total }}; в реестре БД: {{ counts.skills_in_registry }}; нет в реестре: {{ counts.missing_skill_codes }}.
+            Показано строк: {{ counts.rows }} из {{ counts.pairs_total }}.
+            Статусы показанных: активных выдач — {{ counts.shown_by_status.active }}, утверждено без выдачи — {{ counts.shown_by_status.approved }}, черновиков — {{ counts.shown_by_status.draft }}, выведено — {{ counts.shown_by_status.retired }}, нет в реестре — {{ counts.shown_by_status.missing }}.
+        </div>
+
+        {% if missing_codes %}
+        <div class="alert alert-warning py-2 small">
+            <strong>Нет в реестре БД ({{ counts.missing_skill_codes }} навыков матрицы):</strong>
+            {{ missing_codes|join:", " }}{% if missing_preview_truncated %} …{% endif %}
+            — создать версию навыка и аттестовать может только человек (И6).
+        </div>
+        {% endif %}
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-header fw-semibold">Строки покрытия</div>
+            {% if rows %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Должность</th><th>Дисциплина</th><th>Стадия</th><th>Функция</th>
+                            <th>Навык</th><th>Статус</th><th>Версия</th><th>eval_ref</th>
+                            <th>Активная выдача / протокол</th><th>Переаттестация</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <td>{{ row.position_title }} <span class="small text-muted">({{ row.position_code }})</span>{% if not row.position_in_registry %} <span class="badge text-bg-warning">нет в Position</span>{% endif %}</td>
+                            <td>{{ row.discipline }} <span class="small text-muted">{{ row.discipline_title }}</span></td>
+                            <td>{{ row.stage_label }}</td>
+                            <td>{{ row.function_title }}</td>
+                            <td><code>{{ row.skill_code }}</code></td>
+                            <td>
+                                {% if row.status == 'active' %}<span class="badge text-bg-success">{{ row.status_label }}</span>
+                                {% elif row.status == 'approved' %}<span class="badge text-bg-info">{{ row.status_label }}</span>
+                                {% elif row.status == 'missing' %}<span class="badge text-bg-danger">{{ row.status_label }}</span>
+                                {% elif row.status == 'retired' %}<span class="badge text-bg-secondary">{{ row.status_label }}</span>
+                                {% else %}<span class="badge text-bg-light border">{{ row.status_label }}</span>{% endif %}
+                            </td>
+                            <td class="cde-tnum">{% if row.skill_version %}v{{ row.skill_version }}{% else %}—{% endif %}</td>
+                            <td class="small">{{ row.eval_ref|default:"—" }}</td>
+                            <td class="small">
+                                {% if row.active_grant %}
+                                    #{{ row.active_grant.pk }} · {{ row.active_grant.attested_by|default:"—" }} · {{ row.active_grant.attested_at|date:"d.m.Y"|default:"—" }}
+                                    {% if row.active_grant.attestation_ref %}<div class="text-muted">протокол: {{ row.active_grant.attestation_ref }}</div>{% endif %}
+                                    {% if row.active_grant.eval_ref %}<div class="text-muted">eval_ref: {{ row.active_grant.eval_ref }}</div>{% endif %}
+                                {% elif row.latest_grant %}
+                                    последняя: {{ row.latest_grant.status_label }} (#{{ row.latest_grant.pk }})
+                                {% else %}—{% endif %}
+                            </td>
+                            <td class="small">
+                                {% if can_manage and row.active_grant %}
+                                    <a href="{% url 'admin:institute_skillgrant_change' row.active_grant.pk %}">переаттестация в админке</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="card-body text-center text-muted py-3">По выбранным фильтрам строк нет.</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-body small">
+            <div class="fw-semibold mb-1">Аттестация и переаттестация — только человеком (И6)</div>
+            <div>{{ management_hint }}</div>
+            {% if can_manage %}
+            <div class="mt-2 d-flex flex-wrap gap-2">
+                <a href="{{ manage_urls.grants }}" class="btn btn-sm btn-outline-primary">Владения навыками (SkillGrant)</a>
+                <a href="{{ manage_urls.attestation_cycles }}" class="btn btn-sm btn-outline-primary">Циклы аттестации</a>
+                <a href="{{ manage_urls.skills }}" class="btn btn-sm btn-outline-primary">Навыки (Skill)</a>
+            </div>
+            {% else %}
+            <div class="text-muted mt-1">Ссылки на админку видны администратору института (staff с правом аттестации).</div>
+            {% endif %}
+        </div>
+    </div>
+</main>
+{% endblock %}

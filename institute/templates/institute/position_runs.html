@@ -1,0 +1,122 @@
+{% extends 'storage/base.html' %}
+{% block title %}Запуски агентов должностей — Наблюдаемость — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Запуски должностей" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Запуски агентов должностей</h1>
+            <div class="small text-muted">AgentRun привязанных к должности графов вашей компании: статусы, стоимость (cost_estimate; тариф неизвестен — «неизвестно»), латентность, токены, навыки и инструменты. Только чтение.</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{% url 'institute:observability_dashboard' %}" class="btn btn-sm btn-outline-secondary">Сводка</a>
+            <a href="{% url 'institute:observability_traces' %}" class="btn btn-sm btn-outline-secondary">Трассы скиллов</a>
+            <a href="{% url 'institute:skill_coverage' %}" class="btn btn-sm btn-outline-secondary">Покрытие навыков</a>
+            <a href="{% url 'institute:position_runs_export' %}{% if page_query %}?{{ page_query }}{% endif %}" class="btn btn-sm btn-outline-primary">Экспорт CSV</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get" action="{% url 'institute:position_runs' %}">
+            <div class="filter-field">
+                <label class="form-label small" for="prPosition">Должность</label>
+                <select class="form-select form-select-sm" id="prPosition" name="position">
+                    <option value="">Все должности</option>
+                    {% for item in choices.positions %}
+                    <option value="{{ item.code }}" {% if filters.position == item.code %}selected{% endif %}>{{ item.title }} ({{ item.code }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="prStatus">Статус</label>
+                <select class="form-select form-select-sm" id="prStatus" name="status">
+                    <option value="">Все статусы</option>
+                    {% for item in choices.statuses %}
+                    <option value="{{ item.value }}" {% if filters.status == item.value %}selected{% endif %}>{{ item.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="prFrom">С даты</label>
+                <input class="form-control form-control-sm" type="date" id="prFrom" name="date_from" value="{{ filters.date_from|date:'Y-m-d' }}">
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="prTo">По дату</label>
+                <input class="form-control form-control-sm" type="date" id="prTo" name="date_to" value="{{ filters.date_to|date:'Y-m-d' }}">
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="prPeriod">Период</label>
+                <select class="form-select form-select-sm" id="prPeriod" name="period">
+                    <option value="">Произвольный</option>
+                    <option value="7d" {% if filters.period == '7d' %}selected{% endif %}>7 дней</option>
+                    <option value="30d" {% if filters.period == '30d' %}selected{% endif %}>30 дней</option>
+                </select>
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary">Применить</button>
+            {% if has_filters %}<a href="{% url 'institute:position_runs' %}" class="btn btn-sm btn-outline-secondary">Сбросить</a>{% endif %}
+        </form>
+    </div>
+
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md-3"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Запусков</div><div class="h5 mb-0 cde-tnum">{{ overview.total }}</div></div></div></div>
+        <div class="col-6 col-md-3"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Токены (вход / выход)</div><div class="h5 mb-0 cde-tnum">{{ overview.tokens_in }} / {{ overview.tokens_out }}</div></div></div></div>
+        <div class="col-6 col-md-3"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Стоимость (известно)</div><div class="h5 mb-0 cde-tnum">{{ overview.cost_known }} <span class="small fw-normal text-muted">· {{ overview.cost_status_label }}</span></div>{% if overview.cost_unknown_runs %}<div class="small text-warning-emphasis">цена неизвестна: {{ overview.cost_unknown_runs }} запусков</div>{% endif %}</div></div></div>
+        <div class="col-6 col-md-3"><div class="card shadow-sm h-100"><div class="card-body py-2"><div class="small text-muted">Средняя латентность</div><div class="h5 mb-0 cde-tnum">{% if overview.avg_latency_ms is not None %}{{ overview.avg_latency_ms }} мс{% else %}неизвестно{% endif %}</div></div></div></div>
+    </div>
+
+    {% if status_rows %}
+    <div class="small text-muted mb-2">
+        По статусам:
+        {% for item in status_rows %}<span class="cde-chip">{{ item.label }}: {{ item.count }}</span> {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold">Запуски ({{ total_count }})</div>
+        {% if rows %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>#</th><th>Создан</th><th>Должность</th><th>Статус</th>
+                        <th class="text-end">Токены вх/вых</th><th class="text-end">Стоимость</th>
+                        <th class="text-end">Латентность</th><th>Навыки</th><th>Инструменты</th><th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <td class="fw-semibold">#{{ row.id }}</td>
+                        <td class="small">{{ row.created_at|date:"d.m.Y H:i" }}</td>
+                        <td>{{ row.position_title }} <span class="small text-muted">({{ row.position_code }})</span>{% if row.stage %} <span class="small text-muted">· {{ row.stage }}</span>{% endif %}</td>
+                        <td><span class="cde-chip">{{ row.status_label }}</span>{% if row.error_code %} <span class="small text-danger">{{ row.error_code }}</span>{% endif %}</td>
+                        <td class="text-end cde-tnum">{{ row.tokens_in }} / {{ row.tokens_out }}</td>
+                        <td class="text-end cde-tnum">{% if row.cost_status == 'unknown' %}<span class="text-warning-emphasis">{{ row.cost_display }}</span>{% else %}{{ row.cost_display }}{% endif %}</td>
+                        <td class="text-end cde-tnum">{% if row.latency_ms is not None %}{{ row.latency_ms }} мс{% else %}—{% endif %}</td>
+                        <td class="small">{% for code in row.skill_codes %}<code>{{ code }}</code>{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}</td>
+                        <td class="small">{% for name in row.tools_allowlist %}<code>{{ name }}</code>{% if not forloop.last %}, {% endif %}{% empty %}— (fail-closed){% endfor %}</td>
+                        <td><a href="{% url 'institute:position_run_detail' row.id %}">трасса →</a></td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3">Запусков агентов должностей вашей компании пока нет.</div>
+        {% endif %}
+    </div>
+
+    {% if page_obj.has_other_pages %}
+    <nav aria-label="Страницы запусков">
+        <ul class="pagination pagination-sm">
+            {% if page_obj.has_previous %}<li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">←</a></li>{% endif %}
+            <li class="page-item disabled"><span class="page-link">Стр. {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}</span></li>
+            {% if page_obj.has_next %}<li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}{% if page_query %}&{{ page_query }}{% endif %}">→</a></li>{% endif %}
+        </ul>
+    </nav>
+    {% endif %}
+</main>
+{% endblock %}

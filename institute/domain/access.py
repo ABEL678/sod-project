@@ -331,6 +331,39 @@ def accessible_runs(user):
     return SkillRun.objects.filter(task_id__in=tasks.values('pk'))
 
 
+# --------------------------------------------------------------------------
+# Волна 4: запуски агентов должностей (agent_builder.AgentRun) — Company
+# --------------------------------------------------------------------------
+
+def accessible_agent_runs(user):
+    """Запуски агентов (AgentRun) только своей компании (superuser — все)."""
+    from agent_builder.models import AgentRun
+
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return AgentRun.objects.none()
+    if user.is_superuser:
+        return AgentRun.objects.all()
+    profile = getattr(user, 'userprofile', None)
+    if profile is None or profile.company_id is None:
+        return AgentRun.objects.none()
+    if not _check_company_access(user, profile.company_id):
+        return AgentRun.objects.none()
+    return AgentRun.objects.filter(company_id=profile.company_id)
+
+
+def get_visible_agent_run(user, run_id):
+    """Запуск агента по ID из доступного компании queryset-а; иначе 404."""
+    run = (
+        accessible_agent_runs(user)
+        .select_related('graph_version__graph__position', 'project')
+        .filter(pk=run_id)
+        .first()
+    )
+    if run is None:
+        raise Http404('Запуск агента не найден.')
+    return run
+
+
 def get_visible_run(user, run_id):
     """Прогон по ID из доступного queryset-а; иначе 404 (без утечки)."""
     run = (
