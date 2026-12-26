@@ -28,6 +28,7 @@ from agent_builder.domain.validation import validate_graph
 from agent_builder.models import AgentGraph, AgentGraphVersion
 from storage.domain.models import Project
 
+from . import templates as template_service
 from .errors import (
     GraphNotFoundError,
     GraphServiceError,
@@ -183,6 +184,37 @@ def resolve_project(company, project_id):
     return project
 
 
+def _bind_institute_position(graph, graph_document):
+    """Привязать граф к должности по шаблону ``institute:<code>`` (MAJOR-1).
+
+    Единая точка авто-привязки для всех путей создания графа: веб-форма
+    (``import_graph``), внутренний API (``create_graph``/``import_graph``) и
+    К7 (``create_graph``). Документ сверяется с шаблонами должностей
+    (:func:`agent_builder.services.templates.institute_position_code_for_document`);
+    для ``builtin:*`` и обычных графов код не находится — поведение прежнее.
+
+    * ``position`` уже задан → не перетирается;
+    * должности с таким кодом нет в реестре БД → граф остаётся без привязки;
+    * вызывается только для нового графа (или новой версии без привязки), в
+      той же транзакции, что и создание.
+    """
+    if graph.position_id is not None:
+        return graph
+    position_code = template_service.institute_position_code_for_document(
+        graph_document,
+    )
+    if not position_code:
+        return graph
+    from institute.domain.models import Position
+
+    position = Position.objects.filter(code=position_code).first()
+    if position is None:
+        return graph
+    graph.position = position
+    graph.save(update_fields=['position', 'updated_at'])
+    return graph
+
+
 def create_graph(company, *, name, graph_json, description='', mode='workflow',
                  project=None, user=None):
     """Создать граф компании с первой версией (1) в одной транзакции.
@@ -201,6 +233,7 @@ def create_graph(company, *, name, graph_json, description='', mode='workflow',
         version = AgentGraphVersion.objects.create(
             graph=graph, version=1, graph_json=checked, created_by=user,
         )
+        _bind_institute_position(graph, checked)
     return graph, version
 
 
@@ -283,6 +316,7 @@ def import_graph(company, *, graph, target_graph_id=None, base_version=None,
         if target_graph_id is not None:
             target = _load_graph(company, target_graph_id, lock=True)
             version = _append_version(target, graph, base_version, user)
+            _bind_institute_position(target, version.graph_json)
             return target, version, False
         checked = _checked_document(graph)
         project_obj = resolve_project(company, project)
@@ -295,4 +329,5 @@ def import_graph(company, *, graph, target_graph_id=None, base_version=None,
         version = AgentGraphVersion.objects.create(
             graph=graph_obj, version=1, graph_json=checked, created_by=user,
         )
+        _bind_institute_position(graph_obj, checked)
         return graph_obj, version, True

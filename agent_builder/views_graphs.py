@@ -86,16 +86,6 @@ def _create_from_post(request):
             graph, _version, _created = graph_service.import_graph(
                 company, graph=template['graph_json'], user=request.user,
             )
-            # Волна 4 (остаток волны 3): граф из шаблона institute:<code>
-            # привязывается к должности, если привязка ещё не задана.
-            position_code = (template.get('metadata') or {}).get('position_code')
-            if position_code and graph.position_id is None:
-                from institute.domain.models import Position
-
-                position = Position.objects.filter(code=position_code).first()
-                if position is not None:
-                    graph.position = position
-                    graph.save(update_fields=['position', 'updated_at'])
         else:
             return HttpResponseBadRequest('Неизвестное действие.')
     except GraphServiceError as exc:

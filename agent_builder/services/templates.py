@@ -36,7 +36,12 @@ from django.urls import reverse
 from institute.domain import agent_registry
 from institute.domain import agent_skills as matrix
 
-__all__ = ['builtin_templates', 'institute_templates', 'position_template']
+__all__ = [
+    'builtin_templates',
+    'institute_templates',
+    'position_template',
+    'institute_position_code_for_document',
+]
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +193,36 @@ def institute_templates() -> list[dict]:
         for spec in matrix.POSITIONS
         if _position_skills(spec.code)
     ]
+
+
+def institute_position_code_for_document(graph_document):
+    """Код должности ``institute:<code>``, если документ — граф этого шаблона.
+
+    MAJOR-1 ревизии волны 4: привязка графа к должности должна работать не
+    только в веб-форме, но и там, где клиент (внутренний API, К7) присылает
+    только ``graph_json`` без id/метаданных шаблона. Поэтому шаблон узнаётся
+    по нормализованному документу (``normalize_graph`` отбрасывает неизвестные
+    поля и подставляет дефолты — сравнение устойчиво к порядку ключей и
+    канонизации чисел). Возвращает ``metadata.position_code`` шаблона
+    ``institute:<code>`` или ``None`` для builtin- и обычных графов.
+    """
+    if not isinstance(graph_document, dict):
+        return None
+    from agent_builder.domain.graph_schema import GraphSchemaError, normalize_graph
+
+    try:
+        checked = normalize_graph(graph_document)
+    except GraphSchemaError:
+        return None
+    for template in institute_templates():
+        template_document = template.get('graph_json')
+        try:
+            candidate = normalize_graph(template_document)
+        except GraphSchemaError:  # pragma: no cover - шаблоны валидны по тестам
+            continue
+        if candidate == checked:
+            return (template.get('metadata') or {}).get('position_code') or None
+    return None
 
 
 def _file_templates(folder: Path) -> list[dict]:
