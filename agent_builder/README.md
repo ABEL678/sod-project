@@ -933,7 +933,8 @@ graphs/runs/run_detail/editor (активный таб — `active_tab` из в�
   `title`, `origin`, `functions`, `disciplines`, `stages`, `catalog_url`).
 - Граф: `start → llm → end` (валиден по `validate_graph`, 0 ошибок и
   предупреждений); LLM-узел — роль-промпт должности, модель — проект политики v2
-  `GigaChat-2-Max`, лимиты 150.00 / 1800 с / 3 (проект, ждёт владельца);
+  `GigaChat-4-708B-A41` (решение владельца 26.12.2026; резерв — `GigaChat-2-Max`),
+  лимиты 150.00 / 1800 с / 3 (проект, ждёт финального утверждения владельцем);
   инструментов нет (allowlist должности пуст — fail-closed), guardrail/HITL не
   требуются: опасных действий и инструментов в шаблоне нет.
 - К7: `GET /api/v1/agent-builder/templates/` (`external_api/views_k7.py` →
@@ -948,7 +949,9 @@ graphs/runs/run_detail/editor (активный таб — `active_tab` из в�
   `agent_builder/tests/test_graphs_pages.py`, `test_nav_link.py` приведены в
   соответствие).
 - Политика должностей v2 (проект, требует подтверждения владельца):
-  `institute/domain/agent_registry.py` — `GigaChat-2-Max` / `GigaChat-2`,
+  `institute/domain/agent_registry.py` — `GigaChat-4-708B-A41` / `GigaChat-2-Max`
+  (модель — решение владельца 26.12.2026; доступна на Cloud.ru в тестовом
+  бесплатном режиме; добавлена в `AI_AVAILABLE_MODELS` и `AI_LLM_ROUTING_REGISTRY`),
   лимиты 150.00 / 1800 с / 3, `tools: []`, `propose_artifacts: []`;
   `meta.policy_status = 'proposal'`, `policy_pending_positions = 0`. Прод-коды и
   маппинг — `openspec/changes/institute-agent-skills/mapping-v2.md` (read-only

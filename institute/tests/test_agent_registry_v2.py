@@ -92,6 +92,29 @@ class RegistryDocumentTests(SimpleTestCase):
             self.assertNotIn(agent_registry.POLICY_PENDING_MODEL, str(entry))
         self.assertEqual(doc['meta']['policy_status'], 'proposal')
         self.assertEqual(doc['meta']['policy_pending_positions'], 0)
+        # Решение владельца (26.12.2026): приоритет — GigaChat-4-708B-A41,
+        # резерв — прежняя GigaChat-2-Max.
+        self.assertEqual(agent_registry.PROPOSAL_PRIMARY_MODEL, 'GigaChat-4-708B-A41')
+        self.assertEqual(agent_registry.PROPOSAL_FALLBACK_MODEL, 'GigaChat-2-Max')
+        self.assertEqual(
+            doc['meta']['policy_proposal']['primary_model'], 'GigaChat-4-708B-A41',
+        )
+        self.assertEqual(
+            doc['meta']['policy_proposal']['fallback_model'], 'GigaChat-2-Max',
+        )
+
+    def test_policy_models_admitted_by_catalogs_and_registry(self):
+        # Новые имена моделей не отсекаются UI-allowlist и реестром маршрутов.
+        available = {code for code, _label in settings.AI_AVAILABLE_MODELS}
+        self.assertIn('GigaChat-4-708B-A41', available)
+        self.assertIn('GigaChat-2-Max', available)
+        registry = [
+            (entry['provider'], entry['model'])
+            for entry in settings.AI_LLM_ROUTING_REGISTRY
+        ]
+        self.assertIn(('gigachat', 'GigaChat-4-708B-A41'), registry)
+        self.assertIn(('openai_compatible', 'GigaChat-4-708B-A41'), registry)
+        self.assertIn(('gigachat', 'GigaChat-2-Max'), registry)
 
     def test_all_skills_are_drafts_with_base_prompt(self):
         doc = agent_registry.build_registry_document()
@@ -203,6 +226,10 @@ class RegistryDocumentTests(SimpleTestCase):
         self.assertTrue(path.exists())
         loaded = yaml.safe_load(path.read_text(encoding='utf-8'))
         self.assertEqual(loaded, agent_registry.build_registry_document())
+        for entry in loaded['positions']:
+            self.assertEqual(entry['primary_model'], 'GigaChat-4-708B-A41')
+            self.assertEqual(entry['fallback_model'], 'GigaChat-2-Max')
+        self.assertEqual(loaded['meta']['policy_status'], 'proposal')
         validation = agent_registry.validate_registry_document(loaded)
         self.assertEqual(validation.errors, ())
         self.assertEqual(validation.skills, 258)

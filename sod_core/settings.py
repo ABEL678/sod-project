@@ -241,10 +241,15 @@ AI_GIGACHAT_API_BASE_URL = os.environ.get(
 
 # Модели, доступные для выбора в UI ИИ-контура.
 # Все модели уходят в GigaChatProvider (api.giga.chat/v1).
+# GigaChat-4-708B-A41 (решение владельца 26.12.2026) — приоритетная модель
+# агентов института v2; доступна на Cloud.ru в тестовом бесплатном режиме
+# (для Cloud.ru используется провайдер openai_compatible с base_url
+# https://foundation-models.api.cloud.ru/v1 — настройки компании, не .env).
 AI_AVAILABLE_MODELS = [
     ('GigaChat-2', 'GigaChat-2 (Сбер, базовая)'),
     ('GigaChat-2-Max', 'GigaChat-2-Max (Сбер, быстрая)'),
     ('GigaChat-3-Pro', 'GigaChat-3-Pro (Сбер, мощная)'),
+    ('GigaChat-4-708B-A41', 'GigaChat-4-708B-A41 (Cloud.ru, приоритет агентов v2)'),
 ]
 
 # Этап 19 (Ф4): ежедневные напоминания по незавершённым проверкам —
@@ -703,6 +708,15 @@ AI_LLM_ROUTING_REGISTRY = [
      'data_classes': ['green', 'yellow', 'red']},
     {'provider': 'gigachat', 'model': 'GigaChat-3-Pro', 'residency': 'rf',
      'data_classes': ['green', 'yellow', 'red']},
+    # Решение владельца 26.12.2026: GigaChat-4-708B-A41 — приоритетная модель
+    # агентов института v2 (резерв — GigaChat-2-Max). Модель есть на Cloud.ru
+    # (тестовый бесплатный режим): доступ через провайдера openai_compatible
+    # (base_url компании https://foundation-models.api.cloud.ru/v1) — явная
+    # запись ниже; данные не покидают РФ-контур (Cloud.ru).
+    {'provider': 'gigachat', 'model': 'GigaChat-4-708B-A41', 'residency': 'rf',
+     'data_classes': ['green', 'yellow', 'red']},
+    {'provider': 'openai_compatible', 'model': 'GigaChat-4-708B-A41',
+     'residency': 'rf', 'data_classes': ['green', 'yellow', 'red']},
     # S-33 (MAJOR-1): локальная классификация почты — только local-контур
     # (ПП № 614); модель — настроенная MAIL_CLASSIFY_LLM_MODEL (локальный
     # адаптер). Назначение ограничено mail_classification; иной провайдер/

@@ -24,8 +24,8 @@ meta:
   policy_pending_positions: 0
   policy_status: proposal
   policy_proposal:
-    primary_model: GigaChat-2-Max
-    fallback_model: GigaChat-2
+    primary_model: GigaChat-4-708B-A41
+    fallback_model: GigaChat-2-Max
     task_cost_limit: '150.00'
     task_time_limit_seconds: 1800
     parallel_tasks: 3
@@ -35,7 +35,7 @@ meta:
   draft_only: true
 notes:
 - 'Черновик реестра института v2 (волна 1; политика — проект волны 2). Должности: новые, объединённые и переименованная; сохранённые должности v2 в файл не входят — они уже в реестре.'
-- 'Политика должностей — ПРОЕКТ волны 2: модели GigaChat-2-Max / GigaChat-2, лимиты 150.00 / 1800 с / 3 (не выше действующих аналогов прод-реестра), инструменты и полномочия не выданы (fail-closed). Требует подтверждения владельца — до утверждения импортировать в прод нельзя.'
+- 'Политика должностей — ПРОЕКТ волны 2: приоритетная модель GigaChat-4-708B-A41 (решение владельца; доступна на Cloud.ru в тестовом бесплатном режиме), резервная — GigaChat-2-Max; лимиты 150.00 / 1800 с / 3 (не выше действующих аналогов прод-реестра), инструменты и полномочия не выданы (fail-closed). Требует финального подтверждения владельца — до утверждения импортировать в прод нельзя.'
 - 'Навыки — только черновики (draft) версии 1: базовый промпт функции + профиль «дисциплина × стадия»; выдачи не создаются.'
 - Промпты функций — заготовки; аттестация и утверждение — за человеком (волны 2–4).
 positions:
@@ -43,8 +43,8 @@ positions:
   title: Конструктор КР/КЖ/КМ
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -57,8 +57,8 @@ positions:
   title: Чертёжник
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -71,8 +71,8 @@ positions:
   title: Расчётчик
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -85,8 +85,8 @@ positions:
   title: Проверяющий
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -99,8 +99,8 @@ positions:
   title: Технолог
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -113,8 +113,8 @@ positions:
   title: Инженер автоматизации и диспетчеризации
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -127,8 +127,8 @@ positions:
   title: Инженер СПА
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -141,8 +141,8 @@ positions:
   title: Инженер ПОС
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -155,8 +155,8 @@ positions:
   title: Инженер ООС
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -169,8 +169,8 @@ positions:
   title: Инженер ПБ
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -183,8 +183,8 @@ positions:
   title: Инженер ТБЭ
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -197,8 +197,8 @@ positions:
   title: Инженер ОДИ
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -211,8 +211,8 @@ positions:
   title: Инженер-сметчик
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -225,8 +225,8 @@ positions:
   title: Инженер ГС
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -239,8 +239,8 @@ positions:
   title: Инженер автомобильных дорог
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
@@ -253,8 +253,8 @@ positions:
   title: Инженер железнодорожных путей
   department: Институт
   status: active
-  primary_model: GigaChat-2-Max
-  fallback_model: GigaChat-2
+  primary_model: GigaChat-4-708B-A41
+  fallback_model: GigaChat-2-Max
   propose_artifacts: []
   tools: []
   task_cost_limit: '150.00'
