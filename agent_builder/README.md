@@ -964,3 +964,34 @@ graphs/runs/run_detail/editor (активный таб — `active_tab` из в�
   `agent_builder/tests/test_graphs_pages.py` (27 шаблонов в выборе и создании);
   `external_api/tests/test_k7_agent_builder_api.py` (контракт К7 и паритет
   каталога СОД ↔ К7).
+
+### Волна 3 `institute-agent-skills`: агент должности — привязка графа и запуск
+
+- **Привязка.** `AgentGraph.position` — необязательный FK на `institute.Position`
+  (`SET_NULL`, миграция `agent_builder.0006_wave3_position_graph_and_run_idempotency`);
+  у существующих графов `NULL` — К7 и обычные запуски не меняются. Привязка —
+  в админке «Графы агентов» (поле «Должность института»); можно привязать граф,
+  созданный из шаблона `institute:<position_code>`.
+- **Запуск.** `GET/POST /institute/agents/<code>/run/` (`institute:agent_launch`,
+  шаблон `institute/agent_run_form.html`): проект → стадия (`Project.stage`) →
+  необязательное сужение до раздела → поручение; скрытый ключ идемпотентности.
+  Кнопка «Запустить агента должности» — на карточке `/institute/agents/<code>/`
+  при наличии привязанного графа. Сервис —
+  `institute/domain/services/agent_position_runs.py` (`launch_position_run`):
+  резолв контекста (матрица v2 ∩ активные аттестованные выдачи), отказ
+  `no_available_skills` с диагностикой (400 на форме, `failed` в рантайме),
+  затем существующий `create_run` (валидация графа, HITL, отмена, fencing).
+- **Рантайм.** `agent_builder/services/position_runtime.py` +
+  `institute/domain/agent_run_policy.py`: если у графа есть должность, в
+  `system_prompt` LLM-узлов добавляется блок «Навыки должности» из фактических
+  `Skill.description`/`SkillStep` (`prompt_ref`/`description`), `timeout_ms`/
+  `max_cost` берутся как более строгий из лимитов графа и должности,
+  allowlist `Position.tools` сужает инструменты (реестр и `tool_call`;
+  пусто — доступа нет, `tool_not_allowed`). Аудит: событие `position.context`
+  (один раз на запуск) и `AgentAuditLog` `position.run_started` /
+  `position.tool_denied`. Идемпотентность — `AgentRun.idempotency_key`
+  (nullable, `UniqueConstraint(company, idempotency_key)`), повтор возвращает
+  существующий запуск; ключ на другом графе → 409 `idempotency_key_conflict`.
+- **Тесты.** `agent_builder/tests/test_position_runtime.py` (9),
+  `institute/tests/test_agent_position_runs.py` (21); обновлён
+  `agent_builder/tests/test_migrations.py` (6 миграций).

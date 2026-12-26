@@ -1,0 +1,109 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Форма запуска агента должности (волна 3): проект → стадия проекта (справочно,
+из Project.stage) → необязательное сужение до раздела → входные данные.
+Запуск идёт через POST на этот же URL: резолв контекста (матрица v2 ∩ активные
+аттестованные выдачи), отказ без навыков с диагностикой, идемпотентность по
+скрытому ключу формы, граф привязан к должности. Успех — редирект на страницу
+запуска agent_builder.
+{% endcomment %}
+{% block title %}Запуск агента должности {{ position.title }} — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Агенты института" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <nav aria-label="Навигация по должности" class="mb-2">
+        <a href="{{ back_url }}" class="small" data-role="agent-run-back">← К должности «{{ position.title }}»</a>
+    </nav>
+    <h1 class="h4 mb-1">Запуск агента должности: {{ position.title }}</h1>
+    <div class="small text-muted mb-3">
+        Код должности: <code data-role="agent-run-code">{{ position.code }}</code>
+        · навыки подгружаются по контексту: проект → стадия → активные разделы → дисциплины → навыки должности (матрица v2 ∩ активные аттестованные выдачи).
+    </div>
+
+    {% if error %}
+    <div class="alert alert-danger py-2 small" role="alert" data-role="agent-run-error" data-error-code="{{ error_code }}">
+        <div class="fw-semibold">Запуск отклонён{% if error_code %} ({{ error_code }}){% endif %}</div>
+        <div data-role="agent-run-error-message">{{ error }}</div>
+    </div>
+    {% endif %}
+
+    {% if not can_launch %}
+    <div class="alert alert-secondary py-2 small" data-role="agent-run-not-registered">
+        Должность с каноническим кодом <code>{{ position.code }}</code> не заведена в реестре БД (Position):
+        запуск невозможен до импорта реестра v2. Графы без должности запускаются как прежде — в разделе «Графы агентов».
+    </div>
+    {% endif %}
+
+    <div class="card shadow-sm mb-3" data-role="agent-run-form-card">
+        <div class="card-header py-2 fw-semibold">Параметры запуска</div>
+        <div class="card-body">
+            <form method="post" action="" data-role="agent-run-form" id="agent-run-form">
+                {% csrf_token %}
+                <input type="hidden" name="idempotency_key" value="{{ form.idempotency_key }}">
+                <div class="mb-3">
+                    <label for="id_project" class="form-label">Проект</label>
+                    <select name="project" id="id_project" class="form-select" required {% if not can_launch %}disabled{% endif %}>
+                        <option value="">— выберите проект —</option>
+                        {% for p in projects %}
+                        <option value="{{ p.id }}" data-stage="{{ p.stage }}" data-stage-label="{{ p.stage_label }}" {% if form.project == p.id|stringformat:"s" %}selected{% endif %}>{{ p.code }} — {{ p.name }} ({{ p.stage_label }})</option>
+                        {% endfor %}
+                    </select>
+                    <div class="form-text">Стадия берётся из проекта (Project.stage) — фактические данные СОД.</div>
+                </div>
+                <div class="mb-3">
+                    <label for="id_section" class="form-label">Раздел (необязательно)</label>
+                    <select name="section_code" id="id_section" class="form-select" {% if not can_launch %}disabled{% endif %}>
+                        <option value="">Все активные разделы проекта</option>
+                    </select>
+                    <div class="form-text" data-role="agent-run-stage">Стадия проекта: —</div>
+                </div>
+                <div class="mb-3">
+                    <label for="id_query" class="form-label">Поручение (входные данные)</label>
+                    <textarea name="query" id="id_query" class="form-control" rows="4" maxlength="4000" {% if not can_launch %}disabled{% endif %}>{{ form.query }}</textarea>
+                </div>
+                {% if can_launch %}
+                <button type="submit" class="btn btn-primary" data-role="agent-run-submit">Запустить агента должности</button>
+                {% endif %}
+                <span class="small text-muted ms-2">Повторная отправка формы с тем же ключом не создаёт второй запуск.</span>
+            </form>
+        </div>
+    </div>
+    {{ projects|json_script:"agent-run-projects" }}
+    <script>
+    (function () {
+        var dataEl = document.getElementById('agent-run-projects');
+        var select = document.getElementById('id_project');
+        var section = document.getElementById('id_section');
+        var stageEl = document.querySelector('[data-role="agent-run-stage"]');
+        if (!dataEl || !select || !section) { return; }
+        var projects = JSON.parse(dataEl.textContent || '[]');
+        var byId = {};
+        projects.forEach(function (p) { byId[String(p.id)] = p; });
+        var selectedSection = "{{ form.section_code|escapejs }}";
+        function sync() {
+            var p = byId[select.value] || null;
+            section.innerHTML = '';
+            var all = document.createElement('option');
+            all.value = '';
+            all.textContent = 'Все активные разделы проекта';
+            section.appendChild(all);
+            (p ? p.sections : []).forEach(function (s) {
+                var opt = document.createElement('option');
+                opt.value = s.code;
+                opt.textContent = s.code + ' — ' + s.name;
+                if (s.code === selectedSection) { opt.selected = true; }
+                section.appendChild(opt);
+            });
+            if (stageEl) {
+                stageEl.textContent = 'Стадия проекта: ' + (p ? p.stage_label : '—');
+            }
+        }
+        select.addEventListener('change', sync);
+        sync();
+    })();
+    </script>
+</main>
+{% endblock %}

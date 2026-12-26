@@ -120,6 +120,23 @@
     </div>
     {% endif %}
 
+    <div class="card shadow-sm mb-3" data-role="agent-detail-launch-card">
+        <div class="card-header py-2 fw-semibold">Запуск агента должности</div>
+        <div class="card-body py-2 small d-flex flex-wrap align-items-center gap-2">
+            {% if bound_graph %}
+            <span data-role="agent-detail-bound-graph">Привязанный граф: <a href="{% url 'agent_builder:editor' bound_graph.pk %}">{{ bound_graph.name }}</a> (#{{ bound_graph.pk }})</span>
+            {% if position.in_registry %}
+            <a href="{{ launch_url }}" class="btn btn-sm btn-primary" data-role="agent-detail-launch">Запустить агента должности</a>
+            {% else %}
+            <span class="text-muted">Граф привязан, но должность не заведена в реестре БД — запуск отклонится с диагностикой.</span>
+            {% endif %}
+            {% else %}
+            <span class="text-muted" data-role="agent-detail-no-graph">Граф к должности не привязан. Привязка — в админке «Графы агентов» (поле «Должность института»); можно привязать граф, созданный из шаблона <code>institute:{{ position.code }}</code>.</span>
+            {% endif %}
+            <span class="text-muted">Навыки, лимиты и allowlist инструментов должности применяются в рантайме; пустой allowlist — доступ к инструментам закрыт.</span>
+        </div>
+    </div>
+
     <div class="card shadow-sm mb-3" data-role="agent-detail-skills-card">
         <div class="card-header py-2 fw-semibold d-flex flex-wrap justify-content-between gap-2">
             <span>Навыки должности (матрица v2)</span>

@@ -18,6 +18,11 @@ urlpatterns = [
         'agents/<str:code>/', views_agents.agent_catalog_detail,
         name='agent_detail',
     ),
+    # Волна 3: форма запуска агента должности (границы волны 1–2 не меняются).
+    path(
+        'agents/<str:code>/run/', views_agents.agent_position_launch,
+        name='agent_launch',
+    ),
     path(
         'observability/', views_observability.observability_dashboard,
         name='observability_dashboard',

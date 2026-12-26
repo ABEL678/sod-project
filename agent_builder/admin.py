@@ -35,10 +35,11 @@ class ReadOnlyModelAdmin(admin.ModelAdmin):
 @admin.register(AgentGraph)
 class AgentGraphAdmin(admin.ModelAdmin):
     list_display = (
-        'id', 'name', 'company', 'project', 'mode', 'created_by', 'updated_at',
+        'id', 'name', 'company', 'project', 'position', 'mode', 'created_by',
+        'updated_at',
     )
-    list_filter = ('mode',)
-    search_fields = ('name', 'description')
+    list_filter = ('mode', 'position')
+    search_fields = ('name', 'description', 'position__code', 'position__title')
     readonly_fields = ('created_at', 'updated_at')
 
 

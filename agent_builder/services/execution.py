@@ -27,7 +27,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from agent_builder.adapters import llm as llm_adapter
-from agent_builder.adapters.tools.registry import build_default_tools
+from agent_builder.adapters.tools.registry import ToolRegistry, build_default_tools
 from agent_builder.domain.masking import mask_secrets
 from agent_builder.domain.runtime import (
     STATUS_BY_KIND,
@@ -208,7 +208,26 @@ def _claim(run_id):
 
 def _build_engine(run, graph_json, token):
     """Движок запуска с адаптерами LLM/инструментов и heartbeat владения."""
+    from agent_builder.services.position_runtime import (
+        PositionRuntimeError,
+        build_position_runtime,
+        record_position_start,
+        record_tool_denied,
+    )
+
     context = run.execution_context()
+    # Волна 3: граф с привязкой к должности института — контекст должности,
+    # промпты навыков, лимиты и allowlist инструментов; без привязки — None.
+    position_runtime = None
+    try:
+        position_runtime = build_position_runtime(run, graph_json)
+    except PositionRuntimeError as exc:
+        raise GraphRuntimeError(exc.code, exc.message) from exc
+    allowed_tools = None
+    if position_runtime is not None:
+        graph_json = position_runtime['graph_json']
+        allowed_tools = position_runtime['allowed_tools']
+        record_position_start(run, position_runtime)
     registry = build_default_tools(
         project_id=run.project_id, company_id=run.company_id, user=run.created_by,
         source=context.source,
@@ -216,6 +235,12 @@ def _build_engine(run, graph_json, token):
         approval_provider=lambda: resolve_run_approval(run.pk),
         run_id=run.pk,
     )
+    if allowed_tools is not None:
+        # Allowlist должности (fail-closed): в реестре остаются только выданные
+        # инструменты; пустой allowlist — пустой реестр.
+        registry = ToolRegistry([
+            registry.get(name) for name in registry.names() if name in allowed_tools
+        ])
 
     def touch_heartbeat():
         """Продлить heartbeat, только пока запуск наш и не отменён.
@@ -251,6 +276,12 @@ def _build_engine(run, graph_json, token):
 
     def tool_call(name, arguments, timeout_ms):
         touch_heartbeat()
+        if allowed_tools is not None and name not in allowed_tools:
+            record_tool_denied(run, name)
+            return ToolResult.failure(
+                'tool_not_allowed',
+                f'Инструмент {name!r} не входит в allowlist должности (доступ закрыт).',
+            )
         tool = registry.get(name)
         if tool is None:
             return ToolResult.failure(

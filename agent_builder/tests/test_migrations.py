@@ -13,7 +13,7 @@ from ai_checks.domain.models import LLMCallLog
 
 AB_LATEST = (
     'agent_builder',
-    '0005_agentrun_actor_external_id_agentrun_on_behalf_of_and_more',
+    '0006_wave3_position_graph_and_run_idempotency',
 )
 AB_0001 = ('agent_builder', '0001_agentgraph_agentgraphversion')
 AI_LATEST = ('ai_checks', '0022_llmcalllog_purpose_agent_builder')
@@ -44,7 +44,7 @@ class AgentBuilderMigrationTests(TransactionTestCase):
 
     def test_up_down_reup_agent_builder(self):
         self.assertTrue(AB_TABLES <= self._tables())
-        self.assertEqual(len(self._applied('agent_builder')), 5)
+        self.assertEqual(len(self._applied('agent_builder')), 6)
 
         self._migrate([('agent_builder', None)])
         self.assertFalse(AB_TABLES & self._tables())
@@ -62,7 +62,7 @@ class AgentBuilderMigrationTests(TransactionTestCase):
 
         self._migrate([AB_LATEST])
         self.assertTrue(AB_TABLES <= self._tables())
-        self.assertEqual(len(self._applied('agent_builder')), 5)
+        self.assertEqual(len(self._applied('agent_builder')), 6)
 
     def test_ai_checks_purpose_migration_reversible(self):
         self.assertIn(AI_LATEST[1], self._applied('ai_checks'))

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from agent_builder.domain.masking import mask_secrets
@@ -20,7 +20,7 @@ from agent_builder.domain.runtime import (
     transition,
 )
 from agent_builder.domain.validation import validate_graph
-from agent_builder.models import AgentGraphVersion, AgentRun
+from agent_builder.models import AgentGraph, AgentGraphVersion, AgentRun
 
 from .errors import (
     HumanTimeoutError,
@@ -64,7 +64,8 @@ def _enqueue_execute(run_id):
 
 
 def create_run(graph_version, input=None, *, user=None, company=None,
-               project=None, created_by=None, context=None):
+               project=None, created_by=None, context=None,
+               idempotency_key=None):
     """Создать запуск ``queued`` и поставить ``execute_run`` после коммита.
 
     * повторная валидация графа версии (``validate_graph``): ошибки →
@@ -78,7 +79,12 @@ def create_run(graph_version, input=None, *, user=None, company=None,
     * ``context`` — контекст запуска (К7: ``source``, ``project_external_id``,
       ``actor_external_id``, ``on_behalf_of``); ``None`` — внутренний запуск
       СОД (``source='sod'``). Недопустимый контекст → :class:`InvalidContextError`
-      (422 ``validation_error``) без создания запуска.
+      (422 ``validation_error``) без создания запуска;
+    * ``idempotency_key`` (волна 3, необязательный) — повторный вызов с тем же
+      ключом в компании возвращает уже созданный запуск того же графа без
+      новой записи и без повторной постановки задачи; ключ на другом графе →
+      :class:`RunServiceError` ``idempotency_key_conflict`` (409). ``None``/'' —
+      прежнее поведение (без ключа).
     """
     try:
         execution_context = ExecutionContext.from_data(context)
@@ -115,16 +121,41 @@ def create_run(graph_version, input=None, *, user=None, company=None,
         )
     author = created_by if created_by is not None else user
     run_input = {} if input is None else input
+    key = None if idempotency_key in (None, '') else str(idempotency_key)[:128]
     with transaction.atomic():
-        run = AgentRun.objects.create(
-            graph_version=version, company=owner, project=target_project,
-            status=AgentRun.Status.QUEUED, input=run_input, state={},
-            created_by=author,
-            source=execution_context.source,
-            project_external_id=execution_context.project_external_id,
-            actor_external_id=execution_context.actor_external_id,
-            on_behalf_of=execution_context.on_behalf_of,
-        )
+        if key is not None:
+            # Сериализуем конкурентные запуски одного графа: блокировка строки
+            # графа + проверка существующего запуска по ключу в компании.
+            AgentGraph.objects.select_for_update().filter(pk=graph.pk).first()
+            existing = (
+                AgentRun.objects.select_related('graph_version__graph')
+                .filter(company=owner, idempotency_key=key).first()
+            )
+            if existing is not None:
+                existing_graph = getattr(existing.graph_version, 'graph_id', None)
+                if existing_graph != graph.pk:
+                    raise RunServiceError(
+                        'Ключ идемпотентности уже использован другим графом.',
+                        code='idempotency_key_conflict', http_status=409,
+                    )
+                return existing
+        try:
+            run = AgentRun.objects.create(
+                graph_version=version, company=owner, project=target_project,
+                status=AgentRun.Status.QUEUED, input=run_input, state={},
+                created_by=author,
+                source=execution_context.source,
+                project_external_id=execution_context.project_external_id,
+                actor_external_id=execution_context.actor_external_id,
+                on_behalf_of=execution_context.on_behalf_of,
+                idempotency_key=key,
+            )
+        except IntegrityError as exc:
+            # Гонка по ключу на разных графах компании: ограничение БД.
+            raise RunServiceError(
+                'Ключ идемпотентности уже использован.',
+                code='idempotency_key_conflict', http_status=409,
+            ) from exc
         run_id = run.pk
         transaction.on_commit(lambda: _enqueue_execute(run_id))
     return run

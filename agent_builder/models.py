@@ -35,6 +35,18 @@ class AgentGraph(models.Model):
         related_name='agent_graphs',
         verbose_name='Проект',
     )
+    # Волна 3 institute-agent-skills: привязка графа к должности института.
+    # Необязательна (NULL) — существующие графы и К7 работают без привязки.
+    # Привязка на уровне графа (не версии): запуск берёт последнюю версию
+    # графа, должность задаёт контекст/навыки/политику запуска.
+    position = models.ForeignKey(
+        'institute.Position',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='agent_graphs',
+        verbose_name='Должность института',
+    )
     name = models.CharField(max_length=255, verbose_name='Название')
     description = models.TextField(blank=True, default='', verbose_name='Описание')
     mode = models.CharField(
@@ -174,6 +186,14 @@ class AgentRun(models.Model):
         blank=True,
         verbose_name='Действие от имени',
     )
+    # Ключ идемпотентности запуска агента должности (волна 3): повторный
+    # запрос с тем же ключом в компании возвращает существующий запуск.
+    idempotency_key = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        verbose_name='Ключ идемпотентности',
+    )
     status = models.CharField(
         max_length=24,
         choices=Status.choices,
@@ -234,6 +254,13 @@ class AgentRun(models.Model):
             models.Index(
                 fields=['status', 'created_at'],
                 name='ab_run_status_created_idx',
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company', 'idempotency_key'],
+                condition=~models.Q(idempotency_key=''),
+                name='uniq_agent_run_company_idempotency_key',
             ),
         ]
 
