@@ -835,9 +835,17 @@ Actions; внешний приёмочный аудит; push/merge/деплой
 **Шаблоны.** `agent_builder/templates/agent_builder/graphs.html` — список
 (название, режим, текущая версия `vN` или «—», `updated_at`, «Редактировать» →
 editor, «Запуски» → `runs?graph=<id>`), пустое состояние с подсказкой и
-кнопками; `_agent_builder_nav.html` — Bootstrap `nav-pills` «Графы агентов» |
-«Запуски» + ссылка «Как создать агента?» → `help:article 'ai-agents'`
-(включена на graphs и runs); `_graphs_create.html` — «Создать граф» и
+кнопками; `_agent_builder_nav.html` — под-навигация раздела «ИИ-агенты»
+(Bootstrap `nav-pills`): «Графы агентов» | «Запуски» | «Находки» →
+`institute:review_list` | «Наблюдаемость» → `institute:observability_dashboard`;
+ссылка «Как создать агента?» → `help:article 'ai-agents'`, включена на
+graphs/runs/run_detail/editor (активный таб — `active_tab` из вьюхи: graphs —
+«Графы агентов», runs/run_detail — «Запуски», editor — «Графы агентов») и на
+страницах института `review_list`/`review_detail`/`observability_*` (активный
+таб — по `request.resolver_match.namespace/url_name`). Вкладки «Находки» и
+«Наблюдаемость» видны при `ai_checks_enabled` — прежнее условие пунктов
+верхнего хедера; из `storage/_topbar.html` (desktop и mobile) они убраны.
+`_graphs_create.html` — «Создать граф» и
 «Создать из шаблона» (выпадающий список, только при `can_write`). Ссылка
 «Как создать агента?» есть и в шапке `editor.html`. Хедер (`storage/_topbar.html`):
 «ИИ-агенты» (desktop и mobile) → `agent_builder:graphs`.
