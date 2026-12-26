@@ -1,0 +1,492 @@
+"""Генератор и валидатор конфигурации реестра института v2 (волна 1).
+
+Документ совместим с импортёром ``institute_seed`` (``institute.domain.services.seed``):
+верхний уровень — ``version``, ``meta``, ``notes``, ``positions``, ``skills``,
+``grants``; должности и навыки проходят те же инварианты И1–И8
+(``validate_position`` / ``validate_skill``).
+
+Состав документа v2 (по умолчанию):
+
+* должности — новые (12), объединённые (3: Чертёжник, Расчётчик, Проверяющий)
+  и переименованная (Конструктор КР/КЖ/КМ); 12 сохранённых должностей в файл
+  не попадают — они уже в реестре и seed-импорт сверил бы их поле в поле;
+* навыки — все 258 навыков матрицы (``agent_skills.SKILLS``) версии 1 в
+  статусе ``draft``: базовый промпт функции + профиль «дисциплина × стадия»;
+* выдачи (``grants``) — пусто: аттестация навыков остаётся за человеком.
+
+Политика должности (модель, лимиты И8, инструменты, полномочия) владельцем ещё
+не задана. Генератор пишет явные заглушки ``POLICY_PENDING_*`` и пустые
+allowlist-ы (``tools=[]``, ``propose_artifacts=[]`` — доступа нет), а валидатор
+считает такие должности в ``policy_pending``. Файл — черновик для ревью, не
+готовый к импорту в прод набор: до импорта владелец заменяет заглушки
+реальными значениями (это отражается в ``notes`` и ``meta``).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+
+from institute.domain import agent_skills as matrix
+from institute.domain.invariant_config import (
+    PositionConfig,
+    SkillConfig,
+    SkillStepConfig,
+    validate_position,
+    validate_skill,
+)
+
+REGISTRY_VERSION = 2
+DRAFT_OWNER = 'Институт (владелец промпта не назначен — черновик v2)'
+POSITION_DEPARTMENT = 'Институт'
+#: Заглушки политики должности до решения владельца (И4/И8 формально проходят).
+POLICY_PENDING_MODEL = 'policy-pending'
+POLICY_PENDING_COST_LIMIT = '1.00'
+POLICY_PENDING_TIME_LIMIT_SECONDS = 60
+POLICY_PENDING_PARALLEL_TASKS = 1
+
+_ALLOWED_TOP_KEYS = frozenset({
+    'positions', 'skills', 'grants', 'meta', 'notes', 'version',
+})
+_SLUG_RE = re.compile(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
+_SKILL_CODE_RE = re.compile(
+    r'^[А-ЯЁA-Z0-9]+-(PP|PD|RD)-(development|calculation|drawing|normcontrol|review)$'
+)
+
+#: Базовые промпт-заготовки пяти функций (наполнение — владелец, волна 4).
+FUNCTION_BASE_PROMPTS = {
+    'development': (
+        'Разработай проектное решение по разделу «{discipline}» '
+        '({discipline_title}) на стадии {stage}: опирайся на задание, '
+        'исходные данные и нормативные требования, зафиксируй допущения и '
+        'сформируй артефакт раздела.'
+    ),
+    'calculation': (
+        'Выполни расчёт по разделу «{discipline}» ({discipline_title}) на '
+        'стадии {stage}: зафиксируй исходные данные, методику, допущения и '
+        'проверку результата; при нехватке данных воздержись.'
+    ),
+    'drawing': (
+        'Подготовь графический материал (чертёж) по разделу «{discipline}» '
+        '({discipline_title}) на стадии {stage}: состав листов, оформление по '
+        'ГОСТ, условные обозначения и ссылки на расчёты и нормативы.'
+    ),
+    'normcontrol': (
+        'Проверь комплектность, оформление и соответствие нормативам '
+        'материалов раздела «{discipline}» ({discipline_title}) на стадии '
+        '{stage}: замечания — со ссылкой на НТД и место в материале.'
+    ),
+    'review': (
+        'Проверь решение по разделу «{discipline}» ({discipline_title}) на '
+        'стадии {stage} на соответствие заданию, нормативам и расчётам; каждое '
+        'замечание — с дословной цитатой, реквизитами НТД и местом; при '
+        'недостатке данных воздержись.'
+    ),
+}
+
+FUNCTION_INPUTS = {
+    'development': ('project_assignment', 'source_data', 'section_documents'),
+    'calculation': ('project_assignment', 'source_data', 'design_scheme'),
+    'drawing': ('section_artifact', 'calculation_note'),
+    'normcontrol': ('section_artifact', 'drawing_set'),
+    'review': ('section_artifact', 'calculation_note', 'drawing_set'),
+}
+FUNCTION_OUTPUTS = {
+    'development': ('section_artifact',),
+    'calculation': ('calculation_note',),
+    'drawing': ('drawing_set',),
+    'normcontrol': ('normcontrol_findings',),
+    'review': ('review_findings',),
+}
+FUNCTION_ACCEPTANCE = {
+    'development': ('norm_compliance', 'traceability_to_assignment'),
+    'calculation': ('methodology_fixed', 'result_verifiable'),
+    'drawing': ('gost_formatting', 'consistency_with_calculation'),
+    'normcontrol': ('citation_full', 'norm_reference'),
+    'review': ('citation_full', 'abstention_on_insufficient_data'),
+}
+_CITATION_FUNCTIONS = ('normcontrol', 'review')
+
+
+# --------------------------------------------------------------------------
+# Генерация
+# --------------------------------------------------------------------------
+
+def seed_positions() -> tuple[matrix.PositionSpec, ...]:
+    """Должности, попадающие в seed-файл v2: новые, объединённые, переименованные."""
+    return tuple(
+        p for p in matrix.POSITIONS if p.origin != matrix.POSITION_KEPT
+    )
+
+
+def build_position_entry(spec: matrix.PositionSpec) -> dict:
+    """Запись должности для ``institute_seed`` (с явными заглушками политики)."""
+    origin_note = {
+        matrix.POSITION_NEW: 'новая должность v2',
+        matrix.POSITION_MERGED: 'объединённая должность v2',
+        matrix.POSITION_RENAMED: 'переименованная должность v2',
+    }.get(spec.origin, spec.origin)
+    note_parts = [f'Реестр института v2, волна 1: {origin_note}.']
+    if spec.replaces:
+        note_parts.append(f'Заменяет: {", ".join(spec.replaces)}.')
+    if spec.note:
+        note_parts.append(spec.note)
+    note_parts.append(
+        'Черновик: primary_model и лимиты И8 — заглушки до решения владельца; '
+        'инструменты и полномочия не выданы; навыки не выданы (аттестация — '
+        'человек).'
+    )
+    return {
+        'code': spec.code,
+        'title': spec.title,
+        'department': POSITION_DEPARTMENT,
+        'status': 'active',
+        'primary_model': POLICY_PENDING_MODEL,
+        'fallback_model': '',
+        'propose_artifacts': [],
+        'tools': [],
+        'task_cost_limit': POLICY_PENDING_COST_LIMIT,
+        'task_time_limit_seconds': POLICY_PENDING_TIME_LIMIT_SECONDS,
+        'parallel_tasks': POLICY_PENDING_PARALLEL_TASKS,
+        'memory_personal': False,
+        'memory_department': '',
+        'notes': ' '.join(note_parts),
+    }
+
+
+def build_skill_entry(spec: matrix.SkillSpec) -> dict:
+    """Запись навыка (версия 1, draft): базовый промпт функции + профиль."""
+    discipline = matrix.DISCIPLINE_BY_CODE[spec.discipline]
+    prompt = FUNCTION_BASE_PROMPTS[spec.function].format(
+        discipline=spec.discipline,
+        discipline_title=discipline.title,
+        stage=matrix.STAGE_LABELS[spec.stage],
+    )
+    profile = (
+        f'Профиль: дисциплина {spec.discipline} «{discipline.title}», '
+        f'стадия {matrix.STAGE_LABELS[spec.stage]}; применимость функции: '
+        f'{matrix.APPLICABILITY_MARKS[spec.applicability]}.'
+    )
+    return {
+        'code': spec.code,
+        'title': spec.title,
+        'version': 1,
+        'status': 'draft',
+        'owner': DRAFT_OWNER,
+        'description': f'{prompt} {profile}',
+        'changelog': 'v1: черновик реестра v2 (матрица института, волна 1)',
+        'eval_ref': '',
+        'inputs': list(FUNCTION_INPUTS[spec.function]),
+        'outputs': list(FUNCTION_OUTPUTS[spec.function]),
+        'acceptance_criteria': list(FUNCTION_ACCEPTANCE[spec.function]),
+        'citation_rules': {'mode': 'verbatim'},
+        'abstention_rules': {'default': 'insufficient_data'},
+        'steps': [{
+            'step_id': 's1',
+            'order': 0,
+            'kind': 'llm',
+            'prompt_ref': f'{spec.code}/s1-v1',
+            'tools': [],
+            'requires_citations': spec.function in _CITATION_FUNCTIONS,
+            'description': (
+                f'Заготовка промпта функции «{matrix.FUNCTION_TITLES[spec.function]}» '
+                f'+ профиль {spec.discipline} / {spec.stage}; наполняет владелец.'
+            ),
+        }],
+        # Метаданные матрицы — для ревью и трассировки; institute_seed их
+        # игнорирует (читает только известные поля записи).
+        'discipline': spec.discipline,
+        'stage': spec.stage,
+        'function': spec.function,
+        'positions': list(spec.positions),
+        'applicability': spec.applicability,
+        'linear': spec.linear,
+    }
+
+
+def build_registry_document(*, include_all_positions: bool = False) -> dict:
+    """Собрать seed-совместимый документ реестра v2 (детерминированно)."""
+    positions = (
+        matrix.POSITIONS if include_all_positions else seed_positions()
+    )
+    return {
+        'version': REGISTRY_VERSION,
+        'meta': {
+            'name': 'institute-agent-skills-v2',
+            'wave': 1,
+            'source': 'institute.domain.agent_skills (матрица v2, утв. владельцем)',
+            'generated_by': 'manage.py institute_registry_v2 generate',
+            'stages': list(matrix.STAGES),
+            'functions': list(matrix.FUNCTIONS),
+            'positions_total': len(matrix.POSITIONS),
+            'positions_in_file': len(positions),
+            'positions_new': sum(
+                1 for p in matrix.POSITIONS if p.origin == matrix.POSITION_NEW
+            ),
+            'positions_merged': sum(
+                1 for p in matrix.POSITIONS if p.origin == matrix.POSITION_MERGED
+            ),
+            'positions_renamed': sum(
+                1 for p in matrix.POSITIONS if p.origin == matrix.POSITION_RENAMED
+            ),
+            'skills_total': len(matrix.SKILLS),
+            'grants': 0,
+            'policy_pending_positions': len(positions),
+            'draft_only': True,
+        },
+        'notes': [
+            'Черновик реестра института v2 (волна 1). Должности: новые, '
+            'объединённые и переименованная; сохранённые должности v2 в файл '
+            'не входят — они уже в реестре.',
+            'Модель и лимиты И8 должностей — заглушки POLICY_PENDING_*: до '
+            'решения владельца импортировать в прод нельзя.',
+            'Навыки — только черновики (draft) версии 1: базовый промпт '
+            'функции + профиль «дисциплина × стадия»; выдачи не создаются.',
+            'Промпты функций — заготовки; аттестация и утверждение — за '
+            'человеком (волны 2–4).',
+        ],
+        'positions': [build_position_entry(p) for p in positions],
+        'skills': [build_skill_entry(s) for s in matrix.SKILLS],
+        'grants': [],
+    }
+
+
+# --------------------------------------------------------------------------
+# Валидация
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RegistryValidation:
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    positions: int = 0
+    skills: int = 0
+    grants: int = 0
+    policy_pending: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def summary(self) -> str:
+        state = 'ok' if self.ok else f'ошибок: {len(self.errors)}'
+        return (
+            f'{state}; должностей: {self.positions} '
+            f'(заглушек политики: {self.policy_pending}); '
+            f'навыков: {self.skills}; выдач: {self.grants}; '
+            f'предупреждений: {len(self.warnings)}'
+        )
+
+
+def _as_decimal(value):
+    if value is None or value == '':
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _validate_position_entry(entry, index: int, errors: list[str]) -> int:
+    """Проверить запись должности; вернуть 1, если политика — заглушка."""
+    if not isinstance(entry, dict):
+        errors.append(f'positions[{index}]: запись не объект')
+        return 0
+    code = str(entry.get('code') or '').strip()
+    if not code:
+        errors.append(f'positions[{index}]: нет кода')
+        return 0
+    if not _SLUG_RE.match(code):
+        errors.append(
+            f'Должность {code}: код не slug (латиница/цифры/дефис)'
+        )
+    if not str(entry.get('title') or '').strip():
+        errors.append(f'Должность {code}: пустое название')
+    config = PositionConfig(
+        code=code,
+        status=str(entry.get('status') or ''),
+        primary_model=str(entry.get('primary_model') or ''),
+        fallback_model=str(entry.get('fallback_model') or ''),
+        change_status='none',
+        propose_artifacts=tuple(entry.get('propose_artifacts') or ()),
+        tools=tuple(entry.get('tools') or ()),
+        task_cost_limit=_as_decimal(entry.get('task_cost_limit')),
+        task_time_limit_seconds=entry.get('task_time_limit_seconds'),
+        parallel_tasks=entry.get('parallel_tasks'),
+    )
+    for violation in validate_position(config):
+        errors.append(f'Должность {code}: [{violation.code}] {violation.message}')
+    pending = 0
+    if config.primary_model == POLICY_PENDING_MODEL:
+        pending = 1
+    elif config.primary_model:
+        pending = 0
+    return pending
+
+
+def _validate_skill_entry(entry, index: int, errors: list[str]) -> None:
+    if not isinstance(entry, dict):
+        errors.append(f'skills[{index}]: запись не объект')
+        return
+    code = str(entry.get('code') or '').strip()
+    if not code:
+        errors.append(f'skills[{index}]: нет кода')
+        return
+    spec = matrix.SKILL_BY_CODE.get(code)
+    if spec is None:
+        errors.append(f'Навык {code}: кода нет в матрице v2')
+    if not _SKILL_CODE_RE.match(code):
+        errors.append(f'Навык {code}: код не по схеме {{дисциплина}}-{{стадия}}-{{функция}}')
+    version = entry.get('version')
+    if isinstance(version, bool) or not isinstance(version, int):
+        errors.append(f'Навык {code}: версия должна быть целым числом (v1)')
+        version = 0
+    if version != 1:
+        errors.append(f'Навык {code}: реестр v2 генерирует только версию 1')
+    if str(entry.get('status') or '') != 'draft':
+        errors.append(f'Навык {code}: статус должен быть draft')
+    if not str(entry.get('owner') or '').strip():
+        errors.append(f'Навык {code}: не указан владелец (owner)')
+    if not str(entry.get('description') or '').strip():
+        errors.append(f'Навык {code}: пустое описание (базовый промпт функции)')
+    steps = entry.get('steps') or []
+    if not isinstance(steps, list) or not steps:
+        errors.append(f'Навык {code}: нет шагов')
+        steps = []
+    step_configs = []
+    for step in steps:
+        if not isinstance(step, dict):
+            errors.append(f'Навык {code}: шаг не объект')
+            continue
+        step_configs.append(SkillStepConfig(
+            step_id=str(step.get('step_id') or ''),
+            kind=str(step.get('kind') or ''),
+            action=str(step.get('action') or ''),
+            prompt_ref=str(step.get('prompt_ref') or ''),
+            tools=tuple(step.get('tools') or ()),
+            requires_citations=bool(step.get('requires_citations', False)),
+        ))
+    if step_configs and not step_configs[0].prompt_ref:
+        errors.append(f'Навык {code}: модельный шаг без prompt_ref (заготовка)')
+    config = SkillConfig(
+        code=code,
+        version=version,
+        status=str(entry.get('status') or ''),
+        owner=str(entry.get('owner') or ''),
+        eval_ref=str(entry.get('eval_ref') or ''),
+        steps=tuple(step_configs),
+    )
+    for violation in validate_skill(config):
+        errors.append(f'Навык {code}: [{violation.code}] {violation.message}')
+    if spec is None:
+        return
+    if str(entry.get('discipline') or '') != spec.discipline:
+        errors.append(f'Навык {code}: discipline не совпадает с матрицей')
+    if str(entry.get('stage') or '') != spec.stage:
+        errors.append(f'Навык {code}: stage не совпадает с матрицей')
+    if str(entry.get('function') or '') != spec.function:
+        errors.append(f'Навык {code}: function не совпадает с матрицей')
+    if list(entry.get('positions') or ()) != list(spec.positions):
+        errors.append(f'Навык {code}: positions не совпадают с матрицей')
+    if str(entry.get('applicability') or '') != spec.applicability:
+        errors.append(f'Навык {code}: applicability не совпадает с матрицей')
+    if str(entry.get('title') or '') != spec.title:
+        errors.append(f'Навык {code}: title не совпадает с матрицей')
+
+
+def validate_registry_document(doc) -> RegistryValidation:
+    """Полная проверка seed-документа реестра v2 (структура + инварианты)."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not isinstance(doc, dict):
+        return RegistryValidation(errors=('Корень документа должен быть объектом.',))
+    unknown = set(doc) - _ALLOWED_TOP_KEYS
+    if unknown:
+        errors.append(
+            f'Неизвестные разделы верхнего уровня: {sorted(unknown)}'
+        )
+    if doc.get('version') != REGISTRY_VERSION:
+        errors.append(f'version должен быть {REGISTRY_VERSION}')
+
+    positions = doc.get('positions')
+    if not isinstance(positions, list):
+        errors.append('positions должен быть списком')
+        positions = []
+    seen_positions: set[str] = set()
+    policy_pending = 0
+    for index, entry in enumerate(positions):
+        code = (
+            str(entry.get('code') or '').strip()
+            if isinstance(entry, dict) else ''
+        )
+        if code and code in seen_positions:
+            errors.append(f'Должность {code}: повтор кода')
+        if code:
+            seen_positions.add(code)
+        pending = _validate_position_entry(entry, index, errors)
+        if pending:
+            policy_pending += 1
+    non_kept = {p.code for p in seed_positions()}
+    missing_positions = sorted(non_kept - seen_positions)
+    if missing_positions:
+        errors.append(
+            f'В файле нет обязательных должностей v2: {missing_positions}'
+        )
+    unknown_positions = sorted(seen_positions - set(matrix.POSITION_CODES))
+    if unknown_positions:
+        errors.append(f'Должности вне матрицы v2: {unknown_positions}')
+
+    skills = doc.get('skills')
+    if not isinstance(skills, list):
+        errors.append('skills должен быть списком')
+        skills = []
+    seen_skills: set[str] = set()
+    for index, entry in enumerate(skills):
+        code = (
+            str(entry.get('code') or '').strip()
+            if isinstance(entry, dict) else ''
+        )
+        if code and code in seen_skills:
+            errors.append(f'Навык {code}: повтор кода')
+        if code:
+            seen_skills.add(code)
+        _validate_skill_entry(entry, index, errors)
+    matrix_codes = set(matrix.SKILL_CODES)
+    missing_skills = sorted(matrix_codes - seen_skills)
+    extra_skills = sorted(seen_skills - matrix_codes)
+    if missing_skills:
+        errors.append(
+            f'Нет навыков матрицы v2: {len(missing_skills)} '
+            f'(например, {missing_skills[:3]})'
+        )
+    if extra_skills:
+        errors.append(
+            f'Навыки вне матрицы v2: {len(extra_skills)} '
+            f'(например, {extra_skills[:3]})'
+        )
+
+    grants = doc.get('grants')
+    if not isinstance(grants, list):
+        errors.append('grants должен быть списком')
+        grants = []
+    if grants:
+        errors.append(
+            'Реестр v2 не создаёт выдач: grants должен быть пустым '
+            '(аттестация — человек)'
+        )
+
+    if policy_pending:
+        warnings.append(
+            f'{policy_pending} должностей с заглушками политики '
+            f'(primary_model={POLICY_PENDING_MODEL!r}, лимиты И8): до решения '
+            'владельца импорт в прод запрещён'
+        )
+    return RegistryValidation(
+        errors=tuple(errors),
+        warnings=tuple(warnings),
+        positions=len(positions),
+        skills=len(skills),
+        grants=len(grants),
+        policy_pending=policy_pending,
+    )
