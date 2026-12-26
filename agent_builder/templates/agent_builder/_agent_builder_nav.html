@@ -1,8 +1,14 @@
 {% comment %}
-Под-навигация конструктора ИИ-агентов (Bootstrap nav-pills): «Графы агентов» |
-«Запуски» + ссылка на статью справки «Как создать агента?». Включается на
-страницах графов и запусков; активный таб — по ``active_tab`` из вьюхи.
+Под-навигация раздела «ИИ-агенты» (Bootstrap nav-pills): «Графы агентов» |
+«Запуски» | «Находки» | «Наблюдаемость» + ссылка на статью справки «Как создать
+агента?». Включается на страницах конструктора (graphs, runs, run_detail,
+editor) и на страницах панели находок/наблюдаемости института. Активный таб:
+``active_tab`` из вьюхи конструктора (graphs/runs/editor/run_detail) либо
+``request.resolver_match`` для institute (review_list/review_detail → «Находки»,
+observability_* → «Наблюдаемость»). Ссылки «Находки» и «Наблюдаемость» видны
+при ``ai_checks_enabled`` — то же условие, что было у пунктов верхнего хедера.
 {% endcomment %}
+{% with rm=request.resolver_match %}
 <nav class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3"
      aria-label="Конструктор ИИ-агентов" data-role="agent-builder-subnav">
   <ul class="nav nav-pills">
@@ -16,8 +22,21 @@
          data-role="agent-builder-tab-runs"
          href="{% url 'agent_builder:runs' %}"{% if active_tab == 'runs' %} aria-current="page"{% endif %}>Запуски</a>
     </li>
+    {% if ai_checks_enabled %}
+    <li class="nav-item">
+      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'review_list' or rm.namespace == 'institute' and rm.url_name == 'review_detail' %} active{% endif %}"
+         data-role="agent-builder-tab-findings"
+         href="{% url 'institute:review_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'review_list' or rm.namespace == 'institute' and rm.url_name == 'review_detail' %} aria-current="page"{% endif %}>Находки</a>
+    </li>
+    <li class="nav-item">
+      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'observability_dashboard' or rm.namespace == 'institute' and rm.url_name == 'observability_traces' or rm.namespace == 'institute' and rm.url_name == 'observability_run_detail' %} active{% endif %}"
+         data-role="agent-builder-tab-observability"
+         href="{% url 'institute:observability_dashboard' %}"{% if rm.namespace == 'institute' and rm.url_name == 'observability_dashboard' or rm.namespace == 'institute' and rm.url_name == 'observability_traces' or rm.namespace == 'institute' and rm.url_name == 'observability_run_detail' %} aria-current="page"{% endif %}>Наблюдаемость</a>
+    </li>
+    {% endif %}
   </ul>
   <a class="btn btn-sm btn-outline-secondary"
      data-role="agent-builder-help-link"
      href="{% url 'help:article' 'ai-agents' %}">Как создать агента?</a>
 </nav>
+{% endwith %}

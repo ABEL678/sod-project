@@ -349,3 +349,73 @@ class ObservabilityUiTests(ObservabilityBase):
         self.assertEqual(resp.context['overview'], expected['overview'])
         self.assertEqual(resp.context['run_breakdown'], expected['run_breakdown'])
         self.assertEqual(resp.context['panels'], expected['panels'])
+
+
+@override_settings(AI_CHECKS_ENABLED=True)
+class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
+    """Та же под-навигация «ИИ-агенты» на страницах института, активный таб."""
+
+    TABS = (
+        'agent-builder-tab-graphs',
+        'agent-builder-tab-runs',
+        'agent-builder-tab-findings',
+        'agent-builder-tab-observability',
+    )
+
+    def _nav(self, resp):
+        html = resp.content.decode('utf-8')
+        self.assertIn('data-role="agent-builder-subnav"', html)
+        return html.split('data-role="agent-builder-subnav"', 1)[1].split('</nav>', 1)[0]
+
+    def _assert_tabs_and_active(self, resp, active_role):
+        self.assertEqual(resp.status_code, 200)
+        nav = self._nav(resp)
+        self.assertEqual(nav.count('data-role="agent-builder-tab-'), 4)
+        for role in self.TABS:
+            with self.subTest(tab=role):
+                marker = nav.index(f'data-role="{role}"')
+                attrs = nav[nav.rfind('<a', 0, marker):nav.index('>', marker)]
+                if role == active_role:
+                    self.assertIn('class="nav-link active"', attrs)
+                    self.assertIn('aria-current="page"', attrs)
+                else:
+                    self.assertNotIn(' active"', attrs)
+                    self.assertNotIn('aria-current', attrs)
+        self.assertIn('href="/agent-builder/graphs/"', nav)
+        self.assertIn('href="/agent-builder/runs/"', nav)
+        self.assertIn('href="/institute/reviews/"', nav)
+        self.assertIn('href="/institute/observability/"', nav)
+
+    def test_review_list_shows_subnav_with_findings_active(self):
+        self.client.force_login(self.user('checker'))
+        resp = self.client.get(reverse('institute:review_list'))
+        self._assert_tabs_and_active(resp, 'agent-builder-tab-findings')
+
+    def test_review_detail_keeps_findings_active(self):
+        self.client.force_login(self.user('checker'))
+        resp = self.client.get(reverse('institute:review_detail', args=[self.task.pk]))
+        self._assert_tabs_and_active(resp, 'agent-builder-tab-findings')
+
+    def test_observability_dashboard_shows_subnav_with_observability_active(self):
+        self.client.force_login(self.user('viewer'))
+        resp = self.client.get(reverse('institute:observability_dashboard'))
+        self._assert_tabs_and_active(resp, 'agent-builder-tab-observability')
+
+    def test_observability_traces_keeps_observability_active(self):
+        self.client.force_login(self.user('viewer'))
+        resp = self.client.get(reverse('institute:observability_traces'))
+        self._assert_tabs_and_active(resp, 'agent-builder-tab-observability')
+
+    def test_observability_run_detail_keeps_observability_active(self):
+        run = self._run()
+        self.client.force_login(self.user('viewer'))
+        resp = self.client.get(
+            reverse('institute:observability_run_detail', args=[run.pk]),
+        )
+        self._assert_tabs_and_active(resp, 'agent-builder-tab-observability')
+
+    def test_viewer_on_review_list_still_sees_four_tabs(self):
+        """Видимость вкладок — по флагу AI_CHECKS_ENABLED, не по роли."""
+        self.client.force_login(self.user('viewer'))
+        resp = self.client.get(reverse('institute:review_list'))
+        self._assert_tabs_and_active(resp, 'agent-builder-tab-findings')

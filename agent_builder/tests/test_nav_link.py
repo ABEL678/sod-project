@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from django.test import override_settings
 from django.urls import reverse
 
 from agent_builder.tests.api_helpers import APITestBase
@@ -73,3 +74,137 @@ class NavigationLinkTests(APITestBase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response['Location'].startswith('/login/?next='))
         self._assert_nav_hidden(response.content.decode('utf-8'))
+
+
+def _header(html):
+    """Фрагмент верхнего хедера ``<header class="topbar">…</header>``."""
+    start = html.index('<header class="topbar">')
+    end = html.index('</header>', start)
+    return html[start:end]
+
+
+def _subnav(html):
+    """Фрагмент под-навигации «ИИ-агенты» (между маркером и ``</nav>``)."""
+    block = html.split('data-role="agent-builder-subnav"', 1)[1]
+    return block.split('</nav>', 1)[0]
+
+
+def _tab_attrs(html, role):
+    """Открывающий тег ``<a …>`` таба под-навигации."""
+    nav = _subnav(html)
+    marker = nav.index(f'data-role="{role}"')
+    start = nav.rfind('<a', 0, marker)
+    end = nav.index('>', marker)
+    return nav[start:end]
+
+
+@override_settings(AI_CHECKS_ENABLED=True)
+class TopbarWithoutInstituteLinksTests(APITestBase):
+    """«Находки» и «Наблюдаемость» перенесены из хедера в под-навигацию."""
+
+    def _assert_header_clean(self, response, *, labels=True):
+        self.assertEqual(response.status_code, 200)
+        header = _header(response.content.decode('utf-8'))
+        self.assertNotIn(reverse('institute:review_list'), header)
+        self.assertNotIn(reverse('institute:observability_dashboard'), header)
+        if labels:
+            self.assertNotIn('Находки', header)
+            self.assertNotIn('Наблюдаемость', header)
+            self.assertNotIn('Панель находок', header)
+
+    def test_project_list_header_has_no_findings_or_observability(self):
+        self.client.force_login(self.admin)
+        self._assert_header_clean(self.client.get(reverse('storage:project_list')))
+
+    def test_agent_builder_pages_header_has_no_institute_links(self):
+        for name in ('graphs', 'runs'):
+            with self.subTest(page=name):
+                self._assert_header_clean(self.client.get(reverse(f'agent_builder:{name}')))
+
+    def test_institute_pages_header_has_no_institute_links(self):
+        checker = self.make_user('checker_nav', self.company, 'checker')
+        self.client.force_login(checker)
+        for name in ('review_list', 'observability_dashboard'):
+            with self.subTest(page=name):
+                # На страницах института хлебная крошка показывает заголовок
+                # текущей страницы («Панель находок»/«Наблюдаемость») — это не
+                # пункт навигации; проверяем отсутствие ссылок-вкладок.
+                self._assert_header_clean(
+                    self.client.get(reverse(f'institute:{name}')), labels=False,
+                )
+
+
+@override_settings(AI_CHECKS_ENABLED=True)
+class SubnavFourTabsTests(APITestBase):
+    """Под-навигация «ИИ-агенты»: 4 вкладки, href и активное состояние."""
+
+    EXPECTED = (
+        ('agent-builder-tab-graphs', 'agent_builder:graphs'),
+        ('agent-builder-tab-runs', 'agent_builder:runs'),
+        ('agent-builder-tab-findings', 'institute:review_list'),
+        ('agent-builder-tab-observability', 'institute:observability_dashboard'),
+    )
+
+    def _assert_four_tabs(self, html):
+        self.assertIn('data-role="agent-builder-subnav"', html)
+        self.assertEqual(_subnav(html).count('data-role="agent-builder-tab-'), 4)
+        for role, url_name in self.EXPECTED:
+            with self.subTest(tab=role):
+                attrs = _tab_attrs(html, role)
+                self.assertIn(f'href="{reverse(url_name)}"', attrs)
+
+    def _assert_active(self, html, role):
+        attrs = _tab_attrs(html, role)
+        self.assertIn('class="nav-link active"', attrs)
+        self.assertIn('aria-current="page"', attrs)
+        for other, _url_name in self.EXPECTED:
+            if other == role:
+                continue
+            other_attrs = _tab_attrs(html, other)
+            self.assertNotIn(' active"', other_attrs)
+            self.assertNotIn('aria-current', other_attrs)
+
+    def test_graphs_page_has_four_tabs_and_graphs_active(self):
+        html = self.client.get(reverse('agent_builder:graphs')).content.decode('utf-8')
+        self._assert_four_tabs(html)
+        self._assert_active(html, 'agent-builder-tab-graphs')
+        self.assertIn('data-role="agent-builder-help-link"', _subnav(html))
+
+    def test_runs_page_has_four_tabs_and_runs_active(self):
+        self.make_graph()
+        html = self.client.get(reverse('agent_builder:runs')).content.decode('utf-8')
+        self._assert_four_tabs(html)
+        self._assert_active(html, 'agent-builder-tab-runs')
+
+    def test_editor_page_has_subnav_with_graphs_active(self):
+        graph = self.make_graph()
+        resp = self.client.get(reverse('agent_builder:editor', args=[graph.pk]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self._assert_four_tabs(html)
+        self._assert_active(html, 'agent-builder-tab-graphs')
+
+    def test_run_detail_page_has_subnav_with_runs_active(self):
+        run = self.make_run()
+        resp = self.client.get(reverse('agent_builder:run-detail', args=[run.pk]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self._assert_four_tabs(html)
+        self._assert_active(html, 'agent-builder-tab-runs')
+
+    def test_viewer_sees_findings_and_observability_tabs_when_flag_on(self):
+        self.client.force_login(self.reader)
+        html = self.client.get(reverse('agent_builder:graphs')).content.decode('utf-8')
+        self._assert_four_tabs(html)
+
+    @override_settings(AI_CHECKS_ENABLED=False)
+    def test_institute_tabs_hidden_when_ai_checks_disabled(self):
+        html = self.client.get(reverse('agent_builder:graphs')).content.decode('utf-8')
+        nav = _subnav(html)
+        self.assertEqual(nav.count('data-role="agent-builder-tab-'), 2)
+        self.assertIn('data-role="agent-builder-tab-graphs"', nav)
+        self.assertIn('data-role="agent-builder-tab-runs"', nav)
+        self.assertNotIn('data-role="agent-builder-tab-findings"', nav)
+        self.assertNotIn('data-role="agent-builder-tab-observability"', nav)
+        self.assertNotIn(reverse('institute:review_list'), nav)
+        self.assertNotIn(reverse('institute:observability_dashboard'), nav)

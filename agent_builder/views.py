@@ -135,6 +135,7 @@ def editor_view(request, graph_id):
         'graph': graph,
         'current_version': current_version,
         'graph_json': graph_json,
+        'active_tab': 'graphs',
         'can_write': role in WRITE_ROLES,
         'user_role': role,
         'api': {
@@ -257,6 +258,7 @@ def run_detail_view(request, run_id):
         'span_rows': _span_rows(payload['spans']),
         'event_rows': event_rows,
         'graph': graph,
+        'active_tab': 'runs',
         'editor_url': (
             reverse('agent_builder:editor', args=[graph.pk]) if graph else ''
         ),
