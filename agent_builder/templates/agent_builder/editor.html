@@ -9,7 +9,7 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
 {% block title %}{{ graph.name }} — конструктор ИИ-агентов — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3">
-  <header class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <header class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
     <div>
       <h1 class="h4 mb-1">Редактор графа: {{ graph.name }}</h1>
       <div class="text-secondary small" data-role="editor-summary">
@@ -18,6 +18,8 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
         {% if not can_write %}· только просмотр{% endif %}
       </div>
     </div>
+    <a class="btn btn-sm btn-outline-secondary" data-role="agent-builder-help-link"
+       href="{% url 'help:article' 'ai-agents' %}">Как создать агента?</a>
   </header>
 
   <main id="agent-builder-root"

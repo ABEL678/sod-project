@@ -198,3 +198,10 @@ class EditorPageTests(APITestBase):
         graph = self.make_graph()
         response = self.client.post(self.editor_url(graph.pk))
         self.assertEqual(response.status_code, 405)
+
+    def test_help_link_points_to_ai_agents_article(self):
+        graph = self.make_graph()
+        html = self.get_editor(graph.pk).content.decode('utf-8')
+        self.assertIn('data-role="agent-builder-help-link"', html)
+        self.assertIn('href="/help/ai-agents/"', html)
+        self.assertIn('Как создать агента?', html)

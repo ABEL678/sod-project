@@ -34,10 +34,14 @@ class AgentBuilderAppConfigTests(SimpleTestCase):
         # волна 6 (шаг 6.1–6.4): 13 маршрутов /agent-builder/api/...;
         # волна 7 (шаг 7.1): + страница редактора графа (14);
         # волна 7 (шаг 7.12): + список запусков, детальная трасса и
-        # корневой редирект /agent-builder/ → список (всего 17)
-        self.assertEqual(len(agent_builder.urls.urlpatterns), 17)
+        # корневой редирект /agent-builder/ → список (всего 17);
+        # волна 7: + страница «Графы агентов» /agent-builder/graphs/ (18)
+        self.assertEqual(len(agent_builder.urls.urlpatterns), 18)
         self.assertEqual(reverse('agent_builder:api-graphs'), '/agent-builder/api/graphs/')
         self.assertEqual(reverse('agent_builder:api-runs'), '/agent-builder/api/runs/')
+
+    def test_urls_module_has_graphs_page_route(self):
+        self.assertEqual(reverse('agent_builder:graphs'), '/agent-builder/graphs/')
 
     def test_urls_module_has_editor_page_route(self):
         self.assertEqual(

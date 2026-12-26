@@ -15,7 +15,13 @@ from pathlib import Path
 from django.test import SimpleTestCase
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-SPECS_DIR = BASE_DIR / 'openspec' / 'changes' / 'visual-agent-builder' / 'specs'
+# Change архивирован 25.12.2026 (openspec/changes/archive/2026-12-25-visual-agent-builder);
+# активного каталога больше нет — читаем спеки из архива.
+_ACTIVE_SPECS_DIR = BASE_DIR / 'openspec' / 'changes' / 'visual-agent-builder' / 'specs'
+_ARCHIVE_SPECS_DIR = (
+    BASE_DIR / 'openspec' / 'changes' / 'archive' / '2026-12-25-visual-agent-builder' / 'specs'
+)
+SPECS_DIR = _ACTIVE_SPECS_DIR if _ACTIVE_SPECS_DIR.is_dir() else _ARCHIVE_SPECS_DIR
 MATRIX_PATH = Path(__file__).resolve().with_name('REQUIREMENTS_COVERAGE.md')
 
 SPEC_NAMES = (

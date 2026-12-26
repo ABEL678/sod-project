@@ -1,7 +1,7 @@
 """Тест ссылки на конструктор ИИ-агентов в навигации (волна 7, шаг 7.14).
 
-Ссылка в верхней панели ``storage/_topbar.html`` ведёт на список запусков
-``/agent-builder/runs/`` и видна только ролям с доступом на запись
+Ссылка в верхней панели ``storage/_topbar.html`` ведёт на страницу
+«Графы агентов» ``/agent-builder/graphs/`` и видна только ролям с доступом на запись
 (admin/gip). Viewer и прочие роли её не видят; аноним не видит ни на странице
 входа (единственная доступная ему страница оболочки), ни после редиректа.
 Метка ``data-role="agent-builder-nav"`` (десктоп) и
@@ -16,7 +16,7 @@ from django.urls import reverse
 from agent_builder.tests.api_helpers import APITestBase
 
 NAV_MARKERS = ('data-role="agent-builder-nav"', 'data-role="agent-builder-nav-mobile"')
-NAV_HREF = 'href="/agent-builder/runs/"'
+NAV_HREF = 'href="/agent-builder/graphs/"'
 
 
 class NavigationLinkTests(APITestBase):

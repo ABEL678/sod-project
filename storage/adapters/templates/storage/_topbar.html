@@ -94,7 +94,7 @@
             {# Волна 7 (шаг 7.14): конструктор ИИ-агентов — только роли с доступом на запись (admin/gip). #}
             {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' %}
             <li>
-                <a class="dropdown-item" href="{% url 'agent_builder:runs' %}" data-role="agent-builder-nav-mobile">
+                <a class="dropdown-item" href="{% url 'agent_builder:graphs' %}" data-role="agent-builder-nav-mobile">
                     <i class="bi bi-diagram-3 me-2" aria-hidden="true"></i>ИИ-агенты
                 </a>
             </li>
@@ -183,10 +183,10 @@
 
         {# Волна 7 (шаг 7.14): конструктор ИИ-агентов — только роли с доступом на запись (admin/gip). #}
         {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' %}
-        <a href="{% url 'agent_builder:runs' %}"
+        <a href="{% url 'agent_builder:graphs' %}"
            class="btn btn-sm btn-outline-secondary topbar-action-desktop"
            data-role="agent-builder-nav"
-           title="Конструктор ИИ-агентов — запуски и трассы"
+           title="Конструктор ИИ-агентов — графы, запуски и трассы"
            aria-label="ИИ-агенты">
             <i class="bi bi-diagram-3" aria-hidden="true"></i>
             <span class="d-none d-xl-inline ms-1">ИИ-агенты</span>

@@ -1,0 +1,29 @@
+{% comment %}
+Блок создания графа (только admin/gip, POST + CSRF): «Создать граф» — пустой
+стартовый граф start → end; «Создать из шаблона» — выпадающий список встроенных
+шаблонов (единый загрузчик ``agent_builder.services.templates``). Оба действия
+ведут в редактор созданного графа.
+{% endcomment %}
+{% if can_write %}
+<div class="d-flex flex-wrap align-items-end gap-2" data-role="graphs-create">
+  <form method="post" action="{% url 'agent_builder:graphs' %}" class="d-inline">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="blank">
+    <button type="submit" class="btn btn-sm btn-primary" data-role="graph-create-blank">Создать граф</button>
+  </form>
+  <form method="post" action="{% url 'agent_builder:graphs' %}" class="d-flex flex-wrap align-items-end gap-2">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="template">
+    <div>
+      <label class="visually-hidden" for="graph-template-select">Шаблон графа</label>
+      <select id="graph-template-select" name="template" class="form-select form-select-sm"
+              data-role="graph-template-select">
+        {% for template in templates %}
+          <option value="{{ template.id }}">{{ template.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button type="submit" class="btn btn-sm btn-outline-primary" data-role="graph-create-template"{% if not templates %} disabled{% endif %}>Создать из шаблона</button>
+  </form>
+</div>
+{% endif %}

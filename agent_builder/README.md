@@ -672,13 +672,13 @@ OK. Не покрыто автотестами: реальный браузер 
 
 ## Страницы запусков, навигация и sw-bypass (волна 7, шаги 7.12, 7.14, 7.15)
 
-**Маршруты.** `GET /agent-builder/` (`agent_builder:runs-index`) — редирект на список запусков; `GET /agent-builder/runs/` (`agent_builder:runs`) — список запусков компании; `GET /agent-builder/runs/<int:run_id>/` (`agent_builder:run-detail`) — детальная трасса. Вьюхи — `agent_builder/views.py::runs_index`, `runs_view`, `run_detail_view` (`@login_required`, только GET, иначе 405); права — `resolve_access` (как у API: компания только из `request.user.userprofile.company`, роль из `READ_ROLES`; иначе 403; аноним → 302 `/login/?next=...`). Бизнес-логики нет: список — `services.queries.list_runs`, детали — `services.queries.trace_payload`.
+**Маршруты.** `GET /agent-builder/` (`agent_builder:runs-index`) — редирект на список графов (с волны 7, страница «Графы агентов»); `GET /agent-builder/runs/` (`agent_builder:runs`) — список запусков компании; `GET /agent-builder/runs/<int:run_id>/` (`agent_builder:run-detail`) — детальная трасса. Вьюхи — `agent_builder/views.py::runs_index`, `runs_view`, `run_detail_view` (`@login_required`, только GET, иначе 405); права — `resolve_access` (как у API: компания только из `request.user.userprofile.company`, роль из `READ_ROLES`; иначе 403; аноним → 302 `/login/?next=...`). Бизнес-логики нет: список — `services.queries.list_runs`, детали — `services.queries.trace_payload`.
 
 **Список запусков (7.12).** Шаблон `agent_builder/templates/agent_builder/runs.html` наследует `storage/base.html`; таблица — фрагмент `_runs_table.html`. Колонки: статус (`get_status_display`, `data-status`), граф/версия (ссылка на редактор `agent_builder:editor`; для запуска с удалённым графом — «граф удалён»), время начала (`started_at`), длительность в мс (`finished_at - started_at`; для активного — до текущего момента; иначе «—»), токены `tokens_in / tokens_out`, ошибка (`error_code` + `error_message`), ссылка «Трасса» на деталь. Фильтры — форма `#runs-filter` (`method="get"`): `?status=<значение AgentRun.Status>` и `?graph=<id графа>` (комбинируются). Без JS — обычный GET полной страницы; с HTMX (`hx-get` на тот же URL, `hx-target="#runs-table"`, `hx-swap="innerHTML"`, `hx-push-url="true"`, `hx-trigger="change, submit"`) при заголовке `HX-Request: true` вьюха отдаёт только фрагмент `_runs_table.html`. Неизвестный `status` → 200, пустой список и предупреждение `data-role="runs-filter-error"` (без 500/утечки; так же для HTMX, чтобы ответ был swap-абельным). Чужой/несуществующий/нечисловой `graph` → 404 без раскрытия названия; в выпадающем списке — только графы своей компании.
 
 **Детальная трасса (7.12).** Шаблон `agent_builder/templates/agent_builder/run_detail.html`: статус, ошибка (`data-role="run-error"`), сводка `data-role="run-summary"` (статус, время начала/завершения, длительность, токены вх/вых, стоимость или пометка «цена не задана» при `null`, число спанов/событий), спаны (`data-role="run-spans"`) — дерево по `parent_id` (DFS, `data-parent-id`, `data-depth`, отступ; родитель вне выборки/цикл → корень) с видом, узлом, статусом, длительностью, токенами, моделью и `meta` (JSON только маскированный), события по возрастанию `seq` (`data-role="run-events"`, `data-event-seq`), payload события — маскированный JSON. Сырые `input`/`output`/`state` не выводятся; секреты в `meta`/payload маскирует `trace_payload` (`mask_secrets`). Чужой/несуществующий запуск → 404 без раскрытия.
 
-**Навигация (7.14).** `storage/adapters/templates/storage/_topbar.html`: ссылка «ИИ-агенты» на `/agent-builder/runs/` только в ветке `user.is_authenticated` и при роли `admin` или `gip` (`user.userprofile.role`); маркеры — `data-role="agent-builder-nav"` (десктоп) и `data-role="agent-builder-nav-mobile"` (меню). Viewer, developer/manager/normocontrol/checker и аноним (в т.ч. на странице входа) ссылку не видят. Тесты — `agent_builder/tests/test_nav_link.py`.
+**Навигация (7.14).** `storage/adapters/templates/storage/_topbar.html`: ссылка «ИИ-агенты» на `/agent-builder/graphs/` (с волны 7 страница «Графы агентов») только в ветке `user.is_authenticated` и при роли `admin` или `gip` (`user.userprofile.role`); маркеры — `data-role="agent-builder-nav"` (десктоп) и `data-role="agent-builder-nav-mobile"` (меню). Viewer, developer/manager/normocontrol/checker и аноним (в т.ч. на странице входа) ссылку не видят. Тесты — `agent_builder/tests/test_nav_link.py`.
 
 **sw-bypass (7.15).** `static/js/sw-bypass-list.js` перегенерирован `scripts/build_design_tokens.py` (вручную не правится): добавлены `'/agent-builder/'` (корневой include), алиасы первого уровня `'/graphs/'`, `'/runs/'` (URLConf `agent_builder.urls`) и ранее отставшие префиксы root/app-маршрутов (`/coverage/`, `/findings/`, `/institute/`, `/observability/`, `/reviews/`). `/static/agent_builder/` в bypass-список не входит: генератор берёт только префиксы URLConf (и `/media/`), статика — предмет precache, а не network-only. Тест-страж `storage/tests/test_td3_js_critical.py` (34 теста) зелёный; в `storage/tests/js_source_helpers.py::APP_URLCONFS` добавлены `institute.urls` и `agent_builder.urls`, чтобы сверка «артефакт == префиксы URLConf» учитывала актуальные include (до этого тест падал на дрейфе из-за `/institute/` и `/agent-builder/`). `scripts/build_design_tokens.py --check` — OK.
 
@@ -810,3 +810,58 @@ Django-сервера и PostgreSQL (WebSocket-less опрос на живом �
 мышью, переподключение ребра мышью, нативный диалог выбора файла; боевой
 Celery beat/реальная очередь; реальный ключ LLM-judge; реальный прогон GitHub
 Actions; внешний приёмочный аудит; push/merge/деплой/миграции прода.
+
+## Страница «Графы агентов», справка и независимость от ГИП (волна 7)
+
+**Маршрут и вьюха.** `GET/POST /agent-builder/graphs/` (`agent_builder:graphs`) —
+`agent_builder/views_graphs.py::graphs_view` (`@login_required`,
+`@require_http_methods(['GET', 'POST'])`; прочие методы → 405). Вьюха тонкая:
+список — `services.graphs.list_graphs`; создание — `create_graph` (пустой
+стартовый граф `start_1 → end_1`, имя «Новый агент», режим `workflow`,
+канонический документ нормализуется сервисом) или `import_graph` без
+`target_graph_id` (граф из шаблона). Оба действия — POST с CSRF-токеном;
+успех → 302 в редактор `agent_builder:editor`. Неизвестный шаблон/действие или
+ошибка сервиса → 400 без создания записи. `GET /agent-builder/` теперь ведёт на
+`graphs`. Права — `resolve_access`: чтение — `READ_ROLES`; POST — только
+`WRITE_ROLES` (admin/gip); contractor/customer/group_leader/прочие и без
+компании → 403; аноним → редирект на вход.
+
+**Единый загрузчик шаблонов.** Код `external_api/k7_templates.py` вынесен в
+`agent_builder/services/templates.py::builtin_templates` (три встроенных
+шаблона из `frontend/agent-builder-editor/src/templates/data/*.json`:
+«Чат-бот поддержки», «RAG-агент», «Подтверждение человеком»); К7-модуль —
+реэкспорт без изменения поведения (`GET /api/v1/agent-builder/templates/`).
+
+**Шаблоны.** `agent_builder/templates/agent_builder/graphs.html` — список
+(название, режим, текущая версия `vN` или «—», `updated_at`, «Редактировать» →
+editor, «Запуски» → `runs?graph=<id>`), пустое состояние с подсказкой и
+кнопками; `_agent_builder_nav.html` — Bootstrap `nav-pills` «Графы агентов» |
+«Запуски» + ссылка «Как создать агента?» → `help:article 'ai-agents'`
+(включена на graphs и runs); `_graphs_create.html` — «Создать граф» и
+«Создать из шаблона» (выпадающий список, только при `can_write`). Ссылка
+«Как создать агента?» есть и в шапке `editor.html`. Хедер (`storage/_topbar.html`):
+«ИИ-агенты» (desktop и mobile) → `agent_builder:graphs`.
+
+**Справка.** `docs/help/ai-agents.md` (`slug: ai-agents`, `section: ИИ-агенты`,
+`order: 50`, `updated: 2026-12-26`): что такое агент и режимы, где работать в
+СОД и ГИП, быстрый старт, шаблоны, редактор (палитра, связи, условия router,
+инспектор, ошибки/предупреждения, версии/409/черновик, импорт/экспорт),
+шпаргалка по 8 типам узлов и лимитам (`LIMIT_DEFAULTS`: 20 / 100000 / 60000 /
+1 / 5), запуск и наблюдение (HITL, `human_timeout`, `worker_lost`, replay),
+безопасность, раздел «СОД и ГИП: независимость и синхронизация».
+
+**Независимость и синхронизация (тесты).** `tests/test_graphs_pages.py` —
+страница, навигация, права, CSRF, создание пустого графа и из трёх шаблонов,
+400 на неизвестный шаблон/действие, изоляция компаний, экранирование.
+`tests/test_graphs_independence_sync.py` — при `AGENT_BUILDER_GIP_ENABLED=false`
+(значение по умолчанию) работают страница, создание, редактор, запуски и
+`GET /agent-builder/api/graphs/`; граф, созданный через страницу СОД (пустой и
+из шаблона), виден в `GET /api/v1/agent-builder/graphs/` по токену компании
+(`ApiToken`) и в деталях К7; граф, созданный через К7 `POST graphs/` (как из
+ГИП), виден в списке страницы СОД, внутреннем API и открывается в редакторе.
+Обновлены `test_app.py` (маршрутов 18), `test_nav_link.py` (ссылка → graphs),
+`test_editor_page.py` (ссылка на справку), `test_runs_pages.py` (редирект
+корня → graphs); `help/tests/test_content.py` — статья `ai-agents` грузится.
+При прогоне волны выявлена предсуществующая поломка
+`test_requirements_coverage.py` (читал активный `openspec/changes/…`, change
+архивирован 25.12.2026) — путь исправлен на каталог архива.

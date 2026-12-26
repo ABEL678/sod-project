@@ -152,8 +152,8 @@ def editor_view(request, graph_id):
 @login_required
 @require_GET
 def runs_index(request):
-    """``GET /agent-builder/`` — редирект на список запусков конструктора."""
-    return redirect('agent_builder:runs')
+    """``GET /agent-builder/`` — редирект на список графов конструктора."""
+    return redirect('agent_builder:graphs')
 
 
 @login_required
@@ -212,6 +212,7 @@ def runs_view(request):
         'selected_graph': raw_graph,
         'graphs': list(graph_service.list_graphs(company)),
         'filter_error': filter_error,
+        'active_tab': 'runs',
     }
     is_htmx = request.headers.get('HX-Request') == 'true'
     template = (

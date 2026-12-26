@@ -1,0 +1,23 @@
+{% comment %}
+Под-навигация конструктора ИИ-агентов (Bootstrap nav-pills): «Графы агентов» |
+«Запуски» + ссылка на статью справки «Как создать агента?». Включается на
+страницах графов и запусков; активный таб — по ``active_tab`` из вьюхи.
+{% endcomment %}
+<nav class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3"
+     aria-label="Конструктор ИИ-агентов" data-role="agent-builder-subnav">
+  <ul class="nav nav-pills">
+    <li class="nav-item">
+      <a class="nav-link{% if active_tab == 'graphs' %} active{% endif %}"
+         data-role="agent-builder-tab-graphs"
+         href="{% url 'agent_builder:graphs' %}"{% if active_tab == 'graphs' %} aria-current="page"{% endif %}>Графы агентов</a>
+    </li>
+    <li class="nav-item">
+      <a class="nav-link{% if active_tab == 'runs' %} active{% endif %}"
+         data-role="agent-builder-tab-runs"
+         href="{% url 'agent_builder:runs' %}"{% if active_tab == 'runs' %} aria-current="page"{% endif %}>Запуски</a>
+    </li>
+  </ul>
+  <a class="btn btn-sm btn-outline-secondary"
+     data-role="agent-builder-help-link"
+     href="{% url 'help:article' 'ai-agents' %}">Как создать агента?</a>
+</nav>

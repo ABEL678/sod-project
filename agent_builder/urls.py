@@ -8,19 +8,23 @@
 Запуски (6.3): список/создание, детали, cancel, resume.
 Наблюдение (6.4): события ``?after_seq=N`` и трасса.
 
-Страницы волны 7 (7.1, 7.12): редактор графа, список запусков с фильтрами
-``?status=&graph=`` (HTMX-фрагмент при ``HX-Request: true``), детальная
-трасса запуска; ``/agent-builder/`` ведёт на список запусков.
+Страницы волны 7 (7.1, 7.12): список графов «Графы агентов» и создание
+графа, редактор графа, список запусков с фильтрами ``?status=&graph=``
+(HTMX-фрагмент при ``HX-Request: true``), детальная трасса запуска;
+``/agent-builder/`` ведёт на список графов.
 """
 
 from django.urls import path
 
 from agent_builder import views
+from agent_builder import views_graphs
 from agent_builder.api import graphs, runs
 
 app_name = 'agent_builder'
 
 urlpatterns = [
+    # Страница «Графы агентов» (волна 7): список и создание (GET/POST).
+    path('graphs/', views_graphs.graphs_view, name='graphs'),
     # Страница редактора графа (волна 7, шаг 7.1): React-остров в шаблоне.
     path(
         'graphs/<int:graph_id>/edit/',

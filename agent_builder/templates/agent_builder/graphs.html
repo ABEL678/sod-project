@@ -1,0 +1,67 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Страница «Графы агентов» (волна 7): список графов своей компании (название,
+режим, текущая версия, дата изменения, действия в редактор и к запускам) и
+создание графа (пустой или из встроенного шаблона) — только admin/gip.
+{% endcomment %}
+{% block title %}Графы агентов — Stream-CAD{% endblock %}
+{% block content %}
+<div class="container-fluid py-3">
+  {% include 'agent_builder/_agent_builder_nav.html' %}
+  <header class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+    <div>
+      <h1 class="h4 mb-1">Графы агентов</h1>
+      <div class="text-secondary small">
+        Графы ИИ-агентов вашей компании: режим, текущая версия, дата изменения.
+        Откройте граф в редакторе или перейдите к его запускам.
+      </div>
+    </div>
+    {% if rows %}{% include 'agent_builder/_graphs_create.html' %}{% endif %}
+  </header>
+
+  {% if rows %}
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle" data-role="graphs-table">
+      <thead>
+        <tr>
+          <th scope="col">Название</th>
+          <th scope="col">Режим</th>
+          <th scope="col">Текущая версия</th>
+          <th scope="col">Изменён</th>
+          <th scope="col"><span class="visually-hidden">Действия</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr data-graph-id="{{ row.graph.pk }}">
+          <td>
+            <a href="{{ row.edit_url }}" data-role="graph-name-link">{{ row.graph.name }}</a>
+            {% if row.graph.description %}<div class="text-secondary small">{{ row.graph.description }}</div>{% endif %}
+          </td>
+          <td data-role="graph-mode">{{ row.graph.get_mode_display }}</td>
+          <td data-role="graph-version">{% if row.graph.current_version %}v{{ row.graph.current_version }}{% else %}<span class="text-secondary">—</span>{% endif %}</td>
+          <td data-role="graph-updated">{{ row.graph.updated_at|date:"d.m.Y H:i" }}</td>
+          <td class="text-end text-nowrap">
+            <a href="{{ row.edit_url }}" class="btn btn-sm btn-outline-primary" data-role="graph-edit-link">Редактировать</a>
+            <a href="{{ row.runs_url }}" class="btn btn-sm btn-outline-secondary" data-role="graph-runs-link">Запуски</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="alert alert-light border" data-role="graphs-empty">
+    <p class="mb-2">
+      Графов агентов пока нет.
+      {% if can_write %}
+        Создайте пустой граф (старт → завершение) и добавьте узлы в редакторе или начните с одного из встроенных шаблонов.
+      {% else %}
+        Графы создают администратор или ГИП компании; вам доступны просмотр и запуски.
+      {% endif %}
+    </p>
+    {% include 'agent_builder/_graphs_create.html' %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

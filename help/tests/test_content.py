@@ -116,3 +116,25 @@ class HelpContentTests(SimpleTestCase):
         self.assertEqual(names, ['Другой', 'Раздел'])
         slugs = [a.slug for a in sections[1].articles]
         self.assertEqual(slugs, ['a', 'b'])
+
+
+class AiAgentsArticleTests(SimpleTestCase):
+    """Реальная статья справки docs/help/ai-agents.md загружается и доступна."""
+
+    def test_article_is_loaded_with_front_matter(self):
+        articles = content.load_articles(force=True)
+        self.assertIn('ai-agents', articles)
+        article = articles['ai-agents']
+        self.assertEqual(
+            article.title,
+            'Конструктор ИИ-агентов: как создать и запустить агента',
+        )
+        self.assertEqual(article.section, 'ИИ-агенты')
+        self.assertEqual(article.order, 50)
+        self.assertEqual(article.updated, '2026-12-26')
+        self.assertTrue(article.keywords)
+        self.assertIn('СОД и ГИП: независимость и синхронизация', article.plain_text)
+        self.assertIn('Графы агентов', article.plain_text)
+        self.assertIn('error', article.plain_text.lower())
+        anchors = {anchor for anchor, _ in article.headings}
+        self.assertIn('сод-и-гип-независимость-и-синхронизация', anchors)

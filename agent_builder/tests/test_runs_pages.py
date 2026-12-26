@@ -75,7 +75,7 @@ class RunsListPageTests(RunsPageTestBase):
     def test_index_redirects_to_runs_list(self):
         response = self.client.get('/agent-builder/')
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response['Location'], '/agent-builder/runs/')
+        self.assertEqual(response['Location'], '/agent-builder/graphs/')
 
     def test_list_extends_storage_base_and_has_htmx_filter_form(self):
         graph = self.make_graph(name='Граф заявок')
