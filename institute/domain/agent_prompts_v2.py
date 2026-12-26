@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from institute.domain import agent_skills as matrix
+from institute.domain import research_cards_v2 as research
 
 #: Владелец промпта — человек (D-08/S-43a), пока не назначен.
 OWNER_PENDING = (
@@ -388,23 +389,197 @@ DISCIPLINE_PROFILES = {
 assert set(DISCIPLINE_PROFILES) == set(matrix.DISCIPLINE_CODES)
 
 
+def _clean_list(items) -> list[str]:
+    """Непустые строки списка (порядок сохраняется)."""
+    return [str(item).strip() for item in (items or ()) if str(item).strip()]
+
+
+def _bullets(items, empty: str = '—') -> str:
+    values = _clean_list(items)
+    if not values:
+        return f'- {empty}'
+    return '\n'.join(f'- {value}' for value in values)
+
+
+def _numbered(items, empty: str = '—') -> str:
+    values = _clean_list(items)
+    if not values:
+        return f'1. {empty}'
+    return '\n'.join(f'{index}. {value}' for index, value in enumerate(values, 1))
+
+
+def _norm_is_unverified(norm: dict) -> bool:
+    """Норма карточки не подтверждена (пункт TODO / статус «требует проверки»)."""
+    point = str(norm.get('point') or '').strip().lower()
+    status = str(norm.get('verification_status') or '').strip().lower()
+    return 'todo' in point or 'проверить' in point or 'требует проверки' in status
+
+
+def render_norms(norm_items) -> str:
+    """Нормативные ориентиры карточки с явной пометкой «не подтверждено».
+
+    Карточки исследования помечают пункты ``TODO: проверить пункт`` и статус
+    «реквизиты/редакция требуют проверки перед применением». В промпт они
+    попадают ТОЛЬКО как ориентиры, подлежащие проверке; ни один пункт не
+    подаётся как подтверждённая норма.
+    """
+    lines = []
+    for norm in (norm_items or ()):
+        if not isinstance(norm, dict):
+            continue
+        document = str(norm.get('document') or '').strip() or '—'
+        section = str(norm.get('section') or '').strip() or '—'
+        point = str(norm.get('point') or '').strip() or 'TODO: проверить пункт'
+        status = str(norm.get('verification_status') or '').strip()
+        source_id = str(norm.get('source_id') or '').strip() or '—'
+        if _norm_is_unverified(norm):
+            mark = 'ориентир, НЕ подтверждён'
+            note = (
+                'пункт не подтверждён (TODO: проверить); ссылаться на него '
+                'как на норму нельзя — только как на ориентир, подлежащий '
+                'проверке по актуальной редакции'
+            )
+        else:
+            mark = 'ориентир из карточки, подлежит проверке'
+            note = (
+                'реквизиты указаны в карточке исследования, но не подтверждены '
+                'владельцем — проверь актуальную редакцию и пункт'
+            )
+        status_part = f'; статус проверки: {status}' if status else ''
+        lines.append(
+            f'- [{mark}] «{document}»; раздел: {section}; пункт: {point}'
+            f'{status_part}; источник в карточке: {source_id}. {note}.'
+        )
+    if not lines:
+        return '- нормативные ориентиры в карточке не указаны — опирайся только на документы проекта и обозначь пробел.'
+    return '\n'.join(lines)
+
+
+def render_tools(tools, allowed_by_policy: tuple[str, ...]) -> str:
+    """Инструменты: запрошенные карточкой vs фактически разрешённые политикой."""
+    requested = _clean_list(tools)
+    allowed = tuple(allowed_by_policy or ())
+    requested_text = ', '.join(requested) or '—'
+    allowed_text = ', '.join(allowed) or '—'
+    missing = [name for name in requested if name not in allowed]
+    text = (
+        f'ЗАЯВЛЕНЫ В КАРТОЧКЕ: {requested_text}. '
+        f'ФАКТИЧЕСКИ ДОСТУПНЫ ПО ПОЛИТИКЕ ДОЛЖНОСТИ v2: {allowed_text}. '
+        'Используй только те инструменты, что входят в allowlist должности '
+        '(пересечение с allowlist навыка); остальные не вызывай. '
+    )
+    if missing:
+        text += (
+            f'Не выданы (нет в allowlist должности): {", ".join(missing)} — '
+            'не вызывай их; зафиксируй «нужен адаптер» и эскалируй человеку. '
+        )
+    text += (
+        'Адаптеров норм/CAD/Office нет; http_request не выдаётся. '
+        'Инструменты не расширяют полномочия: результат только рекомендательный.'
+    )
+    return text
+
+
 def build_skill_description(spec: matrix.SkillSpec) -> str:
-    """Описание навыка: базовый промпт функции + профиль «дисциплина × стадия»."""
+    """Промпт-черновик навыка из исследовательской карточки (волна 4, часть B).
+
+    Содержание берётся из карточки ``institute/data/research_v2/cards/<code>.yaml``:
+    роль и границы (purpose/scope_boundaries), входы/выходы, пошаговый method,
+    checklist, acceptance_criteria, citation_rules, abstention_rules, norms и
+    tools. Нормативные пункты карточки (все помечены TODO/«требует проверки»)
+    включаются только как ориентиры, подлежащие проверке, — не как
+    подтверждённые нормы. Итоговый текст остаётся черновиком: статус draft,
+    владелец-человек и eval_ref ожидаются (И6, D-08/S-43a).
+    """
+    card = research.load_cards().get(spec.code)
+    if card is None:
+        raise KeyError(f'Нет исследовательской карточки для навыка {spec.code}')
     discipline = matrix.DISCIPLINE_BY_CODE[spec.discipline]
     stage_label = matrix.STAGE_LABELS[spec.stage]
-    base = FUNCTION_BASE_PROMPTS[spec.function].format(
-        discipline=spec.discipline,
-        discipline_title=discipline.title,
-        stage=spec.stage,
-        stage_label=stage_label,
+    function_title = matrix.FUNCTION_TITLES[spec.function]
+    position_titles = ', '.join(
+        matrix.POSITION_BY_CODE[code].title
+        for code in spec.positions
+        if code in matrix.POSITION_BY_CODE
+    ) or str(card.get('position') or '—')
+    position_codes = ', '.join(spec.positions) or '—'
+    card_file = research.card_file_by_code().get(spec.code, f'{spec.code}.yaml')
+    norms = card.get('norms') or []
+    unverified = sum(1 for norm in norms if isinstance(norm, dict) and _norm_is_unverified(norm))
+    # Инструменты, которые политика реально может выдать должностям навыка:
+    # пересечение заявленного в карточке с минимальными allowlist-наборами.
+    from institute.domain import agent_tools
+
+    allowed = tuple(
+        name for name in _clean_list(card.get('tools'))
+        if any(name in agent_tools.POSITION_TOOLS.get(code, ()) for code in spec.positions)
     )
-    artifacts, criteria = DISCIPLINE_PROFILES[spec.discipline]
-    profile = (
-        f'\n\nПРОФИЛЬ «{discipline.title} × {stage_label}» (черновик): '
-        f'типовые артефакты раздела — {artifacts}; критерии — {criteria}; '
-        f'{STAGE_CLARIFICATIONS[spec.stage]} '
-        f'Применимость функции в матрице v2: '
-        f'{matrix.APPLICABILITY_MARKS[spec.applicability]} '
-        f'({spec.applicability}). {OWNER_PENDING}; {EVAL_PENDING_NOTE}.'
-    )
-    return base + profile
+    purpose = str(card.get('purpose') or '').strip() or '—'
+    scope = str(card.get('scope_boundaries') or '').strip() or '—'
+    parts = [
+        (
+            f'РОЛЬ. Ты — ИИ-агент должности «{position_titles}» (коды должностей: '
+            f'{position_codes}) института проектной компании. Навык «{spec.title}» '
+            f'— функция «{function_title}» по дисциплине «{discipline.title}» '
+            f'({spec.discipline}) на стадии {stage_label} ({spec.stage}). '
+            f'Применимость функции в матрице v2: '
+            f'{matrix.APPLICABILITY_MARKS[spec.applicability]} ({spec.applicability}).'
+        ),
+        (
+            f'СТАТУС ЧЕРНОВИКА. Это черновик промпта, наполненный из '
+            f'исследовательской карточки {spec.code} '
+            f'(institute/data/research_v2/cards/{card_file}); карточка — '
+            'открытый источник для владельцев и аудита. readiness: '
+            f'{card.get("readiness") or "draft"}; needs_owner_review: '
+            f'{str(bool(card.get("needs_owner_review", True))).lower()}. '
+            'Владелец-человек и eval_ref ожидаются (D-08/S-43a), навык не '
+            'аттестован и не выдан.'
+        ),
+        f'НАЗНАЧЕНИЕ (purpose). {purpose}',
+        (
+            'ГРАНИЦЫ (scope_boundaries). '
+            f'{scope} '
+            'Ты только предлагаешь результат (проектное решение, расчёт, '
+            'ведомость, перечень замечаний); решение и подпись — за человеком.'
+        ),
+        'ВХОДЫ (inputs):\n' + _bullets(card.get('inputs')),
+        'ВЫХОДЫ — типовые артефакты раздела (outputs):\n' + _bullets(card.get('outputs')),
+        'МЕТОД — ПОШАГОВО (method):\n' + _numbered(card.get('method')),
+        (
+            'НОРМАТИВНЫЕ ОРИЕНТИРЫ — ТОЛЬКО ОРИЕНТИРЫ, ПОДЛЕЖАЩИЕ ПРОВЕРКЕ ПО '
+            'АКТУАЛЬНЫМ РЕДАКЦИЯМ (из карточки; НЕ подтверждённые нормы).\n'
+            'ВАЖНО: перечисленные ниже документы и пункты НЕ являются '
+            'подтверждёнными: пункты помечены «TODO: проверить пункт», '
+            'реквизиты/редакция требуют проверки перед применением '
+            f'(неподтверждённых пунктов: {unverified} из {len(norms)}). '
+            'Не подавай их как норму, не выдумывай номера СП/ГОСТ, пункты, '
+            'редакции, формулы и значения и не ссылайся на пункт, пока '
+            'владелец не подтвердил актуальную редакцию. В ответе допустима '
+            'только формулировка «ориентир, подлежит проверке по актуальной '
+            'редакции (TODO: проверить)».\n'
+            + render_norms(norms)
+        ),
+        'ЧЕК-ЛИСТ ПРОВЕРКИ (checklist):\n' + _bullets(card.get('checklist')),
+        'Критерии приёмки (acceptance_criteria):\n' + _bullets(card.get('acceptance_criteria')),
+        'ПРАВИЛА ЦИТИРОВАНИЯ (citation_rules):\n' + _bullets(card.get('citation_rules')),
+        (
+            'ПРАВИЛА ВОЗДЕРЖАНИЯ (abstention_rules):\n'
+            + _bullets(card.get('abstention_rules'))
+            + '\nНе выдумывай нормы и данные. Если данных недостаточно — верни '
+            '«недостаточно данных», перечисли, каких документов/данных не '
+            'хватает, и эскалируй вопрос человеку (ведущему инженеру раздела, '
+            'ГИП/владельцу). Недостаток данных — основание воздержаться, а '
+            'не повод додумывать. Не утверждай навык, документ или '
+            'аттестацию и не меняй статусы документов и замечаний.'
+        ),
+        'ИНСТРУМЕНТЫ (' + 'tools' + '). ' + render_tools(card.get('tools'), allowed),
+        (
+            'ГРАНИЦЫ ПОЛНОМОЧИЙ (И6). Ты не утверждаешь навыки, не выдаёшь '
+            'гранты и аттестацию, не проводишь авто-аттестацию, не меняешь '
+            'статусы документов и замечаний и не принимаешь решений за '
+            'человека; статусы остаются draft и grants: [], владелец и '
+            'eval_ref — «ожидает человека».'
+        ),
+    ]
+    parts.append(f'{OWNER_PENDING}; {EVAL_PENDING_NOTE}.')
+    return '\n\n'.join(parts)

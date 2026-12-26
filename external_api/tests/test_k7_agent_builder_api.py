@@ -158,7 +158,13 @@ class K7GraphReadTests(K7TestBase):
                     set(item) - required, set() if item['id'].startswith('builtin:') else {'metadata'},
                 )
                 self.assertEqual(item['graph_json']['schema_version'], 1)
-                self.assertNotIn(str(self.other_company.pk), json.dumps(item, ensure_ascii=False))
+                # Утечка чужой компании: ни имени, ни ссылок на компанию в
+                # шаблоне. Голое вхождение числа pk проверять нельзя — pk
+                # (напр. 80) совпадает с координатой узла "x": 80.
+                dump = json.dumps(item, ensure_ascii=False)
+                self.assertNotIn(self.other_company.name, dump)
+                self.assertNotIn(f'"company": {self.other_company.pk}', dump)
+                self.assertNotIn(f'"company_id": {self.other_company.pk}', dump)
         for item in institute:
             self.assertEqual(
                 item['metadata']['position_code'],

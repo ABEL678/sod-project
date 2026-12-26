@@ -127,14 +127,15 @@ class AiAgentsArticleTests(SimpleTestCase):
         article = articles['ai-agents']
         self.assertEqual(
             article.title,
-            'Конструктор ИИ-агентов: как создать и запустить агента',
+            'ИИ-агенты СОД: должности института, навыки и конструктор графов',
         )
         self.assertEqual(article.section, 'ИИ-агенты')
         self.assertEqual(article.order, 50)
         self.assertEqual(article.updated, '2026-12-26')
         self.assertTrue(article.keywords)
-        self.assertIn('СОД и ГИП: независимость и синхронизация', article.plain_text)
+        self.assertIn('Агент = должность', article.plain_text)
         self.assertIn('Графы агентов', article.plain_text)
-        self.assertIn('error', article.plain_text.lower())
+        self.assertIn('не выдаётся', article.plain_text.lower())
         anchors = {anchor for anchor, _ in article.headings}
-        self.assertIn('сод-и-гип-независимость-и-синхронизация', anchors)
+        self.assertIn('агент--должность', anchors)
+        self.assertIn('конструктор-графов-кратко', anchors)

@@ -33,8 +33,9 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from institute.domain import agent_prompts_v2 as prompts
-from institute.domain import agent_skills as matrix
 from institute.domain import agent_tools
+from institute.domain import research_cards_v2 as research
+from institute.domain import agent_skills as matrix
 from institute.domain.invariant_config import (
     PositionConfig,
     SkillConfig,
@@ -149,8 +150,30 @@ def build_position_entry(spec: matrix.PositionSpec) -> dict:
 
 
 def build_skill_entry(spec: matrix.SkillSpec) -> dict:
-    """Запись навыка (версия 1, draft): базовый промпт функции + профиль Д×С."""
+    """Запись навыка (версия 1, draft): промпт из исследовательской карточки.
+
+    Тексты (``description``, ``inputs``/``outputs``, ``acceptance_criteria``,
+    ``citation_rules``/``abstention_rules``) наполнены реальным содержанием
+    карточки ``institute/data/research_v2/cards/<code>.yaml``; статус остаётся
+    ``draft``, ``grants`` пусты, владелец и ``eval_ref`` — «ожидает человека».
+    Нормативные ориентиры карточки (все с ``TODO: проверить``) в промпте
+    помечены как НЕ подтверждённые; в ``research`` — метаданные для владельца.
+    """
+    card = research.load_cards().get(spec.code)
+    if card is None:
+        raise KeyError(f'Нет исследовательской карточки для навыка {spec.code}')
     description = prompts.build_skill_description(spec)
+    card_file = research.card_file_by_code().get(spec.code, f'{spec.code}.yaml')
+    norms = [item for item in (card.get('norms') or []) if isinstance(item, dict)]
+    unverified_norms = sum(
+        1 for item in norms if prompts._norm_is_unverified(item)
+    )
+    requested_tools = prompts._clean_list(card.get('tools'))
+    allowed_tools = [
+        name for name in requested_tools
+        if any(name in agent_tools.POSITION_TOOLS.get(code, ()) for code in spec.positions)
+    ]
+    adapter_needed = [name for name in requested_tools if name not in allowed_tools]
     return {
         'code': spec.code,
         'title': spec.title,
@@ -159,18 +182,37 @@ def build_skill_entry(spec: matrix.SkillSpec) -> dict:
         'owner': DRAFT_OWNER,
         'description': description,
         'changelog': (
-            'v1: черновик v2 (матрица института; промпты функций и профили '
-            '«дисциплина × стадия» — волна 4; статус draft, не аттестован; '
-            'владелец-человек и eval_ref ожидают человека — D-08/S-43a, И6)'
+            'v1: черновик v2 (матрица института); промпт навыка наполнен из '
+            f'исследовательской карточки {spec.code} '
+            f'(institute/data/research_v2/cards/{card_file}): роль и границы, '
+            'входы/выходы, метод, чек-лист, критерии приёмки, цитирование и '
+            'воздержание; нормативные ориентиры помечены «TODO: проверить» и '
+            'НЕ являются подтверждёнными; статус draft, не аттестован; '
+            'владелец-человек и eval_ref ожидают человека — D-08/S-43a, И6'
         ),
         # eval_ref заполняет только человек при утверждении (approve_skill, И6);
         # «ожидает человека» отмечено в changelog и owner.
         'eval_ref': '',
-        'inputs': list(FUNCTION_INPUTS[spec.function]),
-        'outputs': list(FUNCTION_OUTPUTS[spec.function]),
-        'acceptance_criteria': list(FUNCTION_ACCEPTANCE[spec.function]),
-        'citation_rules': {'mode': 'verbatim'},
-        'abstention_rules': {'default': 'insufficient_data'},
+        'inputs': (
+            prompts._clean_list(card.get('inputs'))
+            or list(FUNCTION_INPUTS[spec.function])
+        ),
+        'outputs': (
+            prompts._clean_list(card.get('outputs'))
+            or list(FUNCTION_OUTPUTS[spec.function])
+        ),
+        'acceptance_criteria': (
+            prompts._clean_list(card.get('acceptance_criteria'))
+            or list(FUNCTION_ACCEPTANCE[spec.function])
+        ),
+        'citation_rules': {
+            'mode': 'verbatim',
+            'rules': prompts._clean_list(card.get('citation_rules')),
+        },
+        'abstention_rules': {
+            'default': 'insufficient_data',
+            'rules': prompts._clean_list(card.get('abstention_rules')),
+        },
         'steps': [{
             'step_id': 's1',
             'order': 0,
@@ -180,8 +222,10 @@ def build_skill_entry(spec: matrix.SkillSpec) -> dict:
             'requires_citations': spec.function in _CITATION_FUNCTIONS,
             'description': (
                 f'Черновик промпта функции «{matrix.FUNCTION_TITLES[spec.function]}» '
-                f'+ профиль {spec.discipline} / {spec.stage}: роль, границы, '
-                'источники, формат результата и эскалация человеку; ждёт '
+                f'({spec.discipline} / {spec.stage}), наполнен из '
+                f'исследовательской карточки {spec.code}: роль, границы, '
+                'входы/выходы, метод, чек-лист, критерии приёмки, '
+                'цитирование, воздержание и эскалация человеку; ждёт '
                 'владельца-человека (D-08/S-43a) и eval_ref.'
             ),
         }],
@@ -193,6 +237,41 @@ def build_skill_entry(spec: matrix.SkillSpec) -> dict:
         'positions': list(spec.positions),
         'applicability': spec.applicability,
         'linear': spec.linear,
+        # Метаданные исследования — для владельца и аудита; institute_seed
+        # читает только известные поля записи и их игнорирует.
+        'research': {
+            'card': f'institute/data/research_v2/cards/{card_file}',
+            'schema_version': str(card.get('schema_version') or ''),
+            'readiness': str(card.get('readiness') or 'draft'),
+            'needs_owner_review': bool(card.get('needs_owner_review', True)),
+            'purpose': str(card.get('purpose') or ''),
+            'scope_boundaries': str(card.get('scope_boundaries') or ''),
+            'checklist': prompts._clean_list(card.get('checklist')),
+            'method': prompts._clean_list(card.get('method')),
+            'tools_requested': requested_tools,
+            'tools_allowed_by_policy': allowed_tools,
+            'tools_adapter_needed': adapter_needed,
+            'tools_policy_note': (
+                'Фактически доступны только инструменты allowlist должности по '
+                'политике v2 (search_project_documents — у должностей с '
+                'навыками; calculator — только calculator/cost-engineer); '
+                'прочие заявленные карточкой инструменты не выданы — нужен '
+                'адаптер.'
+            ),
+            'norms_total': len(norms),
+            'norms_unverified_todo': unverified_norms,
+            'norms_status': 'unverified_landmarks_todo',
+            'norms_note': (
+                'Нормативные пункты карточки помечены «TODO: проверить пункт» '
+                'и статусом «реквизиты/редакция требуют проверки перед '
+                'применением»; в промпте они подаются только как ориентиры, '
+                'подлежащие проверке, не как подтверждённые нормы.'
+            ),
+            'gaps': prompts._clean_list(card.get('gaps')),
+            'sources_count': len(card.get('sources') or []),
+            'examples_count': len(card.get('examples') or []),
+            'generated_at': str(card.get('generated_at') or ''),
+        },
     }
 
 
@@ -252,6 +331,12 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
             'prompts_status': 'draft',
             'prompts_owner': 'pending_human',
             'eval_ref': 'pending_human',
+            'prompts_source': (
+                'исследовательские карточки института v2: '
+                'institute/data/research_v2/cards/*.yaml (258 шт., read-only)'
+            ),
+            'prompts_source_cards': len(research.load_cards()),
+            'prompts_norms_status': 'unverified_landmarks_todo',
         },
         'notes': [
             'Черновик реестра института v2 (волна 1; политика — проект волны 2). Должности: новые, '
@@ -266,13 +351,23 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
             'расчётчик и сметчик; пусто — fail-closed), полномочия не выданы. '
             'Требует финального подтверждения владельца — до '
             'утверждения импортировать в прод нельзя.',
-            'Навыки — только черновики (draft) версии 1: базовый промпт '
-            'функции (роль, границы, источники, запрет выдумывать нормы, '
-            'формат, эскалация) + профиль «дисциплина × стадия»; выдачи не '
-            'создаются.',
+            'Навыки — только черновики (draft) версии 1: промпт каждого из '
+            '258 навыков наполнен из исследовательской карточки '
+            '(institute/data/research_v2/cards/<code>.yaml): роль и границы, '
+            'входы/выходы, пошаговый метод, чек-лист, критерии приёмки, '
+            'правила цитирования и воздержания («недостаточно данных», '
+            'эскалация человеку), инструменты по политике должности; выдачи '
+            'не создаются.',
+            'Нормативные ориентиры из карточек помечены «TODO: проверить '
+            'пункт» / «реквизиты/редакция требуют проверки перед '
+            'применением»: в промпте они подаются ТОЛЬКО как ориентиры, '
+            'подлежащие проверке по актуальным редакциям, НЕ как '
+            'подтверждённые нормы; полный перечень пробелов — GAPS.md, '
+            'источников — SOURCES.md в institute/data/research_v2/.',
             'Промпты — черновики волны 4: владелец-человек (D-08/S-43a) и '
             'eval_ref ожидаются; аттестация и утверждение — только человек '
-            '(И6).',
+            '(И6). Наполнение из открытых источников требует проверки '
+            'владельцами (readiness: draft, needs_owner_review: true).',
         ],
         'positions': [build_position_entry(p) for p in positions],
         'skills': [build_skill_entry(s) for s in matrix.SKILLS],
