@@ -1,0 +1,115 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Каталог «Агенты института» (волна 2): витрина 28 должностей по канонической
+матрице навыков v2. Только чтение: фильтры «стадия × дисциплина» и поиск по
+названию — обычный GET; отдел/статус — из реестра БД, если должность с
+каноническим кодом заведена, иначе — матрица v2 («в реестре не заведена»).
+{% endcomment %}
+{% block title %}Агенты института — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Агенты института" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0">Агенты института</h1>
+            <div class="small text-muted">
+                Каталог должностей института по канонической матрице навыков v2: один агент на должность,
+                навык = функция × дисциплина × стадия. Навыки подгружаются по стадии и дисциплинам проекта.
+            </div>
+        </div>
+    </div>
+
+    <div class="alert alert-info py-2 small" data-role="agent-catalog-policy-note">
+        Политика должностей v2 — проект (модели GigaChat-2-Max / GigaChat-2, лимиты 150.00 / 1800 с / 3)
+        и требует подтверждения владельца. Выдачи навыков и аттестация — только человеком; автоматических выдач нет.
+    </div>
+
+    <form class="card card-body shadow-sm mb-3" method="get" action="{% url 'institute:agent_catalog' %}"
+          data-role="agent-catalog-filters">
+        <div class="row g-2 align-items-end">
+            <div class="col-12 col-md-3">
+                <label class="form-label small mb-1" for="agent-filter-stage">Стадия</label>
+                <select class="form-select form-select-sm" id="agent-filter-stage" name="stage"
+                        data-role="agent-catalog-stage">
+                    <option value="">Все стадии</option>
+                    {% for item in stages %}
+                    <option value="{{ item.code }}"{% if filters.stage == item.code %} selected{% endif %}>{{ item.label }} ({{ item.code }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-12 col-md-4">
+                <label class="form-label small mb-1" for="agent-filter-discipline">Дисциплина</label>
+                <select class="form-select form-select-sm" id="agent-filter-discipline" name="discipline"
+                        data-role="agent-catalog-discipline">
+                    <option value="">Все дисциплины</option>
+                    {% for item in disciplines %}
+                    <option value="{{ item.code }}"{% if filters.discipline == item.code %} selected{% endif %}>{{ item.code }} — {{ item.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-12 col-md-3">
+                <label class="form-label small mb-1" for="agent-filter-q">Поиск по названию</label>
+                <input class="form-control form-control-sm" id="agent-filter-q" name="q" type="search"
+                       maxlength="100" value="{{ filters.q }}" placeholder="Например, Инженер"
+                       data-role="agent-catalog-search">
+            </div>
+            <div class="col-12 col-md-2 d-flex gap-2">
+                <button type="submit" class="btn btn-sm btn-primary" data-role="agent-catalog-submit">Показать</button>
+                {% if has_filters %}
+                <a class="btn btn-sm btn-outline-secondary" href="{% url 'institute:agent_catalog' %}"
+                   data-role="agent-catalog-reset">Сбросить</a>
+                {% endif %}
+            </div>
+        </div>
+    </form>
+
+    <div class="small text-muted mb-2" data-role="agent-catalog-summary">
+        Показано должностей: {{ catalog.shown }} из {{ catalog.total }}{% if filters.stage %} · стадия {{ filters.stage }}{% endif %}{% if filters.discipline %} · дисциплина {{ filters.discipline }}{% endif %}{% if filters.q %} · поиск «{{ filters.q }}»{% endif %}
+    </div>
+
+    {% if rows %}
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle" data-role="agent-catalog-table">
+            <thead>
+                <tr>
+                    <th scope="col">Должность</th>
+                    <th scope="col">Код</th>
+                    <th scope="col">Отдел</th>
+                    <th scope="col">Происхождение</th>
+                    <th scope="col">Навыков</th>
+                    <th scope="col">Статус в реестре</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr data-role="agent-catalog-row" data-position-code="{{ row.code }}" data-origin="{{ row.origin }}">
+                    <td>
+                        <a href="{% url 'institute:agent_detail' row.code %}" data-role="agent-catalog-link">{{ row.title }}</a>
+                    </td>
+                    <td><code data-role="agent-catalog-code">{{ row.code }}</code></td>
+                    <td data-role="agent-catalog-department">{{ row.department }}</td>
+                    <td data-role="agent-catalog-origin">{{ row.origin_label }}</td>
+                    <td data-role="agent-catalog-skills-count">{{ row.skills_count }}{% if filters.stage or filters.discipline %} <span class="text-muted small">(по фильтру: {{ row.matched_count }})</span>{% endif %}</td>
+                    <td data-role="agent-catalog-registry-status">{{ row.registry_status_label }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="alert alert-light border" data-role="agent-catalog-empty">
+        <p class="mb-1">Должностей по выбранным фильтрам не найдено.</p>
+        <p class="mb-0 small text-muted">
+            Проверьте стадию и дисциплину (не у каждой дисциплины есть все стадии) или сбросьте фильтры.
+        </p>
+        {% if has_filters %}
+        <a class="btn btn-sm btn-outline-secondary mt-2" href="{% url 'institute:agent_catalog' %}"
+           data-role="agent-catalog-empty-reset">Сбросить фильтры</a>
+        {% endif %}
+    </div>
+    {% endif %}
+</main>
+{% endblock %}

@@ -1,7 +1,7 @@
 version: 2
 meta:
   name: institute-agent-skills-v2
-  wave: 1
+  wave: 2
   source: institute.domain.agent_skills (матрица v2, утв. владельцем)
   generated_by: manage.py institute_registry_v2 generate
   stages:
@@ -21,11 +21,21 @@ meta:
   positions_renamed: 1
   skills_total: 258
   grants: 0
-  policy_pending_positions: 16
+  policy_pending_positions: 0
+  policy_status: proposal
+  policy_proposal:
+    primary_model: GigaChat-2-Max
+    fallback_model: GigaChat-2
+    task_cost_limit: '150.00'
+    task_time_limit_seconds: 1800
+    parallel_tasks: 3
+    tools: []
+    propose_artifacts: []
+    note: 'Проект политики волны 2: требует подтверждения владельца; в прод не импортировать до утверждения.'
   draft_only: true
 notes:
-- 'Черновик реестра института v2 (волна 1). Должности: новые, объединённые и переименованная; сохранённые должности v2 в файл не входят — они уже в реестре.'
-- 'Модель и лимиты И8 должностей — заглушки POLICY_PENDING_*: до решения владельца импортировать в прод нельзя.'
+- 'Черновик реестра института v2 (волна 1; политика — проект волны 2). Должности: новые, объединённые и переименованная; сохранённые должности v2 в файл не входят — они уже в реестре.'
+- 'Политика должностей — ПРОЕКТ волны 2: модели GigaChat-2-Max / GigaChat-2, лимиты 150.00 / 1800 с / 3 (не выше действующих аналогов прод-реестра), инструменты и полномочия не выданы (fail-closed). Требует подтверждения владельца — до утверждения импортировать в прод нельзя.'
 - 'Навыки — только черновики (draft) версии 1: базовый промпт функции + профиль «дисциплина × стадия»; выдачи не создаются.'
 - Промпты функций — заготовки; аттестация и утверждение — за человеком (волны 2–4).
 positions:
@@ -33,226 +43,226 @@ positions:
   title: Конструктор КР/КЖ/КМ
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: переименованная должность v2. Заменяет: Конструктор ЖБК. Переименование: бывший «Конструктор ЖБК» ведёт КР, КЖ и КМ. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: переименованная должность v2. Заменяет: Конструктор ЖБК. Переименование: бывший «Конструктор ЖБК» ведёт КР, КЖ и КМ. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: drafter
   title: Чертёжник
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: объединённая должность v2. Заменяет: Чертёжник АР. Слияние: один Чертёжник на все дисциплины (функция «чертёж»). Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: объединённая должность v2. Заменяет: Чертёжник АР. Слияние: один Чертёжник на все дисциплины (функция «чертёж»). Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: calculator
   title: Расчётчик
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: объединённая должность v2. Заменяет: Расчётчик КР, Расчётчик ОВ. Слияние: один Расчётчик на все дисциплины (функция «расчёт»). Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: объединённая должность v2. Заменяет: Расчётчик КР, Расчётчик ОВ. Слияние: один Расчётчик на все дисциплины (функция «расчёт»). Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: reviewer
   title: Проверяющий
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: объединённая должность v2. Заменяет: Проверяющий решений, Проверяющий расчётов. Слияние: один Проверяющий на все дисциплины (функция «проверка»). Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: объединённая должность v2. Заменяет: Проверяющий решений, Проверяющий расчётов. Слияние: один Проверяющий на все дисциплины (функция «проверка»). Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: technologist
   title: Технолог
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: automation-engineer
   title: Инженер автоматизации и диспетчеризации
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: spa-engineer
   title: Инженер СПА
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: pos-engineer
   title: Инженер ПОС
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: oos-engineer
   title: Инженер ООС
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: pb-engineer
   title: Инженер ПБ
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: tbe-engineer
   title: Инженер ТБЭ
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: odi-engineer
   title: Инженер ОДИ
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: cost-engineer
   title: Инженер-сметчик
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: gs-engineer
   title: Инженер ГС
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: road-engineer
   title: Инженер автомобильных дорог
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 - code: rail-engineer
   title: Инженер железнодорожных путей
   department: Институт
   status: active
-  primary_model: policy-pending
-  fallback_model: ''
+  primary_model: GigaChat-2-Max
+  fallback_model: GigaChat-2
   propose_artifacts: []
   tools: []
-  task_cost_limit: '1.00'
-  task_time_limit_seconds: 60
-  parallel_tasks: 1
+  task_cost_limit: '150.00'
+  task_time_limit_seconds: 1800
+  parallel_tasks: 3
   memory_personal: false
   memory_department: ''
-  notes: 'Реестр института v2, волна 1: новая должность v2. Черновик: primary_model и лимиты И8 — заглушки до решения владельца; инструменты и полномочия не выданы; навыки не выданы (аттестация — человек).'
+  notes: 'Реестр института v2, волна 1: новая должность v2. Политика должности — проект v2 (волна 2): модели, лимиты И8 и полномочия требуют подтверждения владельца; инструменты и полномочия не выданы (fail-closed); навыки не выданы (аттестация — человек); в прод не импортировано.'
 skills:
 - code: ПЗ-PP-development
   title: Разработка — ПЗ (ПП)

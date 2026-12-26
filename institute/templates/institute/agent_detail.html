@@ -1,0 +1,247 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Карточка должности каталога «Агенты института» (волна 2): профиль (функции,
+дисциплины, стадии, ведущая/ролевая), политика (факт БД или проект v2), список
+навыков матрицы с применимостью и статусом версии Skill (draft/approved/retired;
+нет в реестре — «в реестре не заведён (draft)»), активные выдачи и история
+аттестации из SkillGrant по должности. Только чтение; ссылки на существующие
+страницы выдачи/аттестации (админка института) — только персоналу с правом
+кадрового контура и управлению аттестацией; никаких автоматических выдач.
+{% endcomment %}
+{% block title %}{{ position.title }} — Агенты института — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Агенты института" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <nav aria-label="Навигация по каталогу" class="mb-2">
+        <a href="{% url 'institute:agent_catalog' %}" class="small" data-role="agent-detail-back">← К каталогу «Агенты института»</a>
+    </nav>
+
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-1" data-role="agent-detail-title">{{ position.title }}</h1>
+            <div class="small text-muted">
+                Код должности: <code data-role="agent-detail-code">{{ position.code }}</code>
+                · отдел: <span data-role="agent-detail-department">{{ position.department }}</span>
+                · происхождение: <span data-role="agent-detail-origin">{{ position.origin_label }}</span>
+                · статус в реестре: <span data-role="agent-detail-registry-status">{{ position.registry_status_label }}</span>
+            </div>
+            {% if position.replaces %}
+            <div class="small text-muted" data-role="agent-detail-replaces">Заменяет: {{ position.replaces|join:", " }}</div>
+            {% endif %}
+            {% if position.note %}
+            <div class="small text-muted" data-role="agent-detail-note">{{ position.note }}</div>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if not position.in_registry %}
+    <div class="alert alert-secondary py-2 small" data-role="agent-detail-not-registered">
+        Должность с каноническим кодом <code>{{ position.code }}</code> в реестре БД не заведена:
+        каталог показывает состав по канонической матрице v2, навыки — «в реестре не заведён (draft)»;
+        выдач и аттестаций нет. Коды прод-реестра отличаются от канонических — см. таблицу
+        сопоставления <code>mapping-v2.md</code>; переименование/слияние и перенос выдач — отдельное решение владельца.
+    </div>
+    {% endif %}
+
+    <div class="row g-3 mb-3">
+        <div class="col-12 col-lg-6">
+            <div class="card shadow-sm h-100" data-role="agent-detail-profile">
+                <div class="card-header py-2 fw-semibold">Профиль должности</div>
+                <div class="card-body py-2 small">
+                    <div class="mb-1">
+                        <span class="text-muted">Роль:</span>
+                        <span data-role="agent-detail-role">{{ role_label }}</span>
+                    </div>
+                    <div class="mb-1">
+                        <span class="text-muted">Функции:</span>
+                        <span data-role="agent-detail-functions">{% for item in functions %}<span class="badge text-bg-light border me-1">{{ item.title }}</span>{% empty %}—{% endfor %}</span>
+                    </div>
+                    <div class="mb-1">
+                        <span class="text-muted">Дисциплины:</span>
+                        <span data-role="agent-detail-disciplines">{% for item in disciplines %}<span class="badge text-bg-light border me-1">{{ item.code }}</span>{% empty %}—{% endfor %}</span>
+                    </div>
+                    <div class="mb-1">
+                        <span class="text-muted">Стадии:</span>
+                        <span data-role="agent-detail-stages">{% for item in stages %}<span class="badge text-bg-light border me-1">{{ item.label }}</span>{% empty %}—{% endfor %}</span>
+                    </div>
+                    <div>
+                        <span class="text-muted">Навыков в матрице:</span>
+                        <span data-role="agent-detail-skills-count">{{ skills_count }}</span>
+                        <span class="text-muted">· draft: {{ status_counts.draft }} · approved: {{ status_counts.approved }} · retired: {{ status_counts.retired }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-lg-6">
+            <div class="card shadow-sm h-100" data-role="agent-detail-policy">
+                <div class="card-header py-2 fw-semibold">Политика должности</div>
+                <div class="card-body py-2 small">
+                    <div class="mb-1">
+                        <span class="text-muted">Источник:</span>
+                        <span data-role="agent-detail-policy-source">{{ policy.source_label }}</span>
+                    </div>
+                    <div class="mb-1">Основная модель: <code>{{ policy.primary_model }}</code> · резервная: <code>{{ policy.fallback_model|default:"—" }}</code></div>
+                    <div class="mb-1">
+                        Лимиты: стоимость {{ policy.task_cost_limit }} · время {{ policy.task_time_limit_seconds }} с · параллельных задач {{ policy.parallel_tasks }}
+                    </div>
+                    <div class="mb-1">
+                        Инструменты:
+                        {% if policy.tools %}<code>{{ policy.tools|join:"</code>, <code>" }}</code>{% else %}<span class="text-muted">не выданы (fail-closed — доступ закрыт)</span>{% endif %}
+                    </div>
+                    <div class="mb-1">
+                        Полномочия «предлагать артефакты»:
+                        {% if policy.propose_artifacts %}<code>{{ policy.propose_artifacts|join:"</code>, <code>" }}</code>{% else %}<span class="text-muted">не выданы (fail-closed)</span>{% endif %}
+                    </div>
+                    {% if policy.proposal %}
+                    <div class="text-muted mt-2" data-role="agent-detail-policy-proposal">
+                        Политика — проект v2 (волна 2): требует подтверждения владельца; в прод YAML не импортирован.
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {% if can_manage %}
+    <div class="card shadow-sm mb-3" data-role="agent-detail-manage">
+        <div class="card-body py-2 small d-flex flex-wrap align-items-center gap-2">
+            <span class="fw-semibold">Выдача и аттестация (человек, существующие страницы института):</span>
+            <a href="{{ manage_urls.grants }}" class="btn btn-sm btn-outline-primary" data-role="agent-detail-manage-grants">Выдачи навыков</a>
+            <a href="{{ manage_urls.attestation_cycles }}" class="btn btn-sm btn-outline-primary" data-role="agent-detail-manage-attestation">Циклы аттестации</a>
+            <a href="{{ manage_urls.skills }}" class="btn btn-sm btn-outline-secondary" data-role="agent-detail-manage-skills">Версии навыков</a>
+            {% if manage_urls.position %}
+            <a href="{{ manage_urls.position }}" class="btn btn-sm btn-outline-secondary" data-role="agent-detail-manage-position">Должность в админке</a>
+            {% endif %}
+            <span class="text-muted">Автоматических выдач нет: каталог только читает реестр.</span>
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="card shadow-sm mb-3" data-role="agent-detail-skills-card">
+        <div class="card-header py-2 fw-semibold d-flex flex-wrap justify-content-between gap-2">
+            <span>Навыки должности (матрица v2)</span>
+            <span class="small text-muted fw-normal">применимость функции · статус версии навыка в реестре БД</span>
+        </div>
+        {% if skills %}
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle mb-0" data-role="agent-detail-skills">
+                <thead>
+                    <tr>
+                        <th scope="col">Код навыка</th>
+                        <th scope="col">Название</th>
+                        <th scope="col">Дисциплина</th>
+                        <th scope="col">Стадия</th>
+                        <th scope="col">Функция</th>
+                        <th scope="col">Применимость</th>
+                        <th scope="col">Роль</th>
+                        <th scope="col">Статус</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for skill in skills %}
+                    <tr data-role="agent-skill-row" data-skill-code="{{ skill.code }}" data-skill-status="{{ skill.status }}" data-in-registry="{{ skill.in_registry|yesno:'true,false' }}">
+                        <td><code>{{ skill.code }}</code></td>
+                        <td>{{ skill.title }}</td>
+                        <td>{{ skill.discipline }}</td>
+                        <td>{{ skill.stage_label }} ({{ skill.stage }})</td>
+                        <td>{{ skill.function_title }}</td>
+                        <td data-role="agent-skill-applicability" title="{{ skill.applicability_label }}">{{ skill.applicability_mark }} <span class="text-muted small">{{ skill.applicability_label }}</span></td>
+                        <td>{% if skill.leading %}ведущая{% else %}ролевая{% endif %}</td>
+                        <td data-role="agent-skill-status">
+                            {% if skill.in_registry %}
+                            <span class="badge {% if skill.status == 'approved' %}text-bg-success{% elif skill.status == 'retired' %}text-bg-secondary{% else %}text-bg-light border text-dark{% endif %}">{{ skill.status_label }} · v{{ skill.version }}</span>
+                            {% else %}
+                            <span class="badge text-bg-light border text-dark">{{ skill.status_label }}</span>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body small text-muted" data-role="agent-detail-skills-empty">
+            В матрице v2 у должности нет навыков: она не ведёт дисциплин и не является ролевой (расчёт/чертёж/нормоконтроль/проверка).
+            Шаблон графа для такой должности не создаётся; навыки появятся по решению владельца.
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="card shadow-sm mb-3" data-role="agent-detail-grants-card">
+        <div class="card-header py-2 fw-semibold">Активные выдачи</div>
+        {% if active_grants %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0" data-role="agent-detail-grants">
+                <thead>
+                    <tr>
+                        <th scope="col">Навык (версия)</th>
+                        <th scope="col">Статус выдачи</th>
+                        <th scope="col">Кто выдал</th>
+                        <th scope="col">Когда выдана</th>
+                        <th scope="col">Аттестация: кто / когда / протокол</th>
+                        <th scope="col">Оценочный набор</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for grant in active_grants %}
+                    <tr data-role="agent-grant-row" data-skill-code="{{ grant.skill_code }}">
+                        <td><code>{{ grant.skill_code }}</code> v{{ grant.skill_version }}</td>
+                        <td>{{ grant.status_label }}</td>
+                        <td>{{ grant.granted_by }}</td>
+                        <td>{{ grant.granted_at|date:"d.m.Y H:i" }}</td>
+                        <td>{{ grant.attested_by }} · {{ grant.attested_at|date:"d.m.Y H:i" }} · {{ grant.attestation_ref }}</td>
+                        <td>{{ grant.eval_ref|default:"—" }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body small text-muted" data-role="agent-detail-grants-empty">
+            Активных выдач нет. Выдача и аттестация навыков — только человеком (И6); каталог выдач не создаёт.
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="card shadow-sm mb-3" data-role="agent-detail-attestation-card">
+        <div class="card-header py-2 fw-semibold">История аттестации</div>
+        {% if attestation_history %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0" data-role="agent-detail-attestations">
+                <thead>
+                    <tr>
+                        <th scope="col">Навык (версия)</th>
+                        <th scope="col">Статус выдачи</th>
+                        <th scope="col">Аттестовал</th>
+                        <th scope="col">Дата аттестации</th>
+                        <th scope="col">Протокол</th>
+                        <th scope="col">Оценочный набор</th>
+                        <th scope="col">Отзыв</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for grant in attestation_history %}
+                    <tr data-role="agent-attestation-row" data-skill-code="{{ grant.skill_code }}">
+                        <td><code>{{ grant.skill_code }}</code> v{{ grant.skill_version }}</td>
+                        <td>{{ grant.status_label }}</td>
+                        <td>{{ grant.attested_by|default:"—" }}</td>
+                        <td>{% if grant.attested_at %}{{ grant.attested_at|date:"d.m.Y H:i" }}{% else %}—{% endif %}</td>
+                        <td>{{ grant.attestation_ref|default:"—" }}</td>
+                        <td>{{ grant.eval_ref|default:"—" }}</td>
+                        <td>{% if grant.revoked_at %}{{ grant.revoked_by }} · {{ grant.revoked_at|date:"d.m.Y H:i" }} · {{ grant.revoke_reason }}{% else %}—{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body small text-muted" data-role="agent-detail-attestation-empty">
+            История аттестации пуста: в реестре БД нет аттестованных выдач по этой должности.
+        </div>
+        {% endif %}
+    </div>
+</main>
+{% endblock %}

@@ -873,3 +873,91 @@ graphs/runs/run_detail/editor (активный таб — `active_tab` из в�
 При прогоне волны выявлена предсуществующая поломка
 `test_requirements_coverage.py` (читал активный `openspec/changes/…`, change
 архивирован 25.12.2026) — путь исправлен на каталог архива.
+
+## Каталог «Агенты института» и шаблоны должностей (волна 2, `institute-agent-skills`)
+
+Волна 2 change `openspec/changes/institute-agent-skills/` (задачи 2.1–2.7):
+каталог должностей института по канонической матрице навыков v2 в разделе
+«ИИ-агенты» СОД и шаблоны графов должностей в `agent_builder` (с отдачей в К7).
+Краткая справка для пользователя — этот раздел; `docs/help/ai-agents.md` не
+переписывался (справка под новую модель — волна 4).
+
+### Страницы каталога (приложение `institute`, только чтение)
+
+- `GET /institute/agents/` — name `institute:agent_catalog`: витрина 28 должностей
+  матрицы v2: название, код, отдел (из `Position` БД, если должность с
+  каноническим кодом заведена, иначе «Институт»), происхождение
+  (`kept`/`renamed`/`merged`/`new`), количество навыков, статус в реестре БД
+  («в реестре не заведена», если канонического кода в проде ещё нет). Фильтры
+  «стадия × дисциплина» (`?stage=PP|PD|RD`, `?discipline=<код>`, 37 дисциплин) и
+  поиск по названию/коду (`?q=`, без регистра); неизвестные значения фильтров
+  игнорируются; пустое состояние — `data-role="agent-catalog-empty"` с подсказкой
+  и сбросом. Форма фильтров — GET, без CSRF.
+- `GET /institute/agents/<code>/` — name `institute:agent_detail`: карточка
+  должности — профиль (функции, дисциплины, стадии, ведущая/ролевая), политика
+  (факт из `Position` БД или проект v2 с явной пометкой «требует подтверждения
+  владельца»), навыки матрицы с применимостью (✔ / п/п / —) и статусом версии
+  `Skill` в БД (`draft`/`approved`/`retired`; нет в реестре — «в реестре не
+  заведён (draft)»), активные выдачи (`SkillGrant.status='active'`) и история
+  аттестации (все выдачи должности: кто/когда/протокол/оценка/отзыв). Для
+  персонала с правом кадрового контура (`is_staff` и
+  `institute.domain.access.can_manage_attestation`) — ссылки на существующие
+  страницы админки института (выдачи, циклы аттестации, версии навыков,
+  должность); автоматических выдач нет, POST → 405. Неизвестный код → 404.
+- Вьюхи — `institute/views_agents.py` (тонкие), сборка данных —
+  `institute/domain/services/agent_catalog.py` (матрица v2 + чтение `Position`,
+  `Skill`, `SkillGrant`), шаблоны — `institute/templates/institute/agent_catalog.html`,
+  `agent_detail.html`. Доступ тот же, что у панели института: `_gated`
+  (`AI_CHECKS_ENABLED=False` → 404) → `login_required` (аноним → 302 на `/login/`)
+  → `access.ensure_panel_access` (нет компании/профиля → 403; superuser — можно).
+  Данные каталога — глобальная матрица и реестр института; компания-специфичных
+  данных на страницах нет (изоляция компаний — как у панели института).
+- Вкладка «Агенты института» в `templates/agent_builder/_agent_builder_nav.html`:
+  между «Запуски» и «Находки», `data-role="agent-builder-tab-institute-agents"`;
+  видна при `ai_checks_enabled` и `institute_agents_allowed`
+  (`institute/context_processors.py::institute_agents` → `AI_CHECKS_ENABLED` ∧
+  `access.can_view_panel(user)`; зарегистрирован в `sod_core/settings.py`).
+  Активна на `institute:agent_catalog` и `institute:agent_detail`.
+
+### Шаблоны графов должностей (`agent_builder/services/templates.py`)
+
+- `builtin_templates()` (штатный вызов без `directory`) = 3 файловых
+  builtin-шаблона (`builtin:support-bot`, `builtin:rag-agent`,
+  `builtin:human-approval` — как прежде) + 24 шаблона должностей института
+  `institute:<position_code>` — по одному на должность-исполнителя навыков
+  матрицы v2 (должности без навыков — `brigade-dispatcher`, `limit-control`,
+  `external-expertise`, `independent-verifier` — шаблона не получают).
+  `builtin_templates(directory=<каталог>)` отдаёт только файлы каталога.
+- Карточка шаблона: `id`, `name` («Агент должности: <название>»), `description`,
+  `mode: 'workflow'`, `builtin: true`, `graph_json`, `metadata` (`position_code`,
+  `title`, `origin`, `functions`, `disciplines`, `stages`, `catalog_url`).
+- Граф: `start → llm → end` (валиден по `validate_graph`, 0 ошибок и
+  предупреждений); LLM-узел — роль-промпт должности, модель — проект политики v2
+  `GigaChat-2-Max`, лимиты 150.00 / 1800 с / 3 (проект, ждёт владельца);
+  инструментов нет (allowlist должности пуст — fail-closed), guardrail/HITL не
+  требуются: опасных действий и инструментов в шаблоне нет.
+- К7: `GET /api/v1/agent-builder/templates/` (`external_api/views_k7.py` →
+  `external_api/k7_templates.py` → тот же `builtin_templates()`; реэкспорт без
+  изменения поведения) отдаёт этот же список (`count` теперь 27). Структура
+  ответа не изменилась: `{schema_version: 'agent-builder-v1', templates: [...],
+  count: N}`; у файловых builtin-карточек набор ключей прежний, у шаблонов
+  института добавлен ключ `metadata`. ГИП-репозиторий не менялся; если его
+  фикстуры/тесты требуют для всех шаблонов `id.startswith('builtin:')` или
+  `count == 3`, их нужно расширить на `institute:`/новый `count` (в СОД
+  контрактные тесты `external_api/tests/test_k7_agent_builder_api.py` и
+  `agent_builder/tests/test_graphs_pages.py`, `test_nav_link.py` приведены в
+  соответствие).
+- Политика должностей v2 (проект, требует подтверждения владельца):
+  `institute/domain/agent_registry.py` — `GigaChat-2-Max` / `GigaChat-2`,
+  лимиты 150.00 / 1800 с / 3, `tools: []`, `propose_artifacts: []`;
+  `meta.policy_status = 'proposal'`, `policy_pending_positions = 0`. Прод-коды и
+  маппинг — `openspec/changes/institute-agent-skills/mapping-v2.md` (read-only
+  сверка 18 должностей прод-реестра 26.12.2026).
+- Тесты: `institute/tests/test_agent_catalog_ui.py` (витрина, фильтры, поиск,
+  карточка, статусы/выдачи/аттестация, права, CSRF-поведение, видимость вкладки);
+  `agent_builder/tests/test_institute_templates.py` (24 шаблона, id/метаданные,
+  `validate_graph` без ошибок/предупреждений, паритет К7);
+  `agent_builder/tests/test_nav_link.py` (5 вкладок при флаге и правах);
+  `agent_builder/tests/test_graphs_pages.py` (27 шаблонов в выборе и создании);
+  `external_api/tests/test_k7_agent_builder_api.py` (контракт К7 и паритет
+  каталога СОД ↔ К7).

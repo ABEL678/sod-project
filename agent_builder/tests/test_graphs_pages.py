@@ -87,14 +87,22 @@ class GraphsPageTests(APITestBase):
         self.assertIn('data-role="graph-create-template"', html)
         self.assertIn('data-role="graph-template-select"', html)
 
-    def test_template_select_lists_three_builtin_templates(self):
+    def test_template_select_lists_builtin_and_institute_templates(self):
+        # Волна 2: к 3 файловым builtin-шаблонам добавлены 24 шаблона должностей
+        # института (institute:<position_code>); оба набора видны в списке выбора.
         html = self.get_graphs().content.decode('utf-8')
         templates = builtin_templates()
-        self.assertEqual(len(templates), 3)
-        self.assertEqual({t['id']: t['name'] for t in templates}, TEMPLATE_NAMES)
+        self.assertEqual(len(templates), 27)
+        self.assertEqual(
+            {t['id']: t['name'] for t in templates if t['id'].startswith('builtin:')},
+            TEMPLATE_NAMES,
+        )
+        institute = [t for t in templates if t['id'].startswith('institute:')]
+        self.assertEqual(len(institute), 24)
         for template in templates:
-            name = TEMPLATE_NAMES[template['id']]
-            self.assertIn(f'<option value="{template["id"]}">{name}</option>', html)
+            self.assertIn(
+                f'<option value="{template["id"]}">{template["name"]}</option>', html,
+            )
 
     # ── список ──
     def test_list_shows_columns_and_actions(self):
@@ -169,7 +177,11 @@ class GraphsPageTests(APITestBase):
     # ── создание: шаблоны ──
     def test_create_from_each_builtin_template(self):
         templates = builtin_templates()
-        self.assertEqual({t['id']: t['name'] for t in templates}, TEMPLATE_NAMES)
+        self.assertEqual(len(templates), 27)
+        self.assertEqual(
+            {t['id']: t['name'] for t in templates if t['id'].startswith('builtin:')},
+            TEMPLATE_NAMES,
+        )
         for template in templates:
             with self.subTest(template=template['id']):
                 response = self.post_action({'action': 'template', 'template': template['id']})
@@ -182,7 +194,7 @@ class GraphsPageTests(APITestBase):
                 version = graph.versions.get(version=1)
                 self.assertEqual(version.graph_json, normalize_graph(template['graph_json']))
                 self.assertEqual(graph.mode, template['mode'])
-        self.assertEqual(AgentGraph.objects.filter(company=self.company).count(), 3)
+        self.assertEqual(AgentGraph.objects.filter(company=self.company).count(), 27)
 
     def test_unknown_template_or_action_is_400_without_creation(self):
         for data in (

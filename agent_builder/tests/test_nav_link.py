@@ -135,19 +135,25 @@ class TopbarWithoutInstituteLinksTests(APITestBase):
 
 
 @override_settings(AI_CHECKS_ENABLED=True)
-class SubnavFourTabsTests(APITestBase):
-    """Под-навигация «ИИ-агенты»: 4 вкладки, href и активное состояние."""
+class SubnavFiveTabsTests(APITestBase):
+    """Под-навигация «ИИ-агенты»: 5 вкладок, href и активное состояние.
+
+    Волна 2: добавлена вкладка «Агенты института» (institute:agent_catalog) —
+    видна при включённом ИИ-контуре и праве доступа к панели института
+    (у пользователей APITestBase своя компания → право есть).
+    """
 
     EXPECTED = (
         ('agent-builder-tab-graphs', 'agent_builder:graphs'),
         ('agent-builder-tab-runs', 'agent_builder:runs'),
+        ('agent-builder-tab-institute-agents', 'institute:agent_catalog'),
         ('agent-builder-tab-findings', 'institute:review_list'),
         ('agent-builder-tab-observability', 'institute:observability_dashboard'),
     )
 
-    def _assert_four_tabs(self, html):
+    def _assert_five_tabs(self, html):
         self.assertIn('data-role="agent-builder-subnav"', html)
-        self.assertEqual(_subnav(html).count('data-role="agent-builder-tab-'), 4)
+        self.assertEqual(_subnav(html).count('data-role="agent-builder-tab-'), 5)
         for role, url_name in self.EXPECTED:
             with self.subTest(tab=role):
                 attrs = _tab_attrs(html, role)
@@ -164,16 +170,16 @@ class SubnavFourTabsTests(APITestBase):
             self.assertNotIn(' active"', other_attrs)
             self.assertNotIn('aria-current', other_attrs)
 
-    def test_graphs_page_has_four_tabs_and_graphs_active(self):
+    def test_graphs_page_has_five_tabs_and_graphs_active(self):
         html = self.client.get(reverse('agent_builder:graphs')).content.decode('utf-8')
-        self._assert_four_tabs(html)
+        self._assert_five_tabs(html)
         self._assert_active(html, 'agent-builder-tab-graphs')
         self.assertIn('data-role="agent-builder-help-link"', _subnav(html))
 
-    def test_runs_page_has_four_tabs_and_runs_active(self):
+    def test_runs_page_has_five_tabs_and_runs_active(self):
         self.make_graph()
         html = self.client.get(reverse('agent_builder:runs')).content.decode('utf-8')
-        self._assert_four_tabs(html)
+        self._assert_five_tabs(html)
         self._assert_active(html, 'agent-builder-tab-runs')
 
     def test_editor_page_has_subnav_with_graphs_active(self):
@@ -181,7 +187,7 @@ class SubnavFourTabsTests(APITestBase):
         resp = self.client.get(reverse('agent_builder:editor', args=[graph.pk]))
         self.assertEqual(resp.status_code, 200)
         html = resp.content.decode('utf-8')
-        self._assert_four_tabs(html)
+        self._assert_five_tabs(html)
         self._assert_active(html, 'agent-builder-tab-graphs')
 
     def test_run_detail_page_has_subnav_with_runs_active(self):
@@ -189,13 +195,13 @@ class SubnavFourTabsTests(APITestBase):
         resp = self.client.get(reverse('agent_builder:run-detail', args=[run.pk]))
         self.assertEqual(resp.status_code, 200)
         html = resp.content.decode('utf-8')
-        self._assert_four_tabs(html)
+        self._assert_five_tabs(html)
         self._assert_active(html, 'agent-builder-tab-runs')
 
-    def test_viewer_sees_findings_and_observability_tabs_when_flag_on(self):
+    def test_viewer_sees_institute_tabs_when_flag_on(self):
         self.client.force_login(self.reader)
         html = self.client.get(reverse('agent_builder:graphs')).content.decode('utf-8')
-        self._assert_four_tabs(html)
+        self._assert_five_tabs(html)
 
     @override_settings(AI_CHECKS_ENABLED=False)
     def test_institute_tabs_hidden_when_ai_checks_disabled(self):
@@ -206,5 +212,7 @@ class SubnavFourTabsTests(APITestBase):
         self.assertIn('data-role="agent-builder-tab-runs"', nav)
         self.assertNotIn('data-role="agent-builder-tab-findings"', nav)
         self.assertNotIn('data-role="agent-builder-tab-observability"', nav)
+        self.assertNotIn('data-role="agent-builder-tab-institute-agents"', nav)
         self.assertNotIn(reverse('institute:review_list'), nav)
         self.assertNotIn(reverse('institute:observability_dashboard'), nav)
+        self.assertNotIn(reverse('institute:agent_catalog'), nav)

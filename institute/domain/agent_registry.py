@@ -14,12 +14,14 @@
   статусе ``draft``: базовый промпт функции + профиль «дисциплина × стадия»;
 * выдачи (``grants``) — пусто: аттестация навыков остаётся за человеком.
 
-Политика должности (модель, лимиты И8, инструменты, полномочия) владельцем ещё
-не задана. Генератор пишет явные заглушки ``POLICY_PENDING_*`` и пустые
-allowlist-ы (``tools=[]``, ``propose_artifacts=[]`` — доступа нет), а валидатор
-считает такие должности в ``policy_pending``. Файл — черновик для ревью, не
-готовый к импорту в прод набор: до импорта владелец заменяет заглушки
-реальными значениями (это отражается в ``notes`` и ``meta``).
+Политика должности (модель, лимиты И8, инструменты, полномочия) — ПРОЕКТ
+волны 2 (``PROPOSAL_*``): значения по аналогии с действующими должностями
+прод-реестра (модели GigaChat-2-Max / GigaChat-2, лимиты 150.00 / 1800 с / 3
+— не выше аналогов), инструменты и полномочия не выданы (``tools=[]``,
+``propose_artifacts=[]`` — fail-closed: доступа нет). Проект требует
+подтверждения владельца; в прод YAML не импортируется. Валидатор по-прежнему
+распознаёт саму заглушку ``policy-pending`` (счётчик ``policy_pending`` и
+предупреждение) — если кто-то вернёт её в файл.
 """
 
 from __future__ import annotations
@@ -40,11 +42,19 @@ from institute.domain.invariant_config import (
 REGISTRY_VERSION = 2
 DRAFT_OWNER = 'Институт (владелец промпта не назначен — черновик v2)'
 POSITION_DEPARTMENT = 'Институт'
-#: Заглушки политики должности до решения владельца (И4/И8 формально проходят).
+#: Сентинел старой заглушки политики: валидатор распознаёт его и предупреждает.
 POLICY_PENDING_MODEL = 'policy-pending'
-POLICY_PENDING_COST_LIMIT = '1.00'
-POLICY_PENDING_TIME_LIMIT_SECONDS = 60
-POLICY_PENDING_PARALLEL_TASKS = 1
+#: Проект политики должностей v2 (волна 2) — по аналогии с действующими
+#: должностями прод-реестра; НЕ выше существующих аналогов; ждёт утверждения
+#: владельца. В прод не импортируется (design D5/волна 2).
+PROPOSAL_PRIMARY_MODEL = 'GigaChat-2-Max'
+PROPOSAL_FALLBACK_MODEL = 'GigaChat-2'
+PROPOSAL_TASK_COST_LIMIT = '150.00'
+PROPOSAL_TASK_TIME_LIMIT_SECONDS = 1800
+PROPOSAL_PARALLEL_TASKS = 3
+#: Инструменты и полномочия — пустые (fail-closed); выдача — волна 4.
+PROPOSAL_TOOLS: tuple[str, ...] = ()
+PROPOSAL_ARTIFACTS: tuple[str, ...] = ()
 
 _ALLOWED_TOP_KEYS = frozenset({
     'positions', 'skills', 'grants', 'meta', 'notes', 'version',
@@ -121,7 +131,7 @@ def seed_positions() -> tuple[matrix.PositionSpec, ...]:
 
 
 def build_position_entry(spec: matrix.PositionSpec) -> dict:
-    """Запись должности для ``institute_seed`` (с явными заглушками политики)."""
+    """Запись должности для ``institute_seed`` (политика — проект волны 2)."""
     origin_note = {
         matrix.POSITION_NEW: 'новая должность v2',
         matrix.POSITION_MERGED: 'объединённая должность v2',
@@ -133,22 +143,23 @@ def build_position_entry(spec: matrix.PositionSpec) -> dict:
     if spec.note:
         note_parts.append(spec.note)
     note_parts.append(
-        'Черновик: primary_model и лимиты И8 — заглушки до решения владельца; '
-        'инструменты и полномочия не выданы; навыки не выданы (аттестация — '
-        'человек).'
+        'Политика должности — проект v2 (волна 2): модели, лимиты И8 и '
+        'полномочия требуют подтверждения владельца; инструменты и полномочия '
+        'не выданы (fail-closed); навыки не выданы (аттестация — человек); '
+        'в прод не импортировано.'
     )
     return {
         'code': spec.code,
         'title': spec.title,
         'department': POSITION_DEPARTMENT,
         'status': 'active',
-        'primary_model': POLICY_PENDING_MODEL,
-        'fallback_model': '',
-        'propose_artifacts': [],
-        'tools': [],
-        'task_cost_limit': POLICY_PENDING_COST_LIMIT,
-        'task_time_limit_seconds': POLICY_PENDING_TIME_LIMIT_SECONDS,
-        'parallel_tasks': POLICY_PENDING_PARALLEL_TASKS,
+        'primary_model': PROPOSAL_PRIMARY_MODEL,
+        'fallback_model': PROPOSAL_FALLBACK_MODEL,
+        'propose_artifacts': list(PROPOSAL_ARTIFACTS),
+        'tools': list(PROPOSAL_TOOLS),
+        'task_cost_limit': PROPOSAL_TASK_COST_LIMIT,
+        'task_time_limit_seconds': PROPOSAL_TASK_TIME_LIMIT_SECONDS,
+        'parallel_tasks': PROPOSAL_PARALLEL_TASKS,
         'memory_personal': False,
         'memory_department': '',
         'notes': ' '.join(note_parts),
@@ -214,7 +225,7 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
         'version': REGISTRY_VERSION,
         'meta': {
             'name': 'institute-agent-skills-v2',
-            'wave': 1,
+            'wave': 2,
             'source': 'institute.domain.agent_skills (матрица v2, утв. владельцем)',
             'generated_by': 'manage.py institute_registry_v2 generate',
             'stages': list(matrix.STAGES),
@@ -232,15 +243,32 @@ def build_registry_document(*, include_all_positions: bool = False) -> dict:
             ),
             'skills_total': len(matrix.SKILLS),
             'grants': 0,
-            'policy_pending_positions': len(positions),
+            'policy_pending_positions': 0,
+            'policy_status': 'proposal',
+            'policy_proposal': {
+                'primary_model': PROPOSAL_PRIMARY_MODEL,
+                'fallback_model': PROPOSAL_FALLBACK_MODEL,
+                'task_cost_limit': PROPOSAL_TASK_COST_LIMIT,
+                'task_time_limit_seconds': PROPOSAL_TASK_TIME_LIMIT_SECONDS,
+                'parallel_tasks': PROPOSAL_PARALLEL_TASKS,
+                'tools': list(PROPOSAL_TOOLS),
+                'propose_artifacts': list(PROPOSAL_ARTIFACTS),
+                'note': (
+                    'Проект политики волны 2: требует подтверждения владельца; '
+                    'в прод не импортировать до утверждения.'
+                ),
+            },
             'draft_only': True,
         },
         'notes': [
-            'Черновик реестра института v2 (волна 1). Должности: новые, '
+            'Черновик реестра института v2 (волна 1; политика — проект волны 2). Должности: новые, '
             'объединённые и переименованная; сохранённые должности v2 в файл '
             'не входят — они уже в реестре.',
-            'Модель и лимиты И8 должностей — заглушки POLICY_PENDING_*: до '
-            'решения владельца импортировать в прод нельзя.',
+            'Политика должностей — ПРОЕКТ волны 2: модели GigaChat-2-Max / '
+            'GigaChat-2, лимиты 150.00 / 1800 с / 3 (не выше действующих '
+            'аналогов прод-реестра), инструменты и полномочия не выданы '
+            '(fail-closed). Требует подтверждения владельца — до утверждения '
+            'импортировать в прод нельзя.',
             'Навыки — только черновики (draft) версии 1: базовый промпт '
             'функции + профиль «дисциплина × стадия»; выдачи не создаются.',
             'Промпты функций — заготовки; аттестация и утверждение — за '

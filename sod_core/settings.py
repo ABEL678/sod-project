@@ -507,6 +507,9 @@ TEMPLATES = [
                 'mail.context_processors.mail_menu',
                 # Этап 19: флаг для UI ИИ-контура (панель «Проверить»)
                 'ai_checks.context_processors.ai_checks',
+                # Волна 2: вкладка «Агенты института» — флаг ИИ-контура + права
+                # панели института (institute.domain.access.can_view_panel).
+                'institute.context_processors.institute_agents',
             ],
         },
     },

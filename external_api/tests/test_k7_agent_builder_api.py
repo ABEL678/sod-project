@@ -123,15 +123,53 @@ class K7GraphReadTests(K7TestBase):
         resp = self.get(TEMPLATES)
         self.assertEqual(resp.status_code, 200, resp.content)
         data = resp.json()
+        # Контракт ответа не изменился: те же три ключа верхнего уровня.
+        self.assertEqual(set(data), {'schema_version', 'templates', 'count'})
         self.assertEqual(data['schema_version'], 'agent-builder-v1')
         self.assertGreaterEqual(data['count'], 3)
+        self.assertEqual(data['count'], len(data['templates']))
+        # Волна 2: 3 файловых builtin-шаблона + 24 шаблона должностей института.
+        self.assertEqual(data['count'], 27)
         names = {item['name'] for item in data['templates']}
         self.assertIn('RAG-агент', names)
+        builtin_ids = {
+            item['id'] for item in data['templates']
+            if item['id'].startswith('builtin:')
+        }
+        self.assertEqual(builtin_ids, {
+            'builtin:support-bot', 'builtin:rag-agent', 'builtin:human-approval',
+        })
+        institute = [
+            item for item in data['templates']
+            if item['id'].startswith('institute:')
+        ]
+        self.assertEqual(len(institute), 24)
         for item in data['templates']:
-            self.assertTrue(item['builtin'])
-            self.assertTrue(item['id'].startswith('builtin:'))
-            self.assertEqual(item['graph_json']['schema_version'], 1)
-            self.assertNotIn(str(self.other_company.pk), json.dumps(item, ensure_ascii=False))
+            with self.subTest(template=item['id']):
+                self.assertTrue(item['builtin'])
+                self.assertTrue(
+                    item['id'].startswith(('builtin:', 'institute:')),
+                )
+                required = {
+                    'id', 'name', 'description', 'mode', 'builtin', 'graph_json',
+                }
+                self.assertTrue(required.issubset(item))
+                self.assertEqual(
+                    set(item) - required, set() if item['id'].startswith('builtin:') else {'metadata'},
+                )
+                self.assertEqual(item['graph_json']['schema_version'], 1)
+                self.assertNotIn(str(self.other_company.pk), json.dumps(item, ensure_ascii=False))
+        for item in institute:
+            self.assertEqual(
+                item['metadata']['position_code'],
+                item['id'][len('institute:'):],
+            )
+        # Паритет каталога СОД ↔ К7: все должности матрицы с навыками, и только они.
+        from institute.domain.services.agent_catalog import SKILLS_BY_POSITION
+        expected = {
+            f'institute:{code}' for code, skills in SKILLS_BY_POSITION.items() if skills
+        }
+        self.assertEqual({item['id'] for item in institute}, expected)
 
 
 class K7GraphWriteTests(K7TestBase):

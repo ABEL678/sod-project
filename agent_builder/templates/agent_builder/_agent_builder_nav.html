@@ -1,12 +1,17 @@
 {% comment %}
 Под-навигация раздела «ИИ-агенты» (Bootstrap nav-pills): «Графы агентов» |
-«Запуски» | «Находки» | «Наблюдаемость» + ссылка на статью справки «Как создать
-агента?». Включается на страницах конструктора (graphs, runs, run_detail,
-editor) и на страницах панели находок/наблюдаемости института. Активный таб:
-``active_tab`` из вьюхи конструктора (graphs/runs/editor/run_detail) либо
-``request.resolver_match`` для institute (review_list/review_detail → «Находки»,
-observability_* → «Наблюдаемость»). Ссылки «Находки» и «Наблюдаемость» видны
-при ``ai_checks_enabled`` — то же условие, что было у пунктов верхнего хедера.
+«Запуски» | «Агенты института» | «Находки» | «Наблюдаемость» + ссылка на статью
+справки «Как создать агента?». Включается на страницах конструктора (graphs,
+runs, run_detail, editor) и на страницах панели института (каталог «Агенты
+института», находки, наблюдаемость). Активный таб: ``active_tab`` из вьюхи
+конструктора (graphs/runs/editor/run_detail) либо ``request.resolver_match``
+для institute (agent_catalog/agent_detail → «Агенты института»,
+review_list/review_detail → «Находки», observability_* → «Наблюдаемость»).
+Ссылки «Находки» и «Наблюдаемость» видны при ``ai_checks_enabled`` — то же
+условие, что было у пунктов верхнего хедера. «Агенты института» (волна 2) видны
+при ``ai_checks_enabled`` и праве доступа к панели института
+(``institute_agents_allowed`` из institute.context_processors: своя компания или
+superuser).
 {% endcomment %}
 {% with rm=request.resolver_match %}
 <nav class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3"
@@ -22,6 +27,13 @@ observability_* → «Наблюдаемость»). Ссылки «Находк
          data-role="agent-builder-tab-runs"
          href="{% url 'agent_builder:runs' %}"{% if active_tab == 'runs' %} aria-current="page"{% endif %}>Запуски</a>
     </li>
+    {% if ai_checks_enabled and institute_agents_allowed %}
+    <li class="nav-item">
+      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} active{% endif %}"
+         data-role="agent-builder-tab-institute-agents"
+         href="{% url 'institute:agent_catalog' %}"{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} aria-current="page"{% endif %}>Агенты института</a>
+    </li>
+    {% endif %}
     {% if ai_checks_enabled %}
     <li class="nav-item">
       <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'review_list' or rm.namespace == 'institute' and rm.url_name == 'review_detail' %} active{% endif %}"

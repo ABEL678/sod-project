@@ -56,8 +56,8 @@ class RegistryDocumentTests(SimpleTestCase):
         self.assertEqual(validation.positions, 16)
         self.assertEqual(validation.skills, 258)
         self.assertEqual(validation.grants, 0)
-        self.assertEqual(validation.policy_pending, 16)
-        self.assertEqual(len(validation.warnings), 1)
+        self.assertEqual(validation.policy_pending, 0)
+        self.assertEqual(validation.warnings, ())
         self.assertEqual(doc['version'], 2)
         self.assertEqual(doc['grants'], [])
         self.assertEqual(len(doc['positions']), 16)
@@ -72,8 +72,26 @@ class RegistryDocumentTests(SimpleTestCase):
         for entry in doc['positions']:
             self.assertEqual(entry['tools'], [])
             self.assertEqual(entry['propose_artifacts'], [])
-            self.assertEqual(entry['primary_model'], agent_registry.POLICY_PENDING_MODEL)
-            self.assertIn('заглушки', entry['notes'])
+            self.assertEqual(
+                entry['primary_model'], agent_registry.PROPOSAL_PRIMARY_MODEL,
+            )
+            self.assertEqual(
+                entry['fallback_model'], agent_registry.PROPOSAL_FALLBACK_MODEL,
+            )
+            self.assertEqual(
+                entry['task_cost_limit'], agent_registry.PROPOSAL_TASK_COST_LIMIT,
+            )
+            self.assertEqual(
+                entry['task_time_limit_seconds'],
+                agent_registry.PROPOSAL_TASK_TIME_LIMIT_SECONDS,
+            )
+            self.assertEqual(
+                entry['parallel_tasks'], agent_registry.PROPOSAL_PARALLEL_TASKS,
+            )
+            self.assertIn('проект', entry['notes'].lower())
+            self.assertNotIn(agent_registry.POLICY_PENDING_MODEL, str(entry))
+        self.assertEqual(doc['meta']['policy_status'], 'proposal')
+        self.assertEqual(doc['meta']['policy_pending_positions'], 0)
 
     def test_all_skills_are_drafts_with_base_prompt(self):
         doc = agent_registry.build_registry_document()
@@ -102,7 +120,17 @@ class RegistryDocumentTests(SimpleTestCase):
         self.assertEqual(len(doc['positions']), 28)
         validation = agent_registry.validate_registry_document(doc)
         self.assertEqual(validation.errors, ())
-        self.assertEqual(validation.policy_pending, 28)
+        self.assertEqual(validation.policy_pending, 0)
+
+    def test_validator_still_detects_legacy_policy_stub(self):
+        # Сентинел старой заглушки остаётся под контролем: вернули
+        # policy-pending — валидатор считает должность и предупреждает.
+        doc = agent_registry.build_registry_document()
+        doc['positions'][0]['primary_model'] = agent_registry.POLICY_PENDING_MODEL
+        validation = agent_registry.validate_registry_document(doc)
+        self.assertEqual(validation.errors, ())
+        self.assertEqual(validation.policy_pending, 1)
+        self.assertEqual(len(validation.warnings), 1)
 
     def test_document_is_deterministic(self):
         self.assertEqual(

@@ -7,11 +7,17 @@
 
 from django.urls import path
 
-from institute import views, views_observability
+from institute import views, views_agents, views_observability
 
 app_name = 'institute'
 
 urlpatterns = [
+    # Волна 2: каталог «Агенты института» — витрина 28 должностей и карточка.
+    path('agents/', views_agents.agent_catalog_list, name='agent_catalog'),
+    path(
+        'agents/<str:code>/', views_agents.agent_catalog_detail,
+        name='agent_detail',
+    ),
     path(
         'observability/', views_observability.observability_dashboard,
         name='observability_dashboard',

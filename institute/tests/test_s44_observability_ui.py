@@ -358,6 +358,7 @@ class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
     TABS = (
         'agent-builder-tab-graphs',
         'agent-builder-tab-runs',
+        'agent-builder-tab-institute-agents',
         'agent-builder-tab-findings',
         'agent-builder-tab-observability',
     )
@@ -370,7 +371,7 @@ class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
     def _assert_tabs_and_active(self, resp, active_role):
         self.assertEqual(resp.status_code, 200)
         nav = self._nav(resp)
-        self.assertEqual(nav.count('data-role="agent-builder-tab-'), 4)
+        self.assertEqual(nav.count('data-role="agent-builder-tab-'), 5)
         for role in self.TABS:
             with self.subTest(tab=role):
                 marker = nav.index(f'data-role="{role}"')
@@ -383,6 +384,7 @@ class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
                     self.assertNotIn('aria-current', attrs)
         self.assertIn('href="/agent-builder/graphs/"', nav)
         self.assertIn('href="/agent-builder/runs/"', nav)
+        self.assertIn('href="/institute/agents/"', nav)
         self.assertIn('href="/institute/reviews/"', nav)
         self.assertIn('href="/institute/observability/"', nav)
 
@@ -414,7 +416,7 @@ class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
         )
         self._assert_tabs_and_active(resp, 'agent-builder-tab-observability')
 
-    def test_viewer_on_review_list_still_sees_four_tabs(self):
+    def test_viewer_on_review_list_still_sees_five_tabs(self):
         """Видимость вкладок — по флагу AI_CHECKS_ENABLED, не по роли."""
         self.client.force_login(self.user('viewer'))
         resp = self.client.get(reverse('institute:review_list'))
