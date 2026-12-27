@@ -37,6 +37,12 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
         навыки из реестра по стадии и фактическим разделам проекта; в общем
         графическом запуске вне должности навыки не подключаются.
       </p>
+      <p class="small mb-2" data-role="position-skills-catalog-note">
+        <a href="{% url 'institute:skill_list' %}" data-role="position-skills-all-link">Все навыки ({{ position_skills.all_skills_count }}) →</a>
+        · у этой должности — {{ position_skills.rows|length }} навык(ов);
+        остальные навыки дисциплины/функций закреплены за другими должностями
+        (расчёт, чертёж, нормоконтроль, проверка — ролевые должности; полный список — в каталоге «Навыки»).
+      </p>
       {% if position_skills.rows %}
       <div class="table-responsive{% if position_skills.is_long %} overflow-auto{% endif %}"{% if position_skills.is_long %} style="max-height: 24rem"{% endif %}>
         <table class="table table-sm align-middle mb-0">
@@ -51,9 +57,9 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
           <tbody>
             {% for row in position_skills.rows %}
             <tr data-role="position-skill-row" data-skill-code="{{ row.code }}">
-              <td><code>{{ row.code }}</code></td>
+              <td><a href="{% url 'institute:skill_detail' code=row.code %}" data-role="position-skill-link"><code>{{ row.code }}</code></a></td>
               <td>
-                {{ row.title }}
+                <a href="{% url 'institute:skill_detail' code=row.code %}">{{ row.title }}</a>
                 <span class="text-secondary small d-block">{{ row.discipline_title }}</span>
               </td>
               <td><span title="{{ row.function_title }}">{{ row.applicability }}</span></td>

@@ -45,6 +45,7 @@ def position_skills_overview(position):
     ``rows`` — навыки матрицы, назначенные должности (код, название,
     дисциплина/стадия/функция, метка применимости, число активных выдач);
     ``is_long`` — список длинный (шаблон включает прокрутку).
+    ``all_skills_count`` — всего навыков матрицы v2 (для ссылки «Все навыки (258)»).
     """
     if position is None:
         return None
@@ -71,4 +72,5 @@ def position_skills_overview(position):
         'title': position.title,
         'rows': rows,
         'is_long': len(rows) > _LONG_LIST_THRESHOLD,
+        'all_skills_count': len(matrix.SKILLS),
     }

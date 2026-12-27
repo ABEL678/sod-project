@@ -152,3 +152,23 @@ class EditorPositionSkillsTests(APITestBase):
         self.assertEqual(html.count('data-role="agent-builder-help-link"'), 1)
         self.assertEqual(html.count('Как создать агента?'), 1)
         self.assertIn('href="/help/ai-agents/"', html)
+
+    def test_position_skills_rows_link_to_skill_cards(self):
+        position = make_position('rail-engineer', 'Инженер железнодорожных путей')
+        html = self.get_html(self.bound_graph(position))
+        detail_url = reverse(
+            'institute:skill_detail', kwargs={'code': 'ПЖ-RD-development'},
+        )
+        self.assertIn(f'href="{detail_url}"', html)
+        self.assertIn('data-role="position-skill-link"', html)
+        self.assertIn(
+            f'href="{reverse("institute:skill_list")}" '
+            'data-role="position-skills-all-link"',
+            html,
+        )
+        self.assertIn('Все навыки (258)', html)
+        self.assertIn('у этой должности — 1 навык', html)
+        self.assertIn(
+            'остальные навыки дисциплины/функций закреплены за другими должностями',
+            html,
+        )

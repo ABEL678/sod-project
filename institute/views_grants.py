@@ -6,9 +6,13 @@
 - ``GET /institute/grants/`` — список SkillGrant: фильтры (должность/код,
   навык/код, статус, поиск), счётчики по статусам, пагинация; по умолчанию
   показаны все статусы;
-- ``GET /institute/skills/`` — версии Skill (v2): код/дисциплина/стадия/
-  функция/версия/статус/владелец/eval_ref/активные выдачи, форма выдачи
+- ``GET /institute/skills/`` — каталог всех навыков (258 v2 + старые записи
+  Skill): код/дисциплина/стадия/функция/должность-держатель/версия/статус/
+  владелец/eval_ref/активные выдачи, фильтры и счётчики, форма выдачи
   навыка должности и «Одобрить версию» для черновиков;
+- ``GET /institute/skills/<code>/`` — карточка навыка (read-only): содержимое
+  исследовательской карточки v2 (``research_cards_v2``) + версии Skill и
+  фактические выдачи/аттестации по должностям своей компании;
 - ``POST /institute/skills/<pk>/approve/`` — ``registry.approve_skill``;
 - ``POST /institute/grants/issue/`` — ``registry.issue_grant`` (pending);
 - ``POST /institute/grants/<pk>/attest/`` — ``registry.attest_grant``;
@@ -53,6 +57,7 @@ from institute.domain.models import (
     SkillStatus,
 )
 from institute.domain.position_aliases import position_code_variants
+from institute.domain.position_aliases import canonical_position_code
 from institute.domain.services import registry
 from institute.domain.services.attestation_core import (
     ensure_grant_scope,
@@ -61,10 +66,11 @@ from institute.domain.services.attestation_core import (
 )
 from institute.domain.violations import InvariantViolation
 from institute.views import _gated
+from institute.views_skill_detail import skill_detail
 
 __all__ = [
-    'skill_grant_list', 'skill_list', 'skill_approve', 'grant_issue',
-    'grant_attest', 'grant_suspend', 'grant_revoke',
+    'skill_grant_list', 'skill_list', 'skill_detail', 'skill_approve',
+    'grant_issue', 'grant_attest', 'grant_suspend', 'grant_revoke',
 ]
 
 GRANTS_PAGE_SIZE = 25
@@ -110,6 +116,7 @@ def _clean_grant_filters(params) -> dict:
 def _clean_skill_filters(params) -> dict:
     stage = (params.get('stage') or '').strip()
     function = (params.get('function') or '').strip()
+    catalog = (params.get('catalog') or '').strip()
     return {
         'q': (params.get('q') or '').strip()[:200],
         'status': (
@@ -120,6 +127,8 @@ def _clean_skill_filters(params) -> dict:
         'discipline': (params.get('discipline') or '').strip()[:40],
         'stage': stage if stage in matrix.STAGES else '',
         'function': function if function in matrix.FUNCTION_TITLES else '',
+        'position': (params.get('position') or '').strip()[:120],
+        'catalog': catalog if catalog in ('v2', 'legacy') else '',
     }
 
 
@@ -155,6 +164,64 @@ def _skill_counts() -> dict:
         for row in Skill.objects.values('status').annotate(n=Count('id'))
     }
     return {code: raw.get(code, 0) for code in _SKILL_STATUS_VALUES}
+
+
+def _skill_holder_map(user) -> dict[str, list[str]]:
+    """Должности-держатели навыка: матрица v2 + фактические выдачи своей компании."""
+    holders: dict[str, list[str]] = {}
+    for spec in matrix.SKILLS:
+        items = []
+        for pos in spec.positions:
+            pos_spec = matrix.POSITION_BY_CODE.get(pos)
+            items.append(f'{pos_spec.title} ({pos})' if pos_spec else pos)
+        holders[spec.code] = items
+    rows = (
+        access.accessible_skill_grants(user)
+        .values_list('skill__code', 'position__code', 'position__title')
+        .distinct()
+    )
+    for skill_code, pos_code, pos_title in rows:
+        items = holders.setdefault(skill_code, [])
+        label = f'{pos_title} ({pos_code})'
+        if label not in items:
+            items.append(label)
+    return holders
+
+
+def _skill_codes_for_position(user, query: str) -> set[str]:
+    """Коды навыков, у которых должность-держатель совпадает с запросом.
+
+    Учитываются должности матрицы (slug и алиасы прод-кодов, название) и
+    фактические выдачи по доступным пользователю должностям (своя компания).
+    """
+    needle = query.strip().lower()
+    if not needle:
+        return set()
+    canonical = canonical_position_code(query)
+    codes: set[str] = set()
+    for spec in matrix.SKILLS:
+        for pos in spec.positions:
+            pos_spec = matrix.POSITION_BY_CODE.get(pos)
+            if pos_spec is None:
+                continue
+            if (
+                canonical == pos or needle == pos.lower()
+                or needle in pos.lower()
+                or needle in pos_spec.title.lower()
+                or canonical.lower() in pos_spec.title.lower()
+            ):
+                codes.add(spec.code)
+                break
+    granted = (
+        access.accessible_skill_grants(user)
+        .filter(
+            Q(position__code__icontains=query)
+            | Q(position__title__icontains=query),
+        )
+        .values_list('skill__code', flat=True)
+    )
+    codes.update(granted)
+    return codes
 
 
 # --------------------------------------------------------------------------
@@ -220,7 +287,13 @@ def skill_grant_list(request):
 @_gated
 @require_GET
 def skill_list(request):
-    """``GET /institute/skills/`` — версии навыков и формы действий администратора."""
+    """``GET /institute/skills/`` — каталог всех навыков (264 записи Skill).
+
+    Показывает все версии навыков реестра (258 v2 из матрицы + старые записи
+    вне матрицы), с фильтрами по дисциплине/стадии/функции/статусу/каталогу
+    (v2/старые)/должности-держателю и поиском; счётчики по статусам и стадиям;
+    в строке — должность-держатель и ссылка на карточку навыка (``skill_detail``).
+    """
     access.ensure_panel_access(request.user)
     filters = _clean_skill_filters(request.GET)
     # Skill — общий реестр института (без компании); счётчики выдач — по
@@ -256,8 +329,16 @@ def skill_list(request):
             and (not filters['function'] or spec.function == filters['function'])
         ]
         qs = qs.filter(code__in=allowed_codes) if allowed_codes else qs.none()
+    if filters['catalog'] == 'v2':
+        qs = qs.filter(code__in=list(matrix.SKILL_CODES))
+    elif filters['catalog'] == 'legacy':
+        qs = qs.exclude(code__in=list(matrix.SKILL_CODES))
+    if filters['position']:
+        position_codes = _skill_codes_for_position(request.user, filters['position'])
+        qs = qs.filter(code__in=list(position_codes)) if position_codes else qs.none()
     qs = qs.order_by('code', '-version', '-pk')
     page_obj = Paginator(qs, SKILLS_PAGE_SIZE).get_page(request.GET.get('page'))
+    holders = _skill_holder_map(request.user)
     rows = []
     for skill in page_obj.object_list:
         spec = matrix.SKILL_BY_CODE.get(skill.code)
@@ -269,8 +350,18 @@ def skill_list(request):
             'function_title': (
                 matrix.FUNCTION_TITLES.get(spec.function, '') if spec else ''
             ),
+            'holders': holders.get(skill.code, []),
+            'detail_url': reverse('institute:skill_detail', kwargs={'code': skill.code}),
             'grants_url': _grant_list_url(skill=skill.code),
         })
+    all_codes = list(Skill.objects.values_list('code', flat=True))
+    v2_total = sum(1 for item_code in all_codes if item_code in matrix.SKILL_BY_CODE)
+    legacy_total = len(all_codes) - v2_total
+    stage_counter = {code: 0 for code in matrix.STAGES}
+    for item_code in all_codes:
+        spec = matrix.SKILL_BY_CODE.get(item_code)
+        if spec is not None and spec.stage in stage_counter:
+            stage_counter[spec.stage] += 1
     can_manage = access.can_manage_skill_registry(request.user)
     approved_skills = (
         Skill.objects.filter(status=SkillStatus.APPROVED)
@@ -292,6 +383,17 @@ def skill_list(request):
         'status_choices': list(SkillStatus.choices),
         'skill_status_counts': _skill_counts(),
         'skills_total': Skill.objects.count(),
+        'v2_total': v2_total,
+        'legacy_total': legacy_total,
+        'stage_counter_rows': [
+            {'code': code, 'label': matrix.STAGE_LABELS[code], 'count': stage_counter[code]}
+            for code in matrix.STAGES
+        ],
+        'catalog_choices': [
+            {'code': '', 'label': f'Все навыки ({len(all_codes)})'},
+            {'code': 'v2', 'label': f'Новые v2 — матрица ({v2_total})'},
+            {'code': 'legacy', 'label': f'Старые, без карточки v2 ({legacy_total})'},
+        ],
         'discipline_choices': [
             {'code': item.code, 'title': item.title} for item in matrix.DISCIPLINES
         ],

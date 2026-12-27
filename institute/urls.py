@@ -41,6 +41,12 @@ urlpatterns = [
         name='grant_revoke',
     ),
     path('skills/', views_grants.skill_list, name='skill_list'),
+    # Карточка навыка (read-only): исследовательская карточка v2 + версии и
+    # выдачи из реестра; код в пути (напр. ПЖ-RD-development).
+    path(
+        'skills/<str:code>/', views_grants.skill_detail,
+        name='skill_detail',
+    ),
     path(
         'skills/<int:pk>/approve/', views_grants.skill_approve,
         name='skill_approve',

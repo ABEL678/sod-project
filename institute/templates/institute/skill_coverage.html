@@ -117,7 +117,7 @@
                             <td>{{ row.discipline }} <span class="small text-muted">{{ row.discipline_title }}</span></td>
                             <td>{{ row.stage_label }}</td>
                             <td>{{ row.function_title }}</td>
-                            <td><code>{{ row.skill_code }}</code></td>
+                            <td><a href="{% url 'institute:skill_detail' code=row.skill_code %}" data-role="coverage-skill-link"><code>{{ row.skill_code }}</code></a></td>
                             <td>
                                 {% if row.status == 'active' %}<span class="badge text-bg-success">{{ row.status_label }}</span>
                                 {% elif row.status == 'approved' %}<span class="badge text-bg-info">{{ row.status_label }}</span>

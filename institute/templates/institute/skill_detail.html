@@ -1,0 +1,410 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+Карточка навыка института (read-only, GET ``/institute/skills/<code>/``).
+Содержимое — исследовательская карточка v2 из
+``institute/data/research_v2/cards/<code>.yaml`` (загрузчик
+``institute.domain.research_cards_v2``): purpose, scope_boundaries, inputs,
+outputs, method, checklist, acceptance_criteria, citation_rules/
+abstention_rules, norms (явная пометка «ориентир, НЕ подтверждён — TODO
+проверить»), examples (черновые eval-кейсы), gaps, sources (URL/тип/лицензия).
+Плюс фактические версии Skill и выдачи/аттестации по доступным должностям
+(своя компания; superuser — все). Для старых навыков без карточки — то, что
+есть в БД (название/описание/шаги). Всё экранируется штатным шаблонизатором;
+ссылки — только http(s).
+{% endcomment %}
+{% block title %}{{ title }} — Навыки — Институт — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Навыки института" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5" data-role="skill-detail">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div>
+            <div class="small mb-1">
+                <a href="{{ skill_list_url }}" data-role="skill-detail-back-list">← Все навыки</a>
+                {% if latest %}<span class="text-muted">· <a href="{{ grants_url }}" data-role="skill-detail-grants-filter">выдачи навыка</a></span>{% endif %}
+            </div>
+            <h1 class="h4 mb-1" data-role="skill-detail-title">{{ title }}</h1>
+            <div class="small text-muted">
+                Код навыка: <code data-role="skill-detail-code">{{ code }}</code>
+                {% if not has_card %}<span class="badge text-bg-secondary ms-1">без карточки исследования (старый навык)</span>{% endif %}
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{ skill_list_url }}" class="btn btn-sm btn-outline-primary">← К списку навыков</a>
+            <a href="{{ grants_url }}" class="btn btn-sm btn-outline-secondary" data-role="skill-detail-grants-link">Выдачи навыка</a>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold">Паспорт навыка</div>
+        <div class="card-body py-2">
+            <div class="table-responsive">
+                <table class="table table-sm mb-0" data-role="skill-detail-meta">
+                    <tbody>
+                        <tr><th class="w-25">Код</th><td><code>{{ code }}</code></td></tr>
+                        <tr><th>Дисциплина</th><td data-role="skill-meta-discipline">{% if discipline %}{{ discipline }}{% if discipline_title %} — {{ discipline_title }}{% endif %}{% else %}<span class="text-muted">—</span>{% endif %}</td></tr>
+                        <tr><th>Стадия</th><td>{{ stage_label|default:"—" }}</td></tr>
+                        <tr><th>Функция</th><td>{{ function_title|default:"—" }}</td></tr>
+                        <tr><th>Применимость</th><td><span data-role="skill-applicability">{{ applicability_mark }}</span></td></tr>
+                        <tr>
+                            <th>Должность(и)-держатель</th>
+                            <td data-role="skill-detail-holders">
+                                {% if holders %}
+                                {% for pos in holders %}
+                                <span class="me-2">{% if pos.url %}<a href="{{ pos.url }}" data-role="skill-detail-position-link">{{ pos.title }}</a>{% else %}{{ pos.title }}{% endif %} <span class="small text-muted">({{ pos.code }})</span></span>
+                                {% endfor %}
+                                {% else %}<span class="text-muted">—</span>{% endif %}
+                            </td>
+                        </tr>
+                        <tr>
+                            <th>Версия в реестре СОД</th>
+                            <td>
+                                {% if latest %}
+                                v{{ latest.version }}
+                                {% if latest.status == 'approved' %}<span class="badge text-bg-success">{{ latest.get_status_display }}</span>
+                                {% elif latest.status == 'draft' %}<span class="badge text-bg-warning">{{ latest.get_status_display }}</span>
+                                {% else %}<span class="badge text-bg-secondary">{{ latest.get_status_display }}</span>{% endif %}
+                                · владелец: {{ latest.owner|default:"—" }}
+                                · eval_ref: {{ latest.eval_ref|default:"—" }}
+                                {% else %}<span class="badge text-bg-light border">версии в БД нет</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% if sections %}
+                        <tr>
+                            <th>Готовность карточки</th>
+                            <td>
+                                <span class="badge text-bg-warning">{{ sections.readiness|default:"—" }}</span>
+                                · needs_owner_review: {{ sections.needs_owner_review|yesno:"да,нет" }}
+                                {% if sections.content_level %}· наполнение: {{ sections.content_level }}{% endif %}
+                                {% if sections.generated_at %}· сформирована: {{ sections.generated_at }}{% endif %}
+                            </td>
+                        </tr>
+                        {% endif %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    {% if sections %}
+    <div class="alert alert-warning py-2 small" role="note" data-role="skill-research-draft-note">
+        Исследовательская карточка v2 — черновик (readiness: {{ sections.readiness|default:"draft" }},
+        needs_owner_review: {{ sections.needs_owner_review|yesno:"true,false" }}). Нормы в карточке — ориентир,
+        НЕ подтверждены: пункты помечены «TODO: проверить» и требуют проверки владельцем перед применением.
+        Аттестация и выдача навыка остаются за человеком (И6).
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-12">
+            <section class="card shadow-sm h-100" data-role="skill-section-purpose">
+                <div class="card-header fw-semibold">Назначение (purpose)</div>
+                <div class="card-body">{{ sections.purpose|default:"—"|linebreaksbr }}</div>
+            </section>
+        </div>
+        <div class="col-12">
+            <section class="card shadow-sm h-100" data-role="skill-section-scope">
+                <div class="card-header fw-semibold">Границы применимости (scope_boundaries)</div>
+                <div class="card-body">{{ sections.scope_boundaries|default:"—"|linebreaksbr }}</div>
+            </section>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-12 col-lg-6">
+            <section class="card shadow-sm h-100" data-role="skill-section-inputs">
+                <div class="card-header fw-semibold">Входы (inputs)</div>
+                <div class="card-body py-2">
+                    {% if sections.inputs %}<ul class="mb-0">{% for item in sections.inputs %}<li>{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">—</span>{% endif %}
+                </div>
+            </section>
+        </div>
+        <div class="col-12 col-lg-6">
+            <section class="card shadow-sm h-100" data-role="skill-section-outputs">
+                <div class="card-header fw-semibold">Выходы (outputs)</div>
+                <div class="card-body py-2">
+                    {% if sections.outputs %}<ul class="mb-0">{% for item in sections.outputs %}<li>{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">—</span>{% endif %}
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <section class="card shadow-sm mb-3" data-role="skill-section-method">
+        <div class="card-header fw-semibold">Метод — шаги (method)</div>
+        <div class="card-body py-2">
+            {% if sections.method %}<ol class="mb-0">{% for item in sections.method %}<li class="mb-1">{{ item }}</li>{% endfor %}</ol>{% else %}<span class="text-muted">—</span>{% endif %}
+        </div>
+    </section>
+
+    <div class="row g-3 mb-3">
+        <div class="col-12 col-lg-6">
+            <section class="card shadow-sm h-100" data-role="skill-section-checklist">
+                <div class="card-header fw-semibold">Чек-лист (checklist)</div>
+                <div class="card-body py-2">
+                    {% if sections.checklist %}<ul class="mb-0">{% for item in sections.checklist %}<li class="mb-1">{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">—</span>{% endif %}
+                </div>
+            </section>
+        </div>
+        <div class="col-12 col-lg-6">
+            <section class="card shadow-sm h-100" data-role="skill-section-acceptance">
+                <div class="card-header fw-semibold">Критерии приёмки (acceptance_criteria)</div>
+                <div class="card-body py-2">
+                    {% if sections.acceptance_criteria %}<ul class="mb-0">{% for item in sections.acceptance_criteria %}<li class="mb-1">{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">—</span>{% endif %}
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <div class="row g-3 mb-3">
+        <div class="col-12 col-lg-6">
+            <section class="card shadow-sm h-100" data-role="skill-section-citation-rules">
+                <div class="card-header fw-semibold">Правила цитирования (citation_rules)</div>
+                <div class="card-body py-2">
+                    {% if sections.citation_rules %}<ul class="mb-0">{% for item in sections.citation_rules %}<li class="mb-1">{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">—</span>{% endif %}
+                </div>
+            </section>
+        </div>
+        <div class="col-12 col-lg-6">
+            <section class="card shadow-sm h-100" data-role="skill-section-abstention-rules">
+                <div class="card-header fw-semibold">Правила воздержания (abstention_rules)</div>
+                <div class="card-body py-2">
+                    {% if sections.abstention_rules %}<ul class="mb-0">{% for item in sections.abstention_rules %}<li class="mb-1">{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">—</span>{% endif %}
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <section class="card shadow-sm mb-3" data-role="skill-section-norms">
+        <div class="card-header fw-semibold d-flex flex-wrap justify-content-between gap-2">
+            <span>Нормы (norms)</span>
+            <span class="badge text-bg-warning" data-role="skill-norms-disclaimer">ориентир, НЕ подтверждён — TODO проверить</span>
+        </div>
+        <div class="card-body py-2">
+            <p class="small text-muted mb-2" data-role="skill-norms-note">
+                Нормы — ориентир, НЕ подтверждены: каждый пункт помечен «TODO: проверить» и требует
+                проверки актуальной редакции и пункта владельцем перед применением. Не использовать
+                как подтверждённую нормативную ссылку.
+            </p>
+            {% if sections.norms %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0" data-role="skill-norms-table">
+                    <thead class="table-light">
+                        <tr>
+                            <th>ID источника</th>
+                            <th>Документ</th>
+                            <th>Пункт</th>
+                            <th>Статус проверки</th>
+                            <th>Источник</th>
+                            <th>Примечание</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for norm in sections.norms %}
+                        <tr data-role="skill-norm-row" data-unconfirmed="{% if norm.unconfirmed %}true{% else %}false{% endif %}">
+                            <td class="small text-muted">{{ norm.source_id|default:"—" }}</td>
+                            <td>{{ norm.document|default:"—" }}</td>
+                            <td class="small">
+                                {{ norm.point }}
+                                {% if norm.unconfirmed %}<div><span class="badge text-bg-warning" data-role="skill-norm-badge">ориентир, НЕ подтверждён — TODO проверить</span></div>{% endif %}
+                            </td>
+                            <td class="small">{{ norm.verification_status }}</td>
+                            <td class="small">{% if norm.source_url %}<a href="{{ norm.source_url }}" target="_blank" rel="noopener noreferrer">{{ norm.source_url }}</a>{% else %}—{% endif %}</td>
+                            <td class="small">{{ norm.note|default:"—" }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <span class="text-muted">Нормы в карточке не указаны.</span>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="card shadow-sm mb-3" data-role="skill-section-examples">
+        <div class="card-header fw-semibold">Примеры — черновые eval-кейсы (examples)</div>
+        <div class="card-body py-2">
+            {% if sections.examples %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0" data-role="skill-examples-table">
+                    <thead class="table-light"><tr><th class="w-50">Вход</th><th>Ожидаемый результат</th></tr></thead>
+                    <tbody>
+                    {% for example in sections.examples %}
+                        <tr><td>{{ example.input|default:"—" }}</td><td>{{ example.expected_result|default:"—" }}</td></tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}<span class="text-muted">Примеров в карточке нет.</span>{% endif %}
+        </div>
+    </section>
+
+    <section class="card shadow-sm mb-3" data-role="skill-section-sources">
+        <div class="card-header fw-semibold">Источники (sources)</div>
+        <div class="card-body py-2">
+            {% if sections.sources %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0" data-role="skill-sources-table">
+                    <thead class="table-light">
+                        <tr><th>ID</th><th>Источник</th><th>Тип</th><th>Лицензия</th><th>Дата обращения</th><th>Примечание</th></tr>
+                    </thead>
+                    <tbody>
+                    {% for source in sections.sources %}
+                        <tr data-role="skill-source-row" data-source-id="{{ source.id }}">
+                            <td class="small text-muted">{{ source.id|default:"—" }}</td>
+                            <td>{% if source.url %}<a href="{{ source.url }}" target="_blank" rel="noopener noreferrer">{{ source.title|default:source.url }}</a>{% else %}{{ source.title|default:"—" }}{% endif %}</td>
+                            <td class="small">{{ source.type_label|default:"—" }}</td>
+                            <td class="small">{{ source.license|default:"—" }}</td>
+                            <td class="small">{{ source.accessed|default:"—" }}</td>
+                            <td class="small">{{ source.status_note|default:"—" }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}<span class="text-muted">Источников в карточке нет.</span>{% endif %}
+        </div>
+    </section>
+
+    <section class="card shadow-sm mb-3" data-role="skill-section-gaps">
+        <div class="card-header fw-semibold">Пробелы (gaps)</div>
+        <div class="card-body py-2">
+            {% if sections.gaps %}<ul class="mb-0">{% for item in sections.gaps %}<li class="mb-1">{{ item }}</li>{% endfor %}</ul>{% else %}<span class="text-muted">Пробелы не указаны.</span>{% endif %}
+            {% if sections.notes %}<div class="small text-muted mt-2">{{ sections.notes }}</div>{% endif %}
+            {% if sections.tools %}<div class="small text-muted mt-1">Инструменты карточки: {{ sections.tools|join:", " }}</div>{% endif %}
+        </div>
+    </section>
+    {% elif not latest %}
+    <div class="alert alert-info" data-role="skill-empty">Нет ни карточки исследования, ни версии в реестре.</div>
+    {% endif %}
+
+    {% if versions %}
+    <section class="card shadow-sm mb-3" data-role="skill-versions">
+        <div class="card-header fw-semibold">Версии навыка в реестре СОД (Skill)</div>
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead class="table-light">
+                    <tr><th>Версия</th><th>Статус</th><th>Владелец</th><th>eval_ref</th><th>Создана</th><th>Изменена</th></tr>
+                </thead>
+                <tbody>
+                {% for version in versions %}
+                    <tr data-role="skill-version-row" data-version="{{ version.version }}">
+                        <td class="cde-tnum">v{{ version.version }}</td>
+                        <td>{% if version.status == 'approved' %}<span class="badge text-bg-success">{{ version.get_status_display }}</span>{% elif version.status == 'draft' %}<span class="badge text-bg-warning">{{ version.get_status_display }}</span>{% else %}<span class="badge text-bg-secondary">{{ version.get_status_display }}</span>{% endif %}</td>
+                        <td class="small">{{ version.owner|default:"—" }}</td>
+                        <td class="small">{{ version.eval_ref|default:"—" }}</td>
+                        <td class="small">{{ version.created_at|date:"d.m.Y H:i" }}</td>
+                        <td class="small">{{ version.updated_at|date:"d.m.Y H:i" }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if not has_card %}
+        <div class="card-body small text-muted" data-role="skill-legacy-note">
+            Карточки исследования v2 для этого кода нет (старый навык вне матрицы v2) — показано
+            содержимое последней версии из реестра СОД.
+        </div>
+        {% endif %}
+    </section>
+    {% else %}
+    <div class="alert alert-secondary small" data-role="skill-no-db-version">
+        В реестре СОД (Skill) версия навыка <code>{{ code }}</code> ещё не создана — показана
+        исследовательская карточка v2 (черновик). Утверждение версии и выдача — у администратора института.
+    </div>
+    {% endif %}
+
+    {% if db_content %}
+    <section class="card shadow-sm mb-3" data-role="skill-db-content">
+        <div class="card-header fw-semibold">Содержимое версии v{{ latest.version }} в реестре СОД (Skill)</div>
+        <div class="card-body py-2">
+            <div class="mb-2"><span class="fw-semibold">Название:</span> {{ latest.title|default:"—" }}</div>
+            <div class="mb-2"><span class="fw-semibold">Описание:</span> {{ db_content.description|default:"—"|linebreaksbr }}</div>
+            {% if db_content.steps %}
+            <div class="fw-semibold mb-1">Шаги</div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-2" data-role="skill-steps-table">
+                    <thead class="table-light"><tr><th>#</th><th>ID шага</th><th>Вид</th><th>Действие / промпт</th><th>Описание</th></tr></thead>
+                    <tbody>
+                    {% for step in db_content.steps %}
+                        <tr data-role="skill-step-row">
+                            <td class="cde-tnum">{{ step.order }}</td>
+                            <td><code>{{ step.step_id }}</code></td>
+                            <td class="small">{{ step.get_kind_display }}</td>
+                            <td class="small">{% if step.action %}<code>{{ step.action }}</code>{% endif %}{% if step.prompt_ref %}<div>промпт: <code>{{ step.prompt_ref }}</code></div>{% endif %}</td>
+                            <td class="small">{{ step.description|default:"—" }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="small text-muted mb-2" data-role="skill-steps-empty">Шаги в версии не заданы.</div>
+            {% endif %}
+            {% if db_content.inputs %}<div class="mb-1"><span class="fw-semibold">Входы версии:</span> {{ db_content.inputs|join:"; " }}</div>{% endif %}
+            {% if db_content.outputs %}<div class="mb-1"><span class="fw-semibold">Выходы версии:</span> {{ db_content.outputs|join:"; " }}</div>{% endif %}
+            {% if db_content.acceptance_criteria %}<div class="mb-1"><span class="fw-semibold">Критерии приёмки версии:</span> {{ db_content.acceptance_criteria|join:"; " }}</div>{% endif %}
+            {% if db_content.citation_rules %}<div class="mb-1"><span class="fw-semibold">Правила цитирования версии:</span><ul class="mb-1">{% for item in db_content.citation_rules %}<li>{{ item }}</li>{% endfor %}</ul></div>{% endif %}
+            {% if db_content.abstention_rules %}<div class="mb-1"><span class="fw-semibold">Правила воздержания версии:</span><ul class="mb-1">{% for item in db_content.abstention_rules %}<li>{{ item }}</li>{% endfor %}</ul></div>{% endif %}
+            {% if db_content.changelog %}<div class="mb-1"><span class="fw-semibold">История изменений:</span> {{ db_content.changelog|linebreaksbr }}</div>{% endif %}
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="card shadow-sm mb-3" data-role="skill-section-grants">
+        <div class="card-header fw-semibold d-flex flex-wrap justify-content-between gap-2">
+            <span>Фактические выдачи и аттестации по навыку</span>
+            <span class="small text-muted fw-normal">только должности вашей компании (superuser — все)</span>
+        </div>
+        {% if grant_rows %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0" data-role="skill-grants-table">
+                <thead class="table-light">
+                    <tr>
+                        <th>#</th><th>Должность</th><th>Версия навыка</th><th>Статус</th>
+                        <th>Кто выдал / когда</th><th>Кто аттестовал / когда</th>
+                        <th>Протокол / eval_ref</th><th>Отзыв</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for grant in grant_rows %}
+                    <tr data-role="skill-grant-row" data-grant-id="{{ grant.pk }}" data-status="{{ grant.status }}">
+                        <td class="cde-tnum">{{ grant.pk }}</td>
+                        <td>{{ grant.position.title }} <div class="small text-muted"><code>{{ grant.position.code }}</code></div></td>
+                        <td class="cde-tnum">v{{ grant.skill.version }}</td>
+                        <td>
+                            {% if grant.status == 'active' %}<span class="badge text-bg-success">{{ grant.get_status_display }}</span>
+                            {% elif grant.status == 'pending' %}<span class="badge text-bg-warning">{{ grant.get_status_display }}</span>
+                            {% elif grant.status == 'suspended' %}<span class="badge text-bg-info">{{ grant.get_status_display }}</span>
+                            {% elif grant.status == 'revoked' %}<span class="badge text-bg-danger">{{ grant.get_status_display }}</span>
+                            {% else %}<span class="badge text-bg-secondary">{{ grant.get_status_display }}</span>{% endif %}
+                        </td>
+                        <td class="small">{{ grant.granted_by|default:"—" }}<div class="text-muted">{{ grant.granted_at|date:"d.m.Y H:i" }}</div></td>
+                        <td class="small">
+                            {% if grant.attested_at or grant.attested_by %}{{ grant.attested_by|default:"—" }}<div class="text-muted">{{ grant.attested_at|date:"d.m.Y H:i"|default:"—" }}</div>{% else %}—{% endif %}
+                        </td>
+                        <td class="small">
+                            {% if grant.attestation_ref %}<div>протокол: {{ grant.attestation_ref }}</div>{% endif %}
+                            {% if grant.eval_ref %}<div class="text-muted">eval_ref: {{ grant.eval_ref }}</div>{% endif %}
+                            {% if not grant.attestation_ref and not grant.eval_ref %}—{% endif %}
+                        </td>
+                        <td class="small">
+                            {% if grant.revoked_at %}{{ grant.revoked_by|default:"—" }} · {{ grant.revoked_at|date:"d.m.Y H:i" }}{% if grant.revoke_reason %}<div class="text-muted">{{ grant.revoke_reason }}</div>{% endif %}{% else %}—{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body small text-muted" data-role="skill-grants-empty">Выдач и аттестаций по этому навыку в вашей компании нет.</div>
+        {% endif %}
+    </section>
+
+    <div class="small text-muted">
+        <a href="{{ skill_list_url }}" data-role="skill-detail-back-list-bottom">← Все навыки (каталог)</a>
+        · <a href="{{ grants_url }}">Выдачи навыка</a>
+    </div>
+</main>
+{% endblock %}

@@ -114,7 +114,7 @@ active-выдачи, отзыв pending/active/suspended — POST+CSRF в дом
                             <div class="small text-muted"><code>{{ grant.position.code }}</code></div>
                         </td>
                         <td>
-                            <code data-role="grant-skill-code">{{ grant.skill.code }}</code>
+                            <a href="{% url 'institute:skill_detail' code=grant.skill.code %}" data-role="grant-skill-link"><code data-role="grant-skill-code">{{ grant.skill.code }}</code></a>
                             <div class="small text-muted">{{ grant.skill.title }}</div>
                         </td>
                         <td class="cde-tnum">v{{ grant.skill.version }}</td>

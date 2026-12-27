@@ -1,11 +1,13 @@
 {% comment %}
 Под-навигация раздела «ИИ-агенты» (Bootstrap nav-pills): «Графы агентов» |
-«Запуски» | «Агенты института» | «Находки» | «Наблюдаемость» + ссылка на статью
-справки «Как создать агента?». Включается на страницах конструктора (graphs,
-runs, run_detail, editor) и на страницах панели института (каталог «Агенты
-института», находки, наблюдаемость). Активный таб: ``active_tab`` из вьюхи
-конструктора (graphs/runs/editor/run_detail) либо ``request.resolver_match``
-для institute (agent_catalog/agent_detail → «Агенты института»,
+«Запуски» | «Агенты института» | «Выдачи навыков» | «Навыки» | «Находки» |
+«Наблюдаемость» + ссылка на статью справки «Как создать агента?». Включается
+на страницах конструктора (graphs, runs, run_detail, editor) и на страницах
+панели института (каталог «Агенты института», выдачи навыков, каталог навыков,
+находки, наблюдаемость). Активный таб: ``active_tab`` из вьюхи конструктора
+(graphs/runs/editor/run_detail) либо ``request.resolver_match`` для institute
+(agent_catalog/agent_detail → «Агенты института»,
+skill_grant_list → «Выдачи навыков», skill_list/skill_detail → «Навыки»,
 review_list/review_detail → «Находки», observability_* → «Наблюдаемость»).
 Ссылки «Находки» и «Наблюдаемость» видны при ``ai_checks_enabled`` — то же
 условие, что было у пунктов верхнего хедера. «Агенты института» (волна 2) видны
@@ -34,9 +36,14 @@ superuser).
          href="{% url 'institute:agent_catalog' %}"{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} aria-current="page"{% endif %}>Агенты института</a>
     </li>
     <li class="nav-item">
-      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' or rm.namespace == 'institute' and rm.url_name == 'skill_list' %} active{% endif %}"
+      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' %} active{% endif %}"
          data-role="agent-builder-tab-institute-grants"
-         href="{% url 'institute:skill_grant_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' or rm.namespace == 'institute' and rm.url_name == 'skill_list' %} aria-current="page"{% endif %}>Выдачи навыков</a>
+         href="{% url 'institute:skill_grant_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' %} aria-current="page"{% endif %}>Выдачи навыков</a>
+    </li>
+    <li class="nav-item">
+      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'skill_list' or rm.namespace == 'institute' and rm.url_name == 'skill_detail' %} active{% endif %}"
+         data-role="agent-builder-tab-institute-skills"
+         href="{% url 'institute:skill_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_list' or rm.namespace == 'institute' and rm.url_name == 'skill_detail' %} aria-current="page"{% endif %}>Навыки</a>
     </li>
     {% endif %}
     {% if ai_checks_enabled %}

@@ -1,25 +1,29 @@
 {% extends 'storage/base.html' %}
 {% comment %}
-«Навыки и аттестация» — нативный интерфейс института (волна 5): версии Skill
-(код, дисциплина/стадия/функция из матрицы v2, версия, статус, владелец,
-eval_ref, активные выдачи), фильтры и действия администратора института
-(staff + право управления аттестацией): «Одобрить версию» (registry.approve_skill)
-и «Выдать навык должности» (registry.issue_grant, статус pending). Аттестация,
-приостановка и отзыв выдачи — на странице «Выдачи навыков». Только POST+CSRF.
+«Навыки» — каталог всех навыков института: все записи Skill (258 навыков
+матрицы v2 + старые записи вне матрицы), дисциплина/стадия/функция, должность-
+держатель, статус, версия, число активных выдач. Фильтры: поиск, статус,
+дисциплина, стадия, функция, каталог (все / v2 / старые), должность-держатель.
+Код и название ведут на карточку навыка (institute:skill_detail) с содержимым
+исследовательской карточки v2. Действия администратора института (staff +
+право управления аттестацией): «Одобрить версию» и «Выдать навык должности»
+(POST+CSRF).
 {% endcomment %}
-{% block title %}Навыки и аттестация — Институт — Stream-CAD{% endblock %}
+{% block title %}Навыки — Институт — Stream-CAD{% endblock %}
 {% block topbar %}
-    {% include 'storage/_topbar.html' with topbar_title="Навыки и аттестация" %}
+    {% include 'storage/_topbar.html' with topbar_title="Навыки" %}
 {% endblock %}
 {% block content %}
 <main class="container-fluid px-3 py-3 pb-5">
     {% include 'agent_builder/_agent_builder_nav.html' %}
     <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
         <div>
-            <h1 class="h4 mb-0" data-role="skill-list-title">Навыки и аттестация</h1>
+            <h1 class="h4 mb-0" data-role="skill-list-title">Навыки</h1>
             <div class="small text-muted">
-                Версии навыков реестра (Skill): утверждение черновиков и выдача навыка должности.
-                Одобрение и выдача — только человеком (И6); допуск к работе открывает аттестация выдачи.
+                Все навыки института: 258 навыков матрицы v2 (37 дисциплин × стадии × функции)
+                и старые записи вне матрицы — всего {{ skills_total }}. Нажмите на код или название,
+                чтобы открыть карточку навыка с содержимым исследования (метод, чек-лист,
+                критерии, нормы, источники). Одобрение и выдача — только человеком (И6).
             </div>
         </div>
         <div class="d-flex flex-wrap gap-2">
@@ -40,7 +44,7 @@ eval_ref, активные выдачи), фильтры и действия а�
     <div class="row g-2 mb-3" data-role="skill-status-counters">
         <div class="col-6 col-md-3">
             <div class="card shadow-sm h-100"><div class="card-body py-2">
-                <div class="small text-muted">Всего версий навыков</div>
+                <div class="small text-muted">Всего версий навыков (v2: {{ v2_total }}, старые: {{ legacy_total }})</div>
                 <div class="h5 mb-0 cde-tnum" data-role="skill-total-count">{{ skills_total }}</div>
             </div></div>
         </div>
@@ -49,6 +53,14 @@ eval_ref, активные выдачи), фильтры и действия а�
             <div class="card shadow-sm h-100"><div class="card-body py-2">
                 <div class="small text-muted">{{ label }}</div>
                 <div class="h5 mb-0 cde-tnum" data-role="skill-status-count" data-status="{{ code }}">{% for k, v in skill_status_counts.items %}{% if k == code %}{{ v }}{% endif %}{% endfor %}</div>
+            </div></div>
+        </div>
+        {% endfor %}
+        {% for item in stage_counter_rows %}
+        <div class="col-6 col-md-3">
+            <div class="card shadow-sm h-100"><div class="card-body py-2">
+                <div class="small text-muted">Стадия {{ item.label }}</div>
+                <div class="h5 mb-0 cde-tnum" data-role="skill-stage-count" data-stage="{{ item.code }}">{{ item.count }}</div>
             </div></div>
         </div>
         {% endfor %}
@@ -110,6 +122,14 @@ eval_ref, активные выдачи), фильтры и действия а�
                 </select>
             </div>
             <div class="filter-field">
+                <label class="form-label small" for="skillCatalog">Каталог</label>
+                <select class="form-select form-select-sm" id="skillCatalog" name="catalog">
+                    {% for item in catalog_choices %}
+                    <option value="{{ item.code }}"{% if filters.catalog == item.code %} selected{% endif %}>{{ item.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
                 <label class="form-label small" for="skillDiscipline">Дисциплина</label>
                 <select class="form-select form-select-sm" id="skillDiscipline" name="discipline">
                     <option value="">Все дисциплины</option>
@@ -136,6 +156,11 @@ eval_ref, активные выдачи), фильтры и действия а�
                     {% endfor %}
                 </select>
             </div>
+            <div class="filter-field">
+                <label class="form-label small" for="skillPosition">Должность-держатель</label>
+                <input class="form-control form-control-sm" id="skillPosition" name="position" value="{{ filters.position }}"
+                       placeholder="код или название, напр. rail-engineer">
+            </div>
             <button type="submit" class="btn btn-sm btn-primary">Применить</button>
             {% if has_filters %}<a href="{{ skills_url }}" class="btn btn-sm btn-outline-secondary">Сбросить</a>{% endif %}
         </form>
@@ -144,7 +169,7 @@ eval_ref, активные выдачи), фильтры и действия а�
     <div class="card shadow-sm mb-3">
         <div class="card-header fw-semibold d-flex flex-wrap justify-content-between gap-2">
             <span>Версии навыков</span>
-            <span class="small text-muted fw-normal">Найдено: {{ total_count }} из {{ skills_total }}</span>
+            <span class="small text-muted fw-normal" data-role="skill-found-count">Найдено: {{ total_count }} из {{ skills_total }} · v2: {{ v2_total }} · старые: {{ legacy_total }}</span>
         </div>
         {% if rows %}
         <div class="table-responsive">
@@ -156,6 +181,7 @@ eval_ref, активные выдачи), фильтры и действия а�
                         <th>Дисциплина</th>
                         <th>Стадия</th>
                         <th>Функция</th>
+                        <th>Должность-держатель</th>
                         <th>Версия</th>
                         <th>Статус</th>
                         <th>Владелец</th>
@@ -167,11 +193,12 @@ eval_ref, активные выдачи), фильтры и действия а�
                 <tbody>
                 {% for row in rows %}
                     <tr data-role="skill-row" data-skill-code="{{ row.skill.code }}" data-skill-status="{{ row.skill.status }}">
-                        <td><code>{{ row.skill.code }}</code></td>
-                        <td>{{ row.skill.title }}</td>
+                        <td><a href="{{ row.detail_url }}" data-role="skill-detail-link"><code>{{ row.skill.code }}</code></a></td>
+                        <td><a href="{{ row.detail_url }}" data-role="skill-title-link">{{ row.skill.title }}</a></td>
                         <td>{% if row.discipline %}{{ row.discipline }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
                         <td>{% if row.stage_label %}{{ row.stage_label }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
                         <td>{% if row.function_title %}{{ row.function_title }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                        <td class="small" data-role="skill-holders">{% if row.holders %}{{ row.holders|join:", " }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
                         <td class="cde-tnum">v{{ row.skill.version }}</td>
                         <td>
                             {% if row.skill.status == 'approved' %}<span class="badge text-bg-success">{{ row.skill.get_status_display }}</span>
