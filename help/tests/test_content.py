@@ -131,11 +131,25 @@ class AiAgentsArticleTests(SimpleTestCase):
         )
         self.assertEqual(article.section, 'ИИ-агенты')
         self.assertEqual(article.order, 50)
-        self.assertEqual(article.updated, '2026-12-26')
+        self.assertEqual(article.updated, '2026-12-27')
         self.assertTrue(article.keywords)
-        self.assertIn('Агент = должность', article.plain_text)
+        self.assertIn('Два представления агента', article.plain_text)
         self.assertIn('Графы агентов', article.plain_text)
-        self.assertIn('не выдаётся', article.plain_text.lower())
+        self.assertIn('не выдаются', article.plain_text.lower())
         anchors = {anchor for anchor, _ in article.headings}
-        self.assertIn('агент--должность', anchors)
-        self.assertIn('конструктор-графов-кратко', anchors)
+        self.assertIn('1-два-представления-агента', anchors)
+        self.assertIn('4-конструктор-графов', anchors)
+        self.assertIn('10-faq-и-ошибки', anchors)
+
+    def test_overview_links_resolve_and_length_is_bounded(self):
+        import re
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[2] / 'docs' / 'help' / 'ai-agents.md'
+        text = path.read_text(encoding='utf-8')
+        article = content.load_articles(force=True)['ai-agents']
+        ids = {anchor for anchor, _ in article.headings}
+        links = set(re.findall(r'\]\(#([^)]+)\)', text))
+        self.assertTrue(links)
+        self.assertTrue(links <= ids, f'битые anchor-ссылки: {sorted(links - ids)}')
+        self.assertLessEqual(len(text.splitlines()), 800)
