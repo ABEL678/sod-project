@@ -351,6 +351,27 @@ def new_skill_version(skill: Skill, *, changelog: str = '') -> Skill:
 # Выдачи (SkillGrant)
 # --------------------------------------------------------------------------
 
+def _record_grant_event(
+    action: str, *, actor, grant: SkillGrant, reason: str = '',
+    result: str = '', payload: dict | None = None,
+):
+    """Записать событие журнала аттестации для действия над выдачей.
+
+    Пишется только когда передан ``actor`` (человек-инициатор): низкоуровневые
+    вызовы без актора (фикстуры/сиды, S-35-сервисы, которые пишут своё событие
+    сами) поведение не меняют. Журнал append-only — ``attestation_core.record_event``.
+    """
+    if actor is None:
+        return None
+    from institute.domain.services import attestation_core as core
+
+    return core.record_event(
+        action=action, actor=actor, company_id=core.company_id_for_grant(grant),
+        grant=grant, skill_id=grant.skill_id, reason=reason, result=result,
+        payload=payload if payload is not None else core.grant_snapshot(grant),
+    )
+
+
 @transaction.atomic
 def issue_grant(
     *,
@@ -363,8 +384,13 @@ def issue_grant(
     attested_by: str = '',
     attestation_ref: str = '',
     eval_ref: str = '',
+    actor=None,
 ) -> SkillGrant:
-    """Выдать версию скилла должности (pending — допуск закрыт до аттестации)."""
+    """Выдать версию скилла должности (pending — допуск закрыт до аттестации).
+
+    ``actor`` (человек-инициатор) → в журнал пишется событие ``grant_issued``
+    с актором и компанией должности (PositionEmployment).
+    """
     status = str(status)
     if status not in (GrantStatus.PENDING, GrantStatus.ACTIVE):
         raise ValueError('Выдача создаётся только в статусе pending или active.')
@@ -412,6 +438,9 @@ def issue_grant(
         )
     )
     grant.save()
+    _record_grant_event(
+        'grant_issued', actor=actor, grant=grant, result=str(grant.status),
+    )
     return grant
 
 
@@ -423,8 +452,14 @@ def attest_grant(
     attestation_ref: str,
     eval_ref: str | None = None,
     attested_at=None,
+    actor=None,
+    reason: str = '',
 ) -> SkillGrant:
-    """Аттестовать pending-выдачу: active; прежняя active-версия того же кода замещается."""
+    """Аттестовать pending-выдачу: active; прежняя active-версия того же кода замещается.
+
+    ``actor`` (человек-инициатор) → в журнал пишутся ``grant_activated`` по
+    выданной и ``grant_revoked`` по замещённым выдачам.
+    """
     if grant.status != GrantStatus.PENDING:
         raise ValidationError('Аттестовать можно только выдачу в статусе pending.')
     skill = grant.skill
@@ -456,6 +491,10 @@ def attest_grant(
         other.save(update_fields=[
             'status', 'revoked_at', 'revoked_by', 'revoke_reason', 'updated_at',
         ])
+        _record_grant_event(
+            'grant_revoked', actor=actor, grant=other,
+            reason=other.revoke_reason, result='revoked',
+        )
     config = GrantConfig(
         position_code=position.code,
         skill_code=skill.code,
@@ -473,12 +512,21 @@ def attest_grant(
         )
     )
     grant.save()
+    _record_grant_event(
+        'grant_activated', actor=actor, grant=grant, reason=reason,
+        result='active',
+    )
     return grant
 
 
 @transaction.atomic
-def revoke_grant(grant: SkillGrant, *, by: str, reason: str = '') -> SkillGrant:
-    """Отозвать pending/active выдачу."""
+def revoke_grant(
+    grant: SkillGrant, *, by: str, reason: str = '', actor=None,
+) -> SkillGrant:
+    """Отозвать pending/active выдачу.
+
+    ``actor`` (человек-инициатор) → в журнал пишется ``grant_revoked``.
+    """
     if grant.status not in (GrantStatus.PENDING, GrantStatus.ACTIVE):
         raise ValidationError('Отозвать можно только pending/active выдачу.')
     grant.status = GrantStatus.REVOKED
@@ -488,6 +536,10 @@ def revoke_grant(grant: SkillGrant, *, by: str, reason: str = '') -> SkillGrant:
     grant.save(update_fields=[
         'status', 'revoked_at', 'revoked_by', 'revoke_reason', 'updated_at',
     ])
+    _record_grant_event(
+        'grant_revoked', actor=actor, grant=grant, reason=grant.revoke_reason,
+        result='revoked',
+    )
     return grant
 
 

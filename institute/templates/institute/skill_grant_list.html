@@ -153,7 +153,7 @@ active-выдачи, отзыв pending/active/suspended — POST+CSRF в дом
                                       class="d-flex flex-wrap gap-1 align-items-center mb-1" data-role="grant-attest-form">
                                     {% csrf_token %}
                                     <input class="form-control form-control-sm" name="attestation_ref" placeholder="протокол аттестации"
-                                           aria-label="Протокол аттестации выдачи {{ grant.pk }}">
+                                           required aria-label="Протокол аттестации выдачи {{ grant.pk }}">
                                     <input class="form-control form-control-sm" name="eval_ref" placeholder="eval_ref"
                                            value="{{ grant.eval_ref|default:grant.skill.eval_ref }}"
                                            aria-label="eval_ref выдачи {{ grant.pk }}">
@@ -174,7 +174,7 @@ active-выдачи, отзыв pending/active/suspended — POST+CSRF в дом
                                       class="d-flex flex-wrap gap-1 align-items-center" data-role="grant-revoke-form">
                                     {% csrf_token %}
                                     <input class="form-control form-control-sm" name="reason" placeholder="причина отзыва"
-                                           aria-label="Причина отзыва выдачи {{ grant.pk }}">
+                                           required aria-label="Причина отзыва выдачи {{ grant.pk }}">
                                     <button type="submit" class="btn btn-sm btn-outline-danger">Отозвать</button>
                                 </form>
                                 {% else %}—{% endif %}

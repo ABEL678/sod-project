@@ -24,7 +24,8 @@ from institute.domain.models import (
     SkillStatus,
 )
 from institute.domain.services import registry
-from institute.domain.attestation_models import AttestationEvent
+from institute.domain.services import attestation_core
+from institute.domain.attestation_models import AttestationEvent, PositionEmployment
 from institute.tests import db_helpers
 from institute.tests.ui_fixtures import make_superuser, make_user
 from storage.domain.models import Company
@@ -64,6 +65,13 @@ class GrantsUiBase(TestCase):
         cls.other_position = db_helpers.make_position(
             code='ВК-ИНЖ-01', title='Инженер ВК', department='ВК',
         )
+        # S-35: должности закреплены за компанией (PositionEmployment).
+        for position in (cls.position, cls.other_position):
+            PositionEmployment.objects.create(
+                position=position, company=cls.company,
+                owner_user=cls.staff_admin, hired_by=cls.staff_admin,
+                hired_by_label='Фикстура выдач',
+            )
         cls.skill_approved = db_helpers.make_approved_skill(
             code='АР-RD-development', title='Разработка — АР (РД)',
         )
@@ -295,6 +303,10 @@ class GrantsUiListTests(GrantsUiBase):
             position = db_helpers.make_position(
                 code=f'PAG-POS-{index:02d}', title=f'Должность пагинации {index}',
             )
+            PositionEmployment.objects.create(
+                position=position, company=self.company, owner_user=self.staff_admin,
+                hired_by=self.staff_admin, hired_by_label='Фикстура пагинации',
+            )
             skill = db_helpers.make_approved_skill(
                 code=f'PAG-{index:02d}', title=f'Навык пагинации {index}',
             )
@@ -401,6 +413,13 @@ class GrantsUiActionTests(GrantsUiBase):
         self.assertEqual(grant.granted_by, 'grants-staff-admin')
         self.assertEqual(grant.owner, 'Владелец выдачи')
         self.assertIsNone(grant.attested_at)
+        # MAJOR-1: журнал аттестации пополняется событием grant_issued
+        # с актором и компанией должности.
+        event = AttestationEvent.objects.get(grant=grant, action='grant_issued')
+        self.assertEqual(event.actor, self.staff_admin)
+        self.assertEqual(event.actor_label, 'grants-staff-admin')
+        self.assertEqual(event.company_id, self.company.pk)
+        self.assertEqual(event.result, GrantStatus.PENDING)
 
     def test_issue_duplicate_gives_error(self):
         before = SkillGrant.objects.count()
@@ -435,17 +454,31 @@ class GrantsUiActionTests(GrantsUiBase):
         self.assertIsNotNone(grant.attested_at)
         self.assertEqual(grant.attestation_ref, 'protocol://attestation/42')
         self.assertEqual(grant.eval_ref, self.skill_approved.eval_ref)
+        event = AttestationEvent.objects.get(grant=grant, action='grant_activated')
+        self.assertEqual(event.actor, self.staff_admin)
+        self.assertEqual(event.actor_label, 'grants-staff-admin')
+        self.assertEqual(event.company_id, self.company.pk)
+        self.assertEqual(event.payload.get('attestation_ref'), 'protocol://attestation/42')
         page = self.client.get(response['Location']).content.decode('utf-8')
         self.assertIn('аттестована', page)
 
-    def test_attest_grant_default_refs_and_now(self):
+    def test_attest_requires_attestation_ref(self):
+        """MAJOR-2: пустой/пробельный протокол — ошибка, статус не меняется."""
         url = reverse('institute:grant_attest', args=[self.grant_pending.pk])
-        response = self.client.post(url, {'attestation_ref': '', 'eval_ref': ''})
-        self.assertEqual(response.status_code, 302)
-        grant = SkillGrant.objects.get(pk=self.grant_pending.pk)
-        self.assertEqual(grant.status, GrantStatus.ACTIVE)
-        self.assertTrue(grant.attestation_ref.startswith('ui-attestation:grants-staff-admin:'))
-        self.assertEqual(grant.eval_ref, self.skill_approved.eval_ref)
+        for ref in ('', '   ', '\t\n'):
+            with self.subTest(ref=repr(ref)):
+                response = self.client.post(url, {'attestation_ref': ref, 'eval_ref': ''}, follow=True)
+                self.assertEqual(response.status_code, 200)
+                html = response.content.decode('utf-8')
+                self.assertIn('alert-danger', html)
+                self.assertIn('Укажите протокол аттестации', html)
+                grant = SkillGrant.objects.get(pk=self.grant_pending.pk)
+                self.assertEqual(grant.status, GrantStatus.PENDING)
+                self.assertIsNone(grant.attested_at)
+                self.assertEqual(grant.attestation_ref, '')
+                self.assertFalse(
+                    AttestationEvent.objects.filter(grant_id=grant.pk, action='grant_activated').exists()
+                )
 
     def test_attest_with_wrong_eval_ref_gives_error_and_stays_pending(self):
         url = reverse('institute:grant_attest', args=[self.grant_pending.pk])
@@ -479,7 +512,34 @@ class GrantsUiActionTests(GrantsUiBase):
         self.assertTrue(
             AttestationEvent.objects.filter(
                 grant_id=grant.pk, action='grant_suspended', reason='регресс после релиза',
+                actor=self.staff_admin, company_id=self.company.pk,
             ).exists()
+        )
+
+    def test_suspend_service_rejects_non_active_under_lock(self):
+        """m-2: suspend_grant под select_for_update отвергает не-active выдачу."""
+        for stale in (self.grant_pending,):
+            before_events = AttestationEvent.objects.filter(grant_id=stale.pk).count()
+            stale.refresh_from_db()
+            with self.assertRaises(Exception) as ctx:
+                attestation_core.suspend_grant(stale, reason='гонка', actor=self.staff_admin)
+            self.assertIn('только активную', str(ctx.exception))
+            stale.refresh_from_db()
+            self.assertEqual(stale.status, GrantStatus.PENDING)
+            self.assertEqual(
+                AttestationEvent.objects.filter(grant_id=stale.pk).count(), before_events,
+            )
+        revoked = SkillGrant.objects.get(pk=self.grant_active.pk)
+        registry.revoke_grant(revoked, by='x', reason='отозвана')
+        revoked.refresh_from_db()
+        before_events = AttestationEvent.objects.filter(grant_id=revoked.pk).count()
+        with self.assertRaises(Exception) as ctx:
+            attestation_core.suspend_grant(revoked, reason='гонка', actor=self.staff_admin)
+        self.assertIn('только активную', str(ctx.exception))
+        revoked.refresh_from_db()
+        self.assertEqual(revoked.status, GrantStatus.REVOKED)
+        self.assertEqual(
+            AttestationEvent.objects.filter(grant_id=revoked.pk).count(), before_events,
         )
 
     def test_suspend_pending_grant_gives_error(self):
@@ -497,6 +557,33 @@ class GrantsUiActionTests(GrantsUiBase):
         self.assertEqual(grant.revoked_by, 'grants-staff-admin')
         self.assertIsNotNone(grant.revoked_at)
         self.assertEqual(grant.revoke_reason, 'аттестация не пройдена')
+        event = AttestationEvent.objects.get(grant=grant, action='grant_revoked')
+        self.assertEqual(event.actor, self.staff_admin)
+        self.assertEqual(event.actor_label, 'grants-staff-admin')
+        self.assertEqual(event.company_id, self.company.pk)
+        self.assertEqual(event.reason, 'аттестация не пройдена')
+
+    def test_revoke_requires_reason(self):
+        """m-3: пустая/пробельная причина отзыва — ошибка, статус не меняется."""
+        url = reverse('institute:grant_revoke', args=[self.grant_active.pk])
+        for reason in ('', '   '):
+            with self.subTest(reason=repr(reason)):
+                response = self.client.post(url, {'reason': reason}, follow=True)
+                self.assertIn('alert-danger', response.content.decode('utf-8'))
+                self.assertIn('Укажите причину отзыва', response.content.decode('utf-8'))
+                grant = SkillGrant.objects.get(pk=self.grant_active.pk)
+                self.assertEqual(grant.status, GrantStatus.ACTIVE)
+                self.assertEqual(grant.revoke_reason, '')
+                self.assertFalse(
+                    AttestationEvent.objects.filter(grant_id=grant.pk, action='grant_revoked').exists()
+                )
+
+    def test_action_forms_mark_required_fields(self):
+        html = self.client.get(GRANTS_URL).content.decode('utf-8')
+        attest_block = html.split('data-role="grant-attest-form"', 1)[1][:600]
+        self.assertRegex(attest_block, r'name="attestation_ref"[^>]*required')
+        revoke_block = html.split('data-role="grant-revoke-form"', 1)[1][:600]
+        self.assertRegex(revoke_block, r'name="reason"[^>]*required')
 
     def test_revoke_already_revoked_gives_error(self):
         url = reverse('institute:grant_revoke', args=[self.grant_active.pk])
@@ -507,6 +594,192 @@ class GrantsUiActionTests(GrantsUiBase):
         self.assertIn('только pending/active', html)
         grant = SkillGrant.objects.get(pk=self.grant_active.pk)
         self.assertEqual(grant.revoke_reason, 'первый отзыв')
+
+
+class GrantsUiCompanyScopeTests(GrantsUiBase):
+    """B-1: действия и селекты ограничены компанией пользователя."""
+
+    def setUp(self):
+        self.company_b = Company.objects.create(name='Компания Б (фикстура)')
+        self.staff_admin_b = make_user('grants-staff-admin-b', self.company_b, 'admin')
+        self.staff_admin_b.is_staff = True
+        self.staff_admin_b.save(update_fields=['is_staff'])
+        self.position_b = db_helpers.make_position(
+            code='Б-POS-01', title='Должность компании Б (фикстура)',
+        )
+        self.position_b_free = db_helpers.make_position(
+            code='Б-POS-02', title='Свободная должность компании Б (фикстура)',
+        )
+        for position in (self.position_b, self.position_b_free):
+            PositionEmployment.objects.create(
+                position=position, company=self.company_b,
+                owner_user=self.staff_admin_b, hired_by=self.staff_admin_b,
+                hired_by_label='Фикстура Б',
+            )
+        self.skill_extra = db_helpers.make_approved_skill(
+            code='Б-RD-01', title='Навык для выдачи в компании Б',
+        )
+        self.grant_b_pending = db_helpers.make_grant(self.position_b, self.skill_extra)
+        self.grant_b_active = db_helpers.make_grant(self.position_b, self.skill_approved_vk)
+        registry.attest_grant(
+            self.grant_b_active,
+            attested_by='Аттестатор Б (фикстура)',
+            attestation_ref='attestation://b/v1',
+            eval_ref=self.skill_approved_vk.eval_ref,
+        )
+
+    def test_staff_admin_a_cannot_issue_to_company_b_position(self):
+        self.client.force_login(self.staff_admin)
+        before = SkillGrant.objects.count()
+        response = self.client.post(reverse('institute:grant_issue'), {
+            'position': self.position_b_free.pk, 'skill': self.skill_extra.pk,
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(SkillGrant.objects.count(), before)
+        self.assertFalse(
+            SkillGrant.objects.filter(position=self.position_b_free).exists()
+        )
+
+    def test_staff_admin_a_cannot_attest_company_b_grant(self):
+        self.client.force_login(self.staff_admin)
+        response = self.client.post(
+            reverse('institute:grant_attest', args=[self.grant_b_pending.pk]),
+            {'attestation_ref': 'protocol://чужой', 'eval_ref': ''},
+        )
+        self.assertEqual(response.status_code, 403)
+        grant = SkillGrant.objects.get(pk=self.grant_b_pending.pk)
+        self.assertEqual(grant.status, GrantStatus.PENDING)
+        self.assertIsNone(grant.attested_at)
+        self.assertFalse(
+            AttestationEvent.objects.filter(grant_id=grant.pk, action='grant_activated').exists()
+        )
+
+    def test_staff_admin_a_cannot_suspend_company_b_grant(self):
+        self.client.force_login(self.staff_admin)
+        before = AttestationEvent.objects.filter(grant_id=self.grant_b_active.pk).count()
+        response = self.client.post(
+            reverse('institute:grant_suspend', args=[self.grant_b_active.pk]),
+            {'reason': 'чужая компания'},
+        )
+        self.assertEqual(response.status_code, 403)
+        grant = SkillGrant.objects.get(pk=self.grant_b_active.pk)
+        self.assertEqual(grant.status, GrantStatus.ACTIVE)
+        self.assertEqual(
+            AttestationEvent.objects.filter(grant_id=grant.pk).count(), before,
+        )
+
+    def test_staff_admin_a_cannot_revoke_company_b_grant(self):
+        self.client.force_login(self.staff_admin)
+        response = self.client.post(
+            reverse('institute:grant_revoke', args=[self.grant_b_pending.pk]),
+            {'reason': 'чужая компания'},
+        )
+        self.assertEqual(response.status_code, 403)
+        grant = SkillGrant.objects.get(pk=self.grant_b_pending.pk)
+        self.assertEqual(grant.status, GrantStatus.PENDING)
+        self.assertEqual(grant.revoke_reason, '')
+        self.assertFalse(
+            AttestationEvent.objects.filter(grant_id=grant.pk, action='grant_revoked').exists()
+        )
+
+    def test_grant_list_and_counters_scoped_to_own_company(self):
+        self.client.force_login(self.viewer)
+        html = self.client.get(GRANTS_URL).content.decode('utf-8')
+        self.assertEqual(len(_rows(html)), 2)
+        self.assertNotIn('Б-POS-01', html)
+        self.assertNotIn('Б-RD-01', html)
+        self.assertIn('data-role="grant-status-count" data-status="pending">1<', html)
+        # superuser видит выдачи всех компаний.
+        self.client.force_login(self.superuser)
+        html = self.client.get(GRANTS_URL).content.decode('utf-8')
+        self.assertEqual(len(_rows(html)), 4)
+        self.assertIn('Б-POS-01', html)
+
+    def test_issue_position_select_scoped_to_own_company(self):
+        self.client.force_login(self.staff_admin)
+        html = self.client.get(SKILLS_URL).content.decode('utf-8')
+        self.assertIn('АР-АРХ-01 — Архитектор', html)
+        self.assertNotIn('Б-POS-01', html)
+        self.assertNotIn('Б-POS-02', html)
+        self.client.force_login(self.staff_admin_b)
+        html = self.client.get(SKILLS_URL).content.decode('utf-8')
+        self.assertIn('Б-POS-01', html)
+        self.assertNotIn('АР-АРХ-01', html)
+        # superuser видит все должности.
+        self.client.force_login(self.superuser)
+        html = self.client.get(SKILLS_URL).content.decode('utf-8')
+        self.assertIn('АР-АРХ-01', html)
+        self.assertIn('Б-POS-01', html)
+
+    def test_skill_list_grant_counters_scoped_to_own_company(self):
+        def counters(html, code):
+            block = html.split(f'data-skill-code="{code}"', 1)[1][:1500]
+            active = re.search(r'data-role="skill-active-grants">(\d+)<', block).group(1)
+            pending = re.search(r'pending: (\d+)', block).group(1)
+            return int(active), int(pending)
+
+        self.client.force_login(self.viewer)
+        html = self.client.get(SKILLS_URL).content.decode('utf-8')
+        # skill_approved_vk: active в компании А (other_position) и в компании Б.
+        self.assertEqual(counters(html, 'ВК-RD-development'), (1, 0))
+        self.client.force_login(self.superuser)
+        html = self.client.get(SKILLS_URL).content.decode('utf-8')
+        self.assertEqual(counters(html, 'ВК-RD-development'), (2, 0))
+
+    def test_staff_admin_b_manages_own_company(self):
+        self.client.force_login(self.staff_admin_b)
+        # issue — своя должность.
+        response = self.client.post(reverse('institute:grant_issue'), {
+            'position': self.position_b_free.pk, 'skill': self.skill_extra.pk,
+        })
+        self.assertEqual(response.status_code, 302)
+        issued = SkillGrant.objects.get(position=self.position_b_free, skill=self.skill_extra)
+        self.assertEqual(issued.status, GrantStatus.PENDING)
+        event = AttestationEvent.objects.get(grant=issued, action='grant_issued')
+        self.assertEqual(event.actor, self.staff_admin_b)
+        self.assertEqual(event.company_id, self.company_b.pk)
+        # attest — своя pending-выдача.
+        response = self.client.post(
+            reverse('institute:grant_attest', args=[self.grant_b_pending.pk]),
+            {'attestation_ref': 'protocol://b/42', 'eval_ref': ''},
+        )
+        self.assertEqual(response.status_code, 302)
+        grant = SkillGrant.objects.get(pk=self.grant_b_pending.pk)
+        self.assertEqual(grant.status, GrantStatus.ACTIVE)
+        event = AttestationEvent.objects.get(grant=grant, action='grant_activated')
+        self.assertEqual(event.actor, self.staff_admin_b)
+        self.assertEqual(event.company_id, self.company_b.pk)
+        # suspend — своя active-выдача.
+        response = self.client.post(
+            reverse('institute:grant_suspend', args=[self.grant_b_active.pk]),
+            {'reason': 'регресс (компания Б)'},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            SkillGrant.objects.get(pk=self.grant_b_active.pk).status, GrantStatus.SUSPENDED,
+        )
+        # revoke — своя выдача.
+        response = self.client.post(
+            reverse('institute:grant_revoke', args=[grant.pk]),
+            {'reason': 'отзыв (компания Б)'},
+        )
+        self.assertEqual(response.status_code, 302)
+        grant.refresh_from_db()
+        self.assertEqual(grant.status, GrantStatus.REVOKED)
+        self.assertEqual(grant.revoke_reason, 'отзыв (компания Б)')
+        event = AttestationEvent.objects.get(grant=grant, action='grant_revoked')
+        self.assertEqual(event.actor, self.staff_admin_b)
+        self.assertEqual(event.company_id, self.company_b.pk)
+
+    def test_unbound_position_denied_for_company_admin(self):
+        unbound = db_helpers.make_position(code='БЕЗ-КОМПАНИИ-01', title='Должность без компании')
+        self.client.force_login(self.staff_admin)
+        before = SkillGrant.objects.count()
+        response = self.client.post(reverse('institute:grant_issue'), {
+            'position': unbound.pk, 'skill': self.skill_extra.pk,
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(SkillGrant.objects.count(), before)
 
 
 class GrantsUiLinksAndXssTests(GrantsUiBase):
@@ -551,6 +824,10 @@ class GrantsUiLinksAndXssTests(GrantsUiBase):
         payload = '<script>alert("xss")</script>'
         skill = db_helpers.make_skill(code='XSS-01', title=payload, owner=payload)
         position = db_helpers.make_position(code='XSS-POS-01', title='Должность ' + payload)
+        PositionEmployment.objects.create(
+            position=position, company=self.company, owner_user=self.staff_admin,
+            hired_by=self.staff_admin, hired_by_label='Фикстура XSS',
+        )
         grant = db_helpers.make_grant(position, self.skill_approved, granted_by='Олег')
         grant.attestation_ref = 'ref ' + payload
         grant.save(update_fields=['attestation_ref'])

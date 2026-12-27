@@ -274,6 +274,55 @@ def ensure_manage_skill_registry(user) -> None:
         )
 
 
+# --------------------------------------------------------------------------
+# Волна 5: выдачи навыков и должности института — Company через PositionEmployment
+# --------------------------------------------------------------------------
+
+def _company_position_ids(user):
+    """ID должностей компании пользователя (superuser — все) или None.
+
+    Должность привязана к компании через ``PositionEmployment`` (S-35).
+    Должности без кадровой привязки не видны company-bound пользователям
+    (fail-closed); superuser видит все.
+    """
+    from institute.domain.attestation_models import PositionEmployment
+
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return PositionEmployment.objects.none().values_list('position_id', flat=True)
+    if user.is_superuser:
+        return None
+    profile = getattr(user, 'userprofile', None)
+    if (
+        profile is None
+        or profile.company_id is None
+        or not _check_company_access(user, profile.company_id)
+    ):
+        return PositionEmployment.objects.none().values_list('position_id', flat=True)
+    return PositionEmployment.objects.filter(
+        company_id=profile.company_id,
+    ).values_list('position_id', flat=True)
+
+
+def accessible_institute_positions(user):
+    """Должности института для выдачи/аттестации навыков: своя компания или все (superuser)."""
+    from institute.domain.models import Position
+
+    position_ids = _company_position_ids(user)
+    if position_ids is None:
+        return Position.objects.all()
+    return Position.objects.filter(pk__in=position_ids)
+
+
+def accessible_skill_grants(user):
+    """Выдачи навыков по доступным должностям: своя компания или все (superuser)."""
+    from institute.domain.models import SkillGrant
+
+    position_ids = _company_position_ids(user)
+    if position_ids is None:
+        return SkillGrant.objects.all()
+    return SkillGrant.objects.filter(position_id__in=position_ids)
+
+
 def ensure_attestation_company_access(user, company_id) -> None:
     """Кадровое действие только в своей компании (superuser — любая)."""
     ensure_manage_attestation(user)

@@ -425,13 +425,25 @@ def activate_grant(
 
 def suspend_grant(
     grant, *, reason: str, actor=None, actor_label_override: str = '',
-    cycle=None, run=None,
+    cycle=None, run=None, expected_statuses=(GrantStatus.ACTIVE,),
 ) -> SkillGrant:
-    """Приостановить active-выдачу (редизайн/регресс/blocked цикл)."""
+    """Приостановить active-выдачу (редизайн/регресс/blocked цикл).
+
+    Статус проверяется под ``select_for_update``: по умолчанию допустима только
+    active-выдача (иначе ``ValidationError`` — гонка с отзывом/архивацией не
+    оставит событие и сброс аттестации на уже не-active выдаче).
+    ``evaluate_grant`` передаёт открытые статусы (pending/suspended): выдача
+    остаётся в своём статусе, но требует новой аттестации.
+    """
     with transaction.atomic():
         current = SkillGrant.objects.select_for_update().select_related(
             'position', 'skill',
         ).get(pk=grant.pk)
+        if current.status not in expected_statuses:
+            raise ValidationError(
+                'Приостановить можно только активную (active) выдачу '
+                f'(текущий статус: {current.status}).'
+            )
         if current.status == GrantStatus.ACTIVE:
             current.status = GrantStatus.SUSPENDED
         current.attestation_status = GrantAttestationStatus.REQUIRED
@@ -587,6 +599,7 @@ def evaluate_grant(
             actor=actor, actor_label_override=actor_label_override,
             cycle=cycles[-1] if cycles else None,
             run=cycles[-1].eval_run if cycles else None,
+            expected_statuses=OPEN_GRANT_STATUSES,
         )
     status = fsm.CYCLE_FAILED if any(c.status == fsm.CYCLE_FAILED for c in cycles) else fsm.CYCLE_BLOCKED
     return AttestationResult(grant=grant, cycles=cycles, passed=False,

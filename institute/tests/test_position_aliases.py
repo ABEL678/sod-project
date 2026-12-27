@@ -135,6 +135,15 @@ class PositionAliasesRegistryTests(TestCase):
             )
         cls.prod_architect = cls.positions['architect']
         cls.prod_vk = cls.positions['vk-engineer']
+        # Волна 5: страница выдач читает только должности своей компании
+        # (PositionEmployment, S-35).
+        from institute.domain.attestation_models import PositionEmployment
+
+        for position in (cls.prod_architect, cls.prod_vk):
+            PositionEmployment.objects.create(
+                position=position, company=cls.company, owner_user=cls.user,
+                hired_by=cls.user, hired_by_label='Фикстура алиасов',
+            )
         cls.skill = db_helpers.make_approved_skill(
             code='АР-RD-development', title='Разработка — АР (РД)',
         )

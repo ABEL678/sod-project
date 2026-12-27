@@ -135,7 +135,7 @@
             <span class="text-muted">Граф привязан, но должность не заведена в реестре БД — запуск отклонится с диагностикой.</span>
             {% endif %}
             {% else %}
-            <span class="text-muted" data-role="agent-detail-no-graph">Граф к должности не привязан. Привязка — в разделе «Графы агентов» (поле «Должность института»); можно привязать граф, созданный из шаблона <code>institute:{{ position.code }}</code>.</span>
+            <span class="text-muted" data-role="agent-detail-no-graph">Граф к должности не привязан. Привязка — в админке «Графы агентов» (поле «Должность института»); либо граф привязывается автоматически, если создать его из шаблона <code>institute:{{ position.code }}</code>.</span>
             {% endif %}
             <span class="text-muted">Навыки, лимиты и allowlist инструментов должности применяются в рантайме; пустой allowlist — доступ к инструментам закрыт.</span>
         </div>

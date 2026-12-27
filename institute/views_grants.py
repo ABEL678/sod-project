@@ -18,8 +18,16 @@
 Права: просмотр — как у панелей института (гейт ``AI_CHECKS_ENABLED`` →
 404, ``login_required`` → 302, ``ensure_panel_access`` → 403); действия —
 только ``access.can_manage_skill_registry`` (staff + право управления
-аттестацией), иначе POST → 403. Все записи идут через доменные сервисы:
-инварианты И6 и журнал аттестации сохраняются. После действия — PRG-редирект
+аттестацией), иначе POST → 403. Область действия — своя компания:
+выдача проверяет ``ensure_position_scope``, аттестация/приостановка/отзыв —
+``ensure_grant_scope`` (как S-35; чужая компания → 403, superuser — любая).
+Чтение выдач и выбор должностей — только по должностям своей компании
+(``PositionEmployment``; superuser — все). Skill — общий реестр института
+(компании не принадлежит): версии навыков и «Одобрить версию» глобальны.
+Все записи идут через доменные сервисы: инварианты И6 и журнал аттестации
+сохраняются (issue → ``grant_issued``, attest → ``grant_activated`` + ``grant_revoked``
+по замещённым, suspend → ``grant_suspended``, revoke → ``grant_revoked``;
+актор и компания должности — в событии). После действия — PRG-редирект
 с сообщением (``django.contrib.messages``), исходные данные не теряются.
 """
 
@@ -33,7 +41,6 @@ from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from institute.domain import access
@@ -47,7 +54,11 @@ from institute.domain.models import (
 )
 from institute.domain.position_aliases import position_code_variants
 from institute.domain.services import registry
-from institute.domain.services.attestation_core import suspend_grant
+from institute.domain.services.attestation_core import (
+    ensure_grant_scope,
+    ensure_position_scope,
+    suspend_grant,
+)
 from institute.domain.violations import InvariantViolation
 from institute.views import _gated
 
@@ -126,10 +137,11 @@ def _grant_list_url(*, position: str = '', skill: str = '') -> str:
     return f'{base}?{query}' if query else base
 
 
-def _grant_counts() -> list[dict]:
+def _grant_counts(user) -> list[dict]:
     raw = {
         row['status']: row['n']
-        for row in SkillGrant.objects.values('status').annotate(n=Count('id'))
+        for row in access.accessible_skill_grants(user)
+        .values('status').annotate(n=Count('id'))
     }
     return [
         {'code': code, 'label': label, 'count': raw.get(code, 0)}
@@ -152,10 +164,12 @@ def _skill_counts() -> dict:
 @_gated
 @require_GET
 def skill_grant_list(request):
-    """``GET /institute/grants/`` — выдачи навыков (все статусы по умолчанию)."""
+    """``GET /institute/grants/`` — выдачи навыков своей компании (все статусы)."""
     access.ensure_panel_access(request.user)
     filters = _clean_grant_filters(request.GET)
-    qs = SkillGrant.objects.select_related('position', 'skill')
+    qs = access.accessible_skill_grants(request.user).select_related(
+        'position', 'skill',
+    )
     if filters['position']:
         codes = position_code_variants(filters['position'])
         condition = (
@@ -186,7 +200,7 @@ def skill_grant_list(request):
         )
     qs = qs.order_by('-granted_at', '-pk')
     page_obj = Paginator(qs, GRANTS_PAGE_SIZE).get_page(request.GET.get('page'))
-    status_counts = _grant_counts()
+    status_counts = _grant_counts(request.user)
     context = {
         'page_obj': page_obj,
         'grants': page_obj.object_list,
@@ -209,12 +223,21 @@ def skill_list(request):
     """``GET /institute/skills/`` — версии навыков и формы действий администратора."""
     access.ensure_panel_access(request.user)
     filters = _clean_skill_filters(request.GET)
+    # Skill — общий реестр института (без компании); счётчики выдач — по
+    # должностям своей компании (superuser — все).
+    grant_scope = Q(grants__position__in=access.accessible_institute_positions(
+        request.user,
+    ))
     qs = Skill.objects.annotate(
         active_grants=Count(
-            'grants', filter=Q(grants__status=GrantStatus.ACTIVE), distinct=True,
+            'grants',
+            filter=grant_scope & Q(grants__status=GrantStatus.ACTIVE),
+            distinct=True,
         ),
         pending_grants=Count(
-            'grants', filter=Q(grants__status=GrantStatus.PENDING), distinct=True,
+            'grants',
+            filter=grant_scope & Q(grants__status=GrantStatus.PENDING),
+            distinct=True,
         ),
     )
     if filters['q']:
@@ -255,7 +278,8 @@ def skill_list(request):
         if can_manage else Skill.objects.none()
     )
     positions = (
-        Position.objects.order_by('code', 'pk') if can_manage
+        access.accessible_institute_positions(request.user).order_by('code', 'pk')
+        if can_manage
         else Position.objects.none()
     )
     context = {
@@ -333,6 +357,8 @@ def grant_issue(request):
     try:
         if position is None:
             raise ValidationError('Выберите должность из реестра (Position).')
+        # S-35: выдавать можно только должности своей компании (superuser — любой).
+        ensure_position_scope(request.user, position)
         if skill is None:
             raise ValidationError('Выберите версию навыка (Skill).')
         grant = registry.issue_grant(
@@ -340,6 +366,7 @@ def grant_issue(request):
             skill=skill,
             granted_by=_actor(request.user),
             owner=owner,
+            actor=request.user,
         )
     except _MANAGE_ERRORS as exc:
         messages.error(request, f'Не удалось выдать навык: {_error_text(exc)}')
@@ -367,20 +394,21 @@ def grant_attest(request, pk: int):
     grant = get_object_or_404(
         SkillGrant.objects.select_related('position', 'skill'), pk=pk,
     )
+    ensure_grant_scope(request.user, grant)
     actor = _actor(request.user)
     attestation_ref = (request.POST.get('attestation_ref') or '').strip()[:255]
     eval_ref = (request.POST.get('eval_ref') or '').strip()[:255] or None
     try:
         if not attestation_ref:
-            attestation_ref = (
-                f'ui-attestation:{request.user.get_username()}:'
-                f'{timezone.localdate():%Y-%m-%d}'
-            )[:255]
+            raise ValidationError(
+                'Укажите протокол аттестации (ссылку на протокол).',
+            )
         registry.attest_grant(
             grant,
             attested_by=actor,
             attestation_ref=attestation_ref,
             eval_ref=eval_ref,
+            actor=request.user,
         )
     except _MANAGE_ERRORS as exc:
         messages.error(
@@ -407,12 +435,14 @@ def grant_suspend(request, pk: int):
     grant = get_object_or_404(
         SkillGrant.objects.select_related('position', 'skill'), pk=pk,
     )
+    ensure_grant_scope(request.user, grant)
     reason = (request.POST.get('reason') or '').strip()[:500]
     try:
         if grant.status != GrantStatus.ACTIVE:
             raise ValidationError('Приостановить можно только активную (active) выдачу.')
         if not reason:
             raise ValidationError('Укажите причину приостановки.')
+        # Статус перепроверяется под select_for_update внутри сервиса.
         suspend_grant(grant, reason=reason, actor=request.user)
     except _MANAGE_ERRORS as exc:
         messages.error(
@@ -437,9 +467,14 @@ def grant_revoke(request, pk: int):
     grant = get_object_or_404(
         SkillGrant.objects.select_related('position', 'skill'), pk=pk,
     )
+    ensure_grant_scope(request.user, grant)
     reason = (request.POST.get('reason') or '').strip()[:500]
     try:
-        registry.revoke_grant(grant, by=_actor(request.user), reason=reason)
+        if not reason:
+            raise ValidationError('Укажите причину отзыва.')
+        registry.revoke_grant(
+            grant, by=_actor(request.user), reason=reason, actor=request.user,
+        )
     except _MANAGE_ERRORS as exc:
         messages.error(
             request,
