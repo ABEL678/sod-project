@@ -44,8 +44,26 @@ from agent_builder.services.errors import (
     GraphNotFoundError,
     RunNotFoundError,
 )
+from institute.domain import agent_skills as institute_matrix
+from institute.domain.position_aliases import canonical_position_code
 
 __all__ = ['editor_view', 'runs_index', 'runs_view', 'run_detail_view']
+
+
+def _position_launch_url(position):
+    """URL формы запуска агента должности или '' если должности нет в матрице.
+
+    Граф должности (``AgentGraph.position``) запускается только с карточки
+    должности: ``/institute/agents/<code>/run/``, где ``<code>`` — канонический
+    slug матрицы v2. Kept-должности прода хранятся с прод-кодом (``АР-АРХ-01``),
+    поэтому код приводится через слой алиасов ``canonical_position_code``.
+    """
+    if position is None:
+        return ''
+    canonical = canonical_position_code(position.code)
+    if canonical not in institute_matrix.POSITION_BY_CODE:
+        return ''
+    return reverse('institute:agent_launch', args=[canonical])
 
 
 def _access_or_403(request):
@@ -132,11 +150,14 @@ def editor_view(request, graph_id):
         version = graph_service.get_version(company, graph_id, current_version)
         graph_json = version.graph_json or {}
 
+    position = graph.position
     context = {
         'graph': graph,
         'current_version': current_version,
         'graph_json': graph_json,
-        'position_skills': position_skills_overview(graph.position),
+        'position': position,
+        'position_launch_url': _position_launch_url(position),
+        'position_skills': position_skills_overview(position),
         'active_tab': 'graphs',
         'can_write': role in WRITE_ROLES,
         'user_role': role,
@@ -260,6 +281,9 @@ def run_detail_view(request, run_id):
         'span_rows': _span_rows(payload['spans']),
         'event_rows': event_rows,
         'graph': graph,
+        'position_launch_url': _position_launch_url(
+            graph.position if graph is not None else None
+        ),
         'active_tab': 'runs',
         'editor_url': (
             reverse('agent_builder:editor', args=[graph.pk]) if graph else ''

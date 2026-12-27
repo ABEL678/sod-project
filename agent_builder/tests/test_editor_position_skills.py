@@ -111,7 +111,9 @@ class EditorPositionSkillsTests(APITestBase):
     def test_graph_without_position_hides_block_and_shows_hint(self):
         html = self.get_html(self.make_graph(name='Обычный граф'))
         self.assertNotIn('data-role="position-skills"', html)
-        self.assertNotIn('Навыки должности', html)
+        # блок «Навыки должности» (таблица/пояснение) скрыт; общая подсказка
+        # «Как собрать граф» может упоминать «Навыки должности» как понятие
+        self.assertNotIn('data-role="position-skills-note"', html)
         self.assertIn('data-role="position-skills-empty"', html)
 
     def test_active_grants_counted_per_skill_without_n_plus_one(self):

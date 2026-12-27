@@ -35,6 +35,29 @@
   </div>
   {% endif %}
 
+  {% if info.error_code == 'project_required' %}
+  <div class="alert alert-warning small" role="status" data-role="run-error-hint" data-error-code="project_required">
+    Что это значит: для запуска агента должности нужен проект — откройте карточку должности и нажмите «Запустить агента должности».
+    {% if position_launch_url %}<a href="{{ position_launch_url }}" data-role="run-error-position-launch">Запустить агента должности</a>{% endif %}
+  </div>
+  {% elif info.error_code == 'no_available_skills' %}
+  <div class="alert alert-warning small" role="status" data-role="run-error-hint" data-error-code="no_available_skills">
+    Что это значит: у должности нет активных аттестованных навыков для выбранного проекта и стадии — попросите администратора выдать и аттестовать навыки.
+  </div>
+  {% elif info.error_code == 'position_unknown' %}
+  <div class="alert alert-warning small" role="status" data-role="run-error-hint" data-error-code="position_unknown">
+    Что это значит: должность не найдена в реестре — проверьте, что граф привязан к заведённой должности.
+  </div>
+  {% elif info.error_code == 'cost_unknown' %}
+  <div class="alert alert-warning small" role="status" data-role="run-error-hint" data-error-code="cost_unknown">
+    Что это значит: не удалось оценить стоимость запуска — проверьте лимиты и политику должности.
+  </div>
+  {% elif info.error_code == 'tool_not_allowed' %}
+  <div class="alert alert-warning small" role="status" data-role="run-error-hint" data-error-code="tool_not_allowed">
+    Что это значит: инструмент не разрешён политикой должности — используйте только инструменты из её allowlist.
+  </div>
+  {% endif %}
+
   {% if run.trace_purged_at %}
   <div class="alert alert-secondary" role="status" data-role="run-trace-purged">
     Трасса очищена по сроку хранения ({{ run.trace_purged_at|date:"d.m.Y H:i:s" }}). Сводка запуска сохранена.

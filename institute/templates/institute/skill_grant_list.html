@@ -30,6 +30,18 @@ active-выдачи, отзыв pending/active/suspended — POST+CSRF в дом
         </div>
     </div>
 
+    <details class="small mb-3" data-role="grant-list-hint">
+        <summary class="text-secondary">Что означают статусы и какие действия доступны</summary>
+        <ul class="mb-0 mt-2 ps-3">
+            <li><strong>pending — ожидает аттестации</strong>: выдача создана, но допуск к работе закрыт.</li>
+            <li><strong>active — аттестована</strong>: допуск открыт, навык подключается к запускам должности.</li>
+            <li><strong>suspended — приостановлена</strong>: нужна новая аттестация, допуск закрыт.</li>
+            <li><strong>revoked — отозвана</strong>, <strong>archived — в архиве</strong>: допуск закрыт навсегда, запись остаётся в истории.</li>
+            <li><strong>Администратор</strong> (право управления аттестацией) может выдать навык должности, аттестовать pending-выдачу (→ active), приостановить active-выдачу (→ suspended) и отозвать pending/active/suspended (→ revoked).</li>
+            <li>Без права управления кнопки действий не показываются — список доступен только для просмотра.</li>
+        </ul>
+    </details>
+
     {% if messages %}
     <div class="mb-3">
         {% for message in messages %}

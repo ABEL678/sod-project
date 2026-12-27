@@ -33,6 +33,18 @@
         </div>
     </div>
 
+    <details class="small mb-3" data-role="skill-list-hint">
+        <summary class="text-secondary">Что такое навык и как работают фильтры</summary>
+        <ul class="mb-0 mt-2 ps-3">
+            <li><strong>Навык</strong> — инструкция, чему умеет агент должности: описание, метод, чек-лист и нормативные ориентиры. Навыки не являются узлами графа.</li>
+            <li><strong>Статус версии</strong>: draft — черновик, approved — утверждён, retired — выведен.</li>
+            <li><strong>Каталог</strong>: v2 — матрица навыков, старые — прежние записи вне матрицы.</li>
+            <li><strong>Дисциплина / стадия / функция</strong> — из какой области, на какой стадии проекта и для какой роли (ведущая, расчёт, чертёж, нормоконтроль, проверка) применяется навык.</li>
+            <li><strong>Должность-держатель</strong> — какой должности закреплён навык; у разных должностей свои наборы навыков.</li>
+            <li>Чтобы навык реально подключился к запуску, его версия должна быть одобрена, а выдача — аттестована (см. «Выдачи навыков»).</li>
+        </ul>
+    </details>
+
     {% if messages %}
     <div class="mb-3">
         {% for message in messages %}
@@ -108,12 +120,12 @@
         <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get"
               action="{% url 'institute:skill_list' %}" data-role="skill-filters">
             <div class="filter-field">
-                <label class="form-label small" for="skillQ">Поиск</label>
+                <label class="form-label small" for="skillQ" title="Поиск по коду, названию, владельцу или eval_ref">Поиск</label>
                 <input class="form-control form-control-sm" id="skillQ" name="q" value="{{ filters.q }}"
                        placeholder="код, название, владелец, eval_ref">
             </div>
             <div class="filter-field">
-                <label class="form-label small" for="skillStatus">Статус версии</label>
+                <label class="form-label small" for="skillStatus" title="draft — черновик, approved — утверждён, retired — выведен">Статус версии</label>
                 <select class="form-select form-select-sm" id="skillStatus" name="status">
                     <option value="">Все статусы</option>
                     {% for code, label in status_choices %}
@@ -122,7 +134,7 @@
                 </select>
             </div>
             <div class="filter-field">
-                <label class="form-label small" for="skillCatalog">Каталог</label>
+                <label class="form-label small" for="skillCatalog" title="v2 — матрица навыков, старые — записи вне матрицы">Каталог</label>
                 <select class="form-select form-select-sm" id="skillCatalog" name="catalog">
                     {% for item in catalog_choices %}
                     <option value="{{ item.code }}"{% if filters.catalog == item.code %} selected{% endif %}>{{ item.label }}</option>
@@ -130,7 +142,7 @@
                 </select>
             </div>
             <div class="filter-field">
-                <label class="form-label small" for="skillDiscipline">Дисциплина</label>
+                <label class="form-label small" for="skillDiscipline" title="Область проектирования, к которой относится навык">Дисциплина</label>
                 <select class="form-select form-select-sm" id="skillDiscipline" name="discipline">
                     <option value="">Все дисциплины</option>
                     {% for item in discipline_choices %}
@@ -139,7 +151,7 @@
                 </select>
             </div>
             <div class="filter-field">
-                <label class="form-label small" for="skillStage">Стадия</label>
+                <label class="form-label small" for="skillStage" title="Стадия проекта, на которой применяется навык">Стадия</label>
                 <select class="form-select form-select-sm" id="skillStage" name="stage">
                     <option value="">Все стадии</option>
                     {% for item in stage_choices %}
@@ -148,7 +160,7 @@
                 </select>
             </div>
             <div class="filter-field">
-                <label class="form-label small" for="skillFunction">Функция</label>
+                <label class="form-label small" for="skillFunction" title="Роль навыка: ведущая, расчёт, чертёж, нормоконтроль, проверка">Функция</label>
                 <select class="form-select form-select-sm" id="skillFunction" name="function">
                     <option value="">Все функции</option>
                     {% for item in function_choices %}
@@ -157,7 +169,7 @@
                 </select>
             </div>
             <div class="filter-field">
-                <label class="form-label small" for="skillPosition">Должность-держатель</label>
+                <label class="form-label small" for="skillPosition" title="Должность, за которой закреплён навык">Должность-держатель</label>
                 <input class="form-control form-control-sm" id="skillPosition" name="position" value="{{ filters.position }}"
                        placeholder="код или название, напр. rail-engineer">
             </div>

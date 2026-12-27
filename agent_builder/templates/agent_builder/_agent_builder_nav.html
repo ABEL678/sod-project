@@ -22,40 +22,47 @@ superuser).
     <li class="nav-item">
       <a class="nav-link{% if active_tab == 'graphs' %} active{% endif %}"
          data-role="agent-builder-tab-graphs"
-         href="{% url 'agent_builder:graphs' %}"{% if active_tab == 'graphs' %} aria-current="page"{% endif %}>Графы агентов</a>
+         href="{% url 'agent_builder:graphs' %}"{% if active_tab == 'graphs' %} aria-current="page"{% endif %}
+         title="Сценарии работы ИИ: список графов, создание нового и редактор">Графы агентов</a>
     </li>
     <li class="nav-item">
       <a class="nav-link{% if active_tab == 'runs' %} active{% endif %}"
          data-role="agent-builder-tab-runs"
-         href="{% url 'agent_builder:runs' %}"{% if active_tab == 'runs' %} aria-current="page"{% endif %}>Запуски</a>
+         href="{% url 'agent_builder:runs' %}"{% if active_tab == 'runs' %} aria-current="page"{% endif %}
+         title="История запусков: статус, время, токены и ошибки">Запуски</a>
     </li>
     {% if ai_checks_enabled and institute_agents_allowed %}
     <li class="nav-item">
       <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} active{% endif %}"
          data-role="agent-builder-tab-institute-agents"
-         href="{% url 'institute:agent_catalog' %}"{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} aria-current="page"{% endif %}>Агенты института</a>
+         href="{% url 'institute:agent_catalog' %}"{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} aria-current="page"{% endif %}
+         title="28 должностей-агентов: какие навыки у должности и запуск по проекту">Агенты института</a>
     </li>
     <li class="nav-item">
       <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' %} active{% endif %}"
          data-role="agent-builder-tab-institute-grants"
-         href="{% url 'institute:skill_grant_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' %} aria-current="page"{% endif %}>Выдачи навыков</a>
+         href="{% url 'institute:skill_grant_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' %} aria-current="page"{% endif %}
+         title="Кто получил и аттестовал навык; выдача, аттестация, приостановка и отзыв">Выдачи навыков</a>
     </li>
     <li class="nav-item">
       <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'skill_list' or rm.namespace == 'institute' and rm.url_name == 'skill_detail' %} active{% endif %}"
          data-role="agent-builder-tab-institute-skills"
-         href="{% url 'institute:skill_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_list' or rm.namespace == 'institute' and rm.url_name == 'skill_detail' %} aria-current="page"{% endif %}>Навыки</a>
+         href="{% url 'institute:skill_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_list' or rm.namespace == 'institute' and rm.url_name == 'skill_detail' %} aria-current="page"{% endif %}
+         title="258+ навыков: описание, метод, чек-лист, нормативные ориентиры">Навыки</a>
     </li>
     {% endif %}
     {% if ai_checks_enabled %}
     <li class="nav-item">
       <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'review_list' or rm.namespace == 'institute' and rm.url_name == 'review_detail' %} active{% endif %}"
          data-role="agent-builder-tab-findings"
-         href="{% url 'institute:review_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'review_list' or rm.namespace == 'institute' and rm.url_name == 'review_detail' %} aria-current="page"{% endif %}>Находки</a>
+         href="{% url 'institute:review_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'review_list' or rm.namespace == 'institute' and rm.url_name == 'review_detail' %} aria-current="page"{% endif %}
+         title="Замечания ИИ к документам и решения по ним">Находки</a>
     </li>
     <li class="nav-item">
       <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'observability_dashboard' or rm.namespace == 'institute' and rm.url_name == 'observability_traces' or rm.namespace == 'institute' and rm.url_name == 'observability_run_detail' %} active{% endif %}"
          data-role="agent-builder-tab-observability"
-         href="{% url 'institute:observability_dashboard' %}"{% if rm.namespace == 'institute' and rm.url_name == 'observability_dashboard' or rm.namespace == 'institute' and rm.url_name == 'observability_traces' or rm.namespace == 'institute' and rm.url_name == 'observability_run_detail' %} aria-current="page"{% endif %}>Наблюдаемость</a>
+         href="{% url 'institute:observability_dashboard' %}"{% if rm.namespace == 'institute' and rm.url_name == 'observability_dashboard' or rm.namespace == 'institute' and rm.url_name == 'observability_traces' or rm.namespace == 'institute' and rm.url_name == 'observability_run_detail' %} aria-current="page"{% endif %}
+         title="Покрытие навыков и запуски агентов должностей">Наблюдаемость</a>
     </li>
     {% endif %}
   </ul>
@@ -63,4 +70,16 @@ superuser).
      data-role="agent-builder-help-link"
      href="{% url 'help:article' 'ai-agents' %}">Как создать агента?</a>
 </nav>
+<details class="small mb-3" data-role="agent-builder-nav-hints">
+  <summary class="text-secondary">Что означают вкладки</summary>
+  <ul class="mb-0 mt-2 ps-3">
+    <li><strong>Графы агентов</strong> — сценарии работы ИИ: список графов, создание нового и редактор, где собирают схему агента.</li>
+    <li><strong>Запуски</strong> — история запусков: статус, время, токены и ошибки.</li>
+    <li><strong>Агенты института</strong> — 28 должностей-агентов: какие навыки у должности и запуск по проекту.</li>
+    <li><strong>Выдачи навыков</strong> — кто получил и аттестовал навык; выдача, аттестация, приостановка и отзыв.</li>
+    <li><strong>Навыки</strong> — 258+ навыков: описание, метод, чек-лист, нормативные ориентиры.</li>
+    <li><strong>Находки</strong> — замечания ИИ к документам и решения по ним.</li>
+    <li><strong>Наблюдаемость</strong> — покрытие навыков и запуски агентов должностей.</li>
+  </ul>
+</details>
 {% endwith %}

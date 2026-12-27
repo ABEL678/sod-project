@@ -1,5 +1,6 @@
 {% extends 'storage/base.html' %}
 {% load agent_builder_tags %}
+{% load static %}
 {% comment %}
 Страница редактора графа ИИ-агента (волна 7, шаг 7.1).
 React-остров монтируется в #agent-builder-root; контракт data-* и
@@ -20,6 +21,26 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
       </div>
     </div>
   </header>
+
+  <details class="card mb-3" data-role="editor-howto">
+    <summary class="card-header small fw-semibold" style="cursor: pointer">Как собрать граф — подсказка</summary>
+    <div class="card-body small py-2">
+      <ul class="mb-0 ps-3">
+        <li>Граф — это узлы (шаги) и связи-стрелки: что делаем на каждом шаге и куда идём дальше.</li>
+        <li>Готовый граф проще взять из «Шаблонов»: чат-бот, RAG, подтверждение человеком, агенты должностей.</li>
+        <li>Или соберите свой из палитры: нажмите на нужный узел или перетащите его на холст.</li>
+        <li>Цепочка начинается с узла «Старт» и заканчивается «Завершением»; соедините выход одного узла со входом следующего.</li>
+        <li>Выделите узел и заполните поля в инспекторе справа; красные ошибки валидации блокируют запуск.</li>
+        <li>«Отменить» возвращает последнее действие, «Повторить» — отменённое, «Сохранить» создаёт новую версию графа.</li>
+        <li>«Шаблоны» — готовые схемы; «Импорт JSON» / «Экспорт JSON» — перенос графа файлом; «Удалить выделенное» убирает выбранные узлы и связи.</li>
+        <li>«Выполнение запуска» → «Входные данные запуска (JSON)»: что передать агенту, например <code>{"input":"текст поручения"}</code>.</li>
+        <li>«Запустить» — запуск по сохранённой версии; «Завершённые запуски» — история; «Воспроизвести запуск #N» — повтор без LLM.</li>
+        <li>Трасса запуска показывает, что было по шагам: события, узлы, токены и ошибки.</li>
+        <li>«Навыки должности» — это навыки должности, а НЕ узлы графа: они подставляются при запуске с карточки должности по стадии и разделам проекта.</li>
+        <li>У одной должности свои навыки, остальные — у других должностей: это нормально, чужие навыки в этот граф не попадают.</li>
+      </ul>
+    </div>
+  </details>
 
   {% if position_skills %}
   <section class="card mb-3" data-role="position-skills" aria-labelledby="position-skills-heading">
@@ -80,6 +101,23 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
   </div>
   {% endif %}
 
+  {% if position %}
+  <section class="alert alert-warning border-warning mb-3" role="status"
+           data-role="position-run-hint" data-position-code="{{ position.code }}"
+           data-position-launch-url="{{ position_launch_url }}">
+    <h2 class="h6 mb-1">Это граф должности «{{ position.title }}».</h2>
+    <p class="small mb-2">
+      Агент должности запускается с выбором проекта и стадии — нажмите «Запустить агента должности».
+      Кнопка «Запустить» в этом редакторе не передаёт проект и для графа должности завершится ошибкой
+      <code>project_required</code>.
+    </p>
+    {% if position_launch_url %}
+    <a href="{{ position_launch_url }}" class="btn btn-sm btn-primary"
+       data-role="position-run-link">Запустить агента должности</a>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <main id="agent-builder-root"
         class="agent-builder-host"
         data-graph-id="{{ graph.pk }}"
@@ -106,4 +144,4 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
   {{ graph_json|json_script:"agent-builder-initial-graph" }}
 </div>
 {% endblock %}
-{% block extra_js %}{% vite_asset %}{% endblock %}
+{% block extra_js %}{% vite_asset %}<script src="{% static 'js/agent_builder_editor_hints.js' %}?v=20261227-hints" defer></script>{% endblock %}

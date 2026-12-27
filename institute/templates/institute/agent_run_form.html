@@ -23,6 +23,13 @@
         · навыки подгружаются по контексту: проект → стадия → активные разделы → дисциплины → навыки должности (матрица v2 ∩ активные аттестованные выдачи).
     </div>
 
+    <div class="alert alert-light border small py-2 mb-3" data-role="agent-run-hint">
+        <strong>Что выбрать:</strong>
+        <span title="Проект обязателен: по его стадии и активным разделам подбираются навыки должности">Проект</span> — обязателен, по его стадии и разделам подбираются навыки;
+        <span title="Раздел необязателен: можно сузить запуск до одного раздела проекта">Раздел</span> — необязательно, чтобы сузить запуск;
+        <span title="Поручение — текст задачи для агента: что именно нужно сделать">Поручение</span> — что именно должен сделать агент.
+    </div>
+
     {% if error %}
     <div class="alert alert-danger py-2 small" role="alert" data-role="agent-run-error" data-error-code="{{ error_code }}">
         <div class="fw-semibold">Запуск отклонён{% if error_code %} ({{ error_code }}){% endif %}</div>
@@ -44,25 +51,29 @@
                 {% csrf_token %}
                 <input type="hidden" name="idempotency_key" value="{{ form.idempotency_key }}">
                 <div class="mb-3">
-                    <label for="id_project" class="form-label">Проект</label>
-                    <select name="project" id="id_project" class="form-select" required {% if not can_launch %}disabled{% endif %}>
+                    <label for="id_project" class="form-label" title="Обязательное поле: без проекта агент должности не запустится (project_required)">Проект</label>
+                    <select name="project" id="id_project" class="form-select" required {% if not can_launch %}disabled{% endif %}
+                            title="Выберите проект — по его стадии и активным разделам подберутся навыки должности">
                         <option value="">— выберите проект —</option>
                         {% for p in projects %}
                         <option value="{{ p.id }}" data-stage="{{ p.stage }}" data-stage-label="{{ p.stage_label }}" {% if form.project == p.id|stringformat:"s" %}selected{% endif %}>{{ p.code }} — {{ p.name }} ({{ p.stage_label }})</option>
                         {% endfor %}
                     </select>
-                    <div class="form-text">Стадия берётся из проекта (Project.stage) — фактические данные СОД.</div>
+                    <div class="form-text">Стадия берётся из проекта (Project.stage) — фактические данные СОД. Без проекта запуск агента должности отклоняется.</div>
                 </div>
                 <div class="mb-3">
-                    <label for="id_section" class="form-label">Раздел (необязательно)</label>
-                    <select name="section_code" id="id_section" class="form-select" {% if not can_launch %}disabled{% endif %}>
+                    <label for="id_section" class="form-label" title="Необязательно: оставьте пустым, чтобы взять все активные разделы">Раздел (необязательно)</label>
+                    <select name="section_code" id="id_section" class="form-select" {% if not can_launch %}disabled{% endif %}
+                            title="Необязательно: выберите один раздел, чтобы сузить запуск; пусто — все активные разделы проекта">
                         <option value="">Все активные разделы проекта</option>
                     </select>
                     <div class="form-text" data-role="agent-run-stage">Стадия проекта: —</div>
                 </div>
                 <div class="mb-3">
-                    <label for="id_query" class="form-label">Поручение (входные данные)</label>
-                    <textarea name="query" id="id_query" class="form-control" rows="4" maxlength="4000" {% if not can_launch %}disabled{% endif %}>{{ form.query }}</textarea>
+                    <label for="id_query" class="form-label" title="Текст задачи для агента — что именно нужно сделать в выбранном проекте">Поручение (входные данные)</label>
+                    <textarea name="query" id="id_query" class="form-control" rows="4" maxlength="4000" {% if not can_launch %}disabled{% endif %}
+                              placeholder="Опишите простыми словами, что должен сделать агент в этом проекте"
+                              title="Входные данные запуска: текст поручения для агента">{{ form.query }}</textarea>
                 </div>
                 {% if can_launch %}
                 <button type="submit" class="btn btn-primary" data-role="agent-run-submit">Запустить агента должности</button>

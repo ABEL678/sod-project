@@ -38,6 +38,15 @@
         </div>
     </div>
 
+    <div class="alert alert-light border small py-2 mb-3" data-role="agent-detail-hint">
+        <strong>Как читать карточку:</strong>
+        <span title="Профиль — роль, функции, дисциплины, стадии и политика должности">Профиль</span> — кто это и что умеет агент;
+        <span title="Навыки должности — чему обучен агент: описание, метод, чек-лист">Навыки</span> — чему он обучен;
+        <span title="Выдачи навыков — какие навыки допущены к работе после аттестации">Выдачи</span> — что допущено к работе;
+        кнопка <span title="Открывает форму запуска: выберите проект, при желании раздел и поручение">«Запустить агента должности»</span>
+        открывает форму запуска с выбором проекта и стадии.
+    </div>
+
     {% if not position.in_registry %}
     <div class="alert alert-secondary py-2 small" data-role="agent-detail-not-registered">
         Должность с каноническим кодом <code>{{ position.code }}</code> в реестре БД не заведена:
@@ -130,7 +139,8 @@
             {% if bound_graph %}
             <span data-role="agent-detail-bound-graph">Привязанный граф: <a href="{% url 'agent_builder:editor' bound_graph.pk %}">{{ bound_graph.name }}</a> (#{{ bound_graph.pk }})</span>
             {% if position.in_registry %}
-            <a href="{{ launch_url }}" class="btn btn-sm btn-primary" data-role="agent-detail-launch">Запустить агента должности</a>
+            <a href="{{ launch_url }}" class="btn btn-sm btn-primary" data-role="agent-detail-launch"
+               title="Открыть форму запуска: выберите проект, при желании раздел и напишите поручение">Запустить агента должности</a>
             {% else %}
             <span class="text-muted">Граф привязан, но должность не заведена в реестре БД — запуск отклонится с диагностикой.</span>
             {% endif %}
