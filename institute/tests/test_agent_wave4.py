@@ -160,7 +160,8 @@ class AgentToolsPolicyTests(SimpleTestCase):
         self.assertEqual(declared, ('search_project_documents', 'http_request'))
         self.assertEqual(ignored, ())
 
-    def test_policy_substitutes_position_model_only_when_node_model_missing(self):
+    def test_policy_does_not_apply_position_model_to_nodes(self):
+        """Модель должности и узла не применяется: модель — выбор компании."""
         graph = {'nodes': [
             {'id': 'llm_1', 'type': 'llm', 'data': {'system_prompt': 'Роль'}},
             {'id': 'llm_2', 'type': 'llm', 'data': {'model': 'Explicit-Model'}},
@@ -171,7 +172,7 @@ class AgentToolsPolicyTests(SimpleTestCase):
             fallback_model='GigaChat-2-Max',
         )
         nodes = {node['id']: node for node in result['graph']['nodes']}
-        self.assertEqual(nodes['llm_1']['data']['model'], 'GigaChat-4-708B-A41')
+        self.assertNotIn('model', nodes['llm_1']['data'])
         self.assertEqual(nodes['llm_2']['data']['model'], 'Explicit-Model')
         self.assertNotIn('model', nodes['start_1']['data'])
         # Исходный граф не изменён.
@@ -180,9 +181,7 @@ class AgentToolsPolicyTests(SimpleTestCase):
         result = policy.apply_position_policy(
             graph, primary_model='', fallback_model='GigaChat-2-Max',
         )
-        self.assertEqual(
-            result['graph']['nodes'][0]['data']['model'], 'GigaChat-2-Max',
-        )
+        self.assertNotIn('model', result['graph']['nodes'][0]['data'])
 
 
 class AgentPromptsWave4Tests(SimpleTestCase):

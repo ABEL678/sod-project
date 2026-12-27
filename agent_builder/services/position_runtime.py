@@ -94,8 +94,6 @@ def build_position_runtime(run, graph_json):
         tools_allowlist=list(allowed_tools),
         cost_limit=position.task_cost_limit,
         time_limit_seconds=position.task_time_limit_seconds,
-        primary_model=getattr(position, 'primary_model', '') or '',
-        fallback_model=getattr(position, 'fallback_model', '') or '',
     )
     return {
         'graph_json': policy['graph'],

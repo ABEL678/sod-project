@@ -123,7 +123,7 @@ class JudgeGateTests(SimpleTestCase):
         self.assertTrue(verdict.passed)
         self.assertEqual(verdict.score, 1.0)
         self.assertEqual(verdict.reason, 'эквивалентно')
-        factory.assert_called_once_with(model='judge-model')
+        factory.assert_called_once_with(model='judge-model', company=None)
         call = fake.calls[0]
         self.assertTrue(call['json_mode'])
         self.assertEqual(call['model'], 'judge-model')

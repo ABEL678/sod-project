@@ -23,8 +23,10 @@
 - :class:`LLMProviderError` (``code='llm_error'``) — прочий сбой провайдера
   (сеть, HTTP, неожиданный ответ). Запись ``status='error'``.
 
-Пустая/пробельная ``model`` узла нормализуется в ``None`` — провайдер берёт
-модель компании/системы (как в ``ai_checks``).
+Модель LLM-узла графа **игнорируется**: и фабрика, и провайдер получают
+единый выбор компании/системы (``resolve_llm_config(company).model``).
+Аргумент ``model`` остаётся в сигнатуре ``call_llm`` для совместимости и
+используется только для диагностики, если провайдер не сообщил модель.
 """
 
 from __future__ import annotations
@@ -222,7 +224,7 @@ def call_llm(
     )
     try:
         response = provider.complete(
-            messages, model=requested_model, json_mode=bool(json_mode),
+            messages, model=None, json_mode=bool(json_mode),
         )
     except CONFIG_ERRORS as exc:
         message = _safe_error(exc)
@@ -256,7 +258,10 @@ def call_llm(
     try:
         text = response.text if isinstance(response.text, str) else ''
         response_model = (
-            getattr(response, 'model', '') or requested_model or 'unknown'
+            getattr(response, 'model', '')
+            or getattr(provider, 'model', '')
+            or requested_model
+            or 'unknown'
         )
         prompt_tokens = _int_tokens(getattr(response, 'prompt_tokens', 0))
         completion_tokens = _int_tokens(

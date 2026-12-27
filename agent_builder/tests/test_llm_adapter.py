@@ -76,11 +76,12 @@ class LLMAdapterSuccessTests(TestCase):
         self.assertEqual(result.prompt_tokens, 12)
         self.assertEqual(result.completion_tokens, 34)
         self.assertEqual(result.latency_ms, 56)
-        # Провайдер получил сообщения, модель узла и json_mode.
+        # Провайдер получил сообщения и json_mode; модель узла не передаётся —
+        # действует единый выбор компании/системы (provider.model).
         self.assertEqual(len(fake.calls), 1)
         call = fake.calls[0]
         self.assertEqual(call['messages'], messages)
-        self.assertEqual(call['model'], 'GigaChat-2-Max')
+        self.assertIsNone(call['model'])
         self.assertIs(call['json_mode'], True)
 
     def test_json_mode_false_by_default(self):
@@ -132,7 +133,7 @@ class LLMAdapterSuccessTests(TestCase):
         for call in fake.calls:
             self.assertIsNone(call['model'])
 
-    def test_factory_explicit_model_passed_through(self):
+    def test_explicit_node_model_not_forwarded_to_provider(self):
         fake = _FakeProvider(response=self._response())
         with mock.patch(
             'agent_builder.adapters.llm.get_llm_provider',
@@ -146,7 +147,9 @@ class LLMAdapterSuccessTests(TestCase):
         factory.assert_called_once_with(
             model='GigaChat-Pro', company=self.company,
         )
-        self.assertEqual(fake.calls[0]['model'], 'GigaChat-Pro')
+        # Фабрика игнорирует model (берёт модель компании), а complete()
+        # получает None — модель узла графа не уходит в провайдер.
+        self.assertIsNone(fake.calls[0]['model'])
 
 
 class LLMAdapterErrorTests(TestCase):

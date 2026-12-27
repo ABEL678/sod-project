@@ -136,13 +136,11 @@ def apply_position_policy(
         if block:
             role = str(data.get('system_prompt') or '').strip()
             data['system_prompt'] = f'{role}\n\n{block}' if role else block
-        # Волна 4: модель должности подставляется только если узел не задаёт
-        # модель явно; fallback в рантайме agent_builder не поддерживается —
-        # остаётся политикой должности (см. справку, ограничения).
-        if not str(data.get('model') or '').strip():
-            model = str(primary_model or fallback_model or '').strip()
-            if model:
-                data['model'] = model
+        # Модель узла и политика должности (primary_model/fallback_model) в
+        # рантайме не применяются: модель — единый выбор компании/системы
+        # (resolve_llm_config). Параметры оставлены для совместимости вызова
+        # и на граф не влияют (решение владельца: «все ИИ и графы — на
+        # выбранную в настройках компании модель»).
         if graph.get('mode') in ('agent', 'multi-agent') and isinstance(
             data.get('tools'), (list, tuple)
         ):

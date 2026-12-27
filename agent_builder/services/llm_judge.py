@@ -138,7 +138,7 @@ def parse_verdict(text):
     )
 
 
-def judge_answer(question, expected, actual, *, provider=None, model=None):
+def judge_answer(question, expected, actual, *, provider=None, model=None, company=None):
     """Оценить ответ ``actual`` против эталона ``expected`` через LLM-judge.
 
     ``provider`` — готовый провайдер (для тестов/повторного использования);
@@ -147,7 +147,7 @@ def judge_answer(question, expected, actual, *, provider=None, model=None):
     if provider is None:
         from ai_checks.adapters.llm_http import get_llm_provider
 
-        provider = get_llm_provider(model=model)
+        provider = get_llm_provider(model=model, company=company)
     if getattr(provider, 'name', '') == 'stub':
         raise JudgeUnavailableError(
             'LLM-judge недоступен: ai_checks вернул StubLLMProvider '

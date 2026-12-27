@@ -142,8 +142,11 @@ def get_llm_provider(model: str | None = None, company=None):
     - ``openai_compatible`` → ``OpenAICompatibleProvider`` (свой хост,
       Bearer-ключ, проверка URL); аргумент ``model`` **игнорируется** —
       модель компании (R10);
-    - ``gigachat`` → ``GigaChatProvider``; приоритет модели
-      «UI (аргумент) → компания → система» (``model or cfg.model``);
+    - ``gigachat`` → ``GigaChatProvider``; модель — единый выбор компании
+      (``cfg.model``: настройки компании при ``llm_use_system=False``, иначе
+      системная ``AI_GIGACHAT_MODEL``). Аргумент ``model`` (модель LLM-узла
+      графа / политики должности / UI) **игнорируется** — выбранная в
+      настройках компании модель применяется ко всем ИИ и графам;
       URL компании (``cfg.base_url_from_company``) проходит ``net_guard``.
 
     Синхронный путь: таймаут ``min(cfg.timeout, 12)``, ретраев 2 (источник
@@ -185,7 +188,7 @@ def get_llm_provider(model: str | None = None, company=None):
     if cfg.provider == 'gigachat' and cfg.api_key:
         return GigaChatProvider(
             cfg.api_key,
-            model=model or cfg.model,
+            model=cfg.model,
             timeout=timeout,
             verify_ssl=cfg.verify_ssl,
             retries=2,
@@ -298,8 +301,11 @@ class GigaChatProvider:
         model: str | None = None,
         json_mode: bool = False,
     ) -> LLMResponse:
+        # Модель — единый выбор компании/системы (``self.model``); аргумент
+        # ``model`` (узел графа, политика должности, UI) игнорируется.
+        del model
         payload = {
-            'model': model or self.model,
+            'model': self.model,
             'messages': messages,
         }
         if json_mode:

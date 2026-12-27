@@ -297,12 +297,13 @@ class CompanyLLMFactoryTests(TestCase):
         )
         self.assertEqual(provider.model, 'client-llm')
 
-    def test_gigachat_company_ui_model_has_priority(self):
+    def test_gigachat_company_model_has_priority_over_argument(self):
+        """Единый выбор компании: модель узла/UI не перебивает модель компании."""
         self._enable(llm_model='GigaChat-2')
         self.assertEqual(
             get_llm_provider(model='GigaChat-3-Pro',
                              company=self.company).model,
-            'GigaChat-3-Pro',
+            'GigaChat-2',
         )
         self.assertEqual(
             get_llm_provider(company=self.company).model, 'GigaChat-2',

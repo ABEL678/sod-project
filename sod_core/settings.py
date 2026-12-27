@@ -250,6 +250,10 @@ AI_AVAILABLE_MODELS = [
     ('GigaChat-2-Max', 'GigaChat-2-Max (Сбер, быстрая)'),
     ('GigaChat-3-Pro', 'GigaChat-3-Pro (Сбер, мощная)'),
     ('GigaChat-4-708B-A41', 'GigaChat-4-708B-A41 (Cloud.ru, приоритет агентов v2)'),
+    # Префиксное имя вендора (формат Cloud.ru Foundation Models): владелец
+    # выбрал 'GigaChat/GigaChat-4-708B-A41' в настройках компании 27.12.2026.
+    ('GigaChat/GigaChat-4-708B-A41',
+     'GigaChat/GigaChat-4-708B-A41 (Cloud.ru, префикс вендора)'),
 ]
 
 # Этап 19 (Ф4): ежедневные напоминания по незавершённым проверкам —
@@ -716,6 +720,10 @@ AI_LLM_ROUTING_REGISTRY = [
     {'provider': 'gigachat', 'model': 'GigaChat-4-708B-A41', 'residency': 'rf',
      'data_classes': ['green', 'yellow', 'red']},
     {'provider': 'openai_compatible', 'model': 'GigaChat-4-708B-A41',
+     'residency': 'rf', 'data_classes': ['green', 'yellow', 'red']},
+    # Префиксное имя модели компании (Cloud.ru): точное имя из настроек
+    # компании уходит в запрос как есть.
+    {'provider': 'openai_compatible', 'model': 'GigaChat/GigaChat-4-708B-A41',
      'residency': 'rf', 'data_classes': ['green', 'yellow', 'red']},
     # S-33 (MAJOR-1): локальная классификация почты — только local-контур
     # (ПП № 614); модель — настроенная MAIL_CLASSIFY_LLM_MODEL (локальный
