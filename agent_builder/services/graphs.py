@@ -205,9 +205,9 @@ def _bind_institute_position(graph, graph_document):
     )
     if not position_code:
         return graph
-    from institute.domain.models import Position
+    from institute.domain.position_aliases import find_position
 
-    position = Position.objects.filter(code=position_code).first()
+    position = find_position(position_code)
     if position is None:
         return graph
     graph.position = position

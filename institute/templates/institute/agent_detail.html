@@ -4,9 +4,10 @@
 дисциплины, стадии, ведущая/ролевая), политика (факт БД или проект v2), список
 навыков матрицы с применимостью и статусом версии Skill (draft/approved/retired;
 нет в реестре — «в реестре не заведён (draft)»), активные выдачи и история
-аттестации из SkillGrant по должности. Только чтение; ссылки на существующие
-страницы выдачи/аттестации (админка института) — только персоналу с правом
-кадрового контура и управлению аттестацией; никаких автоматических выдач.
+аттестации из SkillGrant по должности. Только чтение; ссылки на нативные
+страницы выдачи/аттестации института («Выдачи навыков», «Навыки и аттестация») —
+только персоналу с правом кадрового контура и управлению аттестацией; никаких
+автоматических выдач.
 {% endcomment %}
 {% block title %}{{ position.title }} — Агенты института — Stream-CAD{% endblock %}
 {% block topbar %}
@@ -115,13 +116,9 @@
     {% if can_manage %}
     <div class="card shadow-sm mb-3" data-role="agent-detail-manage">
         <div class="card-body py-2 small d-flex flex-wrap align-items-center gap-2">
-            <span class="fw-semibold">Выдача и аттестация (человек, существующие страницы института):</span>
+            <span class="fw-semibold">Выдача и аттестация (человек, интерфейс института):</span>
             <a href="{{ manage_urls.grants }}" class="btn btn-sm btn-outline-primary" data-role="agent-detail-manage-grants">Выдачи навыков</a>
-            <a href="{{ manage_urls.attestation_cycles }}" class="btn btn-sm btn-outline-primary" data-role="agent-detail-manage-attestation">Циклы аттестации</a>
-            <a href="{{ manage_urls.skills }}" class="btn btn-sm btn-outline-secondary" data-role="agent-detail-manage-skills">Версии навыков</a>
-            {% if manage_urls.position %}
-            <a href="{{ manage_urls.position }}" class="btn btn-sm btn-outline-secondary" data-role="agent-detail-manage-position">Должность в админке</a>
-            {% endif %}
+            <a href="{{ manage_urls.skills }}" class="btn btn-sm btn-outline-secondary" data-role="agent-detail-manage-skills">Навыки и аттестация</a>
             <span class="text-muted">Автоматических выдач нет: каталог только читает реестр.</span>
         </div>
     </div>
@@ -138,7 +135,7 @@
             <span class="text-muted">Граф привязан, но должность не заведена в реестре БД — запуск отклонится с диагностикой.</span>
             {% endif %}
             {% else %}
-            <span class="text-muted" data-role="agent-detail-no-graph">Граф к должности не привязан. Привязка — в админке «Графы агентов» (поле «Должность института»); можно привязать граф, созданный из шаблона <code>institute:{{ position.code }}</code>.</span>
+            <span class="text-muted" data-role="agent-detail-no-graph">Граф к должности не привязан. Привязка — в разделе «Графы агентов» (поле «Должность института»); можно привязать граф, созданный из шаблона <code>institute:{{ position.code }}</code>.</span>
             {% endif %}
             <span class="text-muted">Навыки, лимиты и allowlist инструментов должности применяются в рантайме; пустой allowlist — доступ к инструментам закрыт.</span>
         </div>

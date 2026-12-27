@@ -138,7 +138,7 @@
                             </td>
                             <td class="small">
                                 {% if can_manage and row.active_grant %}
-                                    <a href="{% url 'admin:institute_skillgrant_change' row.active_grant.pk %}">переаттестация в админке</a>
+                                    <a href="{% url 'institute:skill_grant_list' %}?position={{ row.position_code|urlencode }}&amp;skill={{ row.skill_code|urlencode }}" data-role="coverage-grant-link">выдача и переаттестация</a>
                                 {% endif %}
                             </td>
                         </tr>
@@ -158,12 +158,11 @@
             <div>{{ management_hint }}</div>
             {% if can_manage %}
             <div class="mt-2 d-flex flex-wrap gap-2">
-                <a href="{{ manage_urls.grants }}" class="btn btn-sm btn-outline-primary">Владения навыками (SkillGrant)</a>
-                <a href="{{ manage_urls.attestation_cycles }}" class="btn btn-sm btn-outline-primary">Циклы аттестации</a>
-                <a href="{{ manage_urls.skills }}" class="btn btn-sm btn-outline-primary">Навыки (Skill)</a>
+                <a href="{{ manage_urls.grants }}" class="btn btn-sm btn-outline-primary" data-role="coverage-manage-grants">Выдачи навыков</a>
+                <a href="{{ manage_urls.skills }}" class="btn btn-sm btn-outline-primary" data-role="coverage-manage-skills">Навыки и аттестация</a>
             </div>
             {% else %}
-            <div class="text-muted mt-1">Ссылки на админку видны администратору института (staff с правом аттестации).</div>
+            <div class="text-muted mt-1">Управление выдачами и аттестацией видно администратору института (staff с правом аттестации).</div>
             {% endif %}
         </div>
     </div>

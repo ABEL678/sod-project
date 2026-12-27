@@ -251,6 +251,29 @@ def ensure_manage_attestation(user) -> None:
         )
 
 
+def can_manage_skill_registry(user) -> bool:
+    """Одобрение версий навыков, выдача/аттестация/приостановка/отзыв выдачи.
+
+    Тот же круг, что и у ссылок управления в карточке должности/покрытии:
+    staff (доступ в административный контур института) + право управления
+    аттестацией (admin/gip или superuser). Сервисы реестра проверяют
+    инварианты сами, но UI-маршруты закрыты этим предикатом (POST → 403).
+    """
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return False
+    return bool(
+        getattr(user, 'is_staff', False) and can_manage_attestation(user)
+    )
+
+
+def ensure_manage_skill_registry(user) -> None:
+    if not can_manage_skill_registry(user):
+        raise PermissionDenied(
+            'Управление выдачами и аттестацией навыков доступно только '
+            'администратору института (staff с правом аттестации).',
+        )
+
+
 def ensure_attestation_company_access(user, company_id) -> None:
     """Кадровое действие только в своей компании (superuser — любая)."""
     ensure_manage_attestation(user)

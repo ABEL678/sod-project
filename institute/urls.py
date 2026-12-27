@@ -7,7 +7,7 @@
 
 from django.urls import path
 
-from institute import views, views_agents, views_observability
+from institute import views, views_agents, views_grants, views_observability
 
 app_name = 'institute'
 
@@ -22,6 +22,28 @@ urlpatterns = [
     path(
         'agents/<str:code>/run/', views_agents.agent_position_launch,
         name='agent_launch',
+    ),
+    # Волна 5: выдачи и аттестация навыков — нативный интерфейс института
+    # (вместо Django-админки). Просмотр — как у панелей института, действия —
+    # staff + право управления аттестацией (POST+CSRF, доменные сервисы).
+    path('grants/', views_grants.skill_grant_list, name='skill_grant_list'),
+    path('grants/issue/', views_grants.grant_issue, name='grant_issue'),
+    path(
+        'grants/<int:pk>/attest/', views_grants.grant_attest,
+        name='grant_attest',
+    ),
+    path(
+        'grants/<int:pk>/suspend/', views_grants.grant_suspend,
+        name='grant_suspend',
+    ),
+    path(
+        'grants/<int:pk>/revoke/', views_grants.grant_revoke,
+        name='grant_revoke',
+    ),
+    path('skills/', views_grants.skill_list, name='skill_list'),
+    path(
+        'skills/<int:pk>/approve/', views_grants.skill_approve,
+        name='skill_approve',
     ),
     path(
         'observability/', views_observability.observability_dashboard,

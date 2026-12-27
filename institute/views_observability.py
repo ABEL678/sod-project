@@ -95,17 +95,20 @@ def observability_run_detail(request, pk: int):
 
 
 def _attestation_links(request) -> dict:
-    """Ссылки человеческого пути аттестации/переаттестации — только персоналу."""
+    """Ссылки на нативный интерфейс выдачи/аттестации — только администратору.
+
+    Право то же, что у ссылок в карточке должности: staff + право управления
+    аттестацией (``access.can_manage_skill_registry``); Django-админка для
+    выдачи/аттестации навыков больше не используется.
+    """
     user = request.user
-    if not (user.is_staff and access.can_manage_attestation(user)):
+    if not access.can_manage_skill_registry(user):
         return {'can_manage': False, 'manage_urls': {}}
     return {
         'can_manage': True,
         'manage_urls': {
-            'grants': reverse('admin:institute_skillgrant_changelist'),
-            'attestation_cycles': reverse(
-                'admin:institute_attestationcycle_changelist'),
-            'skills': reverse('admin:institute_skill_changelist'),
+            'grants': reverse('institute:skill_grant_list'),
+            'skills': reverse('institute:skill_list'),
         },
     }
 

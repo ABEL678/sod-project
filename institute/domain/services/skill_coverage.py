@@ -12,13 +12,19 @@
 ``missing`` — навыка нет в реестре БД (в матрице есть, в БД не заведён).
 
 Панель не пишет в БД и не аттестует: переаттестация — только человеческий
-путь (админка института, ссылки видны администратору).
+путь (интерфейс института «Выдачи навыков» / «Навыки и аттестация», ссылки
+видны администратору). Kept-должности прода хранятся с прод-кодами — слой
+алиасов ``position_aliases`` сопоставляет их с каноническими slug-ами v2.
 """
 
 from __future__ import annotations
 
 from institute.domain import agent_skills as matrix
 from institute.domain.models import Position, Skill, SkillGrant
+from institute.domain.position_aliases import (
+    canonical_position_code,
+    position_code_variants,
+)
 
 STATUS_LABELS = {
     'missing': 'нет в реестре (draft)',
@@ -33,14 +39,17 @@ FILTER_STATUSES = (
 STATUS_ORDER = ('active', 'approved', 'draft', 'retired', 'missing')
 MANAGEMENT_HINT = (
     'Аттестация, выдача и переаттестация — только человеком (И6): администратор '
-    'института в админке «Владения навыками» (SkillGrant) / «Циклы аттестации». '
+    'института в интерфейсе института — «Выдачи навыков» (SkillGrant) и '
+    '«Навыки и аттестация» (Skill). '
     'Автоматических подтверждений нет.'
 )
 
 
 def clean_filters(params) -> dict:
     params = params or {}
-    position = str(params.get('position') or '').strip()[:64]
+    position = canonical_position_code(
+        str(params.get('position') or '').strip()[:64],
+    )
     if position not in matrix.POSITION_BY_CODE:
         position = ''
     discipline = str(params.get('discipline') or '').strip().upper()
@@ -88,7 +97,7 @@ def _load_facts(skill_codes):
         .order_by('pk')
     ):
         grants_by_key.setdefault(
-            (grant.position.code, grant.skill.code), [],
+            (canonical_position_code(grant.position.code), grant.skill.code), [],
         ).append(grant)
     return latest, grants_by_key
 
@@ -97,10 +106,17 @@ def build_coverage(raw_filters=None) -> dict:
     """Строки покрытия, итоги и фильтры; ничего не пишет."""
     filters = clean_filters(raw_filters)
     latest, grants_by_key = _load_facts(matrix.SKILL_CODES)
-    positions = {
-        position.code: position
-        for position in Position.objects.filter(code__in=list(matrix.POSITION_CODES))
-    }
+    variant_to_canonical: dict[str, str] = {}
+    for code in matrix.POSITION_CODES:
+        for variant in position_code_variants(code):
+            variant_to_canonical.setdefault(variant, code)
+    positions: dict[str, Position] = {}
+    for position in Position.objects.filter(code__in=list(variant_to_canonical)):
+        canonical = variant_to_canonical.get(position.code)
+        if canonical is None:
+            continue
+        if canonical not in positions or position.code == canonical:
+            positions[canonical] = position
     rows = []
     all_counts = {key: 0 for key in STATUS_ORDER}
     for spec in matrix.SKILLS:

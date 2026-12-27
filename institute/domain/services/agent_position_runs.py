@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from institute.domain import agent_skills as matrix
+from institute.domain.position_aliases import canonical_position_code, find_position
 from institute.domain import access
 from institute.domain.models import Position, SkillGrant
 from institute.domain.services import agent_skills as adapter
@@ -64,8 +65,14 @@ def _no_skills_message(position, project, *, stage, disciplines, matrix_codes,
 
 def resolve_position_run_context(position, project, *, section_code=None,
                                  folder=None) -> dict:
-    """Резолв контекста запуска; без доступных навыков — :class:`PositionRunError`."""
-    spec = matrix.POSITION_BY_CODE.get(getattr(position, 'code', ''))
+    """Резолв контекста запуска; без доступных навыков — :class:`PositionRunError`.
+
+    Код должности принимается в любой форме: канонический slug v2 или
+    прод-код kept-должности (алиас ``position_aliases``); в контекст
+    попадает канонический код.
+    """
+    canonical_code = canonical_position_code(getattr(position, 'code', ''))
+    spec = matrix.POSITION_BY_CODE.get(canonical_code)
     if position is None or getattr(position, 'pk', None) is None:
         raise PositionRunError(
             'position_not_registered',
@@ -95,7 +102,7 @@ def resolve_position_run_context(position, project, *, section_code=None,
         )
     disciplines = list(matrix.resolve_project_disciplines(refs))
     matrix_codes = [
-        match.code for match in matrix.resolve_skills(position.code, stage, refs)
+        match.code for match in matrix.resolve_skills(canonical_code, stage, refs)
     ]
     grants = list(
         SkillGrant.objects.filter(
@@ -161,7 +168,7 @@ def resolve_position_run_context(position, project, *, section_code=None,
             'steps': steps,
         })
     return {
-        'position_code': position.code,
+        'position_code': canonical_code,
         'position_title': getattr(spec, 'title', None) or position.title,
         'stage': stage,
         'stage_label': matrix.STAGE_LABELS.get(stage, stage),
@@ -235,7 +242,7 @@ def launch_position_run(position_code, project_id, *, user, section_code=None,
     from agent_builder.services import runs as run_services
     from agent_builder.services.errors import RunServiceError
 
-    position = Position.objects.filter(code=str(position_code or '')).first()
+    position = find_position(position_code)
     if position is None:
         raise PositionRunError(
             'position_not_registered',

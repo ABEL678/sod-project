@@ -147,13 +147,14 @@ class SubnavFiveTabsTests(APITestBase):
         ('agent-builder-tab-graphs', 'agent_builder:graphs'),
         ('agent-builder-tab-runs', 'agent_builder:runs'),
         ('agent-builder-tab-institute-agents', 'institute:agent_catalog'),
+        ('agent-builder-tab-institute-grants', 'institute:skill_grant_list'),
         ('agent-builder-tab-findings', 'institute:review_list'),
         ('agent-builder-tab-observability', 'institute:observability_dashboard'),
     )
 
     def _assert_five_tabs(self, html):
         self.assertIn('data-role="agent-builder-subnav"', html)
-        self.assertEqual(_subnav(html).count('data-role="agent-builder-tab-'), 5)
+        self.assertEqual(_subnav(html).count('data-role="agent-builder-tab-'), 6)
         for role, url_name in self.EXPECTED:
             with self.subTest(tab=role):
                 attrs = _tab_attrs(html, role)

@@ -355,8 +355,11 @@ class CoveragePanelTests(PositionRunBase):
         resp = self.client.get(reverse('institute:skill_coverage'))
         self.assertEqual(resp.status_code, 200)
         html = resp.content.decode()
-        self.assertIn('Владения навыками (SkillGrant)', html)
-        self.assertIn('/admin/institute/skillgrant/', html)
+        # волна 5: управление выдачами/аттестацией — нативные страницы института
+        self.assertIn('Выдачи навыков', html)
+        self.assertIn(reverse('institute:skill_grant_list'), html)
+        self.assertIn(reverse('institute:skill_list'), html)
+        self.assertNotIn('/admin/institute/', html)
 
     def test_coverage_ui_no_company_403(self):
         user = make_user(f'w4-nocompany-{uuid.uuid4().hex[:8]}', None, None)

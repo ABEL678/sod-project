@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import uuid
 
+from urllib.parse import urlencode
+
 from django.http import Http404
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -20,7 +22,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from institute.domain import access
 from institute.domain import agent_skills as matrix
-from institute.domain.models import Position
+from institute.domain.position_aliases import find_position
 from institute.domain.services import agent_catalog
 from institute.domain.services import agent_position_runs as launch_service
 from institute.views import _gated
@@ -41,20 +43,25 @@ def _filter_choices() -> dict:
     }
 
 
-def _manage_links(request, position_pk=None) -> dict:
-    """Ссылки на существующие страницы выдачи/аттестации — только персоналу."""
-    user = request.user
-    if not (user.is_staff and access.can_manage_attestation(user)):
+def _manage_links(request, position_code=None) -> dict:
+    """Нативные страницы выдачи/аттестации института — только администратору.
+
+    Право то же, что и раньше у ссылок в карточке: staff + право управления
+    аттестацией (``access.can_manage_skill_registry``). Ведём на собственный
+    интерфейс института, а не в Django-админку.
+    """
+    if not access.can_manage_skill_registry(request.user):
         return {'can_manage': False, 'manage_urls': {}}
-    urls = {
-        'grants': reverse('admin:institute_skillgrant_changelist'),
-        'attestation_cycles': reverse('admin:institute_attestationcycle_changelist'),
-        'skills': reverse('admin:institute_skill_changelist'),
-        'graphs': reverse('admin:agent_builder_agentgraph_changelist'),
+    grants_url = reverse('institute:skill_grant_list')
+    if position_code:
+        grants_url = f'{grants_url}?{urlencode({"position": position_code})}'
+    return {
+        'can_manage': True,
+        'manage_urls': {
+            'grants': grants_url,
+            'skills': reverse('institute:skill_list'),
+        },
     }
-    if position_pk is not None:
-        urls['position'] = reverse('admin:institute_position_change', args=[position_pk])
-    return {'can_manage': True, 'manage_urls': urls}
 
 
 @_gated
@@ -83,7 +90,7 @@ def agent_catalog_detail(request, code: str):
         raise Http404('Должность института не найдена.')
     company = getattr(getattr(request.user, 'userprofile', None), 'company', None)
     position = (
-        Position.objects.filter(code=detail['position']['code']).first()
+        find_position(detail['position']['code'])
         if detail['position']['in_registry'] else None
     )
     bound = (
@@ -92,7 +99,7 @@ def agent_catalog_detail(request, code: str):
     )
     context = {
         **detail,
-        **_manage_links(request, detail['position_pk']),
+        **_manage_links(request, detail['position']['code']),
         'bound_graph': bound,
         'launch_url': reverse('institute:agent_launch', args=[code]),
     }

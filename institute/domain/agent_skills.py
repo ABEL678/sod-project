@@ -573,7 +573,12 @@ def resolve_skills(
     * ``granted_skill_codes`` — коды, реально выданные и аттестованные
       (активные выдачи). ``None`` — без фильтра по выдачам (матричный
       резолвер); пустое множество — ни одного навыка (допуск закрыт).
+    * должность принимается в любой форме кода: канонический slug v2 или
+      прод-код kept-должности (алиас ``position_aliases``).
     """
+    from institute.domain.position_aliases import canonical_position_code
+
+    position_code = canonical_position_code(position_code)
     stage_code = normalize_stage(stage)
     disciplines = set(resolve_project_disciplines(section_refs))
     granted = (

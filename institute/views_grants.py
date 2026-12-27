@@ -1,0 +1,454 @@
+"""Нативные страницы «Выдачи и аттестация навыков» института (волна 5).
+
+Управление выдачами и аттестацией навыков вынесено из Django-админки в
+собственный интерфейс СОД (Bootstrap, как страницы института):
+
+- ``GET /institute/grants/`` — список SkillGrant: фильтры (должность/код,
+  навык/код, статус, поиск), счётчики по статусам, пагинация; по умолчанию
+  показаны все статусы;
+- ``GET /institute/skills/`` — версии Skill (v2): код/дисциплина/стадия/
+  функция/версия/статус/владелец/eval_ref/активные выдачи, форма выдачи
+  навыка должности и «Одобрить версию» для черновиков;
+- ``POST /institute/skills/<pk>/approve/`` — ``registry.approve_skill``;
+- ``POST /institute/grants/issue/`` — ``registry.issue_grant`` (pending);
+- ``POST /institute/grants/<pk>/attest/`` — ``registry.attest_grant``;
+- ``POST /institute/grants/<pk>/suspend/`` — ``attestation_core.suspend_grant``;
+- ``POST /institute/grants/<pk>/revoke/`` — ``registry.revoke_grant``.
+
+Права: просмотр — как у панелей института (гейт ``AI_CHECKS_ENABLED`` →
+404, ``login_required`` → 302, ``ensure_panel_access`` → 403); действия —
+только ``access.can_manage_skill_registry`` (staff + право управления
+аттестацией), иначе POST → 403. Все записи идут через доменные сервисы:
+инварианты И6 и журнал аттестации сохраняются. После действия — PRG-редирект
+с сообщением (``django.contrib.messages``), исходные данные не теряются.
+"""
+
+from __future__ import annotations
+
+from urllib.parse import urlencode
+
+from django.contrib import messages
+from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
+from django.db.models import Count, Q
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+
+from institute.domain import access
+from institute.domain import agent_skills as matrix
+from institute.domain.models import (
+    GrantStatus,
+    Position,
+    Skill,
+    SkillGrant,
+    SkillStatus,
+)
+from institute.domain.position_aliases import position_code_variants
+from institute.domain.services import registry
+from institute.domain.services.attestation_core import suspend_grant
+from institute.domain.violations import InvariantViolation
+from institute.views import _gated
+
+__all__ = [
+    'skill_grant_list', 'skill_list', 'skill_approve', 'grant_issue',
+    'grant_attest', 'grant_suspend', 'grant_revoke',
+]
+
+GRANTS_PAGE_SIZE = 25
+SKILLS_PAGE_SIZE = 25
+
+_GRANT_STATUS_VALUES = {value for value, _ in GrantStatus.choices}
+_SKILL_STATUS_VALUES = {value for value, _ in SkillStatus.choices}
+_MANAGE_ERRORS = (ValidationError, ValueError, InvariantViolation)
+
+
+def _actor(user) -> str:
+    """Человек-актор для granted_by/attested_by/revoked_by."""
+    full_name = (user.get_full_name() or '').strip()
+    return full_name or user.get_username()
+
+
+def _error_text(exc: Exception) -> str:
+    if isinstance(exc, ValidationError):
+        return '; '.join(str(item) for item in exc.messages)
+    return str(exc)
+
+
+def _post_int(request, name: str) -> int | None:
+    try:
+        return int((request.POST.get(name) or '').strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _clean_grant_filters(params) -> dict:
+    return {
+        'position': (params.get('position') or '').strip()[:120],
+        'skill': (params.get('skill') or '').strip()[:120],
+        'status': (
+            (params.get('status') or '').strip()
+            if (params.get('status') or '').strip() in _GRANT_STATUS_VALUES
+            else ''
+        ),
+        'q': (params.get('q') or '').strip()[:200],
+    }
+
+
+def _clean_skill_filters(params) -> dict:
+    stage = (params.get('stage') or '').strip()
+    function = (params.get('function') or '').strip()
+    return {
+        'q': (params.get('q') or '').strip()[:200],
+        'status': (
+            (params.get('status') or '').strip()
+            if (params.get('status') or '').strip() in _SKILL_STATUS_VALUES
+            else ''
+        ),
+        'discipline': (params.get('discipline') or '').strip()[:40],
+        'stage': stage if stage in matrix.STAGES else '',
+        'function': function if function in matrix.FUNCTION_TITLES else '',
+    }
+
+
+def _page_prefix(filters: dict) -> str:
+    query = urlencode({key: value for key, value in filters.items() if value})
+    return f'?{query}&' if query else '?'
+
+
+def _grant_list_url(*, position: str = '', skill: str = '') -> str:
+    base = reverse('institute:skill_grant_list')
+    query = urlencode({
+        key: value for key, value in {'position': position, 'skill': skill}.items()
+        if value
+    })
+    return f'{base}?{query}' if query else base
+
+
+def _grant_counts() -> list[dict]:
+    raw = {
+        row['status']: row['n']
+        for row in SkillGrant.objects.values('status').annotate(n=Count('id'))
+    }
+    return [
+        {'code': code, 'label': label, 'count': raw.get(code, 0)}
+        for code, label in GrantStatus.choices
+    ]
+
+
+def _skill_counts() -> dict:
+    raw = {
+        row['status']: row['n']
+        for row in Skill.objects.values('status').annotate(n=Count('id'))
+    }
+    return {code: raw.get(code, 0) for code in _SKILL_STATUS_VALUES}
+
+
+# --------------------------------------------------------------------------
+# GET: списки
+# --------------------------------------------------------------------------
+
+@_gated
+@require_GET
+def skill_grant_list(request):
+    """``GET /institute/grants/`` — выдачи навыков (все статусы по умолчанию)."""
+    access.ensure_panel_access(request.user)
+    filters = _clean_grant_filters(request.GET)
+    qs = SkillGrant.objects.select_related('position', 'skill')
+    if filters['position']:
+        codes = position_code_variants(filters['position'])
+        condition = (
+            Q(position__code__icontains=filters['position'])
+            | Q(position__title__icontains=filters['position'])
+        )
+        if codes:
+            condition |= Q(position__code__in=codes)
+        qs = qs.filter(condition)
+    if filters['skill']:
+        qs = qs.filter(
+            Q(skill__code__icontains=filters['skill'])
+            | Q(skill__title__icontains=filters['skill'])
+        )
+    if filters['status']:
+        qs = qs.filter(status=filters['status'])
+    if filters['q']:
+        query = filters['q']
+        qs = qs.filter(
+            Q(position__code__icontains=query)
+            | Q(position__title__icontains=query)
+            | Q(skill__code__icontains=query)
+            | Q(skill__title__icontains=query)
+            | Q(granted_by__icontains=query)
+            | Q(attested_by__icontains=query)
+            | Q(attestation_ref__icontains=query)
+            | Q(eval_ref__icontains=query)
+        )
+    qs = qs.order_by('-granted_at', '-pk')
+    page_obj = Paginator(qs, GRANTS_PAGE_SIZE).get_page(request.GET.get('page'))
+    status_counts = _grant_counts()
+    context = {
+        'page_obj': page_obj,
+        'grants': page_obj.object_list,
+        'total_count': page_obj.paginator.count,
+        'filters': filters,
+        'page_prefix': _page_prefix(filters),
+        'status_choices': list(GrantStatus.choices),
+        'status_counts': status_counts,
+        'grants_total': sum(item['count'] for item in status_counts),
+        'has_filters': any(filters.values()),
+        'can_manage': access.can_manage_skill_registry(request.user),
+        'skill_list_url': reverse('institute:skill_list'),
+    }
+    return render(request, 'institute/skill_grant_list.html', context)
+
+
+@_gated
+@require_GET
+def skill_list(request):
+    """``GET /institute/skills/`` — версии навыков и формы действий администратора."""
+    access.ensure_panel_access(request.user)
+    filters = _clean_skill_filters(request.GET)
+    qs = Skill.objects.annotate(
+        active_grants=Count(
+            'grants', filter=Q(grants__status=GrantStatus.ACTIVE), distinct=True,
+        ),
+        pending_grants=Count(
+            'grants', filter=Q(grants__status=GrantStatus.PENDING), distinct=True,
+        ),
+    )
+    if filters['q']:
+        query = filters['q']
+        qs = qs.filter(
+            Q(code__icontains=query) | Q(title__icontains=query)
+            | Q(owner__icontains=query) | Q(eval_ref__icontains=query)
+        )
+    if filters['status']:
+        qs = qs.filter(status=filters['status'])
+    if filters['discipline'] or filters['stage'] or filters['function']:
+        allowed_codes = [
+            spec.code for spec in matrix.SKILLS
+            if (not filters['discipline'] or spec.discipline == filters['discipline'])
+            and (not filters['stage'] or spec.stage == filters['stage'])
+            and (not filters['function'] or spec.function == filters['function'])
+        ]
+        qs = qs.filter(code__in=allowed_codes) if allowed_codes else qs.none()
+    qs = qs.order_by('code', '-version', '-pk')
+    page_obj = Paginator(qs, SKILLS_PAGE_SIZE).get_page(request.GET.get('page'))
+    rows = []
+    for skill in page_obj.object_list:
+        spec = matrix.SKILL_BY_CODE.get(skill.code)
+        rows.append({
+            'skill': skill,
+            'in_matrix': spec is not None,
+            'discipline': spec.discipline if spec else '',
+            'stage_label': matrix.STAGE_LABELS.get(spec.stage, '') if spec else '',
+            'function_title': (
+                matrix.FUNCTION_TITLES.get(spec.function, '') if spec else ''
+            ),
+            'grants_url': _grant_list_url(skill=skill.code),
+        })
+    can_manage = access.can_manage_skill_registry(request.user)
+    approved_skills = (
+        Skill.objects.filter(status=SkillStatus.APPROVED)
+        .order_by('code', '-version', '-pk')
+        if can_manage else Skill.objects.none()
+    )
+    positions = (
+        Position.objects.order_by('code', 'pk') if can_manage
+        else Position.objects.none()
+    )
+    context = {
+        'page_obj': page_obj,
+        'rows': rows,
+        'total_count': page_obj.paginator.count,
+        'filters': filters,
+        'page_prefix': _page_prefix(filters),
+        'has_filters': any(filters.values()),
+        'status_choices': list(SkillStatus.choices),
+        'skill_status_counts': _skill_counts(),
+        'skills_total': Skill.objects.count(),
+        'discipline_choices': [
+            {'code': item.code, 'title': item.title} for item in matrix.DISCIPLINES
+        ],
+        'stage_choices': [
+            {'code': code, 'label': matrix.STAGE_LABELS[code]}
+            for code in matrix.STAGES
+        ],
+        'function_choices': [
+            {'code': code, 'title': title}
+            for code, title in matrix.FUNCTION_TITLES.items()
+        ],
+        'can_manage': can_manage,
+        'approved_skills': approved_skills,
+        'positions': positions,
+        'skills_url': reverse('institute:skill_list'),
+        'grants_url': reverse('institute:skill_grant_list'),
+    }
+    return render(request, 'institute/skill_list.html', context)
+
+
+# --------------------------------------------------------------------------
+# POST: действия администратора института (staff + право аттестации)
+# --------------------------------------------------------------------------
+
+@_gated
+@require_POST
+def skill_approve(request, pk: int):
+    """«Одобрить версию»: draft → approved через ``registry.approve_skill``."""
+    access.ensure_panel_access(request.user)
+    access.ensure_manage_skill_registry(request.user)
+    skill = get_object_or_404(Skill, pk=pk)
+    eval_ref = (request.POST.get('eval_ref') or '').strip()[:255]
+    try:
+        if skill.status != SkillStatus.DRAFT:
+            raise ValidationError('Утвердить можно только черновик версии навыка.')
+        registry.approve_skill(skill, eval_ref=eval_ref or None)
+    except _MANAGE_ERRORS as exc:
+        messages.error(
+            request,
+            f'Не удалось одобрить версию {skill.code} v{skill.version}: '
+            f'{_error_text(exc)}',
+        )
+    else:
+        messages.success(
+            request,
+            f'Версия навыка {skill.code} v{skill.version} утверждена '
+            f'(eval_ref: {skill.eval_ref or "—"}).',
+        )
+    return redirect(f'{reverse("institute:skill_list")}?{urlencode({"q": skill.code})}')
+
+
+@_gated
+@require_POST
+def grant_issue(request):
+    """«Выдать навык должности»: ``registry.issue_grant`` (pending)."""
+    access.ensure_panel_access(request.user)
+    access.ensure_manage_skill_registry(request.user)
+    position_id = _post_int(request, 'position')
+    skill_id = _post_int(request, 'skill')
+    owner = (request.POST.get('owner') or '').strip()[:255]
+    position = Position.objects.filter(pk=position_id).first() if position_id else None
+    skill = Skill.objects.filter(pk=skill_id).first() if skill_id else None
+    try:
+        if position is None:
+            raise ValidationError('Выберите должность из реестра (Position).')
+        if skill is None:
+            raise ValidationError('Выберите версию навыка (Skill).')
+        grant = registry.issue_grant(
+            position=position,
+            skill=skill,
+            granted_by=_actor(request.user),
+            owner=owner,
+        )
+    except _MANAGE_ERRORS as exc:
+        messages.error(request, f'Не удалось выдать навык: {_error_text(exc)}')
+        url = _grant_list_url(
+            position=position.code if position else '',
+            skill=skill.code if skill else '',
+        )
+    else:
+        messages.success(
+            request,
+            f'Навык {grant.skill.code} v{grant.skill.version} выдан должности '
+            f'{grant.position.code} — выдача #{grant.pk} в статусе pending '
+            '(допуск закрыт до аттестации).',
+        )
+        url = _grant_list_url(position=grant.position.code, skill=grant.skill.code)
+    return redirect(url)
+
+
+@_gated
+@require_POST
+def grant_attest(request, pk: int):
+    """«Аттестовать выдачу»: pending → active через ``registry.attest_grant``."""
+    access.ensure_panel_access(request.user)
+    access.ensure_manage_skill_registry(request.user)
+    grant = get_object_or_404(
+        SkillGrant.objects.select_related('position', 'skill'), pk=pk,
+    )
+    actor = _actor(request.user)
+    attestation_ref = (request.POST.get('attestation_ref') or '').strip()[:255]
+    eval_ref = (request.POST.get('eval_ref') or '').strip()[:255] or None
+    try:
+        if not attestation_ref:
+            attestation_ref = (
+                f'ui-attestation:{request.user.get_username()}:'
+                f'{timezone.localdate():%Y-%m-%d}'
+            )[:255]
+        registry.attest_grant(
+            grant,
+            attested_by=actor,
+            attestation_ref=attestation_ref,
+            eval_ref=eval_ref,
+        )
+    except _MANAGE_ERRORS as exc:
+        messages.error(
+            request,
+            f'Не удалось аттестовать выдачу #{grant.pk}: {_error_text(exc)}',
+        )
+    else:
+        grant.refresh_from_db()
+        messages.success(
+            request,
+            f'Выдача #{grant.pk} ({grant.skill.code} v{grant.skill.version} → '
+            f'{grant.position.code}) аттестована: статус active, '
+            f'протокол {grant.attestation_ref}.',
+        )
+    return redirect(_grant_list_url(position=grant.position.code, skill=grant.skill.code))
+
+
+@_gated
+@require_POST
+def grant_suspend(request, pk: int):
+    """«Приостановить выдачу»: active → suspended (нужна новая аттестация)."""
+    access.ensure_panel_access(request.user)
+    access.ensure_manage_skill_registry(request.user)
+    grant = get_object_or_404(
+        SkillGrant.objects.select_related('position', 'skill'), pk=pk,
+    )
+    reason = (request.POST.get('reason') or '').strip()[:500]
+    try:
+        if grant.status != GrantStatus.ACTIVE:
+            raise ValidationError('Приостановить можно только активную (active) выдачу.')
+        if not reason:
+            raise ValidationError('Укажите причину приостановки.')
+        suspend_grant(grant, reason=reason, actor=request.user)
+    except _MANAGE_ERRORS as exc:
+        messages.error(
+            request,
+            f'Не удалось приостановить выдачу #{grant.pk}: {_error_text(exc)}',
+        )
+    else:
+        messages.success(
+            request,
+            f'Выдача #{grant.pk} ({grant.skill.code} v{grant.skill.version} → '
+            f'{grant.position.code}) приостановлена: нужна новая аттестация.',
+        )
+    return redirect(_grant_list_url(position=grant.position.code, skill=grant.skill.code))
+
+
+@_gated
+@require_POST
+def grant_revoke(request, pk: int):
+    """«Отозвать выдачу»: pending/active/suspended → revoked."""
+    access.ensure_panel_access(request.user)
+    access.ensure_manage_skill_registry(request.user)
+    grant = get_object_or_404(
+        SkillGrant.objects.select_related('position', 'skill'), pk=pk,
+    )
+    reason = (request.POST.get('reason') or '').strip()[:500]
+    try:
+        registry.revoke_grant(grant, by=_actor(request.user), reason=reason)
+    except _MANAGE_ERRORS as exc:
+        messages.error(
+            request,
+            f'Не удалось отозвать выдачу #{grant.pk}: {_error_text(exc)}',
+        )
+    else:
+        messages.success(
+            request,
+            f'Выдача #{grant.pk} ({grant.skill.code} v{grant.skill.version} → '
+            f'{grant.position.code}) отозвана.',
+        )
+    return redirect(_grant_list_url(position=grant.position.code, skill=grant.skill.code))

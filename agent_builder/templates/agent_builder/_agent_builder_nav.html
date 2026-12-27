@@ -33,6 +33,11 @@ superuser).
          data-role="agent-builder-tab-institute-agents"
          href="{% url 'institute:agent_catalog' %}"{% if rm.namespace == 'institute' and rm.url_name == 'agent_catalog' or rm.namespace == 'institute' and rm.url_name == 'agent_detail' %} aria-current="page"{% endif %}>Агенты института</a>
     </li>
+    <li class="nav-item">
+      <a class="nav-link{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' or rm.namespace == 'institute' and rm.url_name == 'skill_list' %} active{% endif %}"
+         data-role="agent-builder-tab-institute-grants"
+         href="{% url 'institute:skill_grant_list' %}"{% if rm.namespace == 'institute' and rm.url_name == 'skill_grant_list' or rm.namespace == 'institute' and rm.url_name == 'skill_list' %} aria-current="page"{% endif %}>Выдачи навыков</a>
+    </li>
     {% endif %}
     {% if ai_checks_enabled %}
     <li class="nav-item">

@@ -405,12 +405,15 @@ class AgentDetailTests(AgentCatalogBase):
         self.login(staff)
         html = self.client.get(self.detail_url('architect')).content.decode('utf-8')
         self.assertIn('data-role="agent-detail-manage"', html)
-        self.assertIn(reverse('admin:institute_skillgrant_changelist'), html)
-        self.assertIn(reverse('admin:institute_attestationcycle_changelist'), html)
-        self.assertIn(reverse('admin:institute_position_change', args=[self.position.pk]), html)
+        # волна 5: ссылки ведут в нативный интерфейс института, не в админку
+        self.assertIn(reverse('institute:skill_grant_list'), html)
+        self.assertIn(reverse('institute:skill_list'), html)
+        self.assertNotIn('/admin/institute/', html)
+        self.assertNotIn(reverse('admin:institute_skillgrant_changelist'), html)
         # и на карточке без должности в БД — ссылки на выдачи/аттестацию есть
         html = self.client.get(self.detail_url('technologist')).content.decode('utf-8')
-        self.assertIn(reverse('admin:institute_skillgrant_changelist'), html)
+        self.assertIn(reverse('institute:skill_grant_list'), html)
+        self.assertNotIn('/admin/institute/', html)
 
     def test_staff_without_attestation_role_does_not_see_manage_links(self):
         staff = User.objects.get(pk=self.viewer.pk)
@@ -420,6 +423,9 @@ class AgentDetailTests(AgentCatalogBase):
         html = self.client.get(self.detail_url('architect')).content.decode('utf-8')
         self.assertNotIn('data-role="agent-detail-manage"', html)
         self.assertNotIn(reverse('admin:institute_skillgrant_changelist'), html)
+        # вкладка навигации «Выдачи навыков» — просмотр доступен панели,
+        # но ссылки управления в карточке скрыты
+        self.assertNotIn('data-role="agent-detail-manage-grants"', html)
 
 
 @override_settings(AI_CHECKS_ENABLED=True)

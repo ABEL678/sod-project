@@ -1,0 +1,231 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+«Навыки и аттестация» — нативный интерфейс института (волна 5): версии Skill
+(код, дисциплина/стадия/функция из матрицы v2, версия, статус, владелец,
+eval_ref, активные выдачи), фильтры и действия администратора института
+(staff + право управления аттестацией): «Одобрить версию» (registry.approve_skill)
+и «Выдать навык должности» (registry.issue_grant, статус pending). Аттестация,
+приостановка и отзыв выдачи — на странице «Выдачи навыков». Только POST+CSRF.
+{% endcomment %}
+{% block title %}Навыки и аттестация — Институт — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Навыки и аттестация" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0" data-role="skill-list-title">Навыки и аттестация</h1>
+            <div class="small text-muted">
+                Версии навыков реестра (Skill): утверждение черновиков и выдача навыка должности.
+                Одобрение и выдача — только человеком (И6); допуск к работе открывает аттестация выдачи.
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{ grants_url }}" class="btn btn-sm btn-outline-primary" data-role="skill-list-grants-link">Выдачи навыков</a>
+            <a href="{% url 'institute:skill_coverage' %}" class="btn btn-sm btn-outline-secondary">Покрытие навыков</a>
+            <a href="{% url 'institute:agent_catalog' %}" class="btn btn-sm btn-outline-secondary">Агенты института</a>
+        </div>
+    </div>
+
+    {% if messages %}
+    <div class="mb-3">
+        {% for message in messages %}
+        <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} py-2 mb-2" data-role="flash-message">{{ message }}</div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="row g-2 mb-3" data-role="skill-status-counters">
+        <div class="col-6 col-md-3">
+            <div class="card shadow-sm h-100"><div class="card-body py-2">
+                <div class="small text-muted">Всего версий навыков</div>
+                <div class="h5 mb-0 cde-tnum" data-role="skill-total-count">{{ skills_total }}</div>
+            </div></div>
+        </div>
+        {% for code, label in status_choices %}
+        <div class="col-6 col-md-3">
+            <div class="card shadow-sm h-100"><div class="card-body py-2">
+                <div class="small text-muted">{{ label }}</div>
+                <div class="h5 mb-0 cde-tnum" data-role="skill-status-count" data-status="{{ code }}">{% for k, v in skill_status_counts.items %}{% if k == code %}{{ v }}{% endif %}{% endfor %}</div>
+            </div></div>
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if can_manage %}
+    <div class="card shadow-sm mb-3" data-role="grant-issue-card">
+        <div class="card-header fw-semibold">Выдать навык должности</div>
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="post"
+              action="{% url 'institute:grant_issue' %}" data-role="grant-issue-form">
+            {% csrf_token %}
+            <div class="filter-field">
+                <label class="form-label small" for="issuePosition">Должность (Position)</label>
+                <select class="form-select form-select-sm" id="issuePosition" name="position" required>
+                    <option value="">— выберите должность —</option>
+                    {% for position in positions %}
+                    <option value="{{ position.pk }}">{{ position.code }} — {{ position.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="issueSkill">Навык (утверждённая версия)</label>
+                <select class="form-select form-select-sm" id="issueSkill" name="skill" required>
+                    <option value="">— выберите навык —</option>
+                    {% for skill in approved_skills %}
+                    <option value="{{ skill.pk }}">{{ skill.code }} v{{ skill.version }} — {{ skill.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="issueOwner">Владелец выдачи (необязательно)</label>
+                <input class="form-control form-control-sm" id="issueOwner" name="owner" maxlength="255"
+                       placeholder="по умолчанию — кто выдал">
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary">Выдать навык (pending)</button>
+            <div class="small text-muted w-100">
+                Выдача создаётся в статусе pending — допуск закрыт до аттестации на странице «Выдачи навыков».
+                Открытая выдача возможна только на утверждённую версию с eval_ref (И6).
+            </div>
+        </form>
+    </div>
+    {% endif %}
+
+    <div class="card shadow-sm mb-3">
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get"
+              action="{% url 'institute:skill_list' %}" data-role="skill-filters">
+            <div class="filter-field">
+                <label class="form-label small" for="skillQ">Поиск</label>
+                <input class="form-control form-control-sm" id="skillQ" name="q" value="{{ filters.q }}"
+                       placeholder="код, название, владелец, eval_ref">
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="skillStatus">Статус версии</label>
+                <select class="form-select form-select-sm" id="skillStatus" name="status">
+                    <option value="">Все статусы</option>
+                    {% for code, label in status_choices %}
+                    <option value="{{ code }}"{% if filters.status == code %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="skillDiscipline">Дисциплина</label>
+                <select class="form-select form-select-sm" id="skillDiscipline" name="discipline">
+                    <option value="">Все дисциплины</option>
+                    {% for item in discipline_choices %}
+                    <option value="{{ item.code }}"{% if filters.discipline == item.code %} selected{% endif %}>{{ item.code }} — {{ item.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="skillStage">Стадия</label>
+                <select class="form-select form-select-sm" id="skillStage" name="stage">
+                    <option value="">Все стадии</option>
+                    {% for item in stage_choices %}
+                    <option value="{{ item.code }}"{% if filters.stage == item.code %} selected{% endif %}>{{ item.label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="skillFunction">Функция</label>
+                <select class="form-select form-select-sm" id="skillFunction" name="function">
+                    <option value="">Все функции</option>
+                    {% for item in function_choices %}
+                    <option value="{{ item.code }}"{% if filters.function == item.code %} selected{% endif %}>{{ item.title }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary">Применить</button>
+            {% if has_filters %}<a href="{{ skills_url }}" class="btn btn-sm btn-outline-secondary">Сбросить</a>{% endif %}
+        </form>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold d-flex flex-wrap justify-content-between gap-2">
+            <span>Версии навыков</span>
+            <span class="small text-muted fw-normal">Найдено: {{ total_count }} из {{ skills_total }}</span>
+        </div>
+        {% if rows %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0" data-role="skill-table">
+                <thead class="table-light">
+                    <tr>
+                        <th>Код</th>
+                        <th>Название</th>
+                        <th>Дисциплина</th>
+                        <th>Стадия</th>
+                        <th>Функция</th>
+                        <th>Версия</th>
+                        <th>Статус</th>
+                        <th>Владелец</th>
+                        <th>eval_ref</th>
+                        <th>Выдачи</th>
+                        <th>Действия</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for row in rows %}
+                    <tr data-role="skill-row" data-skill-code="{{ row.skill.code }}" data-skill-status="{{ row.skill.status }}">
+                        <td><code>{{ row.skill.code }}</code></td>
+                        <td>{{ row.skill.title }}</td>
+                        <td>{% if row.discipline %}{{ row.discipline }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                        <td>{% if row.stage_label %}{{ row.stage_label }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                        <td>{% if row.function_title %}{{ row.function_title }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                        <td class="cde-tnum">v{{ row.skill.version }}</td>
+                        <td>
+                            {% if row.skill.status == 'approved' %}<span class="badge text-bg-success">{{ row.skill.get_status_display }}</span>
+                            {% elif row.skill.status == 'draft' %}<span class="badge text-bg-warning">{{ row.skill.get_status_display }}</span>
+                            {% else %}<span class="badge text-bg-secondary">{{ row.skill.get_status_display }}</span>{% endif %}
+                        </td>
+                        <td class="small">{{ row.skill.owner|default:"—" }}</td>
+                        <td class="small">{{ row.skill.eval_ref|default:"—" }}</td>
+                        <td class="small">
+                            активных: <span data-role="skill-active-grants">{{ row.skill.active_grants }}</span>
+                            · pending: {{ row.skill.pending_grants }}
+                            {% if row.skill.active_grants or row.skill.pending_grants %}
+                            <div><a href="{{ row.grants_url }}" data-role="skill-grants-link">выдачи навыка</a></div>
+                            {% endif %}
+                        </td>
+                        <td class="small" data-role="skill-actions">
+                            {% if can_manage and row.skill.status == 'draft' %}
+                            <form method="post" action="{% url 'institute:skill_approve' row.skill.pk %}"
+                                  class="d-flex flex-wrap gap-1 align-items-center" data-role="skill-approve-form">
+                                {% csrf_token %}
+                                <input class="form-control form-control-sm" name="eval_ref" placeholder="eval_ref (обязателен для утверждения)"
+                                       value="{{ row.skill.eval_ref }}" aria-label="eval_ref для {{ row.skill.code }} v{{ row.skill.version }}">
+                                <button type="submit" class="btn btn-sm btn-success">Одобрить версию</button>
+                            </form>
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3" data-role="skill-empty">По выбранным фильтрам версий навыков нет.</div>
+        {% endif %}
+    </div>
+
+    {% if page_obj.has_other_pages %}
+    <nav aria-label="Страницы навыков" data-role="skill-pagination">
+        <ul class="pagination pagination-sm">
+            {% if page_obj.has_previous %}
+            <li class="page-item"><a class="page-link" href="{{ page_prefix }}page={{ page_obj.previous_page_number }}">← Назад</a></li>
+            {% endif %}
+            <li class="page-item disabled"><span class="page-link">Стр. {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}</span></li>
+            {% if page_obj.has_next %}
+            <li class="page-item"><a class="page-link" href="{{ page_prefix }}page={{ page_obj.next_page_number }}">Вперёд →</a></li>
+            {% endif %}
+        </ul>
+    </nav>
+    {% endif %}
+
+    {% if not can_manage %}
+    <div class="small text-muted" data-role="skill-readonly-note">
+        Одобрение версий и выдача навыков доступны администратору института — staff с правом управления аттестацией (роль admin/gip или superuser).
+    </div>
+    {% endif %}
+</main>
+{% endblock %}

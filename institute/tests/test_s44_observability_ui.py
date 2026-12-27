@@ -359,6 +359,7 @@ class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
         'agent-builder-tab-graphs',
         'agent-builder-tab-runs',
         'agent-builder-tab-institute-agents',
+        'agent-builder-tab-institute-grants',
         'agent-builder-tab-findings',
         'agent-builder-tab-observability',
     )
@@ -371,7 +372,7 @@ class AgentBuilderSubnavOnInstituteTests(ObservabilityBase):
     def _assert_tabs_and_active(self, resp, active_role):
         self.assertEqual(resp.status_code, 200)
         nav = self._nav(resp)
-        self.assertEqual(nav.count('data-role="agent-builder-tab-'), 5)
+        self.assertEqual(nav.count('data-role="agent-builder-tab-'), 6)
         for role in self.TABS:
             with self.subTest(tab=role):
                 marker = nav.index(f'data-role="{role}"')

@@ -16,6 +16,7 @@ from institute.domain import agent_registry
 from institute.domain import agent_skills as matrix
 from institute.domain import agent_tools
 from institute.domain.models import Position, Skill, SkillGrant
+from institute.domain.position_aliases import find_position, position_code_variants
 
 ORIGIN_LABELS = {
     matrix.POSITION_KEPT: 'сохранена',
@@ -76,11 +77,32 @@ def _title_matches(spec: matrix.PositionSpec, query: str) -> bool:
 
 
 def _registry_positions(codes) -> dict[str, Position]:
-    """Должности реестра БД по каноническим кодам (отсутствующие не выдумываются)."""
-    return {
+    """Должности реестра БД по каноническим кодам (отсутствующие не выдумываются).
+
+    Kept-должности прода хранятся с прод-кодами (алиасы v2 slug → прод-код):
+    должность находится по любой форме кода, ключ результата — канонический
+    slug. Если в БД есть и канонический код, и прод-алиас, предпочтение —
+    каноническому (собственная должность v2).
+    """
+    by_code: dict[str, Position] = {
         position.code: position
-        for position in Position.objects.filter(code__in=list(codes))
+        for position in Position.objects.filter(
+            code__in=[
+                variant for code in codes for variant in position_code_variants(code)
+            ],
+        )
     }
+    found: dict[str, Position] = {}
+    for code in codes:
+        position = by_code.get(code)
+        if position is None:
+            for variant in position_code_variants(code):
+                position = by_code.get(variant)
+                if position is not None:
+                    break
+        if position is not None:
+            found[code] = position
+    return found
 
 
 def build_catalog(filters: dict | None = None) -> dict:
@@ -210,7 +232,7 @@ def build_detail(position_code: str) -> dict | None:
         return None
     skills = SKILLS_BY_POSITION[spec.code]
     codes = [skill.code for skill in skills]
-    position = Position.objects.filter(code=spec.code).first()
+    position = find_position(spec.code)
     latest: dict[str, Skill] = {}
     if codes:
         for skill in Skill.objects.filter(code__in=codes).order_by('code', '-version'):

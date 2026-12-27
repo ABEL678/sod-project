@@ -1,0 +1,214 @@
+{% extends 'storage/base.html' %}
+{% comment %}
+«Выдачи навыков» — нативный интерфейс института (волна 5): список SkillGrant
+со всеми статусами по умолчанию, фильтры «должность/код × навык/код × статус ×
+поиск», счётчики по статусам, пагинация. Действия администратора института
+(staff + право управления аттестацией): аттестация pending-выдачи, приостановка
+active-выдачи, отзыв pending/active/suspended — POST+CSRF в доменные сервисы
+(registry / attestation_core). Django-админка для этого не используется.
+{% endcomment %}
+{% block title %}Выдачи навыков — Институт — Stream-CAD{% endblock %}
+{% block topbar %}
+    {% include 'storage/_topbar.html' with topbar_title="Выдачи навыков" %}
+{% endblock %}
+{% block content %}
+<main class="container-fluid px-3 py-3 pb-5">
+    {% include 'agent_builder/_agent_builder_nav.html' %}
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div>
+            <h1 class="h4 mb-0" data-role="grant-list-title">Выдачи и аттестация навыков</h1>
+            <div class="small text-muted">
+                Реестр SkillGrant: кто и когда выдал/аттестовал навык, протокол аттестации и eval_ref.
+                Показаны все статусы; выдача создаётся человеком и открывает допуск только после аттестации (И6).
+            </div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <a href="{{ skill_list_url }}" class="btn btn-sm btn-outline-primary" data-role="grant-list-skills-link">Навыки и одобрение версий</a>
+            <a href="{% url 'institute:observability_dashboard' %}" class="btn btn-sm btn-outline-secondary">Сводка</a>
+            <a href="{% url 'institute:skill_coverage' %}" class="btn btn-sm btn-outline-secondary">Покрытие навыков</a>
+            <a href="{% url 'institute:agent_catalog' %}" class="btn btn-sm btn-outline-secondary">Агенты института</a>
+        </div>
+    </div>
+
+    {% if messages %}
+    <div class="mb-3">
+        {% for message in messages %}
+        <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} py-2 mb-2" data-role="flash-message">{{ message }}</div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="row g-2 mb-3" data-role="grant-status-counters">
+        {% for item in status_counts %}
+        <div class="col-6 col-md-4 col-xl-2">
+            <div class="card shadow-sm h-100">
+                <div class="card-body py-2">
+                    <div class="small text-muted">{{ item.label }}</div>
+                    <div class="h5 mb-0 cde-tnum" data-role="grant-status-count" data-status="{{ item.code }}">{{ item.count }}</div>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <form class="card-body py-2 d-flex flex-wrap align-items-end gap-2" method="get"
+              action="{% url 'institute:skill_grant_list' %}" data-role="grant-filters">
+            <div class="filter-field">
+                <label class="form-label small" for="grantPosition">Должность (код или название)</label>
+                <input class="form-control form-control-sm" id="grantPosition" name="position"
+                       value="{{ filters.position }}" placeholder="architect / АР-АРХ-01">
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="grantSkill">Навык (код или название)</label>
+                <input class="form-control form-control-sm" id="grantSkill" name="skill"
+                       value="{{ filters.skill }}" placeholder="код навыка">
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="grantStatus">Статус выдачи</label>
+                <select class="form-select form-select-sm" id="grantStatus" name="status">
+                    <option value="">Все статусы</option>
+                    {% for code, label in status_choices %}
+                    <option value="{{ code }}"{% if filters.status == code %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label class="form-label small" for="grantQ">Поиск</label>
+                <input class="form-control form-control-sm" id="grantQ" name="q"
+                       value="{{ filters.q }}" placeholder="кто выдал/аттестовал, протокол, eval_ref">
+            </div>
+            <button type="submit" class="btn btn-sm btn-primary">Применить</button>
+            {% if has_filters %}<a href="{% url 'institute:skill_grant_list' %}" class="btn btn-sm btn-outline-secondary">Сбросить</a>{% endif %}
+        </form>
+    </div>
+
+    <div class="card shadow-sm mb-3">
+        <div class="card-header fw-semibold d-flex flex-wrap justify-content-between gap-2">
+            <span>Выдачи навыков</span>
+            <span class="small text-muted fw-normal">Найдено: {{ total_count }} из {{ grants_total }}</span>
+        </div>
+        {% if grants %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0" data-role="grant-table">
+                <thead class="table-light">
+                    <tr>
+                        <th>#</th>
+                        <th>Должность</th>
+                        <th>Навык (код + название)</th>
+                        <th>Версия</th>
+                        <th>Статус</th>
+                        <th>Кто выдал / когда</th>
+                        <th>Кто аттестовал / когда</th>
+                        <th>Протокол / eval_ref</th>
+                        <th>Отзыв</th>
+                        <th>Действия</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for grant in grants %}
+                    <tr data-role="grant-row" data-grant-id="{{ grant.pk }}" data-status="{{ grant.status }}">
+                        <td class="cde-tnum">{{ grant.pk }}</td>
+                        <td>
+                            {{ grant.position.title }}
+                            <div class="small text-muted"><code>{{ grant.position.code }}</code></div>
+                        </td>
+                        <td>
+                            <code data-role="grant-skill-code">{{ grant.skill.code }}</code>
+                            <div class="small text-muted">{{ grant.skill.title }}</div>
+                        </td>
+                        <td class="cde-tnum">v{{ grant.skill.version }}</td>
+                        <td>
+                            {% if grant.status == 'active' %}<span class="badge text-bg-success">{{ grant.get_status_display }}</span>
+                            {% elif grant.status == 'pending' %}<span class="badge text-bg-warning">{{ grant.get_status_display }}</span>
+                            {% elif grant.status == 'suspended' %}<span class="badge text-bg-info">{{ grant.get_status_display }}</span>
+                            {% elif grant.status == 'revoked' %}<span class="badge text-bg-danger">{{ grant.get_status_display }}</span>
+                            {% else %}<span class="badge text-bg-secondary">{{ grant.get_status_display }}</span>{% endif %}
+                        </td>
+                        <td class="small">
+                            {{ grant.granted_by|default:"—" }}
+                            <div class="text-muted">{{ grant.granted_at|date:"d.m.Y H:i" }}</div>
+                        </td>
+                        <td class="small">
+                            {% if grant.attested_at or grant.attested_by %}
+                                {{ grant.attested_by|default:"—" }}
+                                <div class="text-muted">{{ grant.attested_at|date:"d.m.Y H:i"|default:"—" }}</div>
+                            {% else %}—{% endif %}
+                        </td>
+                        <td class="small">
+                            {% if grant.attestation_ref %}<div>протокол: {{ grant.attestation_ref }}</div>{% endif %}
+                            {% if grant.eval_ref %}<div class="text-muted">eval_ref: {{ grant.eval_ref }}</div>{% endif %}
+                            {% if not grant.attestation_ref and not grant.eval_ref %}—{% endif %}
+                        </td>
+                        <td class="small">
+                            {% if grant.revoked_at %}
+                                {{ grant.revoked_by|default:"—" }} · {{ grant.revoked_at|date:"d.m.Y H:i" }}
+                                {% if grant.revoke_reason %}<div class="text-muted">{{ grant.revoke_reason }}</div>{% endif %}
+                            {% else %}—{% endif %}
+                        </td>
+                        <td class="small" data-role="grant-actions">
+                            {% if can_manage %}
+                                {% if grant.status == 'pending' %}
+                                <form method="post" action="{% url 'institute:grant_attest' grant.pk %}"
+                                      class="d-flex flex-wrap gap-1 align-items-center mb-1" data-role="grant-attest-form">
+                                    {% csrf_token %}
+                                    <input class="form-control form-control-sm" name="attestation_ref" placeholder="протокол аттестации"
+                                           aria-label="Протокол аттестации выдачи {{ grant.pk }}">
+                                    <input class="form-control form-control-sm" name="eval_ref" placeholder="eval_ref"
+                                           value="{{ grant.eval_ref|default:grant.skill.eval_ref }}"
+                                           aria-label="eval_ref выдачи {{ grant.pk }}">
+                                    <button type="submit" class="btn btn-sm btn-success">Аттестовать</button>
+                                </form>
+                                {% endif %}
+                                {% if grant.status == 'active' %}
+                                <form method="post" action="{% url 'institute:grant_suspend' grant.pk %}"
+                                      class="d-flex flex-wrap gap-1 align-items-center mb-1" data-role="grant-suspend-form">
+                                    {% csrf_token %}
+                                    <input class="form-control form-control-sm" name="reason" placeholder="причина приостановки"
+                                           aria-label="Причина приостановки выдачи {{ grant.pk }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning">Приостановить</button>
+                                </form>
+                                {% endif %}
+                                {% if grant.status == 'pending' or grant.status == 'active' or grant.status == 'suspended' %}
+                                <form method="post" action="{% url 'institute:grant_revoke' grant.pk %}"
+                                      class="d-flex flex-wrap gap-1 align-items-center" data-role="grant-revoke-form">
+                                    {% csrf_token %}
+                                    <input class="form-control form-control-sm" name="reason" placeholder="причина отзыва"
+                                           aria-label="Причина отзыва выдачи {{ grant.pk }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">Отозвать</button>
+                                </form>
+                                {% else %}—{% endif %}
+                            {% else %}—{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="card-body text-center text-muted py-3" data-role="grant-empty">По выбранным фильтрам выдач нет.</div>
+        {% endif %}
+    </div>
+
+    {% if page_obj.has_other_pages %}
+    <nav aria-label="Страницы выдач" data-role="grant-pagination">
+        <ul class="pagination pagination-sm">
+            {% if page_obj.has_previous %}
+            <li class="page-item"><a class="page-link" href="{{ page_prefix }}page={{ page_obj.previous_page_number }}">← Назад</a></li>
+            {% endif %}
+            <li class="page-item disabled"><span class="page-link">Стр. {{ page_obj.number }} из {{ page_obj.paginator.num_pages }}</span></li>
+            {% if page_obj.has_next %}
+            <li class="page-item"><a class="page-link" href="{{ page_prefix }}page={{ page_obj.next_page_number }}">Вперёд →</a></li>
+            {% endif %}
+        </ul>
+    </nav>
+    {% endif %}
+
+    {% if not can_manage %}
+    <div class="small text-muted" data-role="grant-readonly-note">
+        Управление выдачами и аттестацией навыков (выдача, аттестация, приостановка, отзыв) доступно администратору института —
+        staff с правом управления аттестацией (роль admin/gip или superuser).
+    </div>
+    {% endif %}
+</main>
+{% endblock %}

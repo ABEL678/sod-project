@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 from institute.domain import agent_skills as matrix
+from institute.domain.position_aliases import canonical_position_code
 
 #: Реальные адаптеры рантайма agent_builder (BUILTIN_TOOL_NAMES).
 RUNTIME_ADAPTER_TOOLS = frozenset({
@@ -55,6 +56,7 @@ _SKILLS_BY_POSITION: dict[str, tuple[matrix.SkillSpec, ...]] = {
 
 def position_functions(position_code: str) -> tuple[str, ...]:
     """Функции, которые должность реально исполняет в матрице v2."""
+    position_code = canonical_position_code(position_code)
     skills = _SKILLS_BY_POSITION.get(position_code, ())
     return tuple(
         function for function in matrix.FUNCTIONS
@@ -88,7 +90,9 @@ def effective_tools(position_code: str, declared_tools) -> tuple[tuple[str, ...]
     Пересечение: объявленные в реестре/БД инструменты ∩ минимальный набор
     должности ∩ реальные выдаваемые адаптеры. Неизвестное имя не попадает в
     allowlist (fail-closed) и фиксируется отдельно для аудита.
+    Код должности принимается в любой форме (v2 slug или прод-код kept).
     """
+    position_code = canonical_position_code(position_code)
     allowed_for_position = POSITION_TOOLS.get(str(position_code or ''), ())
     allowed: list[str] = []
     ignored: list[dict] = []
@@ -121,6 +125,7 @@ def validate_position_tools(position_code: str, tools) -> list[str]:
     Допустимы только имена из минимального набора должности; пустой список
     допустим (fail-closed). Неизвестные/лишние имена — ошибка.
     """
+    position_code = canonical_position_code(position_code)
     errors: list[str] = []
     if not isinstance(tools, (list, tuple)):
         return [f'Должность {position_code}: tools должен быть списком']
@@ -144,6 +149,7 @@ def validate_position_tools(position_code: str, tools) -> list[str]:
 
 def tools_audit_payload(position_code: str, declared_tools) -> dict:
     """Безопасный снимок выдачи инструментов должности (без секретов)."""
+    position_code = canonical_position_code(position_code)
     allowed, ignored = effective_tools(position_code, declared_tools)
     return {
         'position_code': str(position_code or ''),
