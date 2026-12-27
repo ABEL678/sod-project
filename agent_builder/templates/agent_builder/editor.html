@@ -19,9 +19,60 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
         {% if not can_write %}· только просмотр{% endif %}
       </div>
     </div>
-    <a class="btn btn-sm btn-outline-secondary" data-role="agent-builder-help-link"
-       href="{% url 'help:article' 'ai-agents' %}">Как создать агента?</a>
   </header>
+
+  {% if position_skills %}
+  <section class="card mb-3" data-role="position-skills" aria-labelledby="position-skills-heading">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+      <h2 class="h6 mb-0" id="position-skills-heading">
+        Навыки должности: {{ position_skills.title }}
+        <span class="text-secondary fw-normal">({{ position_skills.code }})</span>
+      </h2>
+      <span class="badge text-bg-secondary" data-role="position-skills-count">{{ position_skills.rows|length }}</span>
+    </div>
+    <div class="card-body py-2">
+      <p class="small text-secondary mb-2" data-role="position-skills-note">
+        Навыки не являются узлами графа: при запуске агента должности (с карточки
+        должности, с выбором проекта/стадии) рантайм подгружает применимые активные
+        навыки из реестра по стадии и фактическим разделам проекта; в общем
+        графическом запуске вне должности навыки не подключаются.
+      </p>
+      {% if position_skills.rows %}
+      <div class="table-responsive{% if position_skills.is_long %} overflow-auto{% endif %}"{% if position_skills.is_long %} style="max-height: 24rem"{% endif %}>
+        <table class="table table-sm align-middle mb-0">
+          <thead>
+            <tr>
+              <th scope="col">Код навыка</th>
+              <th scope="col">Навык</th>
+              <th scope="col">Применимость</th>
+              <th scope="col">Активных выдач</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in position_skills.rows %}
+            <tr data-role="position-skill-row" data-skill-code="{{ row.code }}">
+              <td><code>{{ row.code }}</code></td>
+              <td>
+                {{ row.title }}
+                <span class="text-secondary small d-block">{{ row.discipline_title }}</span>
+              </td>
+              <td><span title="{{ row.function_title }}">{{ row.applicability }}</span></td>
+              <td>{{ row.active_grants }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="text-secondary small">Для этой должности в матрице навыков пока нет навыков.</div>
+      {% endif %}
+    </div>
+  </section>
+  {% else %}
+  <div class="alert alert-light border small py-2 mb-3" role="status" data-role="position-skills-empty">
+    Граф не привязан к должности — навыки должности не назначены.
+  </div>
+  {% endif %}
 
   <main id="agent-builder-root"
         class="agent-builder-host"

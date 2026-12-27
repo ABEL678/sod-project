@@ -39,6 +39,7 @@ from agent_builder.api.errors import APIRequestError
 from agent_builder.models import AgentRun
 from agent_builder.services import graphs as graph_service
 from agent_builder.services import get_run, list_runs, trace_payload
+from agent_builder.services.position_skills import position_skills_overview
 from agent_builder.services.errors import (
     GraphNotFoundError,
     RunNotFoundError,
@@ -135,6 +136,7 @@ def editor_view(request, graph_id):
         'graph': graph,
         'current_version': current_version,
         'graph_json': graph_json,
+        'position_skills': position_skills_overview(graph.position),
         'active_tab': 'graphs',
         'can_write': role in WRITE_ROLES,
         'user_role': role,
