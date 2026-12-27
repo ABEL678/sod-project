@@ -86,10 +86,11 @@ class SystemLLMFactoryTests(SimpleTestCase):
         self.assertEqual(provider.timeout, 12.0)
         self.assertEqual(provider.retries, 2)
 
-    def test_explicit_model_wins_for_gigachat(self):
+    def test_system_model_wins_over_explicit_model_for_gigachat(self):
+        """Единый выбор: системная модель не перебивается аргументом model."""
         self.assertEqual(
             get_llm_provider(model='GigaChat-3-Pro').model,
-            'GigaChat-3-Pro',
+            'GigaChat-2-Max',
         )
 
     @override_settings(AI_GIGACHAT_AUTH_KEY='')
