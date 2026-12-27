@@ -608,3 +608,50 @@ class InboxTests(TestCase):
         self.assertEqual(result, 1)
         gateway.move_object.assert_called_once()
         self.assertIn('done/', gateway.move_object.call_args[0][1])
+
+
+# ─── S3 Sync Task Tests ──────────────────────────────────────────────────────
+
+
+class SyncS3TasksTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name='Test')
+        self.user = User.objects.create_user('tester')
+        self.project = Project.objects.create(
+            company=self.company, code='TASK-01', name='Task',
+            created_by=self.user,
+        )
+        self.state = SyncState.objects.create(project=self.project, dirty=False)
+
+    @mock.patch('storage.domain.sync.export.export_project_to_s3')
+    def test_sync_s3_full_updates_last_full_sync_at(self, mock_export):
+        """Регресс: timezone.now() в sync_s3_full не должен падать NameError."""
+        from storage.tasks import sync_s3_full
+
+        mock_export.return_value = 1
+        result = sync_s3_full()
+        self.assertEqual(result, 1)
+        self.state.refresh_from_db()
+        self.assertIsNotNone(self.state.last_full_sync_at)
+        mock_export.assert_called_once_with(self.project)
+
+    @mock.patch('storage.domain.sync.export.export_project_to_s3')
+    def test_sync_s3_full_export_error_does_not_update_timestamp(self, mock_export):
+        from storage.tasks import sync_s3_full
+
+        mock_export.side_effect = RuntimeError('export failed')
+        result = sync_s3_full()
+        self.assertEqual(result, 0)
+        self.state.refresh_from_db()
+        self.assertIsNone(self.state.last_full_sync_at)
+
+    @mock.patch('storage.domain.sync.export.export_project_to_s3')
+    def test_sync_all_projects_to_s3_exports_only_dirty(self, mock_export):
+        from storage.tasks import sync_all_projects_to_s3
+
+        self.state.dirty = True
+        self.state.save(update_fields=['dirty'])
+        mock_export.return_value = 1
+        result = sync_all_projects_to_s3()
+        self.assertEqual(result, 1)
+        mock_export.assert_called_once_with(self.project)
