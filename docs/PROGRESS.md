@@ -1,6 +1,6 @@
 # PROGRESS.md — Статус проекта
 
-**Дата обновления:** 21.12.2026
+**Дата обновления:** 27.12.2026
 
 > **История аудита (26.11.2026):** каталог `docs/audit/` удалён из репозитория; его содержимое
 > вынесено в `audit-history-2026-11.zip` (хранится вне репо). Будущие аудиты складываются
@@ -2764,3 +2764,11 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 3. **Хинты.** `_agent_builder_nav.html`: title у 7 вкладок + сворачиваемый блок «Что означают вкладки». `editor.html`: сворачиваемый блок «Как собрать граф — подсказка». Краткие подсказки/title — карточка должности, форма запуска агента должности, `/institute/skills/`, `/institute/grants/`.
 4. **Тесты.** Новый `agent_builder/tests/test_editor_position_run_hint.py` (15 тестов: блок и ссылка для должности, алиас kept-должности, должность вне матрицы, экранирование, граф без должности, howto/скрипт/словарь, навигация, подсказки карточки/формы/Навыков/Выдач, `project_required`/`tool_not_allowed` на трассе); в `test_editor_position_skills.py` уточнено отсутствие блока навыков (общая подсказка может упоминать понятие). Факт: `manage.py check` — 0 issues; `makemigrations --check --dry-run` — No changes detected; `manage.py test agent_builder institute --parallel 4 --verbosity=1` — **Ran 2064 tests in 257.837s — OK (skipped=1)**; `openspec validate institute-agent-skills` — valid.
 5. **Выкладка.** ff-merge в `main`, push `origin main`; на прод — ff `main`, `manage.py check`, `collectstatic` (менялся static JS), перезапуск gunicorn, smoke. Фактические хеши, сервисы и smoke-коды — в отчёте `C:\Users\abelo\Stream Harness\_analysis\editor-hints-position-run-2026-12-27.md`.
+
+## 63. 27.12.2026 — включение S3 Data Lake на проде: остановлено на шаге 0 (нет реквизитов S3), прод не менялся
+
+**Документационный коммит (только `docs/PROGRESS.md`); кода, миграций, зависимостей нет; прод не изменялся.**
+
+1. **Проверка прода (read-only, SSH `root@217.28.221.254`).** В `/var/www/sod-project/.env` (600) переменных `S3_*`/`STORAGE_*` нет (`S3_SYNC_ENABLED` не задан → дефолт `False` по `sod_core/settings.py`); в `/etc/sod-celery.env` (600) только `AGENT_BUILDER_GIP_*`; `docker` не установлен, MinIO-процессов/каталогов нет, порты 9000/9001 не слушаются, `mc` без конфига; ключей в `~/.aws/credentials`, `~/.s3cfg`, env root нет. Миграция `storage.0034_s3_sync_models` применена; проектов (не удалённых) 4, `SyncState` 0; `gunicorn`, `celery`, `celery-beat-agent-builder` — active. В рабочем дереве прод-клона — `M requirements.txt` и untracked (`.env.bak.llm-price-20261227-142622`, `ml_models/`) — не трогались.
+2. **Решение.** Без готовых `S3_ENDPOINT`/бакета/ключей не включать: `.env` не правились, сервисы не перезапускались, бэкапы не создавались (нечего откатывать), синхронизация не запускалась; ГИП (`/opt/gip-assistant/.env`: `STORAGE_BACKEND=local`, `S3_*` нет; `current -> 1f99c39`, `/api/health` и `/api/ready` — ok) не переключался.
+3. **Нужно от владельца.** Для СОД: `S3_ENDPOINT`, `S3_BUCKET_NAME` (топология `projects/{slug}/outbox|inbox/...` по `docs/S3_SYNC_PLAN.md` §3.1), `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`; права/приватность/SSE/версионирование бакета по §3.7.1–3.7.2. Для ГИП: `STORAGE_BACKEND=s3` + `S3_ENDPOINT_URL`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` (отдельный комплект ключей). Секреты в чат/отчёт не печатались. Отчёт: `C:\Users\abelo\Stream Harness\_analysis\s3-enable-2026-12-27.md`.
