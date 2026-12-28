@@ -22,6 +22,148 @@ frontend/agent-builder/src/island/config.ts. Сборка острова — {% 
     </div>
   </header>
 
+  <div class="alert alert-light border small py-2 mb-3" data-role="editor-mode-hint"
+       data-mode="{{ graph.mode }}" role="status">
+    <strong>Режим графа: {{ graph.get_mode_display }}.</strong>
+    {% if graph.mode == 'workflow' %}
+      Граф идёт по нарисованным связям; узел с запросом к нейросети (LLM) отвечает один раз
+      в своём месте. Подходит для предсказуемого порядка шагов, фиксированного вызова
+      инструмента и ветвления. Пример: <code>start → LLM → end</code>.
+    {% elif graph.mode == 'agent' %}
+      Нейросеть в узле LLM сама выбирает: вызвать инструмент из списка <code>tools</code>
+      или завершить работу; цикл ограничен <code>max_steps</code>. Режим не добавляет
+      инструменты сам — перечислите их в поле «Инструменты» у LLM-узла.
+    {% elif graph.mode == 'multi-agent' %}
+      То же, что <code>agent</code>, плюс передача работы другому LLM-узлу через
+      <code>handoffs</code> (объявленные порты); число передач ограничено
+      <code>max_handoffs</code>. Режим не добавляет инструменты и порты сам — укажите
+      <code>tools</code> и <code>handoffs</code> у LLM-узлов.
+    {% endif %}
+    <span class="text-secondary d-block mt-1">Режим выбирается при создании графа из шаблона
+      или в документе графа; ниже — шпаргалка по всем трём режимам.</span>
+  </div>
+
+  <details class="card mb-3" data-role="editor-cheatsheet">
+    <summary class="card-header small fw-semibold" style="cursor: pointer">Шпаргалка: режимы и комбинации</summary>
+    <div class="card-body small py-2">
+      <h2 class="h6 mt-1">Режимы графа</h2>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-2" data-role="cheatsheet-modes-table">
+          <thead>
+            <tr><th scope="col">Режим</th><th scope="col">Что делает</th><th scope="col">Когда выбирать</th><th scope="col">Что получится</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>workflow</code></td>
+              <td>Идёт по нарисованным связям. LLM отвечает один раз в своём узле.</td>
+              <td>Нужен предсказуемый порядок шагов</td>
+              <td>Ответ по промпту, фиксированный вызов инструмента, ветка router</td>
+            </tr>
+            <tr>
+              <td><code>agent</code></td>
+              <td>Нейросеть сама выбирает: вызвать инструмент или завершить. Цикл ограничен <code>max_steps</code>.</td>
+              <td>Нужно, чтобы агент сам искал данные и решал, что вызвать</td>
+              <td>Агент с инструментами; при превышении шагов — <code>budget_exceeded</code></td>
+            </tr>
+            <tr>
+              <td><code>multi-agent</code></td>
+              <td>То же плюс передача работы другому LLM-агенту через <code>handoffs</code>. Ограничено <code>max_handoffs</code>.</td>
+              <td>Несколько ролей: исследователь → писатель → проверяющий</td>
+              <td>Передача по объявленному порту; необъявленная — <code>invalid_handoff</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mb-2"><strong>Режим не добавляет инструменты сам.</strong> В <code>agent</code>
+        укажите <code>tools</code> у LLM-узла; в <code>multi-agent</code> объявите
+        <code>handoffs</code> с целями и портами. Неизвестные инструменты отбрасываются.</p>
+
+      <h2 class="h6">Что собрал → что произойдёт → что проверить</h2>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-2" data-role="cheatsheet-combos-table">
+          <thead>
+            <tr><th scope="col">Что собрал</th><th scope="col">Что произойдёт</th><th scope="col">Что проверить</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>start → LLM → end</code></td>
+              <td>Один ответ модели, без инструментов.</td>
+              <td>Заполнены <code>prompt</code> и лимиты.</td>
+            </tr>
+            <tr>
+              <td><code>start → LLM → router → две ветки → end</code></td>
+              <td>Выбор ветки по условию; если ни одно не подошло — <code>no_matching_edge</code>.</td>
+              <td>Нужна ветка <code>default</code> (условие <code>true</code>).</td>
+            </tr>
+            <tr>
+              <td><code>start → LLM → tool → LLM → end</code></td>
+              <td>Инструмент вызывается строго в этом месте.</td>
+              <td>Инструмент в allowlist должности, иначе <code>tool_not_allowed</code>.</td>
+            </tr>
+            <tr>
+              <td><code>start → guardrail → tool → end</code></td>
+              <td>Проверка перед инструментом.</td>
+              <td>Опасный инструмент без guardrail/HITL не сохранится: <code>missing_guardrail</code>.</td>
+            </tr>
+            <tr>
+              <td><code>start → LLM → human-in-the-loop → end</code></td>
+              <td>Запуск встаёт на паузу; человек выбирает «Одобрить», «Отклонить», «Отредактировать».</td>
+              <td>Отказ — <code>human_rejected</code>, таймаут — <code>human_timeout</code>.</td>
+            </tr>
+            <tr>
+              <td><code>memory</code></td>
+              <td>Читает/пишет/дописывает данные в память запуска (<code>read</code>/<code>write</code>/<code>append</code>).</td>
+              <td>Это не замена проектной базе; задайте <code>key</code> и операцию.</td>
+            </tr>
+            <tr>
+              <td>Цикл в графе</td>
+              <td>Повтор шагов до ограничителя.</td>
+              <td>Нужны <code>max_steps</code> или <code>stop_rule</code>, иначе <code>unbounded_cycle</code>.</td>
+            </tr>
+            <tr>
+              <td>Режим <code>agent</code> + <code>tools</code> у LLM</td>
+              <td>Модель сама выбирает инструмент или завершение.</td>
+              <td>Список инструментов не пуст и разрешён; лимит <code>max_steps</code>.</td>
+            </tr>
+            <tr>
+              <td>Режим <code>multi-agent</code> + <code>handoffs</code></td>
+              <td>Передача работы только по объявленному порту.</td>
+              <td>Иначе <code>invalid_handoff</code>; превышение — <code>budget_exceeded</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 class="h6">Схема выбора</h2>
+      <pre class="bg-light border rounded p-2 small mb-2" data-role="cheatsheet-decision"
+           aria-label="Схема выбора режима и узлов">Нужен один ответ без инструментов? → workflow + LLM
+Нужно, чтобы модель сама выбирала инструмент? → agent + tools
+Нужен строго заданный вызов инструмента? → workflow + tool-узел
+Нужно несколько агентов с передачей работы? → multi-agent + handoffs
+Нужно ветвление? → router
+Нужно подтверждение человека? → human-in-the-loop
+Нужно проверять вход/выход/вызов инструмента? → guardrail</pre>
+      <p class="mb-0 text-secondary">Подробные примеры полей и запуска — в справке
+        <a href="{% url 'help:article' 'ai-agents' %}">«Как создать агента?»</a>.</p>
+    </div>
+  </details>
+
+  <details class="card mb-3" data-role="editor-node-guide">
+    <summary class="card-header small fw-semibold" style="cursor: pointer">Что делает этот узел</summary>
+    <div class="card-body small py-2">
+      <ul class="mb-0 ps-3">
+        <li><strong>Старт</strong> (<code>start</code>) — точка входа графа; с неё начинается выполнение.</li>
+        <li><strong>LLM</strong> (<code>llm</code>) — узел с запросом к нейросети: модель отвечает по промпту; в режимах <code>agent</code>/<code>multi-agent</code> сама выбирает инструмент, завершение или передачу.</li>
+        <li><strong>Инструмент</strong> (<code>tool</code>) — вызов разрешённого инструмента (например, <code>search_project_documents</code> или <code>calculator</code>).</li>
+        <li><strong>Маршрутизатор</strong> (<code>router</code>) — выбирает ветку по условию на исходящих связях; без подходящего условия — <code>no_matching_edge</code>.</li>
+        <li><strong>Память</strong> (<code>memory</code>) — читает, пишет или дописывает данные в память запуска (<code>read</code>/<code>write</code>/<code>append</code>).</li>
+        <li><strong>Ограждение</strong> (<code>guardrail</code>) — проверка входа, выхода или вызова инструмента; может заблокировать выполнение.</li>
+        <li><strong>Подтверждение человеком</strong> (<code>human-in-the-loop</code>) — граф останавливается и ждёт решения: одобрить, отклонить или отредактировать.</li>
+        <li><strong>Завершение</strong> (<code>end</code>) — конец графа: результат возвращается пользователю.</li>
+      </ul>
+    </div>
+  </details>
+
   <details class="card mb-3" data-role="editor-howto">
     <summary class="card-header small fw-semibold" style="cursor: pointer">Как собрать граф — подсказка</summary>
     <div class="card-body small py-2">

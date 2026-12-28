@@ -205,3 +205,17 @@ class EditorPageTests(APITestBase):
         self.assertIn('data-role="agent-builder-help-link"', html)
         self.assertIn('href="/help/ai-agents/"', html)
         self.assertIn('Как создать агента?', html)
+
+    def test_guidance_cheatsheet_and_node_guide_render(self):
+        graph = self.make_graph()
+        html = self.get_editor(graph.pk).content.decode('utf-8')
+        self.assertIn('data-role="editor-mode-hint"', html)
+        self.assertIn('data-role="editor-cheatsheet"', html)
+        self.assertIn('Шпаргалка: режимы и комбинации', html)
+        self.assertIn('data-role="cheatsheet-modes-table"', html)
+        self.assertIn('data-role="cheatsheet-combos-table"', html)
+        self.assertIn('data-role="cheatsheet-decision"', html)
+        self.assertIn('data-role="editor-node-guide"', html)
+        self.assertIn('Что делает этот узел', html)
+        self.assertIn('agent_builder_editor_hints.js', html)
+        self.assertIn('missing_guardrail', html)

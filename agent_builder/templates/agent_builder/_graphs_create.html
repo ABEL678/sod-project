@@ -1,29 +1,48 @@
 {% comment %}
 Блок создания графа (только admin/gip, POST + CSRF): «Создать граф» — пустой
 стартовый граф start → end; «Создать из шаблона» — выпадающий список встроенных
-шаблонов (единый загрузчик ``agent_builder.services.templates``). Оба действия
-ведут в редактор созданного графа.
+шаблонов и шаблонов должностей (единый загрузчик ``agent_builder.services.templates``).
+Оба действия ведут в редактор созданного графа; подсказка у шаблона должности
+объясняет авто-привязку к должности (волна agent-graph-builder-guidance).
 {% endcomment %}
 {% if can_write %}
-<div class="d-flex flex-wrap align-items-end gap-2" data-role="graphs-create">
-  <form method="post" action="{% url 'agent_builder:graphs' %}" class="d-inline">
-    {% csrf_token %}
-    <input type="hidden" name="action" value="blank">
-    <button type="submit" class="btn btn-sm btn-primary" data-role="graph-create-blank">Создать граф</button>
-  </form>
-  <form method="post" action="{% url 'agent_builder:graphs' %}" class="d-flex flex-wrap align-items-end gap-2">
-    {% csrf_token %}
-    <input type="hidden" name="action" value="template">
-    <div>
-      <label class="visually-hidden" for="graph-template-select">Шаблон графа</label>
-      <select id="graph-template-select" name="template" class="form-select form-select-sm"
-              data-role="graph-template-select">
-        {% for template in templates %}
-          <option value="{{ template.id }}">{{ template.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
-    <button type="submit" class="btn btn-sm btn-outline-primary" data-role="graph-create-template"{% if not templates %} disabled{% endif %}>Создать из шаблона</button>
-  </form>
+<div data-role="graphs-create-wrap">
+  <div class="d-flex flex-wrap align-items-end gap-2" data-role="graphs-create">
+    <form method="post" action="{% url 'agent_builder:graphs' %}" class="d-inline">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="blank">
+      <button type="submit" class="btn btn-sm btn-primary"
+              data-role="graph-create-blank"
+              title="Создать пустой граф: старт → завершение; узлы и связи добавите в редакторе">Создать граф</button>
+    </form>
+    <form method="post" action="{% url 'agent_builder:graphs' %}" class="d-flex flex-wrap align-items-end gap-2">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="template">
+      <div>
+        <label class="visually-hidden" for="graph-template-select">Шаблон графа</label>
+        <select id="graph-template-select" name="template" class="form-select form-select-sm"
+                data-role="graph-template-select"
+                aria-describedby="graph-template-hint">
+          {% for template in templates %}
+            <option value="{{ template.id }}">{{ template.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn btn-sm btn-outline-primary"
+              data-role="graph-create-template"
+              title="Создать новый граф из выбранного шаблона — откроется редактор"
+              {% if not templates %} disabled{% endif %}>Создать из шаблона</button>
+    </form>
+  </div>
+  <p class="small text-secondary mb-0 mt-2" id="graph-template-hint" data-role="graph-template-hint">
+    Встроенные шаблоны — готовые примеры для своего сценария. Шаблон должности
+    автоматически привязывается к должности и имеет вид <code>start → LLM → end</code>
+    без инструментов, guardrail и HITL.
+    <span data-role="graph-template-position-note" hidden>
+      Выбран шаблон должности: после создания граф будет привязан к этой должности
+      и получит схему <code>start → LLM → end</code> без инструментов, guardrail и HITL.
+      Запускать его нужно с карточки должности с выбором проекта.
+    </span>
+  </p>
 </div>
 {% endif %}

@@ -86,6 +86,13 @@ class GraphsPageTests(APITestBase):
         self.assertIn('data-role="graph-create-blank"', html)
         self.assertIn('data-role="graph-create-template"', html)
         self.assertIn('data-role="graph-template-select"', html)
+        # Волна agent-graph-builder-guidance: блок выбора и подсказки.
+        self.assertIn('data-role="graphs-choice-guide"', html)
+        self.assertIn('Какой вариант выбрать?', html)
+        self.assertIn('Как собрать граф: пошаговая инструкция', html)
+        self.assertIn('data-role="graph-template-hint"', html)
+        self.assertIn('data-role="graph-template-position-note"', html)
+        self.assertIn('agent_builder_graphs_hints.js', html)
 
     def test_template_select_lists_builtin_and_institute_templates(self):
         # Волна 2: к 3 файловым builtin-шаблонам добавлены 24 шаблона должностей

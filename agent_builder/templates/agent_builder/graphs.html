@@ -1,8 +1,11 @@
 {% extends 'storage/base.html' %}
+{% load static %}
 {% comment %}
 Страница «Графы агентов» (волна 7): список графов своей компании (название,
 режим, текущая версия, дата изменения, действия в редактор и к запускам) и
 создание графа (пустой или из встроенного шаблона) — только admin/gip.
+Волна agent-graph-builder-guidance: блок выбора «пустой граф или шаблон»,
+ссылка на пошаговую инструкцию справки и подсказка для шаблона должности.
 {% endcomment %}
 {% block title %}Графы агентов — Stream-CAD{% endblock %}
 {% block content %}
@@ -18,6 +21,38 @@
     </div>
     {% if rows %}{% include 'agent_builder/_graphs_create.html' %}{% endif %}
   </header>
+
+  <section class="card mb-3" data-role="graphs-choice-guide" aria-labelledby="graphs-choice-title">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+      <h2 class="h6 mb-0" id="graphs-choice-title">Какой вариант выбрать?</h2>
+      <a href="{% url 'help:article' 'ai-agents' %}"
+         class="btn btn-sm btn-outline-secondary"
+         data-role="graphs-guide-link">Как собрать граф: пошаговая инструкция</a>
+    </div>
+    <div class="card-body py-2">
+      <div class="row g-2 small">
+        <div class="col-md-6">
+          <p class="mb-1"><strong>Пустой граф.</strong> Вы сами добавляете узлы и связи:
+            старт, шаг с запросом к нейросети (LLM), инструмент, ветвление, проверку или
+            ожидание человека. Справа в инспекторе задаёте режим, лимиты и параметры узлов.</p>
+          <p class="mb-0 text-secondary">Подойдёт, если готовой схемы нет и нужен свой порядок шагов.</p>
+        </div>
+        <div class="col-md-6">
+          <p class="mb-1"><strong>Из шаблона.</strong> Готовая схема из 27 шаблонов:
+            3 встроенных («Чат-бот поддержки», «RAG-агент», «Подтверждение человеком») и
+            24 шаблона должностей «Агент должности: …». Шаблон должности
+            автоматически привязывается к должности и имеет вид
+            <code>start → LLM → end</code> без инструментов, guardrail и HITL.</p>
+          <p class="mb-0 text-secondary">Подойдёт, если нужен быстрый старт: после выбора можно изменить граф
+            и сохранить новую версию.</p>
+        </div>
+      </div>
+      <p class="small text-secondary mb-0 mt-2" data-role="graphs-version-note">
+        Сохранение создаёт <strong>новую версию графа</strong> — прежние версии остаются доступны.
+        Ошибки валидации показываются до сохранения и блокируют сохранение и запуск.
+      </p>
+    </div>
+  </section>
 
   {% if rows %}
   <div class="table-responsive">
@@ -65,3 +100,4 @@
   {% endif %}
 </div>
 {% endblock %}
+{% block extra_js %}<script src="{% static 'js/agent_builder_graphs_hints.js' %}?v=20261228-guide" defer></script>{% endblock %}
