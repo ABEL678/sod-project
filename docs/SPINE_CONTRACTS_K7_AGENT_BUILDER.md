@@ -1,4 +1,4 @@
-# SPINE_CONTRACTS_K7_AGENT_BUILDER — контракт К7 «Конструктор агентов», редакция 1.3
+# SPINE_CONTRACTS_K7_AGENT_BUILDER — контракт К7 «Конструктор агентов», редакция 1.4
 
 **Статус:** действует (спецификация-источник для волны 2.1B change `gip-agent-builder-integration`).
 **Дата:** 25.12.2026. **Автор:** backend-инженер (волна 2.1A, ветка `feat/agent-builder-k7`).
@@ -43,6 +43,15 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 порядок проверок `POST runs/` — разбор тела и валидация схемы (`parse_run_create`) выполняются
 до быстрого пути идемпотентности (повтор с невалидным телом → `422`, а не `409`/`200`).
 
+**Редакция 1.4 (28.12.2026, синхронизация с кодом — без изменения маршрутов и кодов):**
+§2: `X-Request-Id` в К7 не реализован (не читается и не возвращается) — убран из обещаний
+заголовков; §3.1: `templates/` отдаёт 27 глобальных системных шаблонов (3 файловых
+`builtin:<slug>` + 24 должностей `institute:<code>`), у обоих видов `builtin: true` —
+признак системного (не компанийного) шаблона, а `institute:*` дополнительно различается
+по `id`/`metadata`/`origin`; §3.1–§3.2: зафиксированы фактические границы целочисленных
+селекторов и `base_version` в СОД и отличие от BFF ГИП (`ge=1` только в BFF); §5.1:
+имя вьюхи `K7RunListView` (было ошибочно `K7RunListCreateView`).
+
 ---
 
 ## 1. Назначение и границы
@@ -72,7 +81,7 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 | Аутентификация | `Authorization: Bearer <token>`; `ApiToken` (SHA-256, `scopes`, `is_active`, `expires_at`); компания = `ApiToken.company` |
 | Нет/невалиден/отозван/истёк токен | `401` `unauthorized` |
 | Нет требуемого scope | `403` `forbidden`, операция не выполняется |
-| Заголовки | `Idempotency-Key` (обязателен только для `POST runs/`, ≤100), `X-Request-Id` (≤64, ответ эхом, необязательно), `Content-Type: application/json` |
+| Заголовки | `Idempotency-Key` (обязателен только для `POST runs/`, ≤100), `Content-Type: application/json`. `X-Request-Id` в К7 **не реализован** (не читается и не возвращается ответом; в общем §2 основного документа он остаётся рекомендацией для К0–К6) |
 | Версия схемы | `schema_version: "agent-builder-v1"` в каждом успешном ответе |
 | Время | ISO-8601 UTC с `Z` |
 
@@ -137,11 +146,17 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 - `POST validate/`: `{graph_json}` → `{valid, errors[], warnings[]}` (+ `count`), ничего не
   сохраняет; результат идентичен доменной валидации (`invalid_graph` не отдаётся — валидность
   выражается полем `valid`).
-- `templates/`: только глобальные встроенные шаблоны (источник — библиотека
-  `frontend/agent-builder/src/templates/data/*.json`, читается сервером на чтении,
-  `builtin: true`, `id: "builtin:<slug>"`); шаблоны своей компании — **вне объёма v1**
-  (отдельное изменение): компанийских шаблонов в модели данных СОД нет и чужие данные не
-  отдаются. Карточка шаблона: `{id, name, description, mode, builtin, graph_json}`.
+- `templates/`: только глобальные системные шаблоны — 27 штук: 3 файловых
+  `builtin:<slug>` (источник — библиотека `frontend/agent-builder-editor/src/templates/data/*.json`,
+  читается сервером на чтении) + 24 шаблона должностей `institute:<code>` (только должности
+  матрицы v2 с навыками; см. `agent_builder/services/templates.py`). **`builtin: true` —
+  признак системного (не компанийного) шаблона и стоит у обоих видов**; `institute:*`
+  отличается по префиксу `id` и полю `metadata` (`position_code`, `title`, `origin`
+  — `new`/`renamed`/`merged`, `functions`, `disciplines`, `stages`, `catalog_url`).
+  Шаблоны своей компании — **вне объёма v1** (отдельное изменение): компанийских
+  шаблонов в модели данных СОД нет и чужие данные не отдаются. Карточка шаблона:
+  `{id, name, description, mode, builtin, graph_json}`; у `institute:*` дополнительно
+  присутствует `metadata` (аддитивное поле, старые потребители могут его игнорировать).
 - Время в ответах К7 — ISO-8601 UTC с `Z`.
 - `mode`, `project` и `graph_json` — те же значения, что у внутреннего конструктора
   (`AgentGraph.Mode`, `agent_builder/domain/graph_schema.py`); К7 их не переопределяет.
@@ -166,6 +181,14 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 - Указание графа: `graph_version` **или** пара `graph` + `version` (как во внутреннем API);
   иначе `422 validation_error` (`details.field="graph_version"`). Чужая/несуществующая
   версия → `404 graph_version_not_found`.
+- **Границы целых (фактическое поведение СОД и отличие от BFF ГИП):** в СОД К7
+  `graph_version`, `graph`, `version` проверяются только на целочисленность (без `ge=1`);
+  `0`/отрицательное значение не отклоняется схемой, а не находится в queryset компании →
+  `404 graph_version_not_found`. В `PUT graphs/{id}/` СОД принимает `base_version` как
+  целое `≥ 0` (отрицательное → `422 validation_error`; `0` проходит схему и при текущей
+  версии ≠ 0 даёт `409 state_conflict`/`version_conflict`). BFF ГИП дополнительно
+  валидирует `ge=1` для селекторов запуска и `base_version` (через BFF `0` → `422`);
+  прямой вызов СОД эти `ge=1`-ограничения не накладывает.
 - `input` — JSON-объект (по умолчанию `{}`); не объект → `422 validation_error`.
 - Граф повторно валидируется доменной `validate_graph`; невалиден → `422 invalid_graph`
   с `errors[]`, запуск не создаётся.
@@ -322,7 +345,7 @@ smoke»; на стороне GIP — сквозной сценарий BFF → �
 **Порядок проверок на маршрутах К7:** аутентификация (`401`) → scope (`403`) → схема
 запроса/`context` (`422`) → объект компании (`404`) → доменные правила состояния
 (`409`/`422`). На `POST runs/` (фактический порядок, сверено с `external_api/views_k7.py`
-`K7RunListCreateView.post`, ред. 1.3): токен (`401`) → `agent:run` (`403`) → `Idempotency-Key`
+`K7RunListView.post`, ред. 1.4; ранее ошибочно `K7RunListCreateView`): токен (`401`) → `agent:run` (`403`) → `Idempotency-Key`
 (нет/пуст → `422 idempotency_key_required`, длиннее 100 → `422 payload_rejected`) → разбор тела
 `parse_run_create` и валидация схемы (`graph_version` либо `graph`+`version`, `input`/`context` —
 объекты; `422`) → хеш `payload_hash` и поиск ключа (тот же хеш → `200` повтор, другой →
@@ -497,3 +520,4 @@ response`, 8 ошибок `401/403/404/409×2/422×3` + `manifest.json` с SHA-2
 | 25.12.2026 | 2.1B (факт, ред. 1.1) | Маршруты К7 реализованы (`external_api/views_k7.py`, `k7_*.py`, `external_api/urls.py`); идемпотентность — модель `AgentRunIdempotency` (`external_api.0003`, окно 24 ч, `(company, call_key)`); реестр проектов — выбор `SpineExternalId.ObjectType.PROJECT` (`storage.0076`, только choices); аудит — `external_api/k7_audit.py` (`agent.graph.create/update`, `agent.validate`, `agent.run.create/cancel/resume`, `actor=None`); тесты — `external_api/tests/test_k7_agent_builder_api.py` (51, OK). Уточнения: `invalid_graph.errors` — список замечаний; `templates/` — встроенные шаблоны библиотеки; `cancel/resume` принимают `actor_external_id`/`on_behalf_of` в теле. |
 | 25.12.2026 | 2.6 (факт, ред. 1.2) | Контракт не менялся. Общие фикстуры К7 `agent_builder/contracts/k7/` (19 файлов + `manifest.json`, копия в GIP `backend/tests/fixtures/k7/`), `external_api/tests/test_k7_contract_fixtures.py` (16 OK; реальные ответы К7 соответствуют фикстурам), §12 «Выкатка, откат и smoke». Проверки СОД: `manage.py check` — 0 issues; `makemigrations --check --dry-run` — `No changes detected`; `manage.py test external_api.tests.test_k7_agent_builder_api agent_builder --parallel 4 --verbosity=1` — Ran 915 tests, `OK (skipped=1)`. GIP-сторона — `docs/AGENT_BUILDER_INTEGRATION.md` §8. |
 | 26.12.2026 | 2.7 (факт, ред. 1.3; F-2/F-3) | Необязательные находки аудита этапа 2. F-2: `templates/` — только глобальные встроенные шаблоны; шаблоны своей компании **вне объёма v1** (отдельное изменение) — §3, §3.1 (код не менялся, спека ГИП синхронизирована). F-3: §5.1 — зафиксирован фактический порядок `POST runs/`: `Idempotency-Key` (наличие/длина) → `parse_run_create` (схема тела, `422`) → хеш/идемпотентность (повтор `200` / `409`) → `parse_context` → реестр проекта → версия графа → валидация/создание; повтор с невалидным телом → `422`. Код, маршруты и коды не менялись. |
+| 28.12.2026 | 1.4 (синхронизация с кодом) | Код не менялся: исправлено имя вьюхи в §5.1 (`K7RunListView`), §2 — `X-Request-Id` помечен как не реализованный в К7, §3.1 — 27 шаблонов (3 `builtin:*` + 24 `institute:*`), `builtin: true` = системный шаблон, различие по `metadata`/`origin`, §3.1–§3.2 — фактические границы целых в СОД (`base_version ≥ 0`, селекторы без `ge=1`) и отличие от BFF ГИП. |
