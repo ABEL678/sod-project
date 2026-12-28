@@ -9,7 +9,7 @@
 > прод-коды; соответствие «старый → новый», резервная копия и факт применения — в §6.
 > Канонические v2-слаги должностей (`vk-engineer`, `ov-engineer`, …) не менялись.
 
-**Источник:** прод-БД СОД (SSH `root@217.28.221.254`, `/var/www/sod-project`, `venv/bin/python manage.py
+**Источник:** прод-БД СОД (SSH `<SSH_USER>@<SERVER_HOST>`, `<DEPLOY_ROOT>/sod-project`, `venv/bin/python manage.py
 shell`). Только чтение: `Position.objects.values(...)`, `Skill.objects.values(...)`,
 `SkillGrant.objects.values(...)`; секретов в выгрузке нет (только коды/названия/статусы/политика).
 
@@ -138,7 +138,7 @@ shell`). Только чтение: `Position.objects.values(...)`, `Skill.objec
 ## 6. Переименование кодов инженерных должностей (выполнено 26.12.2026)
 
 **Решение владельца (26.12.2026):** «коды инженеров типа ВК-КОНСТР-01 заменить на ВК-ИНЖ-01».
-Замена выполнена в прод-БД (SSH `root@217.28.221.254`, `/var/www/sod-project`,
+Замена выполнена в прод-БД (SSH `<SSH_USER>@<SERVER_HOST>`, `<DEPLOY_ROOT>/sod-project`,
 `venv/bin/python manage.py shell`, Django-shell-скрипт в `transaction.atomic()`), а не только в
 документе. Правило: у должности с `title`, начинающимся на «Инженер», и кодом, содержащим
 `-КОНСТР-`, фрагмент `КОНСТР` заменён на `ИНЖ`; префикс дисциплины и номер сохранены.
