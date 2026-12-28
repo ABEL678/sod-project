@@ -54,14 +54,24 @@ ALLOWED_COMPLETE_FILES = {
     'ai_checks/domain/llm_journal.py',
     'mail/adapters/classify_llm.py',
     'ai_checks/views_ai_settings.py',
+    # Рантайм конструктора агентов: порт + запись LLMCallLog через record_call.
+    'agent_builder/adapters/llm.py',
+    # Опциональный LLM-judge (только при AGENT_BUILDER_LLM_JUDGE_KEY):
+    # вызывает порт ai_checks, без прямого HTTP и SDK.
+    'agent_builder/services/llm_judge.py',
 }
+
+
+def _is_skipped_part(part: str) -> bool:
+    """Служебные каталоги и локальные worktree-копии не участвуют в линтере."""
+    return part in SKIP_PARTS or part == '.dsh' or part.startswith('.dsh-')
 
 
 def _repo_python_files():
     base = Path(settings.BASE_DIR)
     for path in sorted(base.rglob('*.py')):
-        parts = set(path.relative_to(base).parts[:-1])
-        if parts & SKIP_PARTS:
+        parts = path.relative_to(base).parts[:-1]
+        if any(_is_skipped_part(part) for part in parts):
             continue
         yield path, path.relative_to(base).as_posix()
 
