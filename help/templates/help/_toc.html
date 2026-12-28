@@ -1,3 +1,4 @@
+{% load static %}
 <nav class="help-toc" aria-label="Содержание справки">
     {% for section in sections %}
         <div class="help-toc__section">
@@ -13,4 +14,11 @@
             </ul>
         </div>
     {% endfor %}
+    <div class="help-toc__map">
+        <a href="{% url 'help:map' %}"
+           class="help-toc__link{% if request.resolver_match.url_name == 'map' %} is-current{% endif %}"
+           {% if request.resolver_match.url_name == 'map' %}aria-current="page"{% endif %}>
+            Карта сайта справки
+        </a>
+    </div>
 </nav>

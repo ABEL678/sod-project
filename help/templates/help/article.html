@@ -4,7 +4,7 @@
 {% block title %}{{ article.title }} — Помощь{% endblock %}
 
 {% block extra_css %}
-    <link rel="stylesheet" href="{% static 'css/help.css' %}?v=20261120-h1">
+    <link rel="stylesheet" href="{% static 'css/help.css' %}?v=20261229-map">
 {% endblock %}
 
 {% block content %}
@@ -25,6 +25,7 @@
                     {% if url %}<a href="{{ url }}">{{ label }}</a>{% else %}<span>{{ label }}</span>{% endif %}
                     {% if not forloop.last %}<span class="help-breadcrumbs__sep">/</span>{% endif %}
                 {% endfor %}
+                <a class="help-breadcrumbs__map" href="{% url 'help:map' %}">Карта сайта справки</a>
             </nav>
 
             <h1 class="help-article__title">{{ article.title }}</h1>

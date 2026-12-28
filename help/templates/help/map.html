@@ -1,0 +1,77 @@
+{% extends 'storage/base.html' %}
+{% load static %}
+
+{% block title %}Карта сайта справки — Помощь{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/help.css' %}?v=20261229-map">
+{% endblock %}
+
+{% block content %}
+<main id="main-content" class="help-page container-fluid">
+    <div class="help-layout">
+        <aside class="help-sidebar d-none d-md-block">
+            {% include 'help/_toc.html' %}
+        </aside>
+
+        <details class="help-mobile-toc d-md-none">
+            <summary>Содержание</summary>
+            {% include 'help/_toc.html' %}
+        </details>
+
+        <article class="help-article" data-role="help-map">
+            <nav class="help-breadcrumbs" aria-label="Навигация">
+                {% for label, url in breadcrumbs %}
+                    {% if url %}<a href="{{ url }}">{{ label }}</a>{% else %}<span>{{ label }}</span>{% endif %}
+                    {% if not forloop.last %}<span class="help-breadcrumbs__sep">/</span>{% endif %}
+                {% endfor %}
+            </nav>
+
+            <h1 class="help-article__title">Карта сайта справки</h1>
+            <p class="help-map__lead">
+                Все статьи справки СОД «Стрим-кад», сгруппированные по областям продукта.
+                Карта строится из тех же файлов <code>docs/help/*.md</code>, что и оглавление,
+                поэтому статья из оглавления всегда есть в карте.
+                Статей: {{ articles_total }}.
+            </p>
+
+            <div class="help-map" role="tree" aria-label="Карта сайта справки">
+                {% for group in map_groups %}
+                    <section class="help-map__group" data-role="help-map-group">
+                        <h2 class="help-map__group-title">{{ group.name }}</h2>
+                        <ul class="help-map__list" role="group">
+                            {% for item in group.articles %}
+                                <li class="help-map__item" role="treeitem" data-slug="{{ item.slug }}">
+                                    <div class="help-map__item-head">
+                                        <a class="help-map__link" href="{% url 'help:article' item.slug %}">{{ item.title }}</a>
+                                        <span class="help-map__section">{{ item.section }}</span>
+                                    </div>
+                                    <p class="help-map__summary">{{ item.summary }}</p>
+                                    <div class="help-map__meta">
+                                        {% if item.access %}
+                                            <span class="help-map__access" title="Доступ и ограничения">{{ item.access }}</span>
+                                        {% endif %}
+                                        {% if item.product_url %}
+                                            <a class="help-map__product-link" href="{{ item.product_url }}">Открыть раздел в продукте</a>
+                                        {% endif %}
+                                    </div>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                    </section>
+                {% empty %}
+                    <div class="alert alert-light border" data-role="help-map-empty">
+                        Статьи справки пока не загружены.
+                    </div>
+                {% endfor %}
+            </div>
+
+            <footer class="help-article__footer">
+                <div class="help-article__pager">
+                    <a href="{% url 'help:home' %}" class="btn btn-sm btn-outline-secondary">&larr; К началу справки</a>
+                </div>
+            </footer>
+        </article>
+    </div>
+</main>
+{% endblock %}

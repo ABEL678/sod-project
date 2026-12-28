@@ -3,7 +3,7 @@ from django.http import Http404
 from django.urls import reverse
 from django.views.generic import RedirectView, TemplateView
 
-from .content import DEFAULT_SLUG, get_article, load_articles, toc_tree
+from .content import DEFAULT_SLUG, get_article, load_articles, map_tree, toc_tree
 
 
 class HelpHomeView(LoginRequiredMixin, RedirectView):
@@ -38,6 +38,26 @@ class HelpArticleView(LoginRequiredMixin, TemplateView):
                 ('Помощь', reverse('help:home')),
                 (article.section, None),
                 (article.title, None),
+            ],
+        })
+        return context
+
+
+class HelpMapView(LoginRequiredMixin, TemplateView):
+    """`/help/map/` — карта сайта справки из тех же docs/help/*.md."""
+
+    template_name = 'help/map.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        articles = load_articles()
+        context.update({
+            'sections': toc_tree(articles),
+            'map_groups': map_tree(articles),
+            'articles_total': len(articles),
+            'breadcrumbs': [
+                ('Помощь', reverse('help:home')),
+                ('Карта сайта справки', None),
             ],
         })
         return context
