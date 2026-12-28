@@ -261,7 +261,7 @@ def validate_settings(schema, value, *, apply_defaults=True, prefix=''):
     * дефолты подставляются только для известных ключей с ``default`` при
       ``apply_defaults=True``; необязательный ключ без дефолта не добавляется;
     * числовые лимиты приводятся через ``coerce_limit``; нечисловое или
-      неположительное значение → ``invalid_limit``; непустота/тип → 
+      неположительное значение → ``invalid_limit``; непустота/тип →
       ``invalid_field``; ``null`` для не-nullable → ``null_not_allowed``;
     * неизвестные ключи сохраняются в ``normalized``, но НЕ дают
       предупреждений ``unknown_key`` (это прерогатива
