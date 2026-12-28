@@ -31,8 +31,16 @@ def make_position(code, title):
     )
 
 
-@override_settings(AGENT_BUILDER_VITE_MANIFEST=str(FIXTURE_MANIFEST))
+@override_settings(
+    AGENT_BUILDER_VITE_MANIFEST=str(FIXTURE_MANIFEST),
+    AI_CHECKS_ENABLED=True,
+)
 class EditorPositionRunHintTests(APITestBase):
+    """Подсказки редактора и навигации; ИИ-контур включён, как в рабочем режиме.
+
+    В CI флаг AI_CHECKS_ENABLED=False, поэтому вкладки/подсказки института
+    проверяются с явным True; гейт 404 при False покрыт test_s20_flag.
+    """
     def bound_graph(self, position):
         graph = self.make_graph(name='Агент должности')
         graph.position = position
