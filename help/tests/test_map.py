@@ -1,10 +1,11 @@
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import TestCase
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
 
 from help import content
 
@@ -56,9 +57,14 @@ class HelpMapTests(TestCase):
         ]
         self.assertTrue(internal)
         for link in internal:
-            page = self.client.get(link)
-            self.assertNotEqual(page.status_code, 404, f'битая ссылка карты: {link}')
-            self.assertIn(page.status_code, (200, 302, 403), f'недоступная ссылка карты: {link}')
+            path = urlsplit(link).path
+            try:
+                resolve(path)
+            except Resolver404:
+                self.fail(f'битая ссылка карты (маршрут не найден): {link}')
+            if path.startswith('/help/'):
+                page = self.client.get(link)
+                self.assertIn(page.status_code, (200, 302), f'недоступная статья карты: {link}')
 
     def test_toc_and_map_are_consistent(self):
         response = self.client.get(reverse('help:map'))

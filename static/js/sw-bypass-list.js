@@ -34,6 +34,7 @@
         '/logout/',
         '/mail/',
         '/mailboxes/',
+        '/map/',
         '/media/',
         '/my-issues/',
         '/my-tasks/',
