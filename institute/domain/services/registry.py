@@ -282,6 +282,19 @@ def approve_skill(skill: Skill, *, eval_ref: str | None = None) -> Skill:
     """Черновик → утверждённая версия. Требует владельца-человека и eval_ref."""
     if skill.status != SkillStatus.DRAFT:
         raise ValidationError('Утвердить можно только черновик версии скилла.')
+    from institute.domain import agent_skills as matrix
+    from institute.domain import agent_tools
+
+    spec = matrix.SKILL_BY_CODE.get(skill.code)
+    if spec is not None:
+        step_errors: list[str] = []
+        for step in skill.steps.all().order_by('order', 'pk'):
+            for message in agent_tools.validate_skill_step_tools(
+                spec.positions, step.tools or (),
+            ):
+                step_errors.append(f'шаг {step.step_id}: {message}')
+        if step_errors:
+            raise ValidationError('; '.join(step_errors))
     if eval_ref is not None:
         skill.eval_ref = (eval_ref or '').strip()
     skill.status = SkillStatus.APPROVED

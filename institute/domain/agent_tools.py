@@ -147,6 +147,41 @@ def validate_position_tools(position_code: str, tools) -> list[str]:
     return errors
 
 
+def validate_skill_step_tools(position_codes, tools) -> list[str]:
+    """Ошибки ``SkillStep.tools``: только ``GRANTABLE_TOOLS ∩ POSITION_TOOLS[position]``.
+
+    Навык может принадлежать нескольким должностям; имя шага обязано быть
+    разрешено для каждой из них (fail-closed). Неизвестные, пустые и
+    неразрешённые имена — ошибка валидации реестра/утверждения навыка.
+    """
+    if not isinstance(tools, (list, tuple)):
+        return ['SkillStep.tools должен быть списком']
+    codes = [canonical_position_code(code) for code in position_codes or ()]
+    allowed_by_code = [
+        (code, set(POSITION_TOOLS.get(code, ())) & GRANTABLE_TOOLS)
+        for code in codes
+    ]
+    errors: list[str] = []
+    for raw in tools:
+        name = str(raw or '').strip()
+        if not name:
+            errors.append('SkillStep.tools: пустое имя инструмента')
+            continue
+        if name not in GRANTABLE_TOOLS:
+            errors.append(
+                f'SkillStep.tools: инструмент {name!r} не разрешён '
+                '(не входит в GRANTABLE_TOOLS)'
+            )
+            continue
+        for code, allowed in allowed_by_code:
+            if name not in allowed:
+                errors.append(
+                    f'SkillStep.tools: инструмент {name!r} не входит в '
+                    f'POSITION_TOOLS должности {code}'
+                )
+    return errors
+
+
 def tools_audit_payload(position_code: str, declared_tools) -> dict:
     """Безопасный снимок выдачи инструментов должности (без секретов)."""
     position_code = canonical_position_code(position_code)

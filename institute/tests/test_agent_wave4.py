@@ -20,7 +20,9 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
+from django.db import connection
 from django.test import SimpleTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -279,6 +281,38 @@ class AgentPromptsWave4Tests(SimpleTestCase):
         doc['skills'][0]['status'] = 'approved'
         errors = agent_registry.validate_registry_document(doc).errors
         self.assertTrue(any('draft' in message for message in errors))
+
+    def test_validator_rejects_invalid_skill_step_tools(self):
+        doc = agent_registry.build_registry_document()
+        entry = next(e for e in doc['skills'] if e['code'] == 'АР-RD-development')
+        entry['steps'][0]['tools'] = ['calculator', 'http_request']
+        errors = agent_registry.validate_registry_document(doc).errors
+        joined = '\n'.join(errors)
+        self.assertIn('calculator', joined)
+        self.assertIn('http_request', joined)
+        entry['steps'][0]['tools'] = ['search_project_documents']
+        self.assertEqual(agent_registry.validate_registry_document(doc).errors, ())
+
+
+class SkillStepToolsApprovalTests(PositionRunBase):
+    def test_approve_skill_rejects_invalid_step_tools(self):
+        from django.core.exceptions import ValidationError
+        from institute.domain.models import Skill, SkillStep
+        from institute.domain.services import registry as registry_services
+
+        skill = Skill.objects.create(
+            code='АР-PD-development', version=1, title='Разработка — АР (ПД)',
+            status='draft', owner='Тестовый владелец (фикстура)',
+            description='Черновик навыка.',
+        )
+        SkillStep.objects.create(
+            skill=skill, step_id='s1', order=0, kind='llm',
+            prompt_ref='АР-PD-development/s1-v1', tools=['calculator'],
+        )
+        with self.assertRaises(ValidationError):
+            registry_services.approve_skill(skill, eval_ref='eval-fixture.v1')
+        skill.refresh_from_db()
+        self.assertEqual(skill.status, 'draft')
 
 
 @override_settings(AI_CHECKS_ENABLED=True)
@@ -587,7 +621,56 @@ class PositionRunsPanelTests(_Wave4AgentRunsMixin, PositionRunBase):
             created_by=self.user,
         )
         run = self._make_position_run(graph_version=version)
+        AgentRunEvent.objects.filter(run=run, type='position.context').delete()
         self.client.force_login(self.user)
         resp = self.client.get(reverse('institute:position_runs'))
         self.assertEqual(resp.status_code, 200)
         self.assertNotIn(f'#{run.pk}', resp.content.decode())
+
+    def test_history_stays_with_old_position_after_rebind_and_unbind(self):
+        from institute.domain.models import Position
+
+        run = self._make_position_run()
+        reviewer = Position.objects.create(
+            code='reviewer', title='Проверяющий', department='Отдел (фикстура)',
+            primary_model='GigaChat-4-708B-A41', fallback_model='GigaChat-2-Max',
+            tools=[], task_cost_limit=Decimal('150.00'),
+            task_time_limit_seconds=1800, parallel_tasks=3,
+        )
+        self.graph.position = reviewer
+        self.graph.save(update_fields=['position'])
+        self.client.force_login(self.user)
+        url = reverse('institute:position_runs')
+        export_url = reverse('institute:position_runs_export')
+        self.assertContains(self.client.get(url, {'position': 'architect'}), f'#{run.pk}')
+        self.assertNotContains(self.client.get(url, {'position': 'reviewer'}), f'#{run.pk}')
+        export = self.client.get(export_url, {'position': 'architect'})
+        self.assertIn(f'{run.pk},', export.content.decode('utf-8-sig'))
+        export = self.client.get(export_url, {'position': 'reviewer'})
+        self.assertNotIn(f'{run.pk},', export.content.decode('utf-8-sig'))
+        self.graph.position = None
+        self.graph.save(update_fields=['position'])
+        self.assertContains(self.client.get(url, {'position': 'architect'}), f'#{run.pk}')
+        export = self.client.get(export_url, {'position': 'architect'})
+        self.assertIn(f'{run.pk},', export.content.decode('utf-8-sig'))
+
+    def test_legacy_run_without_context_falls_back_to_current_binding(self):
+        run = self._make_position_run()
+        AgentRunEvent.objects.filter(run=run, type='position.context').delete()
+        self.client.force_login(self.user)
+        resp = self.client.get(
+            reverse('institute:position_runs'), {'position': 'architect'},
+        )
+        self.assertContains(resp, f'#{run.pk}')
+
+    def test_csv_export_is_not_n_plus_one(self):
+        runs = [self._make_position_run() for _ in range(3)]
+        with CaptureQueriesContext(connection) as queries:
+            csv_text = position_runs_service.export_position_runs_csv(
+                AgentRun.objects.filter(company=self.company),
+                {'position': 'architect'},
+            )
+        rows = list(csv.reader(io.StringIO(csv_text.lstrip('\ufeff'))))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({row[0] for row in rows[1:]}, {str(run.pk) for run in runs})
+        self.assertLessEqual(len(queries), 4)

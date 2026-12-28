@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from institute.domain import agent_skills as matrix
 from institute.domain.models import Skill, SkillGrant, SkillStep
 from institute.domain.services import registry
 
@@ -67,6 +68,12 @@ def make_skill(**overrides):
 
 def make_approved_skill(**overrides):
     eval_ref = overrides.pop('eval_ref', EVAL_REF)
+    if 'steps' not in overrides and overrides.get('code') in matrix.SKILL_BY_CODE:
+        steps = skill_step_payload()
+        for step in steps:
+            if step.get('kind') == 'llm':
+                step['tools'] = ['search_project_documents']
+        overrides['steps'] = steps
     skill = make_skill(**overrides)
     return registry.approve_skill(skill, eval_ref=eval_ref)
 

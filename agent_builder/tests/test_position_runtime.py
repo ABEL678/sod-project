@@ -63,7 +63,7 @@ class PositionRunBase(ServiceTestBase):
         )
 
     @staticmethod
-    def _approved_skill(code):
+    def _approved_skill(code, step_tools=()):
         skill = Skill.objects.create(
             code=code, version=1, title='Разработка — АР (РД)', status='draft',
             owner='Тестовый владелец (фикстура)', description=PROMPT_TEXT,
@@ -71,6 +71,7 @@ class PositionRunBase(ServiceTestBase):
         SkillStep.objects.create(
             skill=skill, step_id='s1', order=0, kind='llm',
             prompt_ref=f'{code}/s1-v1', description=STEP_TEXT,
+            tools=list(step_tools),
         )
         skill.status = 'approved'
         skill.eval_ref = 'eval-position-run-fixture.v1'
@@ -239,6 +240,68 @@ class PositionToolsTests(PositionRunBase):
         self.assertEqual(
             granted.details['ignored_tools'][0]['reason'], 'adapter_absent',
         )
+
+
+class PositionSkillStepToolsTests(PositionRunBase):
+    def test_skill_step_tools_narrow_real_calculator_allowlist(self):
+        position = Position.objects.create(
+            code='calculator', title='Инженер-расчётчик',
+            department='Отдел (фикстура)',
+            primary_model='GigaChat-4-708B-A41', fallback_model='GigaChat-2-Max',
+            tools=['search_project_documents', 'calculator'],
+            task_cost_limit=Decimal('150.00'), task_time_limit_seconds=1800,
+            parallel_tasks=3,
+        )
+        skill = self._approved_skill('АР-RD-calculation', step_tools=['calculator'])
+        SkillGrant.objects.create(
+            position=position, skill=skill, status='active',
+            granted_by='Тестовый руководитель (фикстура)', attested_at=timezone.now(),
+            attested_by='Тестовый аттестатор (фикстура)',
+            attestation_ref='attestation://position-run-fixture/v2',
+            eval_ref='eval-position-run-fixture.v1',
+        )
+        graph, run = self.bound_run(
+            graph_tool('search_project_documents', settings=valid_settings()),
+            position=position,
+        )
+        tool = FakeTool()
+        tool.name = 'search_project_documents'
+        with patch('agent_builder.services.execution.build_default_tools',
+                   return_value=registry_with(tool)):
+            result = execute_run(run.pk)
+        self.assertEqual(result.status, 'succeeded')
+        self.assertEqual(tool.calls, [])
+        tool_results = result.state.get('tool_results') or []
+        self.assertTrue(tool_results)
+        self.assertEqual(tool_results[0]['error_code'], 'tool_not_allowed')
+        denied = AgentAuditLog.objects.filter(run=result, action='position.tool_denied')
+        self.assertEqual(denied.count(), 1)
+        self.assertEqual(denied.first().details['tool_name'], 'search_project_documents')
+        context = [
+            row for row in self.event_rows(result) if row['type'] == 'position.context'
+        ][0]['payload']
+        self.assertEqual(context['tools_allowlist'], ['calculator'])
+        self.assertEqual(context['declared_step_tools'], ['calculator'])
+        granted = AgentAuditLog.objects.get(run=result, action='position.tools_granted')
+        self.assertEqual(granted.details['allowed_tools'], ['calculator'])
+
+    def test_unknown_position_model_does_not_break_llm_node(self):
+        self.position.primary_model = 'unknown-model-xyz'
+        self.position.fallback_model = 'also-unknown-xyz'
+        self.position.save(update_fields=['primary_model', 'fallback_model'])
+        graph, run = self.bound_run(graph_workflow_llm(
+            prompt='Поручение: {{ query }}',
+            llm_data={'system_prompt': 'Ты — ИИ-агент должности.'},
+            settings=valid_settings(),
+        ))
+        fake, calls = fake_llm(['Ответ по навыку'])
+        with patch('agent_builder.adapters.llm.call_llm', fake):
+            result = execute_run(run.pk)
+        self.assertEqual(result.status, 'succeeded')
+        self.assertEqual(len(calls), 1)
+        # Неизвестная модель должности не подменяет модель узла и не ломает запуск.
+        self.assertEqual(calls[0]['model'], 'm-1')
+        self.assertNotEqual(calls[0]['model'], 'unknown-model-xyz')
 
 
 class PositionLifecycleTests(PositionRunBase):

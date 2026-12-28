@@ -1,12 +1,14 @@
 """Наблюдаемость запусков агентов должностей (волна 4, шаг 4.4).
 
-Только чтение: ``AgentRun`` (должность — через ``AgentGraph.position``),
-событие ``position.context`` (должность → навыки → prompt_ref → allowlist
-инструментов), спаны ``AgentTraceSpan`` (LLM/инструмент/ограждение: имена,
-ids, модель, длительность, токены — без сырых промптов/ответов/секретов),
-журнал ``AgentAuditLog`` (только whitelisted-поля). Стоимость —
-``AgentRun.cost_estimate``; если цена не задана (тариф модели unknown) —
-честно «неизвестно», не ноль. CSV-выгрузка — по тем же строкам.
+Только чтение: ``AgentRun`` (должность — снимок ``position_code`` из события
+``position.context``; для старых запусков без события — fallback по текущей
+привязке ``graph_version__graph__position``), событие ``position.context``
+(должность → навыки → prompt_ref → allowlist инструментов), спаны
+``AgentTraceSpan`` (LLM/инструмент/ограждение: имена, ids, модель, длительность,
+токены — без сырых промптов/ответов/секретов), журнал ``AgentAuditLog`` (только
+whitelisted-поля). Стоимость — ``AgentRun.cost_estimate``; если цена не задана
+(тариф модели unknown) — честно «неизвестно», не ноль. CSV-выгрузка — по тем же
+строкам, чанками с предзагрузкой событий (без N+1) и лимитом ``CSV_MAX_ROWS``.
 """
 
 from __future__ import annotations
@@ -16,15 +18,21 @@ import io
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Avg, Count, DurationField, ExpressionWrapper, F, Q, Sum
+from django.db.models import (
+    Avg, Count, DurationField, Exists, ExpressionWrapper, F, OuterRef, Q, Sum,
+)
 from django.utils import timezone
 
 from agent_builder.models import AgentAuditLog, AgentRun, AgentRunEvent, AgentTraceSpan
 from institute.domain import agent_skills as matrix
+from institute.domain.position_aliases import position_code_variants
+
 AGENT_RUN_STATUS_LABELS = dict(AgentRun.Status.choices)
 
 POSITION_CONTEXT_EVENT = 'position.context'
 COST_UNKNOWN = 'неизвестно'
+CSV_CHUNK_SIZE = 500
+CSV_MAX_ROWS = 5000
 CSV_COLUMNS = (
     'run_id', 'created_at', 'position_code', 'position_title', 'graph',
     'status', 'error_code', 'tokens_in', 'tokens_out', 'cost_estimate',
@@ -67,10 +75,36 @@ def _parse_date(value):
 
 
 def filter_position_runs(qs, filters: dict):
-    """Отфильтровать запуски должностей: должность, статус, период."""
-    qs = qs.filter(graph_version__graph__position__isnull=False)
-    if filters.get('position'):
-        qs = qs.filter(graph_version__graph__position__code=filters['position'])
+    """Отфильтровать запуски должностей: должность, статус, период.
+
+    Должность — по снимку ``position_code`` из последнего/любого события
+    ``position.context``; запуск без события (старый формат) остаётся доступен
+    по текущей привязке графа (fallback). Перепривязка/снятие привязки не
+    перекрашивают и не скрывают исторические запуски со снимком.
+    """
+    context_events = AgentRunEvent.objects.filter(
+        run_id=OuterRef('pk'), type=POSITION_CONTEXT_EVENT,
+    )
+    qs = qs.annotate(_has_position_context=Exists(context_events))
+    qs = qs.filter(
+        Q(_has_position_context=True)
+        | Q(graph_version__graph__position__isnull=False)
+    )
+    position = filters.get('position')
+    if position:
+        qs = qs.annotate(
+            _position_context_match=Exists(
+                context_events.filter(payload__position_code=position)
+            )
+        )
+        variants = position_code_variants(position) or (position,)
+        qs = qs.filter(
+            Q(_position_context_match=True)
+            | Q(
+                _has_position_context=False,
+                graph_version__graph__position__code__in=list(variants),
+            )
+        )
     if filters.get('status'):
         qs = qs.filter(status=filters['status'])
     if filters.get('date_from'):
@@ -86,13 +120,27 @@ def _latency_ms(run):
     return max(0, int((run.finished_at - run.started_at).total_seconds() * 1000))
 
 
+def _load_context_payloads(run_ids) -> dict:
+    """Последние ``position.context`` для набора запусков одним запросом."""
+    ids = [run_id for run_id in run_ids if run_id is not None]
+    if not ids:
+        return {}
+    payloads: dict = {}
+    rows = (
+        AgentRunEvent.objects.filter(
+            run_id__in=ids, type=POSITION_CONTEXT_EVENT,
+        )
+        .order_by('run_id', 'seq')
+        .values_list('run_id', 'payload')
+    )
+    for run_id, payload in rows:
+        payloads[run_id] = payload if isinstance(payload, dict) else {}
+    return payloads
+
+
 def _context_payload(run_id, cache: dict):
     if run_id not in cache:
-        event = (
-            AgentRunEvent.objects.filter(run_id=run_id, type=POSITION_CONTEXT_EVENT)
-            .order_by('-seq').first()
-        )
-        cache[run_id] = event.payload if event is not None else {}
+        cache[run_id] = _load_context_payloads([run_id]).get(run_id, {})
     return cache[run_id]
 
 
@@ -239,8 +287,12 @@ def build_position_runs_page(accessible_qs, raw_filters=None) -> dict:
 
 def position_run_rows(qs, context_cache: dict | None = None) -> list[dict]:
     """Строки списка для страницы (<=20 объектов) с безопасным контекстом."""
+    runs = list(qs)
     cache = context_cache if context_cache is not None else {}
-    return [_run_row(run, cache) for run in qs]
+    missing = [run.pk for run in runs if run.pk not in cache]
+    if missing:
+        cache.update(_load_context_payloads(missing))
+    return [_run_row(run, cache) for run in runs]
 
 
 def build_position_run_detail(run, context_cache=None) -> dict:
@@ -295,28 +347,18 @@ def _safe_cell(value) -> str:
     return text
 
 
-def export_position_runs_csv(accessible_qs, raw_filters=None) -> str:
-    """CSV-выгрузка запусков должностей (UTF-8 BOM; без сырых промптов/секретов)."""
-    filters = clean_position_filters(raw_filters)
-    qs = (
-        filter_position_runs(accessible_qs, filters)
-        .select_related('graph_version__graph__position', 'project')
-        .order_by('-created_at', '-pk')
-    )
-    ids = list(qs.values_list('pk', flat=True))
-    context_cache: dict = {}
+def _write_csv_chunk(writer, runs) -> None:
+    run_ids = [run.pk for run in runs]
+    context_cache = _load_context_payloads(run_ids)
     models_by_run: dict[int, list[str]] = {}
     for run_id, model in (
-        AgentTraceSpan.objects.filter(run_id__in=ids, kind='llm')
+        AgentTraceSpan.objects.filter(run_id__in=run_ids, kind='llm')
         .exclude(model='')
         .values_list('run_id', 'model')
         .distinct()
     ):
         models_by_run.setdefault(run_id, []).append(model)
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator='\r\n')
-    writer.writerow(CSV_COLUMNS)
-    for run in qs:
+    for run in runs:
         row = _run_row(run, context_cache)
         writer.writerow([_safe_cell(value) for value in (
             row['id'],
@@ -330,4 +372,30 @@ def export_position_runs_csv(accessible_qs, raw_filters=None) -> str:
             ';'.join(row['tools_allowlist']),
             ';'.join(sorted(models_by_run.get(run.pk, ()))),
         )])
+
+
+def export_position_runs_csv(accessible_qs, raw_filters=None) -> str:
+    """CSV-выгрузка запусков должностей (UTF-8 BOM; без сырых промптов/секретов).
+
+    Читается чанками ``CSV_CHUNK_SIZE`` (iterator), события и LLM-модели
+    подгружаются на чанк одним запросом; выгрузка ограничена первыми
+    ``CSV_MAX_ROWS`` строками.
+    """
+    filters = clean_position_filters(raw_filters)
+    qs = (
+        filter_position_runs(accessible_qs, filters)
+        .select_related('graph_version__graph__position', 'project')
+        .order_by('-created_at', '-pk')[:CSV_MAX_ROWS]
+    )
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator='\r\n')
+    writer.writerow(CSV_COLUMNS)
+    chunk = []
+    for run in qs.iterator(chunk_size=CSV_CHUNK_SIZE):
+        chunk.append(run)
+        if len(chunk) >= CSV_CHUNK_SIZE:
+            _write_csv_chunk(writer, chunk)
+            chunk = []
+    if chunk:
+        _write_csv_chunk(writer, chunk)
     return '\ufeff' + buffer.getvalue()

@@ -494,6 +494,16 @@ def _validate_skill_entry(entry, index: int, errors: list[str]) -> None:
             tools=tuple(step.get('tools') or ()),
             requires_citations=bool(step.get('requires_citations', False)),
         ))
+    if spec is not None:
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            for message in agent_tools.validate_skill_step_tools(
+                spec.positions, step.get('tools') or (),
+            ):
+                errors.append(
+                    f'Навык {code}: шаг {step.get("step_id") or "?"}: {message}'
+                )
     if step_configs and not step_configs[0].prompt_ref:
         errors.append(f'Навык {code}: модельный шаг без prompt_ref (заготовка)')
     config = SkillConfig(
