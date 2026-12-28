@@ -681,8 +681,12 @@ class LlmPrivacyMigrationTests(TransactionTestCase):
             self.assertNotIn('llm_summary', downgraded_payload)
             self.assertEqual(downgraded_payload, aggregates)
         finally:
+            # Возвращаем ВСЕ приложения к актуальным миграциям: откат ai_checks
+            # до 0018 снимает зависимые institute.* (с 0008) и agent_builder.*
+            # (institute.0008 зависит от ai_checks.0019), иначе последующие
+            # тесты в --parallel теряют таблицы institute_cachegeneration и др.
             executor = MigrationExecutor(connection)
-            executor.migrate([self.AI_0019])
+            executor.migrate(executor.loader.graph.leaf_nodes())
 
 
 class ReportLlmTextKeysTests(SimpleTestCase):
