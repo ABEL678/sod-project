@@ -24,8 +24,8 @@ _report_allowed). Включается в _report.html и обновляется
               <td class="small">{{ report.period }}</td>
               <td class="small">{{ report.created_by.get_full_name|default:report.created_by.username|default:'—' }}</td>
               <td class="small">
-                {# FR-9/S-03: статус вызова LLM (ok/error/stopped/invalid_limit)
-                   и безопасная причина останова; сырой текст ошибки — нет. #}
+                {% comment %}FR-9/S-03: статус вызова LLM (ok/error/stopped/invalid_limit)
+                   и безопасная причина останова; сырой текст ошибки — нет.{% endcomment %}
                 <span class="badge text-bg-light border">{{ report.llm_display.code }}</span>
                 {% if report.llm_display.reason %}
                   <span class="text-muted d-block">{{ report.llm_display.reason }}</span>

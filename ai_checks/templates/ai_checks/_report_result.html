@@ -68,8 +68,8 @@
       </div>
     {% endif %}
 
-    {# FR-9/S-03: статус вызова LLM — только безопасные подписи (без сырого
-       error_message провайдера), как в истории RAG. #}
+    {% comment %}FR-9/S-03: статус вызова LLM — только безопасные подписи (без сырого
+       error_message провайдера), как в истории RAG.{% endcomment %}
     <div class="small mb-2 d-flex flex-wrap align-items-center gap-2"
          id="aiReportLlm-{{ report.pk }}">
       <span class="text-muted">Резюме LLM:</span>
