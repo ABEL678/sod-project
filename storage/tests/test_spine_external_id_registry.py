@@ -483,5 +483,7 @@ class RegistryJournalTests(RegistryTestBase):
         self.assertIsNotNone(history[-1].superseded_at)
 
     def test_unknown_object_type_in_read_is_rejected(self):
+        # project — допустимый тип реестра (К7); неизвестным считается значение
+        # вне закрытого перечня SpineExternalId.ObjectType.
         with self.assertRaises(ExternalIdFactInvalid):
-            list_external_ids(project=self.project, object_type='project')
+            list_external_ids(project=self.project, object_type='unknown_type')
