@@ -111,6 +111,9 @@ __all__ = [
     'GRAPH_MODES',
     'LIMIT_KEYS',
     'NODE_LIMIT_KEYS',
+    'SETTINGS_KEYS',
+    'NODE_COMMON_DATA_KEYS',
+    'NODE_DATA_KEYS',
     'LIMIT_DEFAULTS',
     'NODE_TYPE_DEFAULTS',
     'GraphSchemaError',
@@ -118,6 +121,7 @@ __all__ = [
     'parse_graph',
     'normalize_graph',
     'resolve_limits',
+    'project_known_graph',
 ]
 
 SCHEMA_VERSION = 1
@@ -160,6 +164,35 @@ LIMIT_DEFAULTS = {
 
 #: Дополнительные поля settings, не являющиеся числовыми лимитами.
 SETTINGS_KEYS = LIMIT_KEYS + ('max_cost', 'stop_rule')
+
+#: Общие ключи data узла: допустимы у ВСЕХ типов узлов, включая start/end
+#: (нормализация материализует лимиты в каждом узле).
+NODE_COMMON_DATA_KEYS = NODE_LIMIT_KEYS + ('stop_rule',)
+
+#: Исчерпывающая карта известных ключей data по типам узлов (для unknown_key).
+NODE_DATA_KEYS = {
+    'start': frozenset(NODE_COMMON_DATA_KEYS),
+    'llm': frozenset(NODE_COMMON_DATA_KEYS + (
+        'model', 'prompt', 'system_prompt', 'output_schema', 'tools',
+        'temperature', 'handoffs',
+    )),
+    'tool': frozenset(NODE_COMMON_DATA_KEYS + (
+        'tool_name', 'input_schema', 'dangerous', 'requires_approval',
+        'idempotent', 'config', 'arguments',
+    )),
+    'router': frozenset(NODE_COMMON_DATA_KEYS + (
+        'conditions', 'default_edge',
+    )),
+    'memory': frozenset(NODE_COMMON_DATA_KEYS + ('key', 'operation')),
+    'guardrail': frozenset(NODE_COMMON_DATA_KEYS + (
+        'rule', 'rules', 'stage', 'action', 'max_length',
+        'forbidden_patterns', 'allowed_tools', 'injection_defense',
+    )),
+    'human-in-the-loop': frozenset(NODE_COMMON_DATA_KEYS + (
+        'message', 'approval_timeout_ms', 'options',
+    )),
+    'end': frozenset(NODE_COMMON_DATA_KEYS),
+}
 
 #: Дефолты data по типу узла (подставляются при нормализации).
 NODE_TYPE_DEFAULTS = {
@@ -349,9 +382,11 @@ def parse_graph(graph):
 
     Возвращает словарь из канонических полей: ``schema_version``, ``id``,
     ``name``, ``mode``, ``nodes`` (id/type/data/position?), ``edges``
-    (id/source/target/condition/label) и ``settings`` (только явно
-    заданные известные ключи). Неизвестные поля верхнего уровня,
-    ``settings`` и узлов отбрасываются. При нарушении формы выбрасывает
+    (id/source/target/condition/label) и ``settings`` (явно заданные
+    известные ключи; неизвестные ключи-расширения ``settings`` сохраняются
+    копией; неизвестные ключи ``data`` узлов также сохраняются копией).
+    Неизвестные поля верхнего уровня отбрасываются. При нарушении формы
+    выбрасывает
     :class:`GraphSchemaError`. Используется валидатором (проверяет исходный
     граф) и :func:`normalize_graph`.
     """
@@ -394,11 +429,15 @@ def parse_graph(graph):
             'invalid_graph', 'Поле settings графа должно быть JSON-объектом.',
             path='settings',
         )
-    settings = {
-        key: copy.deepcopy(settings_raw[key])
-        for key in SETTINGS_KEYS
-        if key in settings_raw and settings_raw[key] is not None
-    }
+    settings = {}
+    for key, value in settings_raw.items():
+        if key in SETTINGS_KEYS:
+            if value is not None:
+                settings[key] = copy.deepcopy(value)
+        else:
+            # Неизвестные ключи-расширения settings сохраняются (валидатор
+            # предупредит unknown_key, ключ в JSON остаётся).
+            settings[key] = copy.deepcopy(value)
     nodes_raw = graph.get('nodes')
     if not isinstance(nodes_raw, list):
         raise GraphSchemaError(
@@ -456,7 +495,9 @@ def normalize_graph(graph):
     :class:`GraphSchemaError`.
     """
     parsed = parse_graph(graph)
-    settings = {}
+    # Неизвестные ключи-расширения settings сохраняются; известные — получают
+    # приведение и дефолты ниже.
+    settings = copy.deepcopy(parsed['settings'])
     for key in LIMIT_KEYS:
         value = parsed['settings'].get(key)
         settings[key] = (
@@ -510,3 +551,34 @@ def resolve_limits(graph, node_id):
                 resolved[key] = value if value is not None else settings.get(key)
             return resolved
     return None
+
+
+def project_known_graph(graph):
+    """Проекция документа графа на известные ключи (для сравнения шаблонов).
+
+    Убирает неизвестные ключи ``settings`` и ``data`` узлов (расширения
+    остаются в самом графе, но не должны мешать узнаванию шаблона должности).
+    Исходный объект не изменяется; не-словарь возвращается как есть.
+    """
+    if not isinstance(graph, dict):
+        return graph
+    result = copy.deepcopy(graph)
+    settings = result.get('settings')
+    if isinstance(settings, dict):
+        result['settings'] = {
+            key: value for key, value in settings.items()
+            if key in SETTINGS_KEYS
+        }
+    nodes = result.get('nodes')
+    if isinstance(nodes, list):
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            data = node.get('data')
+            known = NODE_DATA_KEYS.get(node.get('type'))
+            if isinstance(data, dict) and known is not None:
+                node['data'] = {
+                    key: value for key, value in data.items()
+                    if key in known
+                }
+    return result

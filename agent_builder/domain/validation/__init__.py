@@ -56,6 +56,7 @@ from .issues import (
     error as _error,
 )
 from .topology import MAX_CYCLES, check_cycles, check_structure, find_cycles
+from .unknown import check_unknown_keys
 
 __all__ = [
     'ERROR',
@@ -67,6 +68,7 @@ __all__ = [
     'ValidationIssue',
     'ValidationResult',
     'validate_graph',
+    'check_unknown_keys',
 ]
 
 #: Предел запуска по умолчанию (сумма max_tokens узлов), токенов.
@@ -114,6 +116,7 @@ def validate_graph(graph_json, *, token_budget=DEFAULT_TOKEN_BUDGET):
     issues.extend(check_structure(raw))
     issues.extend(check_required_fields(raw))
     issues.extend(check_limits(raw, token_budget))
+    issues.extend(check_unknown_keys(raw))
     issues.extend(check_secrets(raw))
     issues.extend(check_cycles(raw))
     issues.extend(check_guardrails(raw))

@@ -34,6 +34,7 @@ ISSUE_CODES = {
     'missing_guardrail': ERROR,
     'missing_limit': WARNING,
     'token_budget_exceeded': WARNING,
+    'unknown_key': WARNING,
 }
 
 
@@ -48,6 +49,7 @@ class ValidationIssue:
     path: str = ''
     edge_id: str | None = None
     nodes: tuple[str, ...] = ()
+    suggestion: str | None = None
 
     def to_dict(self):
         data = {
@@ -61,6 +63,8 @@ class ValidationIssue:
             data['edge_id'] = self.edge_id
         if self.nodes:
             data['nodes'] = list(self.nodes)
+        if self.suggestion is not None:
+            data['suggestion'] = self.suggestion
         return data
 
 
@@ -90,9 +94,15 @@ class ValidationResult:
         }
 
 
-def error(code, message, *, node_id=None, path='', edge_id=None, nodes=()):
-    return ValidationIssue(ERROR, code, message, node_id, path, edge_id, tuple(nodes))
+def error(code, message, *, node_id=None, path='', edge_id=None, nodes=(),
+          suggestion=None):
+    return ValidationIssue(
+        ERROR, code, message, node_id, path, edge_id, tuple(nodes), suggestion,
+    )
 
 
-def warning(code, message, *, node_id=None, path='', edge_id=None, nodes=()):
-    return ValidationIssue(WARNING, code, message, node_id, path, edge_id, tuple(nodes))
+def warning(code, message, *, node_id=None, path='', edge_id=None, nodes=(),
+            suggestion=None):
+    return ValidationIssue(
+        WARNING, code, message, node_id, path, edge_id, tuple(nodes), suggestion,
+    )

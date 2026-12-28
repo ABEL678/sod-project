@@ -6,6 +6,7 @@ import re
 
 from ..graph_schema import DEFAULT_MAX_STEPS, LIMIT_DEFAULTS
 from .issues import error as _error, warning as _warning
+from .settings_schema import limits_schema, validate_settings
 from .topology import adjacency as _adjacency
 from .topology import positive_number
 
@@ -236,31 +237,17 @@ def check_limits(raw, token_budget):
                 f'по умолчанию {LIMIT_DEFAULTS[key]}.',
                 path=f'settings.{key}',
             ))
-        elif positive_number(settings[key]) is None:
-            issues.append(_error(
-                'invalid_limit',
-                f'Лимит графа settings.{key}={settings[key]!r} должен быть '
-                f'положительным числом.',
-                path=f'settings.{key}',
-            ))
-    for key in ('max_handoffs', 'max_cost'):
-        if settings.get(key) is not None and positive_number(settings[key]) is None:
-            issues.append(_error(
-                'invalid_limit',
-                f'Лимит графа settings.{key}={settings[key]!r} должен быть '
-                f'положительным числом.',
-                path=f'settings.{key}',
-            ))
-    stop_rule = settings.get('stop_rule')
-    if stop_rule is not None and not (
-        _non_empty_str(stop_rule)
-        or (isinstance(stop_rule, (dict, list)) and len(stop_rule) > 0)
-    ):
-        issues.append(_error(
-            'invalid_field',
-            'settings.stop_rule должен быть непустой строкой или непустым объектом.',
-            path='settings.stop_rule',
-        ))
+    # Числовые лимиты и stop_rule — по единой схеме (единственный владелец
+    # правил — settings_schema). Дефолты не подставляем: отсутствие ключа
+    # должно оставаться отличимым от явного значения (missing_limit выше).
+    # unknown_key схема не выдаёт — единственный эмиттер check_unknown_keys.
+    _normalized, schema_issues = validate_settings(
+        limits_schema(), settings, apply_defaults=False, prefix='settings',
+    )
+    for item in schema_issues:
+        if item.code not in ('invalid_limit', 'invalid_field'):
+            continue
+        issues.append(_error(item.code, item.message, path=item.path))
     total_tokens = 0
     for node in raw['nodes']:
         node_id = node['id']
@@ -320,6 +307,7 @@ def _is_empty_or_env_ref(value):
 
 
 def _scan_secrets(value, path, node_id, issues):
+    owner = f'Узел {node_id!r}' if node_id is not None else 'Настройки графа'
     if isinstance(value, dict):
         for key, item in value.items():
             child = f'{path}.{key}' if path else str(key)
@@ -327,7 +315,7 @@ def _scan_secrets(value, path, node_id, issues):
                 if not _is_empty_or_env_ref(item):
                     issues.append(_error(
                         'secret_in_graph',
-                        f'Узел {node_id!r}: поле {child} похоже на секрет — секреты '
+                        f'{owner}: поле {child} похоже на секрет — секреты '
                         f'в графе запрещены; укажите имя переменной окружения '
                         f'(${{VAR}} или env:VAR) либо идентификатор конфигурации.',
                         node_id=node_id, path=child,
@@ -341,7 +329,7 @@ def _scan_secrets(value, path, node_id, issues):
         if any(pattern.search(value) for pattern in SECRET_VALUE_PATTERNS):
             issues.append(_error(
                 'secret_in_graph',
-                f'Узел {node_id!r}: значение поля {path} похоже на токен/секрет — '
+                f'{owner}: значение поля {path} похоже на токен/секрет — '
                 f'секреты в графе запрещены (значение не приводится).',
                 node_id=node_id, path=path,
             ))
@@ -351,6 +339,7 @@ def check_secrets(raw):
     issues = []
     for node in raw['nodes']:
         _scan_secrets(node['data'], 'data', node['id'], issues)
+    _scan_secrets(raw['settings'], 'settings', None, issues)
     return issues
 
 

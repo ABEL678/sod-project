@@ -23,6 +23,11 @@ urlpatterns = [
         'agents/<str:code>/run/', views_agents.agent_position_launch,
         name='agent_launch',
     ),
+    # agent-config-contract: профиль агента должности (JSON GET/PATCH).
+    path(
+        'agents/<str:code>/profile/', views_agents.agent_profile_view,
+        name='agent_profile',
+    ),
     # Волна 5: выдачи и аттестация навыков — нативный интерфейс института
     # (вместо Django-админки). Просмотр — как у панелей института, действия —
     # staff + право управления аттестацией (POST+CSRF, доменные сервисы).

@@ -104,7 +104,7 @@ class NormalizeGraphTests(SimpleTestCase):
         self.assertEqual(result['settings'], {
             'max_steps': 8, 'max_tokens': 50000, 'timeout_ms': 30000,
             'retries': 2, 'max_handoffs': 3, 'max_cost': 1.5,
-            'stop_rule': 'steps_done',
+            'stop_rule': 'steps_done', 'unknown': 'ignored',
         })
 
     def test_node_without_limits_inherits_graph_effective_limits(self):

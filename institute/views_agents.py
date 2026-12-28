@@ -11,23 +11,29 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
 from urllib.parse import urlencode
 
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods
 
 from institute.domain import access
 from institute.domain import agent_skills as matrix
+from institute.domain.agent_profile import AgentConfigError
 from institute.domain.position_aliases import find_position
 from institute.domain.services import agent_catalog
+from institute.domain.services import agent_profile as profile_service
 from institute.domain.services import agent_position_runs as launch_service
 from institute.views import _gated
 
-__all__ = ['agent_catalog_list', 'agent_catalog_detail', 'agent_position_launch']
+__all__ = [
+    'agent_catalog_list', 'agent_catalog_detail', 'agent_position_launch',
+    'agent_profile_view',
+]
 
 
 def _filter_choices() -> dict:
@@ -176,3 +182,90 @@ def agent_position_launch(request, code: str):
         'back_url': reverse('institute:agent_detail', args=[code]),
     }
     return render(request, 'institute/agent_run_form.html', context, status=status_code)
+
+
+#: HTTP-маппинг доменных кодов AgentConfigError (единый JSON-конверт).
+_PROFILE_ERROR_STATUS = {
+    'company_required': 403,
+    'permission_denied': 403,
+    'position_not_found': 404,
+    'revision_conflict': 409,
+    'graph_not_bound': 409,
+    'graph_version_missing': 409,
+    'invalid_patch': 422,
+    'observed_read_only': 422,
+    'read_only_field': 422,
+    'immutable_field': 422,
+    'unknown_field': 422,
+    'null_not_allowed': 422,
+    'invalid_revision': 422,
+    'secret_in_config': 422,
+    'invalid_field': 422,
+    'invalid_limit': 422,
+    'invalid_limits': 422,
+    'unsupported_version': 422,
+    'invalid_kind': 422,
+}
+
+
+def _profile_error_response(exc):
+    """Ответ-ошибка профиля: ``{code, message, issues[]}`` и HTTP-статус."""
+    status = _PROFILE_ERROR_STATUS.get(exc.code, 422)
+    return JsonResponse(
+        {
+            'code': exc.code,
+            'message': exc.message,
+            'issues': [exc.to_dict()],
+        },
+        status=status,
+    )
+
+
+@_gated
+@require_http_methods(['GET', 'PATCH'])
+def agent_profile_view(request, code: str):
+    """``/institute/agents/<code>/profile/`` — документ AgentProfile (JSON).
+
+    GET — документ конфигурации агента должности в контексте компании
+    (доступ как у карточки должности; ``viewer`` и другие роли компании);
+    PATCH — частичное обновление company-специфичных ``limits`` с
+    ``expectedConfigurationRevision`` (роль записи графов ``admin``/``gip``).
+    Гейты института: ``_gated`` (``AI_CHECKS_ENABLED=False`` → 404; аноним →
+    302), CSRF — штатный middleware Django для PATCH. Ошибки — JSON-конверт
+    ``{code, message, issues[]}`` с маппингом 400/403/404/409/422.
+    """
+    try:
+        company, _role = profile_service.resolve_profile_access(
+            request.user, write=(request.method == 'PATCH'),
+        )
+    except AgentConfigError as exc:
+        return _profile_error_response(exc)
+    try:
+        if request.method == 'GET':
+            document = profile_service.build_profile(
+                code, company=company, user=request.user,
+            )
+            if document is None:
+                raise AgentConfigError(
+                    'position_not_found',
+                    f'Должность {code!r} не найдена или недоступна.',
+                    path='position',
+                )
+            return JsonResponse(document)
+        try:
+            body = json.loads(request.body.decode('utf-8'))
+        except (ValueError, UnicodeDecodeError, TypeError):
+            return JsonResponse(
+                {
+                    'code': 'invalid_json',
+                    'message': 'Некорректный JSON тела запроса.',
+                    'issues': [],
+                },
+                status=400,
+            )
+        document = profile_service.patch_profile(
+            code, body, company=company, user=request.user,
+        )
+        return JsonResponse(document)
+    except AgentConfigError as exc:
+        return _profile_error_response(exc)
