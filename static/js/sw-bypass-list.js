@@ -6,6 +6,7 @@
     'use strict';
     self.SOD_SW_BYPASS = [
         '/agent-builder/',
+        '/agents/',
         '/ai/',
         '/api-tokens/',
         '/api/',
@@ -22,6 +23,7 @@
         '/fetch/',
         '/findings/',
         '/folders/',
+        '/grants/',
         '/graphs/',
         '/help/',
         '/import/',
@@ -52,6 +54,7 @@
         '/section-presets/',
         '/sections/',
         '/settings/',
+        '/skills/',
         '/tasks/',
         '/waves/',
     ];
