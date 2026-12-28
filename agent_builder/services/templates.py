@@ -14,8 +14,8 @@
 получают). id — ``institute:<position_code>``, метаданные (``metadata``):
 ``position_code``, ``title``, ``origin``, ``functions``, ``disciplines``,
 ``stages``, ``catalog_url``. Граф — валидный workflow ``start → llm → end``:
-LLM-узел с роль-промптом должности (модель — проект политики v2
-``GigaChat-2-Max``), без инструментов (allowlist должности пуст — fail-closed),
+LLM-узел с роль-промптом должности (модель — ``PROPOSAL_PRIMARY_MODEL``,
+``GigaChat-4-708B-A41``; резерв политики — ``GigaChat-2-Max``), без инструментов (allowlist должности пуст — fail-closed),
 без guardrail/HITL: опасных действий и инструментов в шаблоне нет. Контракт
 ответа К7 не меняется (тот же список карточек); существующие три
 builtin-шаблона остаются.

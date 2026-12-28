@@ -131,7 +131,7 @@ class AiAgentsArticleTests(SimpleTestCase):
         )
         self.assertEqual(article.section, 'ИИ-агенты')
         self.assertEqual(article.order, 50)
-        self.assertEqual(article.updated, '2026-12-27')
+        self.assertEqual(article.updated, '2026-12-29')
         self.assertTrue(article.keywords)
         self.assertIn('Два представления агента', article.plain_text)
         self.assertIn('Графы агентов', article.plain_text)
