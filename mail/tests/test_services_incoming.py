@@ -93,9 +93,13 @@ class FetchCycleTests(MailTestBase):
         report = fetch_new_emails(self.account.pk, transport=NullTransport(inbox=raws))
         # P-5: в отчёте появился счётчик queued — новые письма поставлены
         # в очередь LLM-сортировки (без вызова модели в цикле сбора).
+        # M-4: parse_errors — число отравленных писем, пропущенных без останова.
         self.assertEqual(
             report,
-            {'fetched': 2, 'created': 2, 'skipped': 0, 'queued': 2},
+            {
+                'fetched': 2, 'created': 2, 'skipped': 0, 'queued': 2,
+                'parse_errors': 0,
+            },
         )
         # Повторная попытка сбора того же письма (критерий приёмки P-1).
         repeat = fetch_new_emails(
@@ -103,7 +107,10 @@ class FetchCycleTests(MailTestBase):
         )
         self.assertEqual(
             repeat,
-            {'fetched': 1, 'created': 0, 'skipped': 1, 'queued': 0},
+            {
+                'fetched': 1, 'created': 0, 'skipped': 1, 'queued': 0,
+                'parse_errors': 0,
+            },
         )
         self.assertEqual(self.account.incoming_emails.count(), 2)
 
