@@ -74,6 +74,28 @@ class PilotActivationCommandTests(TestCase):
                 )
         self.assertEqual(Skill.objects.count(), 0)
 
+    def test_expected_counts_unknown_key_is_rejected(self):
+        data = _manifest()
+        data['meta']['expected_counts']['unknown'] = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_manifest(Path(tmp), data)
+            with self.assertRaises(CommandError):
+                call_command(
+                    'institute_pilot_activation', '--manifest', str(path), '--dry-run',
+                )
+        self.assertEqual(Skill.objects.count(), 0)
+
+    def test_expected_counts_bool_is_rejected(self):
+        data = _manifest()
+        data['meta']['expected_counts']['skills'] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_manifest(Path(tmp), data)
+            with self.assertRaises(CommandError):
+                call_command(
+                    'institute_pilot_activation', '--manifest', str(path), '--dry-run',
+                )
+        self.assertEqual(Skill.objects.count(), 0)
+
     def test_dry_run_rolls_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _write_manifest(Path(tmp), _manifest())

@@ -49,16 +49,27 @@ def _load_manifest(path: str) -> tuple[dict, str]:
     if expected is not None:
         if not isinstance(expected, dict):
             raise CommandError('meta.expected_counts должен быть объектом.')
-        for key in ('positions', 'skills', 'grants'):
-            if key in expected and not isinstance(expected[key], int):
-                raise CommandError(f'meta.expected_counts.{key} должен быть целым.')
+        allowed_count_keys = {'positions', 'skills', 'grants'}
+        unknown = set(expected) - allowed_count_keys
+        if unknown:
+            raise CommandError(
+                'Неизвестные ключи meta.expected_counts: '
+                f'{", ".join(sorted(unknown))}.'
+            )
+        for key in allowed_count_keys:
+            if key in expected:
+                value = expected[key]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise CommandError(
+                        f'meta.expected_counts.{key} должен быть целым.'
+                    )
         actual = {
             'positions': len(data.get('positions') or ()),
             'skills': len(data.get('skills') or ()),
             'grants': len(data.get('grants') or ()),
         }
         for key, wanted in expected.items():
-            if key in actual and wanted != actual[key]:
+            if wanted != actual[key]:
                 raise CommandError(
                     f'meta.expected_counts.{key}={wanted}, а в манифесте '
                     f'{actual[key]} записей.'
@@ -141,6 +152,9 @@ class Command(BaseCommand):
                 f'{prefix}{result.summary()}; решение: '
                 f'{protocol["decision_ref"]}; SHA-256: {digest}'
             )
+        )
+        self.stdout.write(
+            'protocol: ' + json.dumps(protocol, ensure_ascii=False)
         )
         if options.get('protocol'):
             protocol_path = Path(options['protocol'])
