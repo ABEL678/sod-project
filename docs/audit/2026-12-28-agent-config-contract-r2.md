@@ -1,0 +1,48 @@
+# Повторный аудит плана OpenSpec change `agent-config-contract` (раунд 2)
+
+- **Дата:** 2026-12-28
+- **Репозиторий:** `C:\Users\abelo\sod-project`, ветка `main`; change и отчёты не закоммичены.
+- **Предмет:** обновлённые `proposal.md`, `design.md`, `tasks.md`, delta-спеки `agent-config-document`, `settings-schema`, `graph-validation`.
+- **Проверка OpenSpec:** `openspec validate agent-config-contract --strict` → `Change 'agent-config-contract' is valid`.
+- **Сверка:** 26/26 находок предыдущего отчёта, фактический код, независимая повторная проверка вторым агентом.
+- **Вердикт:** **CHANGES REQUIRED** — 8 BLOCKER/MAJOR прошлого раунда в основном закрыты по существу (24 из 26), но остаются новые/незакрытые дефекты: 1 BLOCKER, 8 MAJOR, остальное MINOR/INFO.
+
+## BLOCKER
+
+1. `openspec/changes/agent-config-contract/design.md:150-154,276-278` (и `tasks.md:30,32`, `specs/agent-config-document/spec.md:169,179-181`) / D3/D7 требуют для пользователя без компании `403 company_required` через `resolve_access`, но фактический `agent_builder/api/base.py:56-82` бросает `APIRequestError(code='permission_denied', status=403)` и код `company_required` не возвращает. `APIRequestError` — обычное исключение, обрабатываемое только DRF-обработчиком (`agent_builder/api/errors.py:65-99`); `agent_profile_view` — плоская Django-вью, поэтому без явного перехвата будет 500, а не 403. Спека обещает «superuser — все», но `resolve_access` без профиля/компании (и без роли из `READ_ROLES`) отказывает и superuser; матрица ролей GET/PATCH в спеке не отражена. / **BLOCKER** / Описать в D7 обёртку/маппинг `APIRequestError` в `AgentConfigError`/`JsonResponse` (или изменить спеку на фактический код), зафиксировать поведение superuser и роли, добавить тесты на 403/код ответа и superuser без компании.
+
+## MAJOR
+
+2. `design.md:268` vs `design.md:110,213` (и `tasks.md:31`) / Несовпадение сигнатуры: D5/D1 объявляют `patch_settings(source, patch, schema)`, а D7 вызывает `patch_settings(limits_schema(), current_limits, patch_limits)` — схема первым аргументом. / **MAJOR** / Исправить вызов на `patch_settings(current_limits, patch_limits, limits_schema())` (лучше именованными аргументами) в D7 и task 4.2.
+
+3. `design.md:101,179-184,260-274` (и `tasks.md:25,31`) / `apply_agent_config_patch` из D1/D4 не вызывается ни в одном шаге D7, хотя task 3.3 описывает в нём полную partial-семантику `limits`; task 4.2 реализует ту же семантику через `patch_settings`. Получается либо мёртвая функция, либо два владельца одного merge/проверок; при последовательном вызове — двойное применение. / **MAJOR** / Определить один поток: `patch_profile` вызывает `apply_agent_config_patch` для конверта/секретов/read-only/ревизии, а merge `limits` выполняет один `patch_settings`; либо убрать `apply_agent_config_patch` из контракта и явно разнести ответственность.
+
+4. `design.md:200-206,268` (и `tasks.md:9`) / Перевод `check_limits` на `limits_schema` не сохраняет семантику: `validate_settings` подставляет дефолты (`max_steps=20` и т.д.), поэтому отсутствие лимита в `raw` перестаёт отличаться от явно заданного — `missing_limit` пропадёт. `validate_settings` также выдаёт `unknown_key`, а D6 отдельно вызывает `check_unknown_keys` — без явного исключения будет два одинаковых предупреждения. Не описано, как при замене блока `settings` сохраняются узловые проверки (`NODE_LIMIT_CHECK_KEYS`, `approval_timeout_ms`, `token_budget_exceeded`). / **MAJOR** / В D5/task 1.5 зафиксировать: `missing_limit` определяется по исходным ключам до нормализации; `check_limits` фильтрует `unknown_key` (единственный эмиттер — `check_unknown_keys`) или получает режим без дефолтов; узловые проверки и `token_budget_exceeded` остаются прежними; тесты на отсутствующий лимит и отсутствие дублей.
+
+5. `design.md:196-197,203-206` (и `agent_builder/domain/validation/fields.py:254-263`, `design.md:88-94`) / `FieldSpec(type, default, nullable, nested, choices)` не выражает тип `stop_rule` = `str | dict | list | null` с разной семантикой (строка/список — замена, dict — merge), не описывает правило непустоты (сейчас пустые значения отклоняются `invalid_field`) и не задаёт положительность числовых лимитов (сценарий `timeout_ms: -1` → `invalid_limit`). Без этого `limits_schema()` нельзя реализовать без второго набора проверок вне схемы. / **MAJOR** / Расширить `FieldSpec` явными ограничениями (`positive`, `non_empty`, union/валидатор или отдельные правила), описать `stop_rule` в D5; добавить тесты строкой/списком/dict/пустым значением и `timeout_ms=-1`.
+
+6. `design.md:272-275,188-189` (и `specs/agent-config-document/spec.md:74,100-102`, `tasks.md:31`) / D7 шаг 5 всегда вызывает `save_version`, поэтому пустой/неизменяющий патч создаст новую версию графа с тем же содержимым (увеличится `version`, изменится `observed.graph.version`), хотя D4/спека говорят только «ревизия совпадает». Task 4.2 проверяет отсутствие изменения ревизии, но не отсутствие новой версии. / **MAJOR** / При отсутствии изменённых ключей вернуть текущий документ без `save_version`; добавить сценарий/тест «no-op не создаёт новую версию».
+
+7. `design.md:276-278` (и `tasks.md:32`, `institute/views_agents.py:67-106`) / Для нового эндпоинта не описаны обязательные гейты страниц института: `@_gated` (`AI_CHECKS_ENABLED=False` → 404), `login_required` (аноним → 302), CSRF для PATCH. D7/task 4.3 упоминают только `resolve_access`, поэтому профиль может обходить feature flag и отдавать 403 вместо ожидаемого 404/302. / **MAJOR** / Указать декораторы `_gated` + `login_required` и проверку CSRF, добавить тесты выключенного флага, анонима и CSRF.
+
+8. `design.md:152-154,276-278` (и `institute/domain/access.py:62-79,254-266`, `specs/agent-config-document/spec.md:169`) / Матрица доступа не согласована со спекой и институтом: `resolve_access` для GET требует роль из `READ_ROLES` (исключает `group_leader`, `contractor`, `customer`), тогда как карточка должности доступна любому пользователю компании через `ensure_panel_access`; PATCH по `WRITE_ROLES` = `admin`/`gip` не требует `staff`/аттестации, в отличие от `can_manage_skill_registry`. Спека говорит только об `accessible_institute_positions` и не фиксирует ролевой гейт. / **MAJOR** / Согласовать матрицу: какие роли читают/патчат профиль, почему PATCH не `can_manage_skill_registry` или почему он; отразить это в спеке и тестах 4.1/4.3.
+
+## MINOR
+
+9. `tasks.md:24,30` (и `specs/agent-config-document/spec.md:42-44`) / MUST-сценарий «Наблюдения не меняют ревизию» не имеет явного теста: task 3.2 не упоминает `observed`, task 4.1 проверяет только состав `observed`. / **MINOR** / Добавить тест «появился новый `AgentRun` → `observed.last_run` изменился, `configurationRevision` прежняя» и проверить трассировкой 5.2.
+
+10. `design.md:190-192` (и `specs/agent-config-document/spec.md:146-155`) / Исключение `*_ref` сформулировано как исключение по имени ключа, а не по формату значения: `api_key_ref: "sk-..."` может пройти `check_profile_secrets`, хотя сырой секрет не является ссылкой. / **MINOR** / Для `*_ref` проверять, что значение — допустимая ссылка (`${VAR}`, `env:VAR`, `secret:<id>`, пусто), либо убрать исключение и принимать только явные формы ссылок.
+
+11. `design.md:162-165,261-267` / Выбор «последнего изменённого» графа выполняется до блокировки, а `select_for_update` берется уже на выбранной строке; конкурентное изменение другого графа той же должности между выбором и блокировкой меняет правило выбора, но `base_version`-конфликта не будет (другая строка). / **MINOR** / После блокировки перепроверять выбор (или фиксировать выбор в транзакции явным правилом) и добавить пометку/тест конкурентного выбора.
+
+12. `design.md:166,185-189,262` (и `specs/agent-config-document/spec.md:84-86,104-106`) / Не определён порядок для `{"limits": null}` при отсутствии графа: D4 трактует `limits` как non-nullable → `null_not_allowed`, а D7 шаг 1 при отсутствии графа сразу даёт `graph_not_bound`. / **MINOR** / Зафиксировать порядок: сначала структурная допустимость/nullability, затем наличие графа; добавить сценарий/тест.
+
+13. `design.md:215-218,110-111` (и `tasks.md:8`) / `merge_settings` остаётся публичным контрактом и тестом, но ни у одного потребителя в change нет вызова (профиль использует `patch_settings`, граф — `normalize_graph`/`validate_settings`). / **INFO** / Указать потребителя/назначение как библиотечного API либо исключить из объёма change.
+
+14. `design.md:313-316` / Open Question «Нужна ли запись события аудита института при PATCH профиля — решается при реализации» остался открытым и влияет на состав задач/тестов. / **MINOR** / Закрыть решение сейчас: либо явно «аудит-событие не пишется, вне объёма» с обоснованием, либо добавить задачу/тест на запись с актором и diff.
+
+15. `design.md:229-237` / Формулировка `NODE_DATA_KEYS`: «общие `NODE_LIMIT_KEYS + ('stop_rule',)` … `start`/`end`: нет» двусмысленна — `normalize_graph` материализует общие лимиты в `data` каждого узла, включая `start`/`end`. / **INFO** / Явно записать, что общие ключи действуют для всех типов, а у `start`/`end` нет только дополнительных type-specific ключей; включить их в тест 2.2.
+
+## Итог
+
+Прошлые BLOCKER по `parse_graph`, компании, изоляции `Position`, блокировкам, эффективным лимитам, И8, `Decimal` и составу `spec` закрыты по существу. Повторный вердикт — **CHANGES REQUIRED**: нужно исправить блокирующий интеграционный дефект доступа (`resolve_access`/`company_required`/500 в плоской Django-вью), нестыковки `patch_settings`/`apply_agent_config_patch`, миграцию `check_limits`, выразимость `stop_rule` в схеме и no-op-версию графа; затем повторить `openspec validate agent-config-contract --strict`.
