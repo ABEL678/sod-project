@@ -7,6 +7,7 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
+from django.test import override_settings
 from django.urls import reverse
 
 from institute.domain.services import brigade as brigade_services
@@ -16,7 +17,10 @@ from institute.tests.test_s44_observability import ObservabilityBase, _aware
 from institute.tests.ui_fixtures import make_user
 
 
+@override_settings(AI_CHECKS_ENABLED=True)
 class CostFilterTests(ObservabilityBase):
+    """Фильтры стоимости; флаг ИИ-контура включён явно (в CI по умолчанию False)."""
+
     def _mixed_run(self):
         """Один прогон, два вызова разных провайдеров/моделей."""
         run = self._run(

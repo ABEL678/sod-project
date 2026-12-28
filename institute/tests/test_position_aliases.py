@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from agent_builder.models import AgentGraph, AgentRun
@@ -117,8 +117,13 @@ class PositionAliasesUnitTests(SimpleTestCase):
                 )
 
 
+@override_settings(AI_CHECKS_ENABLED=True)
 class PositionAliasesRegistryTests(TestCase):
-    """Сценарий «как в проде»: 12 kept прод-кодов + 16 канонических должностей."""
+    """Сценарий «как в проде»: 12 kept прод-кодов + 16 канонических должностей.
+
+    Флаг ИИ-контура включается явно (как в других UI-тестах института):
+    в CI он по умолчанию False, а гейт 404 проверяется отдельно в test_s20_flag.
+    """
 
     @classmethod
     def setUpTestData(cls):
