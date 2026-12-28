@@ -1,5 +1,5 @@
 {% extends 'storage/base.html' %}
-{% load static %}
+{% load static help_tags %}
 
 {# Этап 3 (спека 4.2): форма создания задания между разделами. #}
 {# Обычная HTML-форма (HTMX — по решению Этапа 3 не используется); #}
@@ -14,6 +14,7 @@
 
 {% block content %}
 <main class="container py-3 pb-5">
+    {% help_hint 'tasks' %}
     <div class="d-flex justify-content-between align-items-center mb-3">
         <div>
             <h1 class="h4 mb-0">Выдать задание</h1>
@@ -71,13 +72,15 @@
                     <label class="form-label small" for="taskTitle">Краткое название <span class="text-danger">*</span></label>
                     <input class="form-control form-control-sm" id="taskTitle" name="title" type="text"
                            maxlength="255" required
+                           placeholder="Например: Выдать уточнённые нагрузки по разделу ОВ"
                            value="{{ form_data.title }}">
                 </div>
 
                 <div class="mb-3">
                     <label class="form-label small" for="taskDescription">Суть задания <span class="text-danger">*</span></label>
                     <textarea class="form-control form-control-sm" id="taskDescription" name="description"
-                              rows="5" required>{{ form_data.description }}</textarea>
+                              rows="5" required
+                              placeholder="Что нужно сделать, какие исходные данные и какой результат ожидается">{{ form_data.description }}</textarea>
                 </div>
 
                 <div class="row">

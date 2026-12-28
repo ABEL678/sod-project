@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% load static %}
 
 {# Этап 4 (спека 4.3): карточка задания между разделами. #}
@@ -16,6 +17,7 @@
 
 {% block content %}
 <main class="container py-3 pb-5">
+    {% help_hint 'tasks' %}
     {# Сообщения django.contrib.messages: ошибки сервисов (права, матрица #}
     {# переходов, «COMPLETED требует output») показываются пользователю. #}
     {% if messages %}

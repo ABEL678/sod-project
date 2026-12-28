@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 P-7б: «Мои ящики» — рабочие ящики Mailbox и состояние IMAP-сбора.
 Креденшелы на страницу не выводятся: только сервер, логин и признак
@@ -7,6 +8,7 @@ P-7б: «Мои ящики» — рабочие ящики Mailbox и состо
 {% block title %}Мои ящики — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-mailboxes">
+  {% help_hint 'mail' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>

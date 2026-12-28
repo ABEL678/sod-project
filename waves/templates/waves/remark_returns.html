@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 
 {% comment %}
 Журнал возврата замечаний предъявления (Ф2.1, R8-часть 2).
@@ -21,6 +22,7 @@
 {% endblock %}
 
 {% block content %}
+{% help_hint 'waves' %}
 <main class="container py-3 pb-5" data-role="remark-returns-page">
     {% if messages %}
         <div class="flash-stack mb-3" data-role="remark-returns-messages">

@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 
 {% comment %}
 Карточка предъявляемого комплекта (пакет Ф0.2, спека 4.0 §2.2 п. 5).
@@ -20,6 +21,7 @@ can_close_dod_item), «Замечания комплекта» (read-only, сс�
 {% endblock %}
 
 {% block content %}
+{% help_hint 'waves' %}
 <main class="container py-3 pb-5" data-role="increment-card">
     {% if messages %}
         <div class="flash-stack mb-3" data-role="increment-messages">

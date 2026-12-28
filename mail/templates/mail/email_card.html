@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 P-1: карточка письма — вложения, панель действий.
 P-3: конвертации «Создать задание» / «Зарегистрировать документ» /
@@ -11,6 +12,7 @@ set_email_category; модель категорию не применяет (п�
 {% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-card">
+  {% help_hint 'mail' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>

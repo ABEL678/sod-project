@@ -1,0 +1,21 @@
+{% if article %}
+<details class="section-help" data-role="section-help" data-help-slug="{{ slug }}">
+    <summary class="section-help__summary">
+        <span class="section-help__title">Что здесь можно сделать</span>
+        <span class="section-help__subtitle">{{ article.title }}</span>
+    </summary>
+    <div class="section-help__body">
+        {% if article.points %}
+            <ul class="section-help__points">
+                {% for point in article.points %}<li>{{ point }}</li>{% endfor %}
+            </ul>
+        {% else %}
+            <p class="section-help__summary-text">{{ article.summary }}</p>
+        {% endif %}
+        {% if article.access %}
+            <p class="section-help__access"><strong>Доступ:</strong> {{ article.access }}</p>
+        {% endif %}
+        <a class="section-help__link" href="{% url 'help:article' slug %}">Подробнее в справке: {{ article.title }}</a>
+    </div>
+</details>
+{% endif %}

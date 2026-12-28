@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 P-6a: «Мои задания» — задания, где пользователь ответственный.
 Статусы: новое / в работе / готово; просроченные (срок в прошлом и не
@@ -8,6 +9,7 @@ P-6a: «Мои задания» — задания, где пользовате�
 {% block title %}Мои задания — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-my-tasks">
+  {% help_hint 'mail' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>

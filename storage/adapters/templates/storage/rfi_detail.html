@@ -1,5 +1,5 @@
 {% extends 'storage/base.html' %}
-{% load static %}
+{% load static help_tags %}
 
 {% block title %}RFI-{{ rfi.number|stringformat:"02d" }} — {{ rfi.subject }} — {{ project.name }} — Stream-CAD{% endblock %}
 
@@ -9,6 +9,7 @@
 
 {% block content %}
 <main class="container py-3 pb-5" style="max-width: 900px;">
+    {% help_hint 'rfi' %}
     <nav aria-label="breadcrumb" class="mb-3">
         <ol class="breadcrumb small">
             <li class="breadcrumb-item"><a href="{% url 'storage:project_detail' project.pk %}?tab=rfi">Запросы информации</a></li>

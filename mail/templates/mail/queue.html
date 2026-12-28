@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% load static %}
 {% comment %}
 P-6a: «Моя очередь подтверждения» — письма рабочего ящика владельца,
@@ -58,6 +59,7 @@ P-6a: «Моя очередь подтверждения» — письма ра
   </style>
 {% endblock %}
 {% block content %}
+  {% help_hint 'mail' %}
 <div class="container-fluid py-3" data-role="mail-owner-queue">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>

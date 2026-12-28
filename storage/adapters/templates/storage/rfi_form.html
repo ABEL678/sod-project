@@ -1,5 +1,5 @@
 {% extends 'storage/base.html' %}
-{% load static %}
+{% load static help_tags %}
 
 {% block title %}Создать запрос информации — {{ project.name }} — Stream-CAD{% endblock %}
 
@@ -9,6 +9,7 @@
 
 {% block content %}
 <main class="container py-3 pb-5" style="max-width: 720px;">
+    {% help_hint 'rfi' %}
     <h1 class="h4 mb-4">Создать запрос информации</h1>
     <form method="post" enctype="multipart/form-data">
         {% csrf_token %}

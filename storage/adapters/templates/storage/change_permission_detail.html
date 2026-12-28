@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 SPEC 2.0, волна 4 (W4-2): карточка РВИ (формы 9/9а).
 Черновик редактируется ГИПом; утверждённое РВИ — только просмотр.
@@ -9,6 +10,7 @@ reverse()/client в тестах, без чтения файлов.
 {% block content %}
 <div class="container-fluid py-3" data-role="rvi-detail"
      data-rvi-id="{{ permission.pk }}" data-rvi-status="{{ permission.status }}">
+  {% help_hint 'rvi' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <div class="text-secondary small">

@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд почты — три метрики за период,
 без графиков (простые карточки и таблица):
@@ -15,6 +16,7 @@ P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд почты — три метр
 {% block title %}Сводка по почте — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-dashboard">
+  {% help_hint 'mail' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>

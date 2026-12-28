@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 P-6a: ручной завоз письма .eml. Файл разбирается stdlib-парсером,
 дедуп — по Message-ID в компании, источник — рабочий ящик владельца,
@@ -8,6 +9,7 @@ P-6a: ручной завоз письма .eml. Файл разбирается
 {% block title %}Завоз письма .eml — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-import">
+  {% help_hint 'mail' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <a href="{% url 'mail:owner_queue' %}" class="text-decoration-none small">&larr; Моя очередь</a>

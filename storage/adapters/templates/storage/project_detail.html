@@ -1,5 +1,5 @@
 {% extends 'storage/base.html' %}
-{% load static %}
+{% load static help_tags %}
 
 {% block title %}{{ project.name }} — Stream-CAD{% endblock %}
 
@@ -213,6 +213,14 @@
                 </div>
             {% endif %}
 
+            {% if active_tab == 'documents' %}{% help_hint 'documents' %}{% endif %}
+            {% if active_tab == 'issues' %}{% help_hint 'issues' %}{% endif %}
+            {% if active_tab == 'tasks' %}{% help_hint 'tasks' %}{% endif %}
+            {% if active_tab == 'cycles' %}{% help_hint 'cycles' %}{% endif %}
+            {% if active_tab == 'rfi' %}{% help_hint 'rfi' %}{% endif %}
+            {% if active_tab == 'ai-rag' %}{% help_hint 'ai-checks' %}{% endif %}
+            {% if active_tab == 'ai-kb' %}{% help_hint 'ai-checks' %}{% endif %}
+            {% if active_tab == 'ai-report' %}{% help_hint 'ai-checks' %}{% endif %}
             {% if can_manage_participants or can_view_tasks %}
                 {# UX-аудит P0-1/P0-2: вкладки — обычная навигация с состоянием #}
                 {# в URL (?tab=…), панели взаимоисключающие. #mainTabs — цель #}

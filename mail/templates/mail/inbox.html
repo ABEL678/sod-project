@@ -1,5 +1,5 @@
 {% extends 'storage/base.html' %}
-{% load static %}
+{% load static help_tags %}
 {% comment %}
 P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
 писем с фильтрами. HTMX: форма фильтров перегружает только список
@@ -93,6 +93,7 @@ P-5: ссылки на дашборд почты и очередь «Подтв�
 {% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="mail-inbox">
+  {% help_hint 'mail' %}
   {% comment %}
     P-5c: шапочная зона реестра — заголовок/действия и фильтры — закреплена
     целиком под sticky-топбаром (top: var(--topbar-h), см. redesign.css).

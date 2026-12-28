@@ -1,4 +1,5 @@
 {% extends 'storage/base.html' %}
+{% load help_tags %}
 {% comment %}
 SPEC 2.0, волна 4 (W4-2): раздел «РВИ» — отдельная вкладка, не внутри
 документов. Список разрешений на внесение изменений (формы 9/9а
@@ -8,6 +9,7 @@ SPEC 2.0, волна 4 (W4-2): раздел «РВИ» — отдельная в
 {% block title %}РВИ — Stream-CAD{% endblock %}
 {% block content %}
 <div class="container-fluid py-3" data-role="rvi-list">
+  {% help_hint 'rvi' %}
   <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <div>
       <h1 class="h4 mb-1">Разрешения на внесение изменений</h1>
