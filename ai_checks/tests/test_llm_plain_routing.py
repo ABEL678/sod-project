@@ -6,8 +6,10 @@ Production-путь (llm_provider не передан) обязан пройти
   LLMCallLog не пишется;
 - разрешённый маршрут передаёт в фабрику и в вызов routed-модель, журнал и
   лимиты S-01/S-02 сохраняются (тот же complete_and_log внутри routed-слоя);
-- компания с ``openai_compatible`` без явной записи в реестре заблокирована
-  (РФ-only), даже если UI передал «обычную» модель GigaChat.
+- компания с ``openai_compatible`` без явной записи модели в реестре
+  заблокирована (РФ-only), даже если UI передал «обычную» модель GigaChat:
+  провайдер в реестре есть (для явных моделей Cloud.ru), поэтому отказ
+  приходит по коду ``model_not_registered``.
 """
 
 from __future__ import annotations
@@ -180,7 +182,9 @@ class RagPlainRoutingTests(TestCase):
         with mock.patch('ai_checks.adapters.llm_http.get_llm_provider', new=spy):
             result = self._rag()
         self.assertEqual(spy.calls, [])
-        self.assertIn('provider_not_registered', result['answer'])
+        # Провайдер openai_compatible в реестре есть (явные модели Cloud.ru),
+        # но модель компании company-llm не зарегистрирована — отказ по модели.
+        self.assertIn('model_not_registered', result['answer'])
         self.assertFalse(
             LLMCallLog.objects.filter(purpose=LLMCallLog.Purpose.RAG_ANSWER).exists(),
         )
