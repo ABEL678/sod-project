@@ -7,7 +7,7 @@ name: Agent Builder Frontend
 # 2) хост: npm ci (пакет ставится из vendor-tarball), lint, typecheck, Vitest,
 #    build → static/agent_builder/, бюджет бандла (gzip), проверка манифеста Vite,
 #    Playwright (chromium) e2e.
-# Существующий tests.yml не меняется.
+# Django-тесты в tests.yml собирают фронтенд перед прогоном.
 
 on:
   push:

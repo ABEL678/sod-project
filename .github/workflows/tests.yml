@@ -115,6 +115,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      # Манифест Vite (static/agent_builder/manifest.json) в репозиторий не
+      # коммитится: его собирает frontend/agent-builder перед тестами, иначе
+      # страницы React-острова падают с ViteAssetError.
+      - name: Node.js 24 для сборки фронтенда
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/agent-builder/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/agent-builder/package-lock.json
+
+      - name: Сборка фронтенда agent-builder
+        working-directory: frontend/agent-builder
+        run: |
+          npm ci
+          npm run build
+
+      - name: Проверка манифеста Vite
+        run: test -f static/agent_builder/manifest.json
+
       # pgvector: образ уже содержит расширение, но включаем его явно до
       # тестов. Скрипт также ждёт готовности PostgreSQL. Пароль не печатается.
       # В тестовой БД расширение повторно создаёт миграция ai_checks.0002
