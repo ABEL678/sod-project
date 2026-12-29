@@ -182,6 +182,90 @@ class VorBuilderBaseTest(TestCase):
         self.assertTrue(kwargs['spec_filename'].endswith('.xlsx'))
 
     @override_settings(**API_SETTINGS)
+    def test_generate_passes_company_llm_config(self):
+        """Настройки LLM компании (openai_compatible) передаются в гибрид."""
+        from types import SimpleNamespace
+
+        cfg = SimpleNamespace(
+            provider='openai_compatible',
+            base_url='https://foundation-models.api.cloud.ru/v1',
+            model='GigaChat/GigaChat-4-708B-A41',
+            api_key='sk-company-secret',
+        )
+        with mock.patch(
+            'vor_builder.views.client.call_vor_generations',
+            return_value=RESULT_PAYLOAD,
+        ) as call, mock.patch(
+            'ai_checks.domain.ai_settings.resolve_llm_config',
+            return_value=cfg,
+        ):
+            response = self.client.post(
+                reverse('vor_builder:generate', args=[self.project.pk]),
+                {'document_id': str(self.document.pk), 'discipline': 'ВК'},
+            )
+        self.assertEqual(response.status_code, 200)
+        _, kwargs = call.call_args
+        self.assertEqual(kwargs['generator_type'], 'hybrid')
+        self.assertEqual(
+            kwargs['llm_config'],
+            {
+                'provider': 'openai_compatible',
+                'base_url': 'https://foundation-models.api.cloud.ru/v1',
+                'model': 'GigaChat/GigaChat-4-708B-A41',
+                'api_key': 'sk-company-secret',
+            },
+        )
+        self.assertNotIn('sk-company-secret', response.content.decode('utf-8'))
+
+    @override_settings(**API_SETTINGS)
+    def test_generate_without_llm_config_uses_template(self):
+        """Нет настроек LLM компании → шаблонный генератор без llm_config."""
+        from ai_checks.domain.ai_settings import AIProviderConfigError
+
+        with mock.patch(
+            'vor_builder.views.client.call_vor_generations',
+            return_value=RESULT_PAYLOAD,
+        ) as call, mock.patch(
+            'ai_checks.domain.ai_settings.resolve_llm_config',
+            side_effect=AIProviderConfigError('нет ключа'),
+        ):
+            response = self.client.post(
+                reverse('vor_builder:generate', args=[self.project.pk]),
+                {'document_id': str(self.document.pk), 'discipline': 'ВК'},
+            )
+        self.assertEqual(response.status_code, 200)
+        _, kwargs = call.call_args
+        self.assertEqual(kwargs['generator_type'], 'template')
+        self.assertIsNone(kwargs['llm_config'])
+
+    @override_settings(**API_SETTINGS)
+    def test_generate_gigachat_provider_falls_back_to_template(self):
+        """Провайдер gigachat не передаётся (нужен OAuth) → шаблоны."""
+        from types import SimpleNamespace
+
+        cfg = SimpleNamespace(
+            provider='gigachat',
+            base_url='https://api.giga.chat/v1',
+            model='GigaChat-2-Max',
+            api_key='auth-key',
+        )
+        with mock.patch(
+            'vor_builder.views.client.call_vor_generations',
+            return_value=RESULT_PAYLOAD,
+        ) as call, mock.patch(
+            'ai_checks.domain.ai_settings.resolve_llm_config',
+            return_value=cfg,
+        ):
+            response = self.client.post(
+                reverse('vor_builder:generate', args=[self.project.pk]),
+                {'document_id': str(self.document.pk), 'discipline': 'ВК'},
+            )
+        self.assertEqual(response.status_code, 200)
+        _, kwargs = call.call_args
+        self.assertEqual(kwargs['generator_type'], 'template')
+        self.assertIsNone(kwargs['llm_config'])
+
+    @override_settings(**API_SETTINGS)
     def test_generate_unavailable_shows_error_without_success(self):
         with mock.patch(
             'vor_builder.views.client.call_vor_generations',

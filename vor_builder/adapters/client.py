@@ -103,6 +103,7 @@ def call_vor_generations(
     revision: str = '',
     revision_date: str = '',
     generator_type: str = 'template',
+    llm_config: dict | None = None,
 ) -> dict:
     """Вызвать POST /api/v1/generations (СО → ВОР).
 
@@ -114,6 +115,8 @@ def call_vor_generations(
         revision: Ревизия (опционально).
         revision_date: ISO-дата (опционально).
         generator_type: template|hybrid.
+        llm_config: Настройки LLM компании (provider, base_url, model,
+            api_key). Не логируются; при None LLM не передаётся.
 
     Returns:
         JSON-тело ответа 201: {spec_id, vor_id, metrics,
@@ -133,6 +136,11 @@ def call_vor_generations(
         data['revision_date'] = revision_date
     if generator_type:
         data['generator_type'] = generator_type
+    if llm_config:
+        data['llm_provider'] = str(llm_config.get('provider') or 'openai_compatible')
+        data['llm_base_url'] = str(llm_config.get('base_url') or '')
+        data['llm_model'] = str(llm_config.get('model') or '')
+        data['llm_api_key'] = str(llm_config.get('api_key') or '')
 
     try:
         if spec_bytes is not None:

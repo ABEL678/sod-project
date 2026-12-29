@@ -96,6 +96,90 @@ class CallVorGenerationsTests(SimpleTestCase):
         self.assertIn('502', str(ctx.exception))
         self.assertNotIn('secret-token', str(ctx.exception))
 
+    def test_llm_config_fields_passed_in_json(self):
+        """llm_* поля компании передаются в JSON-запросе."""
+        payload = {'spec_id': 1, 'vor_id': 2, 'status': 'ok'}
+        with mock.patch.object(
+            client.httpx, 'post', return_value=_response(201, payload)
+        ) as post:
+            client.call_vor_generations(
+                discipline='ВК',
+                spec_path='spec.xlsx',
+                generator_type='hybrid',
+                llm_config={
+                    'provider': 'openai_compatible',
+                    'base_url': 'https://foundation-models.api.cloud.ru/v1',
+                    'model': 'GigaChat/GigaChat-4-708B-A41',
+                    'api_key': 'sk-company-secret',
+                },
+            )
+        _, kwargs = post.call_args
+        body = kwargs['json']
+        self.assertEqual(body['generator_type'], 'hybrid')
+        self.assertEqual(body['llm_provider'], 'openai_compatible')
+        self.assertEqual(
+            body['llm_base_url'], 'https://foundation-models.api.cloud.ru/v1'
+        )
+        self.assertEqual(body['llm_model'], 'GigaChat/GigaChat-4-708B-A41')
+        self.assertEqual(body['llm_api_key'], 'sk-company-secret')
+
+    def test_llm_config_fields_passed_in_multipart(self):
+        """llm_* поля компании передаются в multipart-форме."""
+        payload = {'spec_id': 1, 'vor_id': 2, 'status': 'ok'}
+        with mock.patch.object(
+            client.httpx, 'post', return_value=_response(201, payload)
+        ) as post:
+            client.call_vor_generations(
+                discipline='ВК',
+                spec_bytes=b'xlsx-bytes',
+                spec_filename='СО.xlsx',
+                generator_type='hybrid',
+                llm_config={
+                    'provider': 'openai_compatible',
+                    'base_url': 'https://foundation-models.api.cloud.ru/v1',
+                    'model': 'GigaChat/GigaChat-4-708B-A41',
+                    'api_key': 'sk-company-secret',
+                },
+            )
+        _, kwargs = post.call_args
+        data = kwargs['data']
+        self.assertEqual(data['llm_base_url'], 'https://foundation-models.api.cloud.ru/v1')
+        self.assertEqual(data['llm_model'], 'GigaChat/GigaChat-4-708B-A41')
+        self.assertEqual(data['llm_api_key'], 'sk-company-secret')
+
+    def test_no_llm_config_no_llm_fields(self):
+        """Без llm_config поля llm_* в запросе отсутствуют."""
+        payload = {'spec_id': 1, 'vor_id': 2, 'status': 'ok'}
+        with mock.patch.object(
+            client.httpx, 'post', return_value=_response(201, payload)
+        ) as post:
+            client.call_vor_generations(
+                discipline='ВК', spec_path='spec.xlsx', generator_type='template'
+            )
+        _, kwargs = post.call_args
+        self.assertNotIn('llm_base_url', kwargs['json'])
+        self.assertNotIn('llm_api_key', kwargs['json'])
+
+    def test_error_does_not_leak_llm_key(self):
+        """Ошибка ответа не содержит ключ LLM компании."""
+        with mock.patch.object(
+            client.httpx,
+            'post',
+            return_value=_response(400, {'detail': 'ошибка'}),
+        ):
+            with self.assertRaises(VorBuilderError) as ctx:
+                client.call_vor_generations(
+                    discipline='ВК',
+                    spec_path='spec.xlsx',
+                    llm_config={
+                        'provider': 'openai_compatible',
+                        'base_url': 'https://foundation-models.api.cloud.ru/v1',
+                        'model': 'm',
+                        'api_key': 'sk-company-secret',
+                    },
+                )
+        self.assertNotIn('sk-company-secret', str(ctx.exception))
+
     def test_400_raises_error(self):
         with mock.patch.object(
             client.httpx,

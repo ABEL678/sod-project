@@ -42,7 +42,9 @@
 - **Альтернатива 2:** без REST, только открытие UI — отклонён (владелец выбрал API-вызов СО → ВОР).
 
 ### D4. Контракт API: СО → ВОР
-`POST /api/v1/generations` принимает тело с `discipline` (обяз.), опционально `revision`, `revision_date`, `spec_filename` и файл/метаданные СО (основной вариант — загрузка .xlsx; fallback — ссылка на путь в каталоге `data/input/` Вор-билдера с серверной проверкой существования, fail-closed). Возвращает `201` с JSON: `{spec_id, vor_id, metrics, validation_errors, output_reference, status}`. `GET /api/v1/health` → `200 {status: "ok"}`.
+`POST /api/v1/generations` принимает тело с `discipline` (обяз.), опционально `revision`, `revision_date`, `generator_type` (`template` | `hybrid`), `spec_filename` и файл/метаданные СО (основной вариант — загрузка .xlsx; fallback — ссылка на путь в каталоге `data/input/` Вор-билдера с серверной проверкой существования, fail-closed). Возвращает `201` с JSON: `{spec_id, vor_id, metrics, validation_errors, output_reference, status}`. `GET /api/v1/health` → `200 {status: "ok"}`.
+
+**LLM компании (доп. 29.12.2026).** СОД может передать настройки ИИ компании проекта — `llm_provider=openai_compatible`, `llm_base_url`, `llm_model`, `llm_api_key` (передаются только вместе; иначе `400`). Ключ не хранится на диске Вор-билдера и не логируется; при `generator_type=hybrid` непокрытые шаблонами позиции генерирует LLM компании, при ошибке — откат на шаблоны. Провайдер `gigachat` (OAuth) не передаётся — для него шаблоны. UI Вор-билдера: выбор дисциплины при загрузке СО, SharePoint-кнопка скрыта (`SHAREPOINT_ENABLED=False`), галочка Ollama скрыта (шаблоны).
 
 - Соответствует инварианту прослеживаемости: СОД получает метаданные, а не содержимое.
 - Список ошибок валидации — структурирован, как в интерфейсе Вор-билдера.
@@ -54,6 +56,8 @@
 
 ### D6. СОД-клиент — сервис в СОД, httpx
 Новый сервис в СОД (`vor_builder/` — Django-app или доменный модуль; решение исполнителя): `call_vor_generations(...)` через `httpx` (тот же HTTP-клиент, что у ai_checks/agent_builder), env/settings `VOR_BUILDER_API_URL`, `VOR_BUILDER_API_TOKEN`, `VOR_BUILDER_UI_URL`. Таймаут (короткий, ~30–60 с), fail-closed обработка (5xx/таймаут → понятная ошибка в UI), без логирования токена.
+
+**Настройки LLM компании.** Вьюха `VorBuilderGenerateView` берёт `resolve_llm_config(project.company)` (`ai_checks.domain.ai_settings`) и, если провайдер `openai_compatible` и есть ключ/URL/модель, передаёт `generator_type=hybrid` и `llm_*` в `call_vor_generations(llm_config=...)`. Ошибка/неполнота настроек (`AIProviderConfigError`) не прерывает генерацию — шаблонный `template` без `llm_*`. Ключ не логируется и в HTML-ответ не попадает.
 
 - **Альтернатива 1:** Celery-задача для фоновой генерации — отложено (Генерация небольших СО укладывается в один запрос; длинные — позже, по факту).
 - **Альтернатива 2:** прямой вызов из views — отклонён (логика в сервисе, не в вьюхах).

@@ -62,6 +62,38 @@ def _spec_documents(user, project: Project) -> list[Document]:
     return [doc for doc in _project_documents(user, project) if _is_spec_like(doc)]
 
 
+def _company_llm_config(project: Project) -> dict | None:
+    """Настройки LLM компании проекта для передачи в Вор-билдер.
+
+    Берутся из ``CompanyAISettings`` компании проекта (``resolve_llm_config``).
+    Передаётся только провайдер ``openai_compatible``: Вор-билдер умеет
+    OpenAI-совместимый endpoint, для прочих провайдеров (например, GigaChat
+    с OAuth) LLM не передаётся — генерируются шаблоны.
+
+    Ошибки конфигурации (``AIProviderConfigError``) не прерывают генерацию —
+    возвращается None (шаблонный генератор). Ключ не логируется.
+    """
+    from ai_checks.domain.ai_settings import (
+        AIProviderConfigError,
+        resolve_llm_config,
+    )
+
+    try:
+        cfg = resolve_llm_config(project.company)
+    except AIProviderConfigError:
+        return None
+    if cfg.provider != 'openai_compatible':
+        return None
+    if not (cfg.api_key and cfg.base_url and cfg.model):
+        return None
+    return {
+        'provider': cfg.provider,
+        'base_url': cfg.base_url,
+        'model': cfg.model,
+        'api_key': cfg.api_key,
+    }
+
+
 class VorBuilderPanelView(LoginRequiredMixin, View):
     """HTMX-фрагмент панели «Сгенерировать ВОР» (вкладка документов проекта)."""
 
@@ -122,10 +154,13 @@ class VorBuilderGenerateView(LoginRequiredMixin, View):
             with version.file.open('rb') as handle:
                 spec_bytes = handle.read()
             filename = (version.file.name or '').rsplit('/', 1)[-1] or 'spec.xlsx'
+            llm_config = _company_llm_config(project)
             payload = client.call_vor_generations(
                 discipline=discipline,
                 spec_bytes=spec_bytes,
                 spec_filename=filename,
+                generator_type='hybrid' if llm_config else 'template',
+                llm_config=llm_config,
             )
         except VorBuilderConfigError as exc:
             context['error'] = str(exc)
