@@ -1,4 +1,4 @@
-"""Тесты сервиса-клиента СОД к REST API Вор-билдера (vor_builder.client)."""
+"""Тесты сервиса-клиента СОД к REST API Вор-билдера (vor_builder.adapters.client)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from unittest import mock
 import httpx
 from django.test import SimpleTestCase, override_settings
 
-from vor_builder import client
+from vor_builder.adapters import client
 from vor_builder.errors import (
     VorBuilderConfigError,
     VorBuilderError,

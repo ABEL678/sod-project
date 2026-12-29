@@ -19,7 +19,7 @@ from storage.domain.services import (
     check_read_permission,
     get_accessible_projects,
 )
-from vor_builder import client
+from vor_builder.adapters import client
 from vor_builder.errors import (
     VorBuilderConfigError,
     VorBuilderError,
