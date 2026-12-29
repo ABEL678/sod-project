@@ -1,0 +1,7 @@
+<span class="badge {% if vor_builder_healthy %}text-bg-success{% else %}text-bg-secondary{% endif %}"
+      data-role="vor-builder-health"
+      hx-get="{% url 'vor_builder:health' project.pk %}"
+      hx-trigger="every 60s"
+      hx-swap="outerHTML">
+    {% if vor_builder_healthy %}Вор-билдер подключён{% else %}Вор-билдер недоступен{% endif %}
+</span>

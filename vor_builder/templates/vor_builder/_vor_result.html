@@ -1,0 +1,28 @@
+{% comment %}
+Результат вызова API Вор-билдера (HTMX-фрагмент ответа на «Сгенерировать ВОР»).
+{% endcomment %}
+{% if error %}
+<div class="alert alert-danger py-2 mb-0" data-role="vor-builder-error">{{ error }}</div>
+{% elif result %}
+<div class="alert alert-success py-2 mb-0" data-role="vor-builder-success">
+    <div class="fw-semibold mb-1">
+        ВОР сформирована: позиций — {{ result.metrics.work_items_count|default:"—" }},
+        ошибок валидации — {{ result.validation_errors|length }}
+    </div>
+    {% if result.output_reference %}
+    <div class="small">Файл: <code data-role="vor-builder-output">{{ result.output_reference }}</code></div>
+    {% endif %}
+    {% if output_url %}
+    <div class="small mt-1">
+        <a href="{{ output_url }}" target="_blank" rel="noopener" data-role="vor-builder-link">Открыть Вор-билдер</a>
+    </div>
+    {% endif %}
+    {% if result.validation_errors %}
+    <ul class="small mb-0 mt-1">
+        {% for err in result.validation_errors|slice:":5" %}
+        <li><strong>{{ err.severity }}</strong>: {{ err.message }} <span class="text-muted">({{ err.rule_id }})</span></li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+</div>
+{% endif %}

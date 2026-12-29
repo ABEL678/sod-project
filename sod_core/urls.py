@@ -47,6 +47,9 @@ urlpatterns = [
     # конструктор ИИ-агентов. Каркас — пустой urlpatterns; страницы и API
     # добавляются в волнах 6–7. Существующие маршруты не меняются.
     path('agent-builder/', include('agent_builder.urls')),
+    # Интеграция с Вор-билдером (openspec changes/vor-builder-integration):
+    # панель «Сгенерировать ВОР», health-индикатор в карточке проекта.
+    path('vor-builder/', include('vor_builder.urls')),
     # Аудит B-1: media отдаётся только после проверки прав
     # (sod_core/media_serve.py). Прежний `static(settings.MEDIA_URL, ...)`
     # раздавал все файлы хранилища анонимам по предсказуемому пути.

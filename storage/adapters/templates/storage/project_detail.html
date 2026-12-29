@@ -353,6 +353,13 @@
                     {# вставляется между вкладкой и таблицей документов. #}
                     <div id="mainTabContent" class="ai-tabpane">
                         {% if active_tab == 'documents' %}
+                            {% if vor_builder_configured %}
+                            <div id="vorBuilderPanelSlot"
+                                 data-role="vor-builder-panel-slot"
+                                 hx-get="{% url 'vor_builder:panel' project.pk %}"
+                                 hx-trigger="load"
+                                 hx-swap="innerHTML"></div>
+                            {% endif %}
                             {% include 'storage/_documents_panel.html' %}
                         {% elif active_tab == 'participants' and can_manage_participants %}
                 <div class="toolbar" data-role="participants-toolbar">

@@ -1,0 +1,57 @@
+{% comment %}
+Панель «Сгенерировать ВОР» (Вор-билдер). Вставляется в карточку проекта.
+Отдельная форма: выбор СО-документа проекта + дисциплина → POST в
+vor_builder:generate (HTMX, без перезагрузки страницы).
+{% endcomment %}
+<div id="vorBuilderPanel" class="card border-0 shadow-sm mt-3" data-role="vor-builder-panel">
+    <div class="card-body">
+        <div class="d-flex align-items-center justify-content-between mb-2">
+            <h2 class="h6 mb-0">
+                <i class="bi bi-file-earmark-spreadsheet me-1" aria-hidden="true"></i>
+                Сгенерировать ВОР (Вор-билдер)
+            </h2>
+            <span class="badge {% if vor_builder_healthy %}text-bg-success{% else %}text-bg-secondary{% endif %}"
+                  data-role="vor-builder-health"
+                  hx-get="{% url 'vor_builder:health' project.pk %}"
+                  hx-trigger="load, every 60s"
+                  hx-swap="outerHTML">
+                {% if vor_builder_healthy %}Вор-билдер подключён{% else %}Вор-билдер недоступен{% endif %}
+            </span>
+        </div>
+
+        {% if spec_documents %}
+        <form hx-post="{% url 'vor_builder:generate' project.pk %}"
+              hx-target="#vorBuilderResult"
+              hx-swap="innerHTML"
+              data-role="vor-builder-form">
+            {% csrf_token %}
+            <div class="row g-2 align-items-end">
+                <div class="col-md-5">
+                    <label class="form-label small mb-1" for="vorBuilderDocument">СО (документ проекта)</label>
+                    <select class="form-select form-select-sm" id="vorBuilderDocument" name="document_id" required>
+                        <option value="">— выберите документ —</option>
+                        {% for doc in spec_documents %}
+                        <option value="{{ doc.pk }}">{{ doc.code }} — {{ doc.name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small mb-1" for="vorBuilderDiscipline">Дисциплина</label>
+                    <input class="form-control form-control-sm" id="vorBuilderDiscipline"
+                           name="discipline" value="ВК" placeholder="ВК" required>
+                </div>
+                <div class="col-md-3">
+                    <button type="submit" class="btn btn-sm btn-primary" data-role="vor-builder-submit">
+                        <i class="bi bi-play-fill me-1" aria-hidden="true"></i>Сгенерировать ВОР
+                    </button>
+                </div>
+            </div>
+        </form>
+        <div id="vorBuilderResult" class="mt-2" data-role="vor-builder-result"></div>
+        {% else %}
+        <p class="small text-muted mb-0" data-role="vor-builder-empty">
+            В проекте нет документов, похожих на СО (xlsx или «СО» в названии/шифре).
+        </p>
+        {% endif %}
+    </div>
+</div>

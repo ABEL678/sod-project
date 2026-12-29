@@ -108,6 +108,9 @@ INSTALLED_APPS = [
     # Зависит от ai_checks (порт LLM, net_guard) и storage (Company, Project);
     # обратной зависимости нет (design.md, решение 1).
     'agent_builder',
+    # Интеграция с внешним Вор-билдером (openspec changes/vor-builder-integration):
+    # ссылка в навигации, клиент API (СО → ВОР), health-индикатор.
+    'vor_builder',
 ]
 
 # Справка: каталог Markdown-статей (шапка YAML + тело).
@@ -519,6 +522,9 @@ TEMPLATES = [
                 # Волна 2: вкладка «Агенты института» — флаг ИИ-контура + права
                 # панели института (institute.domain.access.can_view_panel).
                 'institute.context_processors.institute_agents',
+                # Интеграция с Вор-билдером: URL UI и флаг конфигурации
+                # (openspec changes/vor-builder-integration).
+                'vor_builder.context_processors.vor_builder',
             ],
         },
     },
@@ -818,6 +824,15 @@ if SHARE_LINK_TTL_DAYS <= 0:
         SHARE_LINK_TTL_DAYS,
     )
     SHARE_LINK_TTL_DAYS = 30
+
+
+# --- Интеграция с Вор-билдером (внешний сервис генерации ВОР) ---
+# openspec changes/vor-builder-integration (design.md D5/D6).
+# Пустой URL/токен — интеграция выключена (fail-closed, понятная ошибка).
+VOR_BUILDER_API_URL = (os.environ.get('VOR_BUILDER_API_URL', '') or '').strip().rstrip('/')
+VOR_BUILDER_API_TOKEN = os.environ.get('VOR_BUILDER_API_TOKEN', '')
+VOR_BUILDER_UI_URL = (os.environ.get('VOR_BUILDER_UI_URL', '') or '').strip()
+VOR_BUILDER_TIMEOUT = env_int('VOR_BUILDER_TIMEOUT', 60)
 
 
 # Общий кэш для всех воркеров Gunicorn: raw-токены API и throttle-счётчики.
