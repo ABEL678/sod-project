@@ -403,6 +403,31 @@ class PdfParserTests(SimpleTestCase):
         self.assertEqual(len(pages), 1)
         self.assertIn('Старый путь', pages[0])
 
+    def test_extract_pages_from_xlsx(self):
+        """XLSX (например, ВОР): текст из листов через document_parsers."""
+        from ai_checks.domain.services import extract_pages
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'ВОР-ВК.xlsx'
+            path.write_bytes(_make_xlsx())
+            pages = extract_pages(str(path))
+        self.assertGreaterEqual(len(pages), 1)
+        joined = '\n'.join(pages)
+        self.assertIn('Наименование', joined)
+        self.assertIn('Шов', joined)
+
+    def test_extract_pages_from_docx(self):
+        """DOCX: текст параграфов через document_parsers."""
+        from ai_checks.domain.services import extract_pages
+
+        data = _make_docx()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'std.docx'
+            path.write_bytes(data)
+            pages = extract_pages(str(path))
+        self.assertEqual(len(pages), 1)
+        self.assertIn('Первый абзац', pages[0])
+
 
 class ParserErrorTests(SimpleTestCase):
     def test_empty_bytes_and_empty_file(self):

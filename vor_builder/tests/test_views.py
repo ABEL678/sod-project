@@ -158,6 +158,85 @@ class VorBuilderBaseTest(TestCase):
             )
         self.assertIn('Вор-билдер недоступен', response.content.decode('utf-8'))
 
+    # --- Передача файла ВОР в документы проекта ---
+
+    @override_settings(**API_SETTINGS)
+    def test_generate_saves_vor_as_project_document(self):
+        """ВОР сохраняется документом проекта и ставится в индексацию."""
+        with mock.patch(
+            'vor_builder.views.client.call_vor_generations',
+            return_value=RESULT_PAYLOAD,
+        ), mock.patch(
+            'vor_builder.views.client.download_vor_file',
+            return_value=b'xlsx-vor-bytes',
+        ), mock.patch(
+            'vor_builder.views._index_vor_document',
+            return_value=True,
+        ) as index_mock:
+            response = self.client.post(
+                reverse('vor_builder:generate', args=[self.project.pk]),
+                {'document_id': str(self.document.pk), 'discipline': 'ВК'},
+            )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode('utf-8')
+        self.assertIn('data-role="vor-document"', content)
+        self.assertNotIn('data-role="vor-document-error"', content)
+        from storage.domain.models import Document
+
+        vor_doc = Document.objects.filter(
+            project=self.project, code='ВОР-ВК'
+        ).first()
+        self.assertIsNotNone(vor_doc)
+        self.assertEqual(vor_doc.doc_type, 'report')
+        self.assertEqual(vor_doc.section_id, self.section.pk)
+        self.assertEqual(vor_doc.current_version.file_size, len(b'xlsx-vor-bytes'))
+        index_mock.assert_called_once_with(vor_doc.current_version.pk)
+
+    @override_settings(**API_SETTINGS)
+    def test_generate_regeneration_reuses_vor_document(self):
+        """Повторная генерация не плодит документы ВОР — добавляется версия."""
+        from storage.domain.models import Document
+
+        with mock.patch(
+            'vor_builder.views.client.call_vor_generations',
+            return_value=RESULT_PAYLOAD,
+        ), mock.patch(
+            'vor_builder.views.client.download_vor_file',
+            return_value=b'xlsx-vor-bytes',
+        ), mock.patch(
+            'vor_builder.views._index_vor_document',
+            return_value=True,
+        ):
+            for _ in range(2):
+                self.client.post(
+                    reverse('vor_builder:generate', args=[self.project.pk]),
+                    {'document_id': str(self.document.pk), 'discipline': 'ВК'},
+                )
+        vors = Document.objects.filter(project=self.project, code='ВОР-ВК')
+        self.assertEqual(vors.count(), 1)
+        self.assertEqual(vors.first().versions.count(), 2)
+
+    @override_settings(**API_SETTINGS)
+    def test_generate_vor_document_failure_keeps_result(self):
+        """Ошибка скачивания/сохранения ВОР показывается, генерация — успешна."""
+        from vor_builder.errors import VorBuilderError
+
+        with mock.patch(
+            'vor_builder.views.client.call_vor_generations',
+            return_value=RESULT_PAYLOAD,
+        ), mock.patch(
+            'vor_builder.views.client.download_vor_file',
+            side_effect=VorBuilderError('файл не найден'),
+        ):
+            response = self.client.post(
+                reverse('vor_builder:generate', args=[self.project.pk]),
+                {'document_id': str(self.document.pk), 'discipline': 'ВК'},
+            )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode('utf-8')
+        self.assertIn('ВОР сформирована', content)
+        self.assertIn('data-role="vor-document-error"', content)
+
     # --- Вкладка «Сгенерировать ВОР» ---
 
     @override_settings(**API_SETTINGS)

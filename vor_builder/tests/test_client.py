@@ -233,6 +233,61 @@ class CallVorGenerationsTests(SimpleTestCase):
                     discipline='ВК', spec_path='spec.xlsx'
                 )
 
+    def test_download_vor_file_success(self):
+        """download_vor_file возвращает байты xlsx и передаёт токен."""
+        request = httpx.Request(
+            'GET', 'https://vor.example.test/api/v1/generations/7/file'
+        )
+        with mock.patch.object(
+            client.httpx,
+            'get',
+            return_value=httpx.Response(200, content=b'xlsx-bytes', request=request),
+        ) as get:
+            content = client.download_vor_file(7)
+        self.assertEqual(content, b'xlsx-bytes')
+        url = get.call_args.args[0]
+        self.assertTrue(url.endswith('/api/v1/generations/7/file'))
+        _, kwargs = get.call_args
+        self.assertEqual(
+            kwargs['headers'], {'Authorization': 'Bearer secret-token'}
+        )
+        self.assertEqual(kwargs['timeout'], 30)
+
+    def test_download_vor_file_404_raises(self):
+        with mock.patch.object(
+            client.httpx,
+            'get',
+            return_value=_response(404, {'detail': 'файл ВОР не найден'}),
+        ):
+            with self.assertRaises(VorBuilderError) as ctx:
+                client.download_vor_file(7)
+        self.assertIn('файл ВОР не найден', str(ctx.exception))
+        self.assertNotIn('secret-token', str(ctx.exception))
+
+    def test_download_vor_file_empty_body_raises(self):
+        request = httpx.Request(
+            'GET', 'https://vor.example.test/api/v1/generations/7/file'
+        )
+        with mock.patch.object(
+            client.httpx,
+            'get',
+            return_value=httpx.Response(200, content=b'', request=request),
+        ):
+            with self.assertRaises(VorBuilderError):
+                client.download_vor_file(7)
+
+    def test_download_vor_file_timeout(self):
+        with mock.patch.object(
+            client.httpx, 'get', side_effect=httpx.ReadTimeout('timeout')
+        ):
+            with self.assertRaises(VorBuilderTimeoutError):
+                client.download_vor_file(7)
+
+    def test_download_vor_file_missing_url(self):
+        with override_settings(VOR_BUILDER_API_URL=''):
+            with self.assertRaises(VorBuilderConfigError):
+                client.download_vor_file(7)
+
 
 @override_settings(**SETTINGS)
 class CheckHealthTests(SimpleTestCase):

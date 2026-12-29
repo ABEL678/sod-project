@@ -17,6 +17,16 @@
         <a href="{{ output_url }}" target="_blank" rel="noopener" data-role="vor-builder-link">Открыть Вор-билдер</a>
     </div>
     {% endif %}
+    {% if vor_document %}
+    <div class="small mt-1" data-role="vor-document">
+        ВОР сохранена в документах проекта: <a href="{{ vor_document_url }}">{{ vor_document.code }}</a>
+        {% if vor_document_indexed %} · отправлена в индекс ИИ-поиска{% endif %}
+    </div>
+    {% elif vor_document_error %}
+    <div class="small mt-1 text-warning" data-role="vor-document-error">
+        ВОР сформирована, но не сохранена в документах проекта: {{ vor_document_error }}
+    </div>
+    {% endif %}
     {% if result.validation_errors %}
     <ul class="small mb-0 mt-1">
         {% for err in result.validation_errors|slice:":5" %}

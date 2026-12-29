@@ -190,3 +190,44 @@ def call_vor_generations(
     raise VorBuilderError(
         f'Вор-билдер вернул ошибку {response.status_code}: {detail}'
     )
+
+
+def download_vor_file(vor_id: int) -> bytes:
+    """Скачать xlsx сформированной ВОР из Вор-билдера.
+
+    Args:
+        vor_id: ID ВОР в БД Вор-билдера (из ответа генерации).
+
+    Returns:
+        Содержимое xlsx-файла ВОР.
+
+    Raises:
+        VorBuilderConfigError: не заданы URL/токен.
+        VorBuilderTimeoutError: таймаут/сетевая ошибка.
+        VorBuilderError: 4xx/5xx, пустой файл или неожиданный ответ.
+    """
+    url = f'{_api_url()}/api/v1/generations/{int(vor_id)}/file'
+    headers = _headers()
+    try:
+        response = httpx.get(url, headers=headers, timeout=_timeout())
+    except httpx.TimeoutException as exc:
+        raise VorBuilderTimeoutError(
+            'Вор-билдер не ответил вовремя (таймаут)'
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise VorBuilderTimeoutError(
+            'Вор-билдер недоступен (сеть)'
+        ) from exc
+
+    if response.status_code == 200:
+        content = response.content
+        if not content:
+            raise VorBuilderError('Вор-билдер вернул пустой файл ВОР')
+        return content
+
+    if response.status_code == 401:
+        raise VorBuilderError('Вор-билдер отклонил токен (401)')
+    detail = _error_detail(response)
+    raise VorBuilderError(
+        f'Вор-билдер вернул ошибку {response.status_code}: {detail}'
+    )

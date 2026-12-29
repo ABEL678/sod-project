@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from urllib.parse import urlsplit
 
@@ -15,8 +16,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core import signing
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.views import View
 from django.views.decorators.http import require_http_methods
 
@@ -24,6 +27,7 @@ from storage.domain.models import Document, Project
 from storage.domain.services import (
     check_read_permission,
     get_accessible_projects,
+    upload_document,
 )
 from vor_builder.adapters import client
 from vor_builder.errors import (
@@ -31,6 +35,8 @@ from vor_builder.errors import (
     VorBuilderError,
     VorBuilderTimeoutError,
 )
+
+logger = logging.getLogger(__name__)
 
 # Типы документов-спецификаций оборудования (СО) — фильтр по коду.
 # Нет типового кода «СО» в DOC_TYPE_CHOICES — показываем все документы
@@ -173,8 +179,103 @@ class VorBuilderGenerateView(LoginRequiredMixin, View):
             context['output_url'] = (
                 f'{client.ui_url()}'.rstrip('/') if client.ui_url() else ''
             )
+            self._save_vor_as_document(
+                request, project, document, discipline, payload, context
+            )
 
         return render(request, self.template_name, context)
+
+    def _save_vor_as_document(
+        self,
+        request,
+        project: Project,
+        spec_document: Document,
+        discipline: str,
+        payload: dict,
+        context: dict,
+    ) -> None:
+        """Передать файл ВОР в документы проекта и проиндексировать для RAG.
+
+        Скачивает xlsx ВОР из Вор-билдера и сохраняет его документом
+        проекта (раздел СО, шифр «ВОР-…», тип «Отчет») через
+        ``upload_document`` — затем версия индексируется для
+        ``search_project_documents`` (RAG СОД). Ошибка передачи ВОР в
+        документы не отменяет успешную генерацию: она показывается
+        предупреждением в результате.
+        """
+        vor_id = payload.get('vor_id')
+        if not isinstance(vor_id, int) or vor_id <= 0:
+            return
+        try:
+            vor_bytes = client.download_vor_file(vor_id)
+            output_ref = str(payload.get('output_reference') or '')
+            file_name = output_ref.rsplit('/', 1)[-1] or f'ВОР-{vor_id}.xlsx'
+            if not file_name.lower().endswith('.xlsx'):
+                file_name = f'{file_name}.xlsx'
+            # Шифр документа: «ВОР-<имя файла ВОР>» (имя ВОР уже содержит
+            # «ВОР-<шифр СО>» — не дублируем префикс).
+            stem = file_name.rsplit('.', 1)[0]
+            vor_code = stem if stem.upper().startswith('ВОР') else f'ВОР-{stem}'
+            vor_document_version = upload_document(
+                user=request.user,
+                project=project,
+                section=spec_document.section,
+                code=vor_code[:100],
+                name=f'Ведомость объёмов работ (ВОР) по {spec_document.code}',
+                doc_type='report',
+                file=SimpleUploadedFile(
+                    file_name,
+                    vor_bytes,
+                    'application/vnd.openxmlformats-officedocument'
+                    '.spreadsheetml.sheet',
+                ),
+                reason_text=(
+                    f'Сформирована Вор-билдером из СО {spec_document.code} '
+                    f'(дисциплина {discipline}, vor_id={vor_id})'
+                ),
+                skip_ai_index=True,
+            )
+        except Exception as exc:  # noqa: BLE001 — генерация уже успешна
+            logger.warning(
+                'Не удалось передать ВОР vor_id=%s в документы проекта %s: %s',
+                vor_id,
+                project.pk,
+                exc,
+            )
+            context['vor_document_error'] = str(exc)
+            return
+
+        vor_document = vor_document_version.document
+        context['vor_document'] = vor_document
+        context['vor_document_url'] = reverse(
+            'storage:document_detail', args=[vor_document.pk]
+        )
+        context['vor_document_indexed'] = _index_vor_document(
+            vor_document_version.pk
+        )
+
+
+def _index_vor_document(version_id: int) -> bool:
+    """Поставить индексацию ВОР (xlsx) для ИИ-поиска (RAG СОД).
+
+    Returns:
+        True — задача индексации поставлена, False — ИИ-контур выключен
+        или постановка не удалась (ВОР при этом остаётся документом).
+    """
+    if not getattr(settings, 'AI_CHECKS_ENABLED', False):
+        return False
+    try:
+        from ai_checks.tasks import index_project_document_task
+
+        index_project_document_task.delay(version_id)
+        return True
+    except Exception as exc:  # noqa: BLE001 — документ важнее индексации
+        logger.warning(
+            'Не удалось поставить индексацию ВОР (версия %s): %s',
+            version_id,
+            exc,
+        )
+        return False
 
 
 class VorBuilderHealthView(LoginRequiredMixin, View):

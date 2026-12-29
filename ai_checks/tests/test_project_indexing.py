@@ -197,6 +197,48 @@ class ProjectDocumentIndexingTests(MediaIsolationMixin, TestCase):
         self.assertEqual(count, 0)
         self.assertEqual(version.indexing_status, 'error')
 
+    def test_index_xlsx_vor_creates_chunks(self):
+        """XLSX (ВОР): текст листов извлекается и индексируется в чанки."""
+        import io
+
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'ВОР'
+        sheet['A1'] = 'Наименование работ'
+        sheet['B1'] = 'Кол-во'
+        sheet['A2'] = 'Монтаж трубопровода Ду25'
+        sheet['B2'] = 10
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+
+        version = upload_document(
+            user=self.user,
+            project=self.project,
+            section=self.section_ov,
+            code='ВОР-01',
+            name='Ведомость объёмов работ (ВОР)',
+            doc_type='report',
+            file=SimpleUploadedFile(
+                'ВОР-01.xlsx',
+                buffer.getvalue(),
+                'application/vnd.openxmlformats-officedocument'
+                '.spreadsheetml.sheet',
+            ),
+            reason_text='Тестовая причина',
+            skip_ai_index=True,
+        )
+        count = index_project_document(version.pk, self.embedding)
+        version.refresh_from_db()
+        self.assertGreater(count, 0)
+        self.assertEqual(version.indexing_status, 'done')
+        chunk = ProjectDocumentChunk.objects.filter(
+            document=version.document,
+        ).first()
+        self.assertIsNotNone(chunk)
+        self.assertIn('Монтаж трубопровода', chunk.text)
+
     def test_missing_version_returns_zero(self):
         self.assertEqual(index_project_document(999999), 0)
 

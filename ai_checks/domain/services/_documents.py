@@ -30,7 +30,29 @@ class TextChunk:
 
 
 def extract_pages(file_path: str) -> list[str]:
-    """Извлекает текст постранично из PDF (pypdfium2)."""
+    """Извлечь текст по страницам (PDF) или по листам (XLSX/DOCX).
+
+    PDF — через pypdfium2 (постранично). XLSX/DOCX — через
+    ``document_parsers.parse_document`` (детерминированное извлечение
+    текста: xlsx — строки листов, docx — параграфы). Формат определяется
+    по содержимому файла, поэтому PDF-путь не меняется.
+    """
+    from pathlib import Path
+
+    suffix = Path(str(file_path)).suffix.lower()
+    if suffix in {'.xlsx', '.xlsm', '.docx'}:
+        from ai_checks.document_parsers import parse_document
+
+        extracted = parse_document(file_path)
+        if extracted.format == 'xlsx':
+            return [
+                sheet.text
+                for sheet in extracted.sheets
+                if sheet.text and sheet.text.strip()
+            ]
+        if extracted.format == 'docx':
+            text = extracted.full_text()
+            return [text] if text.strip() else []
     with pdfium_tools.open_pdf(file_path) as pdf:
         pages: list[str] = []
         for index in range(len(pdf)):
