@@ -106,6 +106,16 @@ class _ProjectContextMixin:
             allowed_tabs += (
                 'participants', 'trash', 'ai-search', 'ai-report', 'ai-kb',
             )
+        # Вкладка «Сгенерировать ВОР» (Вор-билдер) — всем участникам проекта,
+        # если интеграция настроена (тот же гейт, что у слота панели).
+        from django.conf import settings as _settings
+
+        vor_builder_configured = bool(
+            (getattr(_settings, 'VOR_BUILDER_API_URL', '') or '').strip()
+            and (getattr(_settings, 'VOR_BUILDER_API_TOKEN', '') or '').strip()
+        )
+        if vor_builder_configured:
+            allowed_tabs += ('vor',)
         if requested_tab in allowed_tabs:
             active_tab = requested_tab
 

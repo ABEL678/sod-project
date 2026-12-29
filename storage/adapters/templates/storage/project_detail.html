@@ -346,6 +346,22 @@
                             </a>
                         {% endif %}
                         {% endif %}{# /can_manage_participants для ИИ-вкладок #}
+                        {% if vor_builder_configured %}
+                            {# Вкладка «Сгенерировать ВОР» (Вор-билдер) — после «Базы знаний» #}
+                            <a class="app-tab {% if active_tab == 'vor' %}active{% endif %}"
+                               id="vorBuilderTab"
+                               href="{% url 'storage:project_detail' project.pk %}?tab=vor"
+                               hx-get="{% url 'storage:project_detail' project.pk %}?tab=vor"
+                               hx-target="#mainTabs" hx-select="#mainTabs"
+                               hx-swap="outerHTML show:window:top"
+                               hx-push-url="true" hx-indicator="#mainTabs"
+                               role="tab"
+                               data-role="vor-builder-tab"
+                               aria-selected="{% if active_tab == 'vor' %}true{% else %}false{% endif %}">
+                                <i class="bi bi-file-earmark-spreadsheet" aria-hidden="true"></i>
+                                Сгенерировать ВОР
+                            </a>
+                        {% endif %}
                     </nav>
 
                     {# P0-1: единственная панель вкладки — колонка с собственной #}
@@ -353,13 +369,6 @@
                     {# вставляется между вкладкой и таблицей документов. #}
                     <div id="mainTabContent" class="ai-tabpane">
                         {% if active_tab == 'documents' %}
-                            {% if vor_builder_configured %}
-                            <div id="vorBuilderPanelSlot"
-                                 data-role="vor-builder-panel-slot"
-                                 hx-get="{% url 'vor_builder:panel' project.pk %}"
-                                 hx-trigger="load"
-                                 hx-swap="innerHTML"></div>
-                            {% endif %}
                             {% include 'storage/_documents_panel.html' %}
                         {% elif active_tab == 'participants' and can_manage_participants %}
                 <div class="toolbar" data-role="participants-toolbar">
@@ -623,6 +632,13 @@
                     {% include 'ai_checks/_report.html' %}
                 {% elif active_tab == 'ai-kb' and ai_knowledge_allowed %}
                     {% include 'ai_checks/_kb.html' %}
+                {% elif active_tab == 'vor' and vor_builder_configured %}
+                    {# Вкладка «Сгенерировать ВОР» — панель Вор-билдера #}
+                    <div id="vorBuilderPanelSlot"
+                         data-role="vor-builder-panel-slot"
+                         hx-get="{% url 'vor_builder:panel' project.pk %}"
+                         hx-trigger="load"
+                         hx-swap="innerHTML"></div>
                 {% elif active_tab == 'tasks' %}
                     {# Этап 3 (спека 4.1): список заданий между смежными разделами. #}
                     <div class="toolbar" data-role="tasks-toolbar">

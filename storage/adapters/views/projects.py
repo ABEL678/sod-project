@@ -353,7 +353,7 @@ class ProjectDetailView(LoginRequiredMixin, _ProjectContextMixin, CottonTableVie
             # Этап 3: вкладка «Задания» тоже полная страница — вкладка
             # рендерится без htmx (обычные ссылки, как «Участники»).
             if self.request.GET.get('tab') in (
-                    'ai-search', 'ai-report', 'ai-kb', 'tasks', 'matrix',
+                    'ai-search', 'ai-report', 'ai-kb', 'vor', 'tasks', 'matrix',
                     'cycles',
             ):
                 return [self.template_name]

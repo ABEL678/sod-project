@@ -158,6 +158,50 @@ class VorBuilderBaseTest(TestCase):
             )
         self.assertIn('Вор-билдер недоступен', response.content.decode('utf-8'))
 
+    # --- Вкладка «Сгенерировать ВОР» ---
+
+    @override_settings(**API_SETTINGS)
+    def test_project_detail_has_vor_tab_and_no_panel_in_documents(self):
+        """Вкладка ВОР есть на странице проекта; в «Документах» слота панели нет."""
+        response = self.client.get(
+            reverse('storage:project_detail', args=[self.project.pk])
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode('utf-8')
+        self.assertIn('data-role="vor-builder-tab"', content)
+        self.assertIn('?tab=vor', content)
+        self.assertNotIn('data-role="vor-builder-panel-slot"', content)
+
+    @override_settings(**API_SETTINGS)
+    def test_project_detail_vor_tab_renders_panel_slot(self):
+        """?tab=vor открывает вкладку и рендерит слот панели Вор-билдера."""
+        response = self.client.get(
+            reverse('storage:project_detail', args=[self.project.pk]),
+            {'tab': 'vor'},
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode('utf-8')
+        self.assertIn('data-role="vor-builder-panel-slot"', content)
+        self.assertIn('vor-builder-tab', content)
+        # слот запрашивает HTMX-фрагмент панели
+        self.assertIn(
+            reverse('vor_builder:panel', args=[self.project.pk]), content
+        )
+
+    @override_settings(
+        VOR_BUILDER_API_URL='', VOR_BUILDER_API_TOKEN='', VOR_BUILDER_UI_URL=''
+    )
+    def test_project_detail_hides_vor_tab_when_not_configured(self):
+        """Без настроек интеграции вкладки ВОР нет, ?tab=vor откатывается."""
+        response = self.client.get(
+            reverse('storage:project_detail', args=[self.project.pk]),
+            {'tab': 'vor'},
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode('utf-8')
+        self.assertNotIn('data-role="vor-builder-tab"', content)
+        self.assertNotIn('data-role="vor-builder-panel-slot"', content)
+
     # --- Генерация ВОР (4.2) ---
 
     @override_settings(**API_SETTINGS)
