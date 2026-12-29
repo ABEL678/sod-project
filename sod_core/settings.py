@@ -833,6 +833,9 @@ VOR_BUILDER_API_URL = (os.environ.get('VOR_BUILDER_API_URL', '') or '').strip().
 VOR_BUILDER_API_TOKEN = os.environ.get('VOR_BUILDER_API_TOKEN', '')
 VOR_BUILDER_UI_URL = (os.environ.get('VOR_BUILDER_UI_URL', '') or '').strip()
 VOR_BUILDER_TIMEOUT = env_int('VOR_BUILDER_TIMEOUT', 60)
+# SSO для UI Вор-билдера (nginx auth_request): домен SSO-cookie СОД.
+# Пусто — host-only cookie (локальная разработка); в проде — '.stream-cad.ru'.
+VOR_SSO_COOKIE_DOMAIN = (os.environ.get('VOR_SSO_COOKIE_DOMAIN', '') or '').strip()
 
 
 # Общий кэш для всех воркеров Gunicorn: raw-токены API и throttle-счётчики.

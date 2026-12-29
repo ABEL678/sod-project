@@ -8,11 +8,17 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.http import HttpResponse
+from django.core import signing
+from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.views import View
+from django.views.decorators.http import require_http_methods
 
 from storage.domain.models import Document, Project
 from storage.domain.services import (
@@ -154,3 +160,88 @@ class VorBuilderHealthView(LoginRequiredMixin, View):
             ).content,
             content_type='text/html; charset=utf-8',
         )
+
+
+# ============================================
+# SSO ДЛЯ UI ВОР-БИЛДЕРА (nginx auth_request)
+# ============================================
+
+# Имя и соль подписанной SSO-cookie (общая с nginx auth_request).
+_SSO_COOKIE = 'vor_sso'
+_SSO_SALT = 'vor-builder.sso.v1'
+_SSO_MAX_AGE = 12 * 3600  # 12 часов
+
+
+def _sso_signing(salt: str):
+    """Сериализатор подписи cookie на секрете Django."""
+    return signing.TimestampSigner(key=settings.SECRET_KEY, salt=salt)
+
+
+def _sso_value(user) -> str:
+    """Подписанное значение SSO-cookie: «id|username|role»."""
+    role = ''
+    profile = getattr(user, 'userprofile', None)
+    if profile is not None:
+        role = profile.role or ''
+    raw = f'{user.pk}|{user.get_username()}|{role}'
+    return _sso_signing(_SSO_SALT).sign(raw)
+
+
+def _sso_verified(request):
+    """Проверить SSO-cookie и вернуть пользователя или None."""
+    raw = request.COOKIES.get(_SSO_COOKIE)
+    if not raw:
+        return None
+    try:
+        value = _sso_signing(_SSO_SALT).unsign(raw, max_age=_SSO_MAX_AGE)
+    except signing.BadSignature:
+        return None
+    user_id = str(value).split('|', 1)[0].strip()
+    if not user_id.isdigit():
+        return None
+    User = get_user_model()
+    user = User.objects.filter(pk=int(user_id), is_active=True).first()
+    return user
+
+
+@require_http_methods(['GET'])
+def sso_auth(request):
+    """Эндпоинт для nginx auth_request: 200 — пустит, 401 — нет.
+
+    Любой активный пользователь СОД с действующей SSO-cookie получает доступ
+    к UI Вор-билдера (ограничение по ролям спецификацией не задано).
+    """
+    user = _sso_verified(request)
+    if user is None:
+        return HttpResponse(status=401)
+
+    response = HttpResponse(status=200)
+    response['X-Vor-User'] = str(user.pk)
+    return response
+
+
+@login_required
+def sso_login(request):
+    """Выдать SSO-cookie на домен .stream-cad.ru и отправить в Вор-билдер."""
+    next_url = (request.GET.get('next') or '').strip() or client.ui_url()
+    # Открытый редирект запрещён: только URL Вор-билдера.
+    target = next_url
+    if not target:
+        return HttpResponse(status=400, content='Вор-билдер не настроен')
+    ui_origin = urlsplit(client.ui_url() or '')
+    tgt_origin = urlsplit(target)
+    if (ui_origin.scheme, ui_origin.netloc) != (tgt_origin.scheme, tgt_origin.netloc):
+        target = client.ui_url()
+
+    response = HttpResponseRedirect(target)
+    cookie_domain = getattr(settings, 'VOR_SSO_COOKIE_DOMAIN', '') or None
+    response.set_cookie(
+        _SSO_COOKIE,
+        _sso_value(request.user),
+        max_age=_SSO_MAX_AGE,
+        domain=cookie_domain,
+        secure=True,
+        httponly=True,
+        samesite='Lax',
+    )
+    return response

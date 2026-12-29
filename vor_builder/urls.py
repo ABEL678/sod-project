@@ -22,4 +22,7 @@ urlpatterns = [
         views.VorBuilderHealthView.as_view(),
         name='health',
     ),
+    # SSO для UI Вор-билдера (nginx auth_request + cookie .stream-cad.ru).
+    path('auth/', views.sso_auth, name='sso_auth'),
+    path('sso/', views.sso_login, name='sso_login'),
 ]
