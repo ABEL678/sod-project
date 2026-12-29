@@ -2927,3 +2927,13 @@ BLOCKER и MAJOR не обнаружены; 5 MINOR:
 4. **Сквозная проверка СО → ВОР** через прод-API из окружения СОД: `POST https://stream-cad.ru:8443/api/v1/generations` → **201 Created**, `spec_id`, `vor_id`, `output_reference: data/output/ВОР-smoke_spec-….xlsx`, `validation_errors: 1`.
 5. **Задачи change-а:** 5.2 — `[x]` (`openspec validate vor-builder-integration --strict` — valid). 5.1 — **частично**: health через nginx, запрет доступа к данным/порту и сквозная генерация СО → ВОР из СОД (201) проверены; SSO/auth-proxy не внедрён (UI временно закрыт Basic Auth), задача остаётся открытой до решения владельца.
 6. **Ограничения/риски:** DNS `vor-builder.stream-cad.ru` нет — доступ временно по порту 8443 Основного домена; SSO/auth-proxy не внедрён (UI закрыт Basic Auth); сервер без UFW (порт 8097 наружу не публикуется: только 127.0.0.1); SQLite Вор-билдера — в прод-БД тестовый образец (`smoke_spec`), при необходимости очистить вручную.
+
+## 78. 29.12.2026 — Вор-билдер переключён на поддомен vor-builder.stream-cad.ru
+
+**DNS:** владелец добавил A-запись `vor-builder.stream-cad.ru → 217.28.221.254` (Timeweb); запись резолвится.
+
+1. **Сертификат:** `certbot certonly --webroot -w /var/www/html -d vor-builder.stream-cad.ru` — получен (`/etc/letsencrypt/live/vor-builder.stream-cad.ru/`).
+2. **nginx:** vhost `vor-builder` переписан на поддомен: HTTP 80 → 301 на HTTPS, HTTPS 443 с сертификатом поддомена; `/api/v1/*` — вне Basic Auth (токен), UI — Basic Auth, `/data|/logs|/.env|/.git` → 404. Временный vhost на `stream-cad.ru:8443` удалён (порт 8443 не слушается).
+3. **СОД (`/var/www/sod-project`):** бэкап `.env` → `VOR_BUILDER_API_URL=https://vor-builder.stream-cad.ru`, `VOR_BUILDER_UI_URL=https://vor-builder.stream-cad.ru/`; рестарт `gunicorn`, `celery`, `celery-beat-agent-builder` — active; `client.check_health()` → True.
+4. **Проверки (факт):** UI без авторизации 401, с Basic Auth 200; API без токена 401, с токеном 200 `{"status":"ok"}`; `/data/vor.db` → 404; HTTP → 301; сквозная генерация СО → ВОР через поддомен: `POST /api/v1/generations` → **201 Created** (`spec_id=2`, `vor_id=2`); `/login/` 200, `/` 302.
+5. **Остаётся:** задача 5.1 — открыта (SSO/auth-proxy не внедрён; UI под Basic Auth). Тестовые образцы в БД Вор-билдера: `smoke_spec` (spec_id 1), `smoke_sub` (spec_id 2).
