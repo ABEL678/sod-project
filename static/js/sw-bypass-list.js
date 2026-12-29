@@ -57,6 +57,7 @@
         '/settings/',
         '/skills/',
         '/tasks/',
+        '/vor-builder/',
         '/waves/',
     ];
 })();
