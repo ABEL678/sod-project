@@ -112,7 +112,7 @@ batch/conveyor — проверено поиском по коду): нельз�
   `agent_builder/services/conveyor.py` (транзакции, диспетчеризация,
   адаптеры типов задач, стоп-кран); Celery-задачи в `agent_builder/tasks.py`;
   модели `AgentTaskBatch`/`AgentTask`/`AgentTaskEvent` + миграция
-  `agent_builder`; вкладка «Конвейер», страница пакета, лента повторa,
+  `agent_builder`; вкладка «Конвейер», страница пакета, лента повтора,
   блок отчёта (templates + статика, HTMX); уведомления об эскалациях;
   тесты.
 - **БД**: одна новая миграция `agent_builder` (три таблицы и индексы);
