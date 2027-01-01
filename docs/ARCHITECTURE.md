@@ -2263,3 +2263,81 @@ Golden set `tests/golden_scenarios.json` (15 сценариев / 19 вариа�
 **Ошибки/ретраи/маскирование (4.6).** Исключения наружу не поднимаются: таймаут → `timeout`, транспорт → `network_error`, HTTP 4xx/5xx и 3xx-редирект → `http_error`, 429 → `rate_limited`, некорректный JSON → `tool_error`; `error_message` — код и строковый `detail` конверта GIP, маскируется `mask_secrets`, собственный токен вычищается (`***`); тело ответа ошибки не возвращается. В графе ошибка → `tool_error` (`node.finished.status='tool_error'`, `tool.result.error_code`), запуск не автопроваливается. Ретраи — только у чтения (`idempotent=True`): рантайм `_ToolMixin._call_tool` повторяет транзиентные коды (`timeout`/`network_error`/`rate_limited`) с экспоненциальным бэкоффом в пределах `retries` узла/графа (`attempts` и попытки в событиях); 5xx не ретраится; запись (`idempotent=False`) не ретраится никогда (один HTTP-запрос при таймауте/5xx). Адаптер всегда `attempts=1`. Аргументы/результаты в событиях/спанах/состоянии маскируются существующим `_store_tool_result`/`_tool_result_payload` (`mask_secrets` + лимит длины); токен, `Authorization`, `Bearer` не попадают в события, спаны, аудит, состояние и ответы (тест `test_run_gip_tools`).
 
 Тесты: `agent_builder/tests/test_tool_gip.py` (37: успешные чтения, схемы/флаги, регистрация только для `gip` при включённой интеграции и привязке, периметр, approval, ошибки/таймауты, токен не в `repr`/ошибках) и `agent_builder/tests/test_run_gip_tools.py` (18: сквозь `execute_run`/`resume_run` с `httpx.MockTransport` — чтение, отсутствие GIP-инструментов для `sod`/без привязки/при выключенной интеграции, `approval_required` без HTTP, успешная запись после `approve` с `approval_id` и `Idempotency-Key`, идемпотентный повтор, ретрай таймаута чтения и отсутствие ретрая записи/5xx, трасса без секретов, guardrails для новых флагов). Итого `agent_builder` — 862 OK (skipped=1), К7 — 51 OK; `manage.py check` — 0 issues; `makemigrations --check --dry-run` — `No changes detected`.
+
+## 13. Конвейер ИИ-задач (`agent-task-conveyor`)
+
+Пакетная оркестрация ИИ-задач поверх существующего рантайма `agent_builder` (change `openspec/changes/agent-task-conveyor/`, design.md D1–D12; шаг 1 — домен и модели, миграция `agent_builder.0007_agenttaskbatch_agenttask_agenttaskevent_and_more`). Своего исполнителя LLM/графов конвейер не имеет: он планирует задачи, запускает существующие сервисы (`agent_builder` runs, `vor_builder`, `ai_checks`), следит за исполнением, эскалирует и отчитывается. Инвариант И1 сохраняется: результаты задач — артефакты (находки/черновики/диффы/ссылки в `result_ref`), применение — только человеком существующими действиями СОД; статусы `Issue`/`Document` конвейер не меняет.
+
+### 13.1. Модели и связи
+
+| Модель (таблица) | Назначение | Поля и связи | Ограничения и индексы |
+|---|---|---|---|
+| `AgentTaskBatch` (`agent_builder_agenttaskbatch`) | Пакет ИИ-задач: якорь на цикл/комплект/раздел проекта | `company` FK `storage.Company` (CASCADE, `agent_task_batches`); `project` FK `storage.Project` (CASCADE, `agent_task_batches`); якоря: `wave` FK `waves.Wave` (PROTECT, null, `agent_task_batches`), `increment` FK `waves.Increment` (PROTECT, null, `agent_task_batches`), `section` FK `storage.Section` (PROTECT, null, `agent_task_batches`); `name` CharField(255); `mode` CharField(8), choices `manual`/`semi`/`auto`, default `manual`; `status` CharField(16), choices 6 статусов (13.2), default `draft`, db_index; лимиты `max_parallel` PositiveSmallInteger default 5, `max_retries` PositiveSmallInteger default 2, `task_timeout_s` PositiveInteger default 900; `report` JSONField null/blank (null — отчёта нет, «неизвестно»); `created_by` FK User (PROTECT, `agent_task_batches_created`); `stopped_by` FK User (SET_NULL, null, `agent_task_batches_stopped`); `stopped_at` DateTime null; `created_at`/`updated_at` | индексы `(project, status)` — `ab_batch_proj_status_idx`, `(company, created_at)` — `ab_batch_comp_created_idx`; `CheckConstraint(batch_anchor_required)` — хотя бы один якорь из `wave`/`increment`/`section`; смена статуса в обход сервисов запрещена в `save()` (`allow_status_change`, текст `BATCH_STATUS_CHANGE_ERROR`) |
+| `AgentTask` (`agent_builder_agenttask`) | Задача пакета — обёртка над запуском | `batch` FK `AgentTaskBatch` (CASCADE, `tasks`); `kind` CharField(20), choices `graph_run`/`vor_generation`/`ai_check`/`report`; `title` CharField(255); цель: `graph` FK `AgentGraph` (SET_NULL, null, `conveyor_tasks`), `position` FK `institute.Position` (SET_NULL, null, `conveyor_tasks`), `skill` FK `institute.Skill` (SET_NULL, null, `conveyor_tasks`); `input_ref` JSONField default `{}` (только типизированные ссылки на версии документов/спецификаций — без путей ФС, команд, URL); `agent_run` FK `AgentRun` (SET_NULL, null, `conveyor_tasks`); `status` CharField(24), choices 7 статусов (13.2), default `pending`, db_index; `attempts` PositiveSmallInteger default 0; `error_code` CharField(64, blank); `result_ref` JSONField null/blank (артефакт результата); `verdict` CharField(32, blank — вердикт верификации, шаг 3); `created_at`/`updated_at` | индекс `(batch, status)` — `ab_task_batch_status_idx`; смена статуса в обход сервисов запрещена в `save()` (`allow_status_change`, текст `TASK_STATUS_CHANGE_ERROR`) |
+| `AgentTaskEvent` (`agent_builder_agenttaskevent`) | Append-only журнал пакета (повтор сеанса) | `batch` FK `AgentTaskBatch` (CASCADE, `events`); `task` FK `AgentTask` (SET_NULL, null, `events`; null — событие уровня пакета); `kind` CharField(24), choices 12 видов событий (`created`/`dispatched`/`started`/`retry`/`verification`/`escalated`/`resumed`/`stopped`/`cancelled`/`completed`/`failed`/`report_built`); `actor` FK User (SET_NULL, null, `agent_task_events`); `actor_label` CharField(64, blank — служебный актор `dispatcher`, пусто — человек); `run` FK `AgentRun` (SET_NULL, null, `task_events`); `meta` JSONField default `{}` (только безопасные метаданные: без промптов, ответов LLM и секретов — правило run-observability); `created_at` | `ordering = ['created_at', 'pk']`; индекс `(batch, created_at)` — `ab_taskev_batch_created_idx`; `save()` — только вставка (append-only, текст `APPEND_ONLY_ERROR`) |
+
+### 13.2. Статусные машины
+
+Таблицы переходов и проверки — `agent_builder/domain/conveyor/states.py` (`can_transition`, `ensure_transition`; запрещённый переход или неизвестный статус → `ValidationError` с кодом `invalid_transition`, fail-closed). Смена статусов — только сервисами конвейера.
+
+`AgentTaskBatch.BatchStatus` (пакет):
+
+| Из | Разрешено в |
+|---|---|
+| `draft` | `running`, `cancelled` |
+| `running` | `paused`, `stopping`, `completed` |
+| `paused` | `running`, `stopping`, `completed` |
+| `stopping` | `cancelled` |
+| `cancelled`, `completed` | — (терминальные) |
+
+`AgentTask.TaskStatus` (задача):
+
+| Из | Разрешено в |
+|---|---|
+| `pending` | `running`, `cancelled`, `skipped` |
+| `running` | `succeeded`, `failed`, `awaiting_human`, `pending`, `cancelled` |
+| `awaiting_human` | `running`, `succeeded`, `failed`, `cancelled` |
+| `succeeded`, `failed`, `cancelled`, `skipped` | — (терминальные) |
+
+Семантика: `running → pending` — повторная постановка (retry); `stopping` — стоп-кран в процессе (идущие запуски отменяются существующим механизмом отмены рантайма, ожидающие задачи → `cancelled`, затем пакет → `cancelled`); `completed` — все задачи в терминальном статусе. Терминальные пакета — `cancelled`, `completed`; задачи — `succeeded`, `failed`, `cancelled`, `skipped`.
+
+### 13.3. Ключевые правила
+
+- Retry (`agent_builder/domain/conveyor/rules.py`): повтор только для транзиентных кодов (`timeout`, `unavailable`, `5xx`, `rate_limited`) и при `attempts < max_retries`; `guardrail_violation`, `verification_failed`, `invalid_input`, `tool_not_allowed` и неизвестные коды — без повтора (эскалация или `failed`, fail-closed). Лимиты: `max_parallel` 1..20, `max_retries` 0..5, `task_timeout_s` 60..3600 (`validate_limits`, код `limits_invalid`).
+- Режимы доверия (`agent_builder/domain/conveyor/guards.py`): `manual`/`semi`/`auto`; `auto` разрешён только для видов из `AUTO_ALLOWED_KINDS` (в MVP `report`); проектные виды (`graph_run`, `vor_generation`, `ai_check`) — максимум `semi`; guard fail-closed (`batch_mode_invalid`, `batch_kind_invalid`, `batch_auto_kind_not_allowed`).
+- Журнал `AgentTaskEvent` — append-only: повторный `save()` существующей записи → `ValidationError`; `meta` — только безопасные метаданные.
+- Инвариант И1: конвейер не меняет статусы `Issue`/`Document`; результаты задач — артефакты для решения человека.
+
+### 13.4. План следующих шагов
+
+- Шаг 2.1 — сервисы создания пакета (`agent_builder/services/conveyor.py::create_batch`) и генератор задач из состава якоря (`agent_builder/domain/conveyor/plan.py`).
+- Шаг 2.2 — UI: вкладка «Конвейер» (`?tab=conveyor`, только управляющие) на странице проекта, форма создания пакета, страница пакета с таблицей задач, ручной запуск задачи в режиме `manual`.
+- Далее по tasks.md: диспетчер (Celery), режимы `semi`/`auto` и эскалации, стоп-кран/пауза/отчёт, холст и повтор сеанса, адаптеры Вор-билдера и `ai_checks`, документация и приёмка.
+
+## Карта контуров СОД
+
+Класс контура определяют два признака: исполнитель (недетерминированный ИИ / детерминированный код / человек) и природа результата (проектный артефакт / информация). Карта каноническая; обоснование и полные правила стыков — `openspec/changes/agent-task-conveyor/design.md` (D11, D12).
+
+| Контур | Класс | Роль | Конвейер |
+|---|---|---|---|
+| `agent_builder` (графы, запуски) | ИИ × артефакт | фабрика ИИ-работы | да — дом конвейера |
+| `ai_checks` (RAG-проверки) | ИИ × информация | находки для человека | да, `semi` |
+| Вор-билдер (внешний сервис) | детерм. × артефакт | генерация ВОР | да, `semi` (родная валидация) |
+| `report` (сводка диспетчера) | детерм. × информация | сводка по пакету | да, `auto`-whitelist |
+| `mail` (К10, внешняя почта) | детерм. × транспорт | доставка писем | нет; стыки: канал отчётов, письмо-триггер; конвертации P-3 — Celery |
+| `waves` (циклы, комплекты) | человеческий процедурный | якоря конвейера, предъявление | нет |
+| `storage` (документы, задания) | человеческий процедурный | хранилище, человеческие акты | нет |
+| `issues` (замечания) | человеческий процедурный | приёмник находок — через человека | нет |
+| `institute` | реестр знаний (вне матрицы) | устав: должности, навыки, правила, уроки | нет — поставщик контекста |
+| `external_api` (спайн К0–К7) | детерм. шлюз | внешняя поверхность | нет |
+| ГИП-Ассистент (внешний, К7) | ИИ × информация | разговорная витрина | нет |
+
+Правила карты:
+
+- Конвейер = оркестрация + доверие. Оркестрация без доверия — обычный Celery; доверие без оркестрации — одиночный запуск с HITL.
+- `AUTO_ALLOWED_KINDS` конвейера — детерминированные информационные виды; расширение — только решение владельца.
+- Конвейер ничего не применяет в чужих контурах: переходы в человеческих контурах (задание, замечание, предъявление) выполняет человек (И1).
+- ГИП-Ассистент — витрина, не фабрика: не диспетчер, не верификатор, не применитель; массовая ИИ-работа — только через конвейер.
+- Новые стыки контуров — отдельные change (через open questions), не «по ходу» реализации.
+
+Триггеры пересмотра карты: (1) второй недетерминированный контур — вынос общего ядра конвейера в отдельный модуль; (2) расхождение матрицы навыков института с метриками пилота — пересмотр института по данным; (3) второй потребитель `institute` вне агентного рантайма — деление на registry/policy/feedback; (4) рост стоимости сборки промпта (RuleSet + навыки + уроки) — профилирование и упрощение слоёв.

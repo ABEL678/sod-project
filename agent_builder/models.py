@@ -7,10 +7,11 @@
 """
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
-from storage.domain.models import Company, Project
+from storage.domain.models import Company, Project, Section
 
 
 class AgentGraph(models.Model):
@@ -419,3 +420,380 @@ class AgentAuditLog(models.Model):
 
     def __str__(self):
         return f'{self.action} ({self.created_at:%Y-%m-%d %H:%M})'
+
+
+# Тексты отказа смены статуса в обход сервисов (образец — waves.Wave).
+BATCH_STATUS_CHANGE_ERROR = 'Статус пакета меняется только сервисами конвейера'
+TASK_STATUS_CHANGE_ERROR = 'Статус задачи меняется только сервисами конвейера'
+APPEND_ONLY_ERROR = 'Журнал конвейера только добавляется'
+
+
+class AgentTaskBatch(models.Model):
+    """Пакет ИИ-задач конвейера: якорь на цикл/комплект/раздел проекта.
+
+    Пакет — единица пакетной оркестрации ИИ-задач (change
+    ``agent-task-conveyor``): якорь задаёт состав (генератор задач шага 2.1),
+    ``mode`` — режим доверия (``manual``/``semi``/``auto``), лимиты —
+    ограничители диспетчера. ``report`` — сводка диспетчера (JSON); null
+    означает «отчёта нет» («неизвестно», не ноль).
+
+    Смена статуса — только сервисами конвейера: прямая правка ``status`` в
+    обход ``save(allow_status_change=True)`` отклоняется (образец —
+    ``waves.Wave``). Хотя бы один якорь обязателен (CheckConstraint
+    ``batch_anchor_required``).
+    """
+
+    class BatchStatus(models.TextChoices):
+        DRAFT = 'draft', 'Черновик'
+        RUNNING = 'running', 'В работе'
+        PAUSED = 'paused', 'Пауза'
+        STOPPING = 'stopping', 'Останавливается'
+        CANCELLED = 'cancelled', 'Отменён'
+        COMPLETED = 'completed', 'Завершён'
+
+    class BatchMode(models.TextChoices):
+        MANUAL = 'manual', 'Ручной'
+        SEMI = 'semi', 'Полуавтомат'
+        AUTO = 'auto', 'Автопилот'
+
+    company = models.ForeignKey(
+        Company,
+        on_delete=models.CASCADE,
+        related_name='agent_task_batches',
+        verbose_name='Компания',
+    )
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.CASCADE,
+        related_name='agent_task_batches',
+        verbose_name='Проект',
+    )
+    wave = models.ForeignKey(
+        'waves.Wave',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='agent_task_batches',
+        verbose_name='Цикл работ',
+    )
+    increment = models.ForeignKey(
+        'waves.Increment',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='agent_task_batches',
+        verbose_name='Комплект',
+    )
+    section = models.ForeignKey(
+        Section,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='agent_task_batches',
+        verbose_name='Раздел',
+    )
+    name = models.CharField(max_length=255, verbose_name='Название')
+    mode = models.CharField(
+        max_length=8,
+        choices=BatchMode.choices,
+        default=BatchMode.MANUAL,
+        verbose_name='Режим доверия',
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=BatchStatus.choices,
+        default=BatchStatus.DRAFT,
+        db_index=True,
+        verbose_name='Статус',
+    )
+    max_parallel = models.PositiveSmallIntegerField(
+        default=5, verbose_name='Максимум параллельных задач',
+    )
+    max_retries = models.PositiveSmallIntegerField(
+        default=2, verbose_name='Максимум повторов',
+    )
+    task_timeout_s = models.PositiveIntegerField(
+        default=900, verbose_name='Таймаут задачи, с',
+    )
+    report = models.JSONField(
+        null=True,
+        blank=True,
+        verbose_name='Отчёт диспетчера',
+        help_text='Сводка по пакету; null — отчёта нет («неизвестно»)',
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='agent_task_batches_created',
+        verbose_name='Автор',
+    )
+    stopped_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='agent_task_batches_stopped',
+        verbose_name='Остановил',
+    )
+    stopped_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Остановлен',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создан')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлён')
+
+    class Meta:
+        verbose_name = 'Пакет ИИ-задач'
+        verbose_name_plural = 'Пакеты ИИ-задач'
+        indexes = [
+            models.Index(
+                fields=['project', 'status'],
+                name='ab_batch_proj_status_idx',
+            ),
+            models.Index(
+                fields=['company', 'created_at'],
+                name='ab_batch_comp_created_idx',
+            ),
+        ]
+        constraints = [
+            # Якорь обязателен: без цикла/комплекта/раздела состав пакета
+            # пуст (задачи не из чего генерировать).
+            models.CheckConstraint(
+                condition=(
+                    models.Q(wave__isnull=False)
+                    | models.Q(increment__isnull=False)
+                    | models.Q(section__isnull=False)
+                ),
+                name='batch_anchor_required',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.name} ({self.status})'
+
+    def save(self, *args, **kwargs):
+        """Запрет смены статуса в обход сервисов конвейера.
+
+        Единственный разрешённый путь перехода — сервисы конвейера; они
+        передают ``allow_status_change=True``. Прямая правка ``status``
+        отклоняется (образец — ``waves.Wave``).
+        """
+        allow_status_change = kwargs.pop('allow_status_change', False)
+        if not self._state.adding and not allow_status_change:
+            old_status = (
+                AgentTaskBatch.objects.filter(pk=self.pk)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if old_status is not None and old_status != self.status:
+                raise ValidationError(BATCH_STATUS_CHANGE_ERROR)
+        super().save(*args, **kwargs)
+
+
+class AgentTask(models.Model):
+    """Задача пакета конвейера: обёртка над запуском, а не новый вид запуска.
+
+    ``kind`` определяет адаптер исполнения (шаг 3+): ``graph_run`` — рантайм
+    ``agent_builder``, ``vor_generation`` — сервис-клиент Вор-билдера,
+    ``ai_check`` — существующие ИИ-проверки, ``report`` — сводка диспетчера.
+    Цель (``graph``/``position``/``skill``) — необязательная ссылка: удаление
+    цели не уносит историю задачи (SET_NULL).
+
+    ``input_ref`` — только типизированные ссылки (id версий документов,
+    спецификаций): без путей ФС, команд и URL. ``result_ref`` — результат-
+    артефакт (находки/черновик/дифф/ссылки); применение — только человеком
+    (И1). ``verdict`` — вердикт верификации (заполняется на шаге 3).
+    """
+
+    class TaskKind(models.TextChoices):
+        GRAPH_RUN = 'graph_run', 'Запуск графа'
+        VOR_GENERATION = 'vor_generation', 'Генерация ВОР'
+        AI_CHECK = 'ai_check', 'ИИ-проверка'
+        REPORT = 'report', 'Отчёт'
+
+    class TaskStatus(models.TextChoices):
+        PENDING = 'pending', 'Ожидает'
+        RUNNING = 'running', 'Выполняется'
+        AWAITING_HUMAN = 'awaiting_human', 'Ждёт человека'
+        SUCCEEDED = 'succeeded', 'Успешно'
+        FAILED = 'failed', 'Ошибка'
+        CANCELLED = 'cancelled', 'Отменена'
+        SKIPPED = 'skipped', 'Пропущена'
+
+    batch = models.ForeignKey(
+        AgentTaskBatch,
+        on_delete=models.CASCADE,
+        related_name='tasks',
+        verbose_name='Пакет',
+    )
+    kind = models.CharField(
+        max_length=20, choices=TaskKind.choices, verbose_name='Вид задачи',
+    )
+    title = models.CharField(max_length=255, verbose_name='Название')
+    graph = models.ForeignKey(
+        AgentGraph,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='conveyor_tasks',
+        verbose_name='Граф агента',
+    )
+    position = models.ForeignKey(
+        'institute.Position',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='conveyor_tasks',
+        verbose_name='Должность института',
+    )
+    skill = models.ForeignKey(
+        'institute.Skill',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='conveyor_tasks',
+        verbose_name='Навык института',
+    )
+    input_ref = models.JSONField(default=dict, verbose_name='Вход (ссылки)')
+    agent_run = models.ForeignKey(
+        AgentRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='conveyor_tasks',
+        verbose_name='Запуск агента',
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=TaskStatus.choices,
+        default=TaskStatus.PENDING,
+        db_index=True,
+        verbose_name='Статус',
+    )
+    attempts = models.PositiveSmallIntegerField(
+        default=0, verbose_name='Попыток',
+    )
+    error_code = models.CharField(
+        max_length=64, blank=True, default='', verbose_name='Код ошибки',
+    )
+    result_ref = models.JSONField(
+        null=True, blank=True, verbose_name='Результат (ссылки)',
+    )
+    verdict = models.CharField(
+        max_length=32, blank=True, default='', verbose_name='Вердикт верификации',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создана')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Обновлена')
+
+    class Meta:
+        verbose_name = 'Задача конвейера'
+        verbose_name_plural = 'Задачи конвейера'
+        indexes = [
+            models.Index(
+                fields=['batch', 'status'],
+                name='ab_task_batch_status_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.title} ({self.status})'
+
+    def save(self, *args, **kwargs):
+        """Запрет смены статуса в обход сервисов конвейера (как у пакета)."""
+        allow_status_change = kwargs.pop('allow_status_change', False)
+        if not self._state.adding and not allow_status_change:
+            old_status = (
+                AgentTask.objects.filter(pk=self.pk)
+                .values_list('status', flat=True)
+                .first()
+            )
+            if old_status is not None and old_status != self.status:
+                raise ValidationError(TASK_STATUS_CHANGE_ERROR)
+        super().save(*args, **kwargs)
+
+
+class AgentTaskEvent(models.Model):
+    """Событие журнала конвейера (повтор сеанса; append-only).
+
+    Журнал только добавляется: повторный ``save()`` существующей записи
+    отклоняется ``ValidationError``. ``task=None`` — событие уровня пакета;
+    ``run`` — ссылка на запуск для раскрытия до трейса и паспорта. ``meta`` —
+    только безопасные метаданные: без промптов, ответов LLM и секретов
+    (правило run-observability). ``actor_label`` — служебный актор
+    диспетчера (``'dispatcher'``); пусто — человек.
+    """
+
+    class EventKind(models.TextChoices):
+        CREATED = 'created', 'Создан'
+        DISPATCHED = 'dispatched', 'Отправлен'
+        STARTED = 'started', 'Начат'
+        RETRY = 'retry', 'Повтор'
+        VERIFICATION = 'verification', 'Верификация'
+        ESCALATED = 'escalated', 'Эскалация'
+        RESUMED = 'resumed', 'Возобновлён'
+        STOPPED = 'stopped', 'Остановлен'
+        CANCELLED = 'cancelled', 'Отменён'
+        COMPLETED = 'completed', 'Завершён'
+        FAILED = 'failed', 'Ошибка'
+        REPORT_BUILT = 'report_built', 'Отчёт готов'
+
+    batch = models.ForeignKey(
+        AgentTaskBatch,
+        on_delete=models.CASCADE,
+        related_name='events',
+        verbose_name='Пакет',
+    )
+    # null — событие уровня пакета (без отдельной задачи).
+    task = models.ForeignKey(
+        AgentTask,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='events',
+        verbose_name='Задача',
+    )
+    kind = models.CharField(
+        max_length=24, choices=EventKind.choices, verbose_name='Вид события',
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='agent_task_events',
+        verbose_name='Актор',
+    )
+    actor_label = models.CharField(
+        max_length=64, blank=True, default='', verbose_name='Служебный актор',
+    )
+    run = models.ForeignKey(
+        AgentRun,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='task_events',
+        verbose_name='Запуск агента',
+    )
+    meta = models.JSONField(
+        default=dict, verbose_name='Метаданные (без секретов)',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Создано')
+
+    class Meta:
+        verbose_name = 'Событие конвейера'
+        verbose_name_plural = 'События конвейера'
+        ordering = ['created_at', 'pk']
+        indexes = [
+            models.Index(
+                fields=['batch', 'created_at'],
+                name='ab_taskev_batch_created_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.batch_id}:{self.kind}'
+
+    def save(self, *args, **kwargs):
+        """Только вставка: журнал конвейера append-only."""
+        if not self._state.adding:
+            raise ValidationError(APPEND_ONLY_ERROR)
+        super().save(*args, **kwargs)

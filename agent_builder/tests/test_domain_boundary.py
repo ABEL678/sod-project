@@ -7,6 +7,15 @@
 ``agent_builder.domain``. Относительные импорты резолвятся в абсолютное имя
 модуля, поэтому ``from ...models import ...`` из домена тоже ловится.
 
+Единственное точечное исключение (решение владельца 01.01.2027, шаг 1.1
+конвейера ``agent-task-conveyor``): в пакете
+``agent_builder/domain/conveyor/`` разрешён импорт
+``django.core.exceptions`` — домен конвейера поднимает
+``django.core.exceptions.ValidationError`` как единый контракт ошибок
+валидации (образец — ``waves/domain/models.py``). Остальные импорты Django
+в этом пакете по-прежнему запрещены; в прочих модулях домена запрет без
+исключений.
+
 Образец — ``ai_checks/tests/test_embedding_space.py`` (разбор через ``ast``).
 """
 
@@ -17,6 +26,8 @@ from django.test import SimpleTestCase
 
 DOMAIN_DIR = Path(__file__).resolve().parent.parent / 'domain'
 ALLOWED_DOMAIN = 'agent_builder.domain'
+CONVEYOR_DOMAIN_MODULE = 'agent_builder.domain.conveyor'
+ALLOWED_DJANGO_EXCEPTIONS = 'django.core.exceptions'
 FORBIDDEN_INFRA_ROOTS = (
     'django',
     'rest_framework',
@@ -46,8 +57,16 @@ def _resolve_relative(module_name, path, level, module):
     return '.'.join(base)
 
 
-def _is_forbidden(target):
+def _is_forbidden(target, module_name=''):
     if not target:
+        return False
+    if (
+        target == ALLOWED_DJANGO_EXCEPTIONS
+        and (
+            module_name == CONVEYOR_DOMAIN_MODULE
+            or module_name.startswith(CONVEYOR_DOMAIN_MODULE + '.')
+        )
+    ):
         return False
     root = target.split('.')[0]
     if root in FORBIDDEN_INFRA_ROOTS:
@@ -68,14 +87,14 @@ def find_forbidden_imports(source, module_name, filename='<source>'):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if _is_forbidden(alias.name):
+                if _is_forbidden(alias.name, module_name):
                     violations.append((node.lineno, f'import {alias.name}', alias.name))
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 target = _resolve_relative(module_name, Path(filename), node.level, node.module)
             else:
                 target = node.module or ''
-            if _is_forbidden(target):
+            if _is_forbidden(target, module_name):
                 names = ', '.join(alias.name for alias in node.names)
                 statement = f'from {"." * node.level}{node.module or ""} import {names}'
                 violations.append((node.lineno, statement, target))
@@ -173,6 +192,36 @@ class DomainBoundaryGuardSelfTests(SimpleTestCase):
             'agent_builder.domain.validation.rules',
         )
         self.assertEqual(nested, [])
+
+    def test_allows_django_exceptions_only_in_conveyor_domain(self):
+        source = 'from django.core.exceptions import ValidationError\n'
+        self.assertEqual(
+            self._violations(source, 'agent_builder.domain.conveyor.states'), [],
+        )
+        self.assertEqual(
+            self._violations(source, 'agent_builder.domain.conveyor'), [],
+        )
+        for module_name in (
+            'agent_builder.domain.runtime.statuses',
+            'agent_builder.domain.sample',
+            'agent_builder.domain.conveyor_other.states',
+        ):
+            self.assertEqual(
+                [item[2] for item in self._violations(source, module_name)],
+                ['django.core.exceptions'],
+            )
+
+    def test_conveyor_domain_other_django_imports_still_forbidden(self):
+        source = 'from django.db import models\n'
+        self.assertEqual(
+            [item[2] for item in self._violations(source, 'agent_builder.domain.conveyor.states')],
+            ['django.db'],
+        )
+        source = 'import django\n'
+        self.assertEqual(
+            [item[2] for item in self._violations(source, 'agent_builder.domain.conveyor.states')],
+            ['django'],
+        )
 
     def test_self_check_would_fail_if_guard_were_broken(self):
         """Регрессия: анализатор действительно сообщает о ``import django``."""
