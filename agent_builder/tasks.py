@@ -96,3 +96,12 @@ def conveyor_on_run_finished(run_id):
     )
 
     return conveyor_on_run_finished_service(run_id)
+
+
+@shared_task(ignore_result=True, name='agent_builder.conveyor_run_vor_task')
+def conveyor_run_vor_task(vor_task_id):
+    """Исполнение задачи ВОР конвейера (сетевой вызов Вор-билдера вне тика)."""
+    from agent_builder.services.conveyor_adapters import run_vor_task
+
+    task = run_vor_task(vor_task_id)
+    return task.pk if task is not None else None

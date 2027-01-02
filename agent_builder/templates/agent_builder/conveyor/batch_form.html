@@ -2,11 +2,14 @@
 {% load static %}
 
 {% comment %}
-Форма создания пакета ИИ-задач (change agent-task-conveyor, шаг 2.2).
-Якорь: тип (цикл/комплект/раздел) + объект соответствующего списка; тип задач
-в шаге 2 — только «Запуск графа»; режим — только «Ручной»; лимиты с
-дефолтами. Под выбором якоря — живой счётчик задач (preview, JSON) с
-блокировкой кнопки создания при пустом составе (static/js/conveyor_batch_form.js).
+Форма создания пакета ИИ-задач (change agent-task-conveyor, шаги 2.2, 4.1,
+6.1/6.3). Якорь: тип (цикл/комплект/раздел) + объект списка. Вид задач:
+«Запуск графа» (граф обязателен), «Генерация ВОР» (дисциплина обязательна,
+полуавтомат), «Отчёт по пакету» (одна задача, граф не нужен, доступен
+автопилот). Режим: ручной/полуавтомат для графа и ВОР; «Автопилот» активен
+только для отчёта. Под выбором якоря — живой счётчик задач (preview с kind,
+JSON) с блокировкой кнопки при пустом составе; переключение видимости полей
+и режима — static/js/conveyor_batch_form.js.
 {% endcomment %}
 
 {% block title %}Создать пакет — {{ project.name }} — Stream-CAD{% endblock %}
@@ -100,23 +103,25 @@
         <div class="row">
           <div class="col-md-4 mb-3">
             <label class="form-label small" for="conveyorKind">Тип задач</label>
-            <select class="form-select form-select-sm" id="conveyorKind" name="kind">
-              <option value="graph_run" selected>Запуск графа</option>
+            <select class="form-select form-select-sm" id="conveyorKind" name="kind" data-role="conveyor-kind">
+              <option value="graph_run"{% if form_data.kind == 'graph_run' %} selected{% endif %}>Запуск графа</option>
+              <option value="vor_generation"{% if form_data.kind == 'vor_generation' %} selected{% endif %}>Генерация ВОР</option>
+              <option value="report"{% if form_data.kind == 'report' %} selected{% endif %}>Отчёт по пакету</option>
             </select>
-            <div class="form-text">Другие типы — позже.</div>
+            <div class="form-text" data-role="conveyor-kind-hint">
+              {% if form_data.kind == 'vor_generation' %}ВОР из спецификаций состава; полуавтомат.{% elif form_data.kind == 'report' %}Сводка диспетчера; доступен автопилот.{% else %}Запуск графа агента по документу.{% endif %}
+            </div>
           </div>
-          <div class="col-md-4 mb-3">
-            <label class="form-label small" for="conveyorMode">Режим доверия</label>
-            <select class="form-select form-select-sm" id="conveyorMode" name="mode">
-              <option value="manual"{% if form_data.mode != 'semi' %} selected{% endif %}>Ручной</option>
-              <option value="semi"{% if form_data.mode == 'semi' %} selected{% endif %}>Полуавтомат</option>
-              <option value="auto" disabled>Автопилот (позже)</option>
-            </select>
-            <div class="form-text">Полуавтомат: задачи запускает диспетчер.</div>
+          <div class="col-md-4 mb-3" data-role="conveyor-discipline-group"{% if form_data.kind != 'vor_generation' %} hidden{% endif %}>
+            <label class="form-label small" for="conveyorDiscipline">Дисциплина <span class="text-danger">*</span></label>
+            <input class="form-control form-control-sm" id="conveyorDiscipline" name="discipline"
+                   type="text" maxlength="32" value="{{ form_data.discipline }}"
+                   placeholder="Например: ВК"{% if form_data.kind == 'vor_generation' %} required{% endif %}>
+            <div class="form-text">Код дисциплины, например ВК.</div>
           </div>
-          <div class="col-md-4 mb-3">
+          <div class="col-md-4 mb-3" data-role="conveyor-graph-group"{% if form_data.kind != 'graph_run' %} hidden{% endif %}>
             <label class="form-label small" for="conveyorGraph">Граф агента <span class="text-danger">*</span></label>
-            <select class="form-select form-select-sm" id="conveyorGraph" name="graph" required>
+            <select class="form-select form-select-sm" id="conveyorGraph" name="graph"{% if form_data.kind == 'graph_run' %} required{% endif %}>
               <option value="">— выберите граф —</option>
               {% for graph in graphs %}
                 <option value="{{ graph.pk }}"{% if form_data.graph == graph.pk|stringformat:"s" %} selected{% endif %}>{{ graph.name }}</option>
@@ -126,19 +131,32 @@
         </div>
 
         <div class="row">
-          <div class="col-md-4 mb-3">
+          <div class="col-md-3 mb-3">
+            <label class="form-label small" for="conveyorMode">Режим доверия</label>
+            <select class="form-select form-select-sm" id="conveyorMode" name="mode" data-role="conveyor-mode">
+              <option value="manual"{% if form_data.mode != 'semi' and form_data.mode != 'auto' %} selected{% endif %}>Ручной</option>
+              <option value="semi"{% if form_data.mode == 'semi' %} selected{% endif %}>Полуавтомат</option>
+              {% if form_data.kind == 'report' %}
+                <option value="auto"{% if form_data.mode == 'auto' %} selected{% endif %}>Автопилот</option>
+              {% else %}
+                <option value="auto" disabled>Автопилот (позже) — только для отчёта</option>
+              {% endif %}
+            </select>
+            <div class="form-text">Полуавтомат: задачи запускает диспетчер. Автопилот — только для «Отчёт по пакету».</div>
+          </div>
+          <div class="col-md-3 mb-3">
             <label class="form-label small" for="conveyorMaxParallel">Параллельных задач</label>
             <input class="form-control form-control-sm" id="conveyorMaxParallel" name="max_parallel"
                    type="number" min="1" max="20" value="{{ form_data.max_parallel }}">
             <div class="form-text">1–20</div>
           </div>
-          <div class="col-md-4 mb-3">
+          <div class="col-md-3 mb-3">
             <label class="form-label small" for="conveyorMaxRetries">Повторов</label>
             <input class="form-control form-control-sm" id="conveyorMaxRetries" name="max_retries"
                    type="number" min="0" max="5" value="{{ form_data.max_retries }}">
             <div class="form-text">0–5</div>
           </div>
-          <div class="col-md-4 mb-3">
+          <div class="col-md-3 mb-3">
             <label class="form-label small" for="conveyorTimeout">Таймаут задачи, с</label>
             <input class="form-control form-control-sm" id="conveyorTimeout" name="task_timeout_s"
                    type="number" min="60" max="3600" value="{{ form_data.task_timeout_s }}">
@@ -157,5 +175,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'js/conveyor_batch_form.js' %}?v=20270102-c1"></script>
+<script src="{% static 'js/conveyor_batch_form.js' %}?v=20270102-c2"></script>
 {% endblock %}

@@ -295,8 +295,10 @@ class CreateBatchTests(ConveyorServiceTestBase):
         self.assertEqual(AgentTaskBatch.objects.count(), 0)
 
     def test_kind_report_raises_adapter_missing(self):
+        # Шаг 6: вид report поддержан адаптером; неподдерживаемый вид
+        # (ai_check отменён задачей 0 Шага 6) остаётся fail-closed.
         with self.assertRaises(ValidationError) as ctx:
-            self._batch(kind='report', mode='manual')
+            self._batch(kind='ai_check', mode='manual')
         self.assertEqual(ctx.exception.code, 'adapter_missing')
         self.assertEqual(AgentTaskBatch.objects.count(), 0)
 
@@ -883,7 +885,8 @@ class DispatchBatchTests(ConveyorServiceTestBase):
     def test_other_kind_skips_adapter_missing(self):
         batch = self.section_batch
         for task in batch.tasks.order_by('pk'):
-            task.kind = 'report'
+            # Шаг 6: report исполняется адаптером; без адаптера — ai_check.
+            task.kind = 'ai_check'
             task.save()
         conveyor.start_batch(batch, self.gip)
         with patch.object(

@@ -256,9 +256,10 @@ def conveyor_preview_view(request, project_id):
     _require_manager(request.user, project)
     anchor_type = (request.GET.get('anchor_type') or '').strip()
     anchor_id = (request.GET.get('anchor_id') or '').strip()
+    kind = (request.GET.get('kind') or FORM_KIND_GRAPH_RUN).strip()
     try:
         count = conveyor_service.preview_task_count(
-            project, anchor_type, anchor_id,
+            project, anchor_type, anchor_id, kind=kind,
         )
     except ValidationError as exc:
         return JsonResponse(
@@ -277,6 +278,7 @@ def _batch_form_context(project, *, form_data=None, errors=None):
             'anchor_increment': '',
             'anchor_section': '',
             'kind': FORM_KIND_GRAPH_RUN,
+            'discipline': '',
             'graph': '',
             'mode': FORM_MODE_MANUAL,
             'max_parallel': rules.DEFAULT_MAX_PARALLEL,
@@ -330,6 +332,7 @@ def batch_create_view(request, project_id):
             'anchor_increment': (request.POST.get('anchor_increment') or '').strip(),
             'anchor_section': (request.POST.get('anchor_section') or '').strip(),
             'kind': (request.POST.get('kind') or FORM_KIND_GRAPH_RUN).strip(),
+            'discipline': (request.POST.get('discipline') or '').strip(),
             'graph': (request.POST.get('graph') or '').strip(),
             'mode': (request.POST.get('mode') or FORM_MODE_MANUAL).strip(),
             'max_parallel': (request.POST.get('max_parallel') or '').strip(),
@@ -364,6 +367,7 @@ def batch_create_view(request, project_id):
                 mode=form_data['mode'],
                 kind=form_data['kind'],
                 graph=graph,
+                discipline=form_data.get('discipline', ''),
                 max_parallel=_limit_value(
                     form_data['max_parallel'], rules.DEFAULT_MAX_PARALLEL,
                 ),

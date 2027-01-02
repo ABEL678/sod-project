@@ -72,8 +72,8 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 ANCHOR_TYPES = ('wave', 'increment', 'section')
-#: Виды задач, исполняемые в шаге 2 (остальные адаптеры — шаги 3–6).
-SUPPORTED_KINDS = ('graph_run',)
+#: Виды задач с адаптером исполнения (``ai_check`` отменён — fail-closed).
+SUPPORTED_KINDS = ('graph_run', 'vor_generation', 'report')
 
 #: Режимы, в которых задачи запускает диспетчер (ручной не трогаем).
 DISPATCH_MODES = (
@@ -201,16 +201,21 @@ def _collect_anchor_items(project, anchor_type, anchor):
 
 
 def create_batch(*, project, anchor_type, anchor_id, name, mode, kind, graph,
-                 max_parallel, max_retries, task_timeout_s, created_by):
-    """Создать пакет ИИ-задач (``draft``) и задачи по составу якоря.
+                 max_parallel, max_retries, task_timeout_s, created_by,
+                 discipline=''):
+    """Создать пакет ИИ-задач (``draft``) и задачи по виду задачи.
 
     Порядок проверок (каждая — до записи в БД):
     1. лимиты (``rules.validate_limits`` → ``limits_invalid``);
     2. режим и вид задачи (``guards.validate_batch_mode``);
     3. якорь проекта (``anchor_invalid``);
-    4. вид задачи шага 2 — только ``graph_run`` (иначе ``adapter_missing``),
-       граф обязателен и принадлежит компании проекта (иначе ``graph_invalid``);
-    5. состав якоря → ``build_task_specs``; пусто → ``anchor_empty``;
+    4. вид задачи из ``SUPPORTED_KINDS`` (иначе ``adapter_missing``);
+    5. по виду: ``graph_run`` — граф обязателен и принадлежит компании
+       (``graph_invalid``), состав якоря → ``build_task_specs`` (пусто →
+       ``anchor_empty``); ``vor_generation`` — дисциплина обязательна
+       (``discipline_required``), задачи по составу якоря с ``discipline`` в
+       ``input_ref`` (пусто → ``anchor_empty``); ``report`` — ровно одна
+       задача, состав не собирается, граф не нужен;
     6. атомарно: пакет, задачи (``pending``), одно событие ``created``
        уровня пакета с ``meta`` ``{anchor_type, anchor_id, kind, task_count}``.
     """
@@ -219,20 +224,41 @@ def create_batch(*, project, anchor_type, anchor_id, name, mode, kind, graph,
     anchor = _resolve_anchor(project, anchor_type, anchor_id)
     if kind not in SUPPORTED_KINDS:
         raise ValidationError(
-            f'Тип задачи {kind!r} в шаге 2 не поддерживается.',
+            f'Тип задачи {kind!r} не поддерживается.',
             code='adapter_missing',
         )
-    if (
-        graph is None
-        or getattr(graph, 'pk', None) is None
-        or graph.company_id != project.company_id
-    ):
-        raise ValidationError(
-            'Граф не найден в компании проекта.',
-            code='graph_invalid',
+    task_graph = None
+    if kind == 'graph_run':
+        if (
+            graph is None
+            or getattr(graph, 'pk', None) is None
+            or graph.company_id != project.company_id
+        ):
+            raise ValidationError(
+                'Граф не найден в компании проекта.',
+                code='graph_invalid',
+            )
+        task_graph = graph
+        specs = plan.build_task_specs(
+            _collect_anchor_items(project, anchor_type, anchor),
         )
-    items = _collect_anchor_items(project, anchor_type, anchor)
-    specs = plan.build_task_specs(items)
+    elif kind == 'vor_generation':
+        discipline_text = str(discipline or '').strip()
+        if not discipline_text:
+            raise ValidationError(
+                'Укажите дисциплину для генерации ВОР.',
+                code='discipline_required',
+            )
+        from . import conveyor_adapters
+
+        specs = conveyor_adapters.build_vor_specs(
+            _collect_anchor_items(project, anchor_type, anchor),
+            discipline_text,
+        )
+    else:  # report
+        from . import conveyor_adapters
+
+        specs = conveyor_adapters.build_report_specs()
     if not specs:
         raise ValidationError(
             'Состав якоря пуст — задачи не из чего создать.',
@@ -258,7 +284,7 @@ def create_batch(*, project, anchor_type, anchor_id, name, mode, kind, graph,
                 batch=batch,
                 kind=spec.kind,
                 title=spec.title,
-                graph=graph,
+                graph=task_graph,
                 input_ref=spec.input_ref,
                 status=AgentTask.TaskStatus.PENDING,
             )
@@ -279,13 +305,15 @@ def create_batch(*, project, anchor_type, anchor_id, name, mode, kind, graph,
     return batch
 
 
-def preview_task_count(project, anchor_type, anchor_id) -> int:
+def preview_task_count(project, anchor_type, anchor_id, kind='graph_run') -> int:
     """Число задач для будущего пакета (без записи в БД).
 
-    Тот же алгоритм состава, что у ``create_batch`` (общая
-    ``_collect_anchor_items``). Некорректный якорь → ``anchor_invalid``.
+    ``kind='report'`` — всегда 1 (состав не собирается); иначе — состав якоря
+    (общая ``_collect_anchor_items``). Некорректный якорь → ``anchor_invalid``.
     """
     anchor = _resolve_anchor(project, anchor_type, anchor_id)
+    if kind == 'report':
+        return 1
     items = _collect_anchor_items(project, anchor_type, anchor)
     return len(plan.build_task_specs(items))
 
@@ -360,7 +388,41 @@ def start_task(task, user=None, *, actor_label=''):
                 'Запускать можно только ожидающую задачу.',
                 code='task_not_pending',
             )
-        if locked.kind != 'graph_run' or not locked.graph_id:
+        if locked.kind not in SUPPORTED_KINDS:
+            raise ValidationError(
+                'Адаптер для задачи недоступен.',
+                code='adapter_missing',
+            )
+        if locked.kind != 'graph_run':
+            from . import conveyor_adapters
+
+            input_ref = (
+                locked.input_ref if isinstance(locked.input_ref, dict) else {}
+            )
+            if locked.kind == 'vor_generation' and not str(
+                input_ref.get('discipline') or ''
+            ).strip():
+                raise ValidationError(
+                    'У задачи ВОР нет дисциплины.',
+                    code='adapter_missing',
+                )
+            conveyor_adapters.mark_task_running(locked)
+            AgentTaskEvent.objects.create(
+                batch=batch,
+                task=locked,
+                kind=AgentTaskEvent.EventKind.STARTED,
+                actor=user,
+                actor_label=actor_label,
+            )
+            if locked.kind == 'vor_generation':
+                transaction.on_commit(
+                    lambda task_id=locked.pk: (
+                        conveyor_adapters.enqueue_vor_task(task_id)
+                    ),
+                )
+                return locked
+            return conveyor_adapters.run_report_task(locked)
+        if not locked.graph_id:
             raise ValidationError(
                 'Адаптер для задачи недоступен.',
                 code='adapter_missing',
@@ -641,6 +703,32 @@ def dispatch_batch(batch) -> int:
         )
         started = 0
         for task in pending[:limit]:
+            if task.kind == 'vor_generation':
+                from . import conveyor_adapters
+
+                input_ref = (
+                    task.input_ref if isinstance(task.input_ref, dict) else {}
+                )
+                if not str(input_ref.get('discipline') or '').strip():
+                    _skip_task(task, 'adapter_missing')
+                    continue
+                _task_event(task, AgentTaskEvent.EventKind.DISPATCHED, None)
+                conveyor_adapters.mark_task_running(task)
+                transaction.on_commit(
+                    lambda task_id=task.pk: (
+                        conveyor_adapters.enqueue_vor_task(task_id)
+                    ),
+                )
+                started += 1
+                continue
+            if task.kind == 'report':
+                from . import conveyor_adapters
+
+                _task_event(task, AgentTaskEvent.EventKind.DISPATCHED, None)
+                conveyor_adapters.mark_task_running(task)
+                conveyor_adapters.run_report_task(task)
+                started += 1
+                continue
             if task.kind != 'graph_run' or not task.graph_id:
                 _skip_task(task, 'adapter_missing')
                 continue
@@ -656,6 +744,9 @@ def dispatch_batch(batch) -> int:
             _task_event(task, AgentTaskEvent.EventKind.DISPATCHED, None)
             start_task(task, actor_label='dispatcher')
             started += 1
+        # Пакет мог завершиться внутри run_report_task — перечитываем, чтобы
+        # sync_batch_tasks не записал повторное событие completed.
+        locked_batch.refresh_from_db()
         sync_batch_tasks(locked_batch)
         return started
 
