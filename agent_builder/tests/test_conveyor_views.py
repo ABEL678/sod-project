@@ -616,3 +616,159 @@ class ConveyorSemiAndBadgeTests(ConveyorViewsTestBase):
         self.assertIn('data-role="conveyor-hitl-link"', html)
         self.assertIn('решить в конструкторе', html)
         self.assertIn(f'/agent-builder/runs/{run.pk}/', html)
+
+
+class ConveyorStep4ViewsTests(ConveyorViewsTestBase):
+    """Стоп-кран, пауза/резюм, отчёт: views шага 4.1–4.2."""
+
+    def _detail_url(self, batch):
+        return reverse('conveyor:batch_detail', args=[self.project.pk, batch.pk])
+
+    def test_step4_urls(self):
+        self.assertEqual(
+            self._url('batch_stop', 7, 3), '/projects/7/conveyor/3/stop/',
+        )
+        self.assertEqual(
+            self._url('batch_pause', 7, 3), '/projects/7/conveyor/3/pause/',
+        )
+        self.assertEqual(
+            self._url('batch_resume', 7, 3), '/projects/7/conveyor/3/resume/',
+        )
+        self.assertEqual(
+            self._url('batch_report', 7, 3), '/projects/7/conveyor/3/report/',
+        )
+
+    def test_post_stop_running_batch_redirects_and_cancels(self):
+        batch = self._batch()
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            self._url('batch_stop', self.project.pk, batch.pk),
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], self._detail_url(batch))
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'cancelled')
+
+    def test_post_pause_and_resume_redirect_and_change_status(self):
+        batch = self._batch()
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            self._url('batch_pause', self.project.pk, batch.pk),
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], self._detail_url(batch))
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'paused')
+        response = self.client.post(
+            self._url('batch_resume', self.project.pk, batch.pk),
+        )
+        self.assertEqual(response.status_code, 302)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'running')
+
+    def test_post_pause_on_draft_flashes_and_redirects_without_500(self):
+        batch = self._batch()
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            self._url('batch_pause', self.project.pk, batch.pk), follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'draft')
+
+    def test_post_report_builds_report_for_running_batch(self):
+        batch = self._batch()
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            self._url('batch_report', self.project.pk, batch.pk),
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], self._detail_url(batch))
+        batch.refresh_from_db()
+        self.assertIsNotNone(batch.report)
+        self.assertEqual(batch.report['total_tasks'], 1)
+        event = AgentTaskEvent.objects.filter(
+            batch=batch, task=None, kind='report_built',
+        ).latest('pk')
+        self.assertEqual(event.actor_id, self.gip.pk)
+
+    def test_post_report_on_draft_flashes_error(self):
+        batch = self._batch()
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            self._url('batch_report', self.project.pk, batch.pk), follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        batch.refresh_from_db()
+        self.assertIsNone(batch.report)
+        html = response.content.decode('utf-8')
+        self.assertIn('Отчёт доступен только для запущенного пакета.', html)
+
+    def test_non_manager_post_actions_forbidden(self):
+        batch = self._batch()
+        self.client.force_login(self.dev)
+        for name in ('batch_stop', 'batch_pause', 'batch_resume', 'batch_report'):
+            response = self.client.post(
+                self._url(name, self.project.pk, batch.pk),
+            )
+            self.assertEqual(response.status_code, 403, name)
+
+    def test_foreign_batch_post_actions_return_404(self):
+        foreign = self._batch(
+            project=self.other_project, anchor_id=self.other_section.pk,
+            graph=self.other_graph, created_by=self.other_admin,
+        )
+        self.client.force_login(self.gip)
+        for name in ('batch_stop', 'batch_pause', 'batch_resume', 'batch_report'):
+            response = self.client.post(
+                self._url(name, self.project.pk, foreign.pk),
+            )
+            self.assertEqual(response.status_code, 404, name)
+
+    def test_buttons_by_status(self):
+        batch = self._batch()
+        self.client.force_login(self.gip)
+        html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
+        self.assertIn('data-role="conveyor-cancel-batch"', html)
+        self.assertNotIn('data-role="conveyor-build-report"', html)
+        self.assertNotIn('data-role="conveyor-stop-batch"', html)
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
+        self.assertIn('data-role="conveyor-pause-batch"', html)
+        self.assertIn('data-role="conveyor-stop-batch"', html)
+        self.assertIn('data-role="conveyor-build-report"', html)
+        self.assertNotIn('data-role="conveyor-cancel-batch"', html)
+        self.assertIn('Остановить пакет? Незавершённые запуски будут отменены', html)
+        conveyor.pause_batch(batch, self.gip)
+        html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
+        self.assertIn('data-role="conveyor-resume-batch"', html)
+        self.assertIn('data-role="conveyor-stop-batch"', html)
+        self.assertNotIn('data-role="conveyor-pause-batch"', html)
+
+    def test_detail_shows_report_block_after_build(self):
+        batch = self._batch()
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        conveyor.store_batch_report(batch, user=self.gip)
+        self.client.force_login(self.gip)
+        html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
+        self.assertIn('data-role="conveyor-report"', html)
+        self.assertIn('Отчёт диспетчера', html)
+        self.assertIn('сформирован ', html)
+        self.assertIn('неизвестно', html)
+        self.assertIn('непроверено независимым проходом: 1', html)
+        self.assertIn('Нет ошибок.', html)
+        self.assertIn('data-role="conveyor-build-report"', html)
+
+    def test_detail_without_report_has_no_report_block(self):
+        batch = self._batch()
+        self.client.force_login(self.gip)
+        html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
+        self.assertNotIn('data-role="conveyor-report"', html)

@@ -721,6 +721,24 @@ class RetryPolicySyncTests(ConveyorServiceTestBase):
         self.assertEqual(task.status, 'failed')
         self.assertEqual(task.error_code, 'rate_limited')
 
+    def test_transient_retry_then_success_clears_error_code(self):
+        """Фикс 2.6 (аудит Шага 3): успех после retry не тащит старый код."""
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+        self._set_run_status(self.task, 'failed', error_code='timeout')
+        conveyor.sync_batch_tasks(self.batch)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'pending')
+        self.assertEqual(self.task.error_code, 'timeout')
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.attempts, 2)
+        self._set_run_status(self.task, 'succeeded')
+        conveyor.sync_batch_tasks(self.batch)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'succeeded')
+        self.assertEqual(self.task.error_code, '')
+
 
 class DispatchBatchTests(ConveyorServiceTestBase):
     """Диспетчер semi/auto (шаги 3.1–3.2)."""
@@ -1052,6 +1070,367 @@ class EscalationNotificationTests(ConveyorServiceTestBase):
         )
         self.assertEqual(
             Notification.objects.filter(project=self.project).count(), 1,
+        )
+
+
+class StopBatchTests(ConveyorServiceTestBase):
+    """Стоп-кран пакета (шаг 4.1): ``stop_batch``."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        self.tasks = list(self.batch.tasks.order_by('pk'))
+        # Первая задача — running (активный запуск), вторая — pending.
+        conveyor.start_task(self.tasks[0], self.gip)
+        self.tasks[0].refresh_from_db()
+
+    def test_stop_running_batch_cancels_runs_tasks_and_batch(self):
+        stopped = conveyor.stop_batch(self.batch, self.gip)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, 'cancelled')
+        self.assertEqual(self.batch.stopped_by_id, self.gip.pk)
+        self.assertIsNotNone(self.batch.stopped_at)
+        self.assertEqual(stopped.pk, self.batch.pk)
+        self.tasks[0].refresh_from_db()
+        self.tasks[1].refresh_from_db()
+        self.assertEqual(self.tasks[0].status, 'cancelled')
+        self.assertEqual(self.tasks[1].status, 'cancelled')
+        run = AgentRun.objects.get(pk=self.tasks[0].agent_run_id)
+        self.assertEqual(run.status, 'cancelled')
+        self.assertTrue(run.cancel_requested)
+        stopped_events = AgentTaskEvent.objects.filter(
+            batch=self.batch, task=None, kind='stopped',
+        )
+        self.assertEqual(stopped_events.count(), 1)
+        self.assertEqual(stopped_events.first().actor_id, self.gip.pk)
+        for task in self.tasks:
+            event = AgentTaskEvent.objects.get(
+                batch=self.batch, task=task, kind='cancelled',
+            )
+            self.assertEqual(event.actor_id, self.gip.pk)
+
+    def test_repeat_stop_on_cancelled_is_noop(self):
+        conveyor.stop_batch(self.batch, self.gip)
+        events_before = AgentTaskEvent.objects.filter(batch=self.batch).count()
+        conveyor.stop_batch(self.batch, self.gip)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, 'cancelled')
+        self.assertEqual(
+            AgentTaskEvent.objects.filter(batch=self.batch).count(),
+            events_before,
+        )
+
+    def test_stop_draft_goes_directly_to_cancelled_without_stopping(self):
+        draft = self._batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        conveyor.stop_batch(draft, self.gip)
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, 'cancelled')
+        self.assertEqual(draft.stopped_by_id, self.gip.pk)
+        self.assertIsNotNone(draft.stopped_at)
+        stopped = AgentTaskEvent.objects.get(
+            batch=draft, task=None, kind='stopped',
+        )
+        self.assertEqual(stopped.actor_id, self.gip.pk)
+        for task in draft.tasks.order_by('pk'):
+            task.refresh_from_db()
+            self.assertEqual(task.status, 'pending')
+
+    def test_stop_during_awaiting_human_cancels_paused_run_and_task(self):
+        from storage.domain.models import ProjectMembership
+
+        ProjectMembership.objects.update_or_create(
+            project=self.project, user=self.gip,
+            defaults={'role_in_project': 'gip'},
+        )
+        self._set_run_status(self.tasks[0], 'paused_human')
+        conveyor.sync_batch_tasks(self.batch)
+        self.tasks[0].refresh_from_db()
+        self.assertEqual(self.tasks[0].status, 'awaiting_human')
+        conveyor.stop_batch(self.batch, self.gip)
+        self.tasks[0].refresh_from_db()
+        self.batch.refresh_from_db()
+        self.assertEqual(self.tasks[0].status, 'cancelled')
+        run = AgentRun.objects.get(pk=self.tasks[0].agent_run_id)
+        self.assertEqual(run.status, 'cancelled')
+        self.assertEqual(self.batch.status, 'cancelled')
+
+    def test_race_task_finished_before_stop_keeps_its_outcome(self):
+        # Запуск завершился сам до стопа, задача ещё running в БД.
+        self._set_run_status(self.tasks[0], 'succeeded')
+        conveyor.stop_batch(self.batch, self.gip)
+        self.tasks[0].refresh_from_db()
+        self.tasks[1].refresh_from_db()
+        self.batch.refresh_from_db()
+        self.assertEqual(self.tasks[0].status, 'succeeded')
+        run = AgentRun.objects.get(pk=self.tasks[0].agent_run_id)
+        self.assertEqual(run.status, 'succeeded')
+        self.assertEqual(self.tasks[1].status, 'cancelled')
+        self.assertEqual(self.batch.status, 'cancelled')
+
+    def test_race_cancel_run_reports_run_terminal_syncs_task(self):
+        from agent_builder.services.errors import InvalidRunStateError
+
+        self._set_run_status(self.tasks[0], 'succeeded')
+        original_cancel = conveyor.cancel_run
+
+        def racing_cancel(run_id, actor=None):
+            # Пока стоп шёл к запуску, он завершился сам.
+            run = AgentRun.objects.get(pk=run_id)
+            run.status = 'succeeded'
+            run.save(update_fields=['status'])
+            raise InvalidRunStateError('терминален', code='run_terminal')
+
+        with patch.object(conveyor, 'cancel_run', side_effect=racing_cancel):
+            conveyor.stop_batch(self.batch, self.gip)
+        self.assertTrue(callable(original_cancel))
+        self.tasks[0].refresh_from_db()
+        self.tasks[1].refresh_from_db()
+        self.batch.refresh_from_db()
+        self.assertEqual(self.tasks[0].status, 'succeeded')
+        self.assertEqual(self.tasks[1].status, 'cancelled')
+        self.assertEqual(self.batch.status, 'cancelled')
+
+
+class PauseResumeTests(ConveyorServiceTestBase):
+    """Пауза/резюм пакета (шаг 4.1)."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk, mode='semi',
+        )
+
+    def test_pause_running_batch_sets_paused_and_event(self):
+        conveyor.pause_batch(self.batch, self.gip)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, 'paused')
+        event = AgentTaskEvent.objects.get(
+            batch=self.batch, task=None, kind='paused',
+        )
+        self.assertEqual(event.actor_id, self.gip.pk)
+
+    def test_pause_not_running_raises_invalid_transition(self):
+        draft = self._batch(
+            anchor_type='section', anchor_id=self.section_ar.pk, mode='semi',
+        )
+        with self.assertRaises(ValidationError) as ctx:
+            conveyor.pause_batch(draft, self.gip)
+        self.assertEqual(ctx.exception.code, 'invalid_transition')
+
+    def test_paused_batch_not_dispatched(self):
+        conveyor.pause_batch(self.batch, self.gip)
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            started = conveyor.dispatch_batch(self.batch)
+        self.assertEqual(started, 0)
+        for task in self.batch.tasks.order_by('pk'):
+            self.assertEqual(task.status, 'pending')
+        self.assertFalse(
+            AgentTaskEvent.objects.filter(
+                batch=self.batch, kind='dispatched',
+            ).exists(),
+        )
+
+    def test_resume_semi_sets_running_event_and_schedules_tick(self):
+        conveyor.pause_batch(self.batch, self.gip)
+        with patch('agent_builder.tasks.conveyor_dispatch_tick.delay') as tick:
+            with self.captureOnCommitCallbacks(execute=True):
+                conveyor.resume_batch(self.batch, self.gip)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, 'running')
+        event = AgentTaskEvent.objects.get(
+            batch=self.batch, task=None, kind='resumed',
+        )
+        self.assertEqual(event.actor_id, self.gip.pk)
+        tick.assert_called_once_with()
+
+    def test_resume_completes_batch_when_all_tasks_terminal(self):
+        tasks = list(self.batch.tasks.order_by('pk'))
+        conveyor.start_task(tasks[0], self.gip)
+        tasks[0].refresh_from_db()
+        self._set_run_status(tasks[0], 'succeeded')
+        conveyor.sync_batch_tasks(self.batch)
+        tasks[0].refresh_from_db()
+        self.assertEqual(tasks[0].status, 'succeeded')
+        tasks[1].status = 'cancelled'
+        tasks[1].save(allow_status_change=True)
+        conveyor.pause_batch(self.batch, self.gip)
+        conveyor.resume_batch(self.batch, self.gip)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, 'completed')
+        built = AgentTaskEvent.objects.get(
+            batch=self.batch, task=None, kind='report_built',
+        )
+        self.assertIsNone(built.actor)
+        self.assertEqual(built.actor_label, 'dispatcher')
+
+
+class StoreBatchReportTests(ConveyorServiceTestBase):
+    """Отчёт диспетчера: автосборка и ``store_batch_report`` (шаг 4.2)."""
+
+    def _single_task_batch(self, **overrides):
+        increment = self._increment(versions=[self.version_ar])
+        return self._batch(
+            anchor_type='increment', anchor_id=increment.pk, **overrides,
+        )
+
+    def test_auto_report_built_on_batch_completion(self):
+        batch = self._single_task_batch()
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        task = batch.tasks.order_by('pk').first()
+        conveyor.start_task(task, self.gip)
+        task.refresh_from_db()
+        self._set_run_status(task, 'succeeded')
+        conveyor.sync_batch_tasks(batch)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'completed')
+        self.assertIsNotNone(batch.report)
+        self.assertEqual(batch.report['total_tasks'], 1)
+        self.assertEqual(batch.report['status_counts']['succeeded'], 1)
+        self.assertEqual(batch.report['verification']['unchecked'], 1)
+        self.assertEqual(
+            batch.report['lessons'], {'available': False, 'count': None},
+        )
+        event = AgentTaskEvent.objects.get(
+            batch=batch, task=None, kind='report_built',
+        )
+        self.assertIsNone(event.actor)
+        self.assertEqual(event.actor_label, 'dispatcher')
+
+    def test_report_content_statuses_errors_retries_escalations_timings(self):
+        batch = self._three_doc_batch_for_report()
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            conveyor.dispatch_batch(batch)
+        tasks = list(batch.tasks.order_by('pk'))
+        # task0: эскалация → потом succeeded (resolved); task1: retry → succeeded;
+        # task2 остаётся running (эскалация awaiting через awaiting_human).
+        self._set_run_status(tasks[0], 'paused_human')
+        conveyor.sync_batch_tasks(batch)
+        tasks[0].refresh_from_db()
+        self.assertEqual(tasks[0].status, 'awaiting_human')
+        self._set_run_status(tasks[1], 'failed', error_code='timeout')
+        conveyor.sync_batch_tasks(batch)
+        tasks[1].refresh_from_db()
+        self.assertEqual(tasks[1].status, 'pending')
+        self._set_run_status(tasks[0], 'succeeded')
+        conveyor.sync_batch_tasks(batch)
+        tasks[0].refresh_from_db()
+        self.assertEqual(tasks[0].status, 'succeeded')
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            conveyor.dispatch_batch(batch)
+        tasks[1].refresh_from_db()
+        self.assertEqual(tasks[1].status, 'running')
+        self._set_run_status(tasks[1], 'succeeded')
+        conveyor.sync_batch_tasks(batch)
+        tasks[1].refresh_from_db()
+        self.assertEqual(tasks[1].status, 'succeeded')
+        self.assertEqual(tasks[1].error_code, '')
+        self._set_run_status(tasks[0], 'succeeded')
+        batch.refresh_from_db()
+        report = conveyor.store_batch_report(batch, user=self.gip)
+        self.assertEqual(report['total_tasks'], 3)
+        self.assertEqual(report['status_counts']['succeeded'], 2)
+        self.assertEqual(report['status_counts']['running'], 1)
+        self.assertEqual(report['error_codes'], {})
+        self.assertEqual(report['retries']['tasks_with_retries'], 1)
+        self.assertEqual(report['retries']['retry_events'], 1)
+        self.assertEqual(report['escalations']['total'], 1)
+        self.assertEqual(report['escalations']['resolved'], 1)
+        self.assertEqual(report['escalations']['awaiting'], 0)
+        self.assertEqual(
+            report['verification'], {'checked': 0, 'unchecked': 3},
+        )
+        self.assertEqual(
+            report['lessons'], {'available': False, 'count': None},
+        )
+        self.assertIsNotNone(report['timings']['avg_dispatch_to_start_ms'])
+        self.assertIsNotNone(report['timings']['avg_task_duration_ms'])
+        batch.refresh_from_db()
+        self.assertEqual(batch.report, report)
+        event = AgentTaskEvent.objects.filter(
+            batch=batch, task=None, kind='report_built',
+        ).latest('pk')
+        self.assertEqual(event.actor_id, self.gip.pk)
+
+    def _three_doc_batch_for_report(self, *, max_parallel=3):
+        original = conveyor._collect_anchor_items
+        doc_ar_pk, version_ar_pk = self.doc_ar.pk, self.version_ar.pk
+
+        def fake_items(project, anchor_type, anchor):
+            items = original(project, anchor_type, anchor)
+            if (
+                anchor_type == 'section'
+                and getattr(anchor, 'pk', None) == self.section_ar.pk
+            ):
+                return items + [(doc_ar_pk, 'Доп. документ', version_ar_pk)]
+            return items
+
+        with patch.object(conveyor, '_collect_anchor_items', side_effect=fake_items):
+            batch = conveyor.create_batch(**self._create_kwargs(
+                anchor_type='section', anchor_id=self.section_ar.pk,
+                mode='semi', max_parallel=max_parallel,
+            ))
+        conveyor.start_batch(batch, self.gip)
+        return batch
+
+    def test_skipped_verification_required_in_error_codes(self):
+        batch = self._batch(
+            anchor_type='section', anchor_id=self.section_kr.pk, mode='semi',
+        )
+        conveyor.start_batch(batch, self.gip)
+        conveyor.dispatch_batch(batch)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'completed')
+        self.assertIsNotNone(batch.report)
+        self.assertEqual(
+            batch.report['error_codes'], {'verification_required': 1},
+        )
+        self.assertEqual(batch.report['status_counts']['skipped'], 1)
+
+    def test_manual_report_on_empty_package_timings_unknown(self):
+        batch = self._batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        report = conveyor.store_batch_report(batch, user=self.gip)
+        self.assertEqual(report['total_tasks'], 2)
+        self.assertEqual(report['status_counts']['pending'], 2)
+        self.assertEqual(
+            report['timings'],
+            {
+                'avg_dispatch_to_start_ms': None,
+                'avg_task_duration_ms': None,
+                'batch_duration_ms': None,
+            },
+        )
+        self.assertEqual(
+            report['lessons'], {'available': False, 'count': None},
+        )
+
+    def test_rebuild_overwrites_report_and_adds_event(self):
+        batch = self._batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        first = conveyor.store_batch_report(batch, user=self.gip)
+        batch.refresh_from_db()
+        second = conveyor.store_batch_report(batch, user=self.gip)
+        batch.refresh_from_db()
+        self.assertEqual(batch.report, second)
+        self.assertGreaterEqual(second['generated_at'], first['generated_at'])
+        self.assertEqual(
+            AgentTaskEvent.objects.filter(
+                batch=batch, task=None, kind='report_built', actor=self.gip,
+            ).count(),
+            2,
         )
 
 

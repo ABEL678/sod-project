@@ -726,6 +726,7 @@ class AgentTaskEvent(models.Model):
         CREATED = 'created', 'Создан'
         DISPATCHED = 'dispatched', 'Отправлен'
         STARTED = 'started', 'Начат'
+        PAUSED = 'paused', 'Пауза'
         RETRY = 'retry', 'Повтор'
         VERIFICATION = 'verification', 'Верификация'
         ESCALATED = 'escalated', 'Эскалация'

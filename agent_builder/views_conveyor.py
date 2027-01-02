@@ -51,6 +51,10 @@ __all__ = [
     'batch_create_view',
     'batch_detail_view',
     'batch_start_view',
+    'batch_stop_view',
+    'batch_pause_view',
+    'batch_resume_view',
+    'batch_report_view',
     'task_start_view',
 ]
 
@@ -454,23 +458,121 @@ def batch_detail_view(request, project_id, batch_id):
         1 for task in tasks
         if task.status in conveyor_states.TERMINAL_TASK_STATUSES
     )
+    status = batch.status
     context = {
         'project': project,
         'batch': batch,
         'anchor_label': _anchor_label(batch),
         'mode_label': batch.get_mode_display(),
         'status_label': batch.get_status_display(),
-        'status_badge': BATCH_STATUS_BADGES.get(batch.status, 'bg-secondary'),
+        'status_badge': BATCH_STATUS_BADGES.get(status, 'bg-secondary'),
         'task_rows': task_rows,
         'done_count': done,
         'total_count': len(tasks),
-        'can_start_batch': batch.status == AgentTaskBatch.BatchStatus.DRAFT,
+        'can_start_batch': status == AgentTaskBatch.BatchStatus.DRAFT,
+        'show_pause': status == AgentTaskBatch.BatchStatus.RUNNING,
+        'show_resume': status == AgentTaskBatch.BatchStatus.PAUSED,
+        'show_stop': status in (
+            AgentTaskBatch.BatchStatus.RUNNING,
+            AgentTaskBatch.BatchStatus.PAUSED,
+        ),
+        'show_cancel': status == AgentTaskBatch.BatchStatus.DRAFT,
+        'show_report_button': status != AgentTaskBatch.BatchStatus.DRAFT,
         'batch_start_url': reverse(
             'conveyor:batch_start', args=[project.pk, batch.pk],
         ),
+        'batch_stop_url': reverse(
+            'conveyor:batch_stop', args=[project.pk, batch.pk],
+        ),
+        'batch_pause_url': reverse(
+            'conveyor:batch_pause', args=[project.pk, batch.pk],
+        ),
+        'batch_resume_url': reverse(
+            'conveyor:batch_resume', args=[project.pk, batch.pk],
+        ),
+        'batch_report_url': reverse(
+            'conveyor:batch_report', args=[project.pk, batch.pk],
+        ),
+        'report': _report_context(batch),
         'tab_url': reverse('conveyor:panel', args=[project.pk]),
     }
     return render(request, 'agent_builder/conveyor/batch_detail.html', context)
+
+
+def _ms_label(value):
+    """Миллисекунды для шаблона: None → «неизвестно» (не ноль)."""
+    if value is None:
+        return 'неизвестно'
+    return f'{value} мс'
+
+
+def _report_context(batch):
+    """Снимок ``batch.report``, подготовленный для серверного рендера.
+
+    ``None``, если отчёт ещё не собран. Тайминги и ``lessons.count`` при
+    отсутствии данных выводятся как «неизвестно» (правило ТЗ шага 4).
+    """
+    report = batch.report if isinstance(batch.report, dict) else None
+    if not report:
+        return None
+    labels = dict(AgentTask.TaskStatus.choices)
+    counts = report.get('status_counts') or {}
+    status_rows = [
+        {
+            'status': code,
+            'label': labels.get(code, code),
+            'badge': TASK_STATUS_BADGES.get(code, 'bg-secondary'),
+            'count': count,
+        }
+        for code, count in counts.items()
+    ]
+    error_rows = [
+        {'code': code, 'count': count}
+        for code, count in (report.get('error_codes') or {}).items()
+    ]
+    retries = report.get('retries') or {}
+    escalations = report.get('escalations') or {}
+    verification = report.get('verification') or {}
+    lessons = report.get('lessons') or {}
+    timings = report.get('timings') or {}
+    return {
+        'generated_at': report.get('generated_at', ''),
+        'total_tasks': report.get('total_tasks', 0),
+        'status_rows': status_rows,
+        'error_rows': error_rows,
+        'retries': {
+            'tasks_with_retries': retries.get('tasks_with_retries', 0),
+            'retry_events': retries.get('retry_events', 0),
+            'max_attempts': retries.get('max_attempts', 0),
+        },
+        'escalations': {
+            'total': escalations.get('total', 0),
+            'resolved': escalations.get('resolved', 0),
+            'awaiting': escalations.get('awaiting', 0),
+        },
+        'verification': {
+            'checked': verification.get('checked', 0),
+            'unchecked': verification.get('unchecked', 0),
+        },
+        'lessons': {
+            'available': bool(lessons.get('available')),
+            'count': (
+                lessons['count']
+                if lessons.get('count') is not None else 'неизвестно'
+            ),
+        },
+        'timings': {
+            'avg_dispatch_to_start_ms': _ms_label(
+                timings.get('avg_dispatch_to_start_ms'),
+            ),
+            'avg_task_duration_ms': _ms_label(
+                timings.get('avg_task_duration_ms'),
+            ),
+            'batch_duration_ms': _ms_label(
+                timings.get('batch_duration_ms'),
+            ),
+        },
+    }
 
 
 @login_required
@@ -487,6 +589,88 @@ def batch_start_view(request, project_id, batch_id):
         messages.error(request, ' '.join(exc.messages))
         return redirect(detail_url)
     messages.success(request, 'Пакет запущен.')
+    return redirect(detail_url)
+
+
+@login_required
+@require_POST
+def batch_stop_view(request, project_id, batch_id):
+    """``POST /projects/<id>/conveyor/<batch_id>/stop/`` — стоп-кран пакета.
+
+    Идемпотентен: повтор на завершённом/отменённом пакете — no-op. ``draft``
+    отменяется сразу (запусков нет); ``running``/``paused`` — ``stopping``,
+    активные запуски отменяются, задачи ждущие/идущие → ``cancelled``.
+    """
+    project = _get_project_or_404(request.user, project_id)
+    _require_manager(request.user, project)
+    batch = _get_batch_or_404(project, batch_id)
+    detail_url = reverse('conveyor:batch_detail', args=[project.pk, batch.pk])
+    try:
+        conveyor_service.stop_batch(batch, request.user)
+    except ValidationError as exc:
+        messages.error(request, ' '.join(exc.messages))
+        return redirect(detail_url)
+    messages.success(request, 'Пакет остановлен.')
+    return redirect(detail_url)
+
+
+@login_required
+@require_POST
+def batch_pause_view(request, project_id, batch_id):
+    """``POST /projects/<id>/conveyor/<batch_id>/pause/`` — пауза пакета."""
+    project = _get_project_or_404(request.user, project_id)
+    _require_manager(request.user, project)
+    batch = _get_batch_or_404(project, batch_id)
+    detail_url = reverse('conveyor:batch_detail', args=[project.pk, batch.pk])
+    try:
+        conveyor_service.pause_batch(batch, request.user)
+    except ValidationError as exc:
+        messages.error(request, ' '.join(exc.messages))
+        return redirect(detail_url)
+    messages.success(request, 'Пакет поставлен на паузу.')
+    return redirect(detail_url)
+
+
+@login_required
+@require_POST
+def batch_resume_view(request, project_id, batch_id):
+    """``POST /projects/<id>/conveyor/<batch_id>/resume/`` — резюм пакета."""
+    project = _get_project_or_404(request.user, project_id)
+    _require_manager(request.user, project)
+    batch = _get_batch_or_404(project, batch_id)
+    detail_url = reverse('conveyor:batch_detail', args=[project.pk, batch.pk])
+    try:
+        conveyor_service.resume_batch(batch, request.user)
+    except ValidationError as exc:
+        messages.error(request, ' '.join(exc.messages))
+        return redirect(detail_url)
+    messages.success(request, 'Пакет продолжен.')
+    return redirect(detail_url)
+
+
+@login_required
+@require_POST
+def batch_report_view(request, project_id, batch_id):
+    """``POST /projects/<id>/conveyor/<batch_id>/report/`` — пересборка отчёта.
+
+    Кнопка «Сформировать отчёт» доступна для не-``draft`` пакета; на ``draft``
+    — flash-сообщение и redirect (без вызова сервиса).
+    """
+    project = _get_project_or_404(request.user, project_id)
+    _require_manager(request.user, project)
+    batch = _get_batch_or_404(project, batch_id)
+    detail_url = reverse('conveyor:batch_detail', args=[project.pk, batch.pk])
+    if batch.status == AgentTaskBatch.BatchStatus.DRAFT:
+        messages.error(
+            request, 'Отчёт доступен только для запущенного пакета.',
+        )
+        return redirect(detail_url)
+    try:
+        conveyor_service.store_batch_report(batch, user=request.user)
+    except ValidationError as exc:
+        messages.error(request, ' '.join(exc.messages))
+        return redirect(detail_url)
+    messages.success(request, 'Отчёт сформирован.')
     return redirect(detail_url)
 
 

@@ -22,11 +22,13 @@ import logging
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.urls import reverse
+from django.utils import timezone
 
 from agent_builder.domain.conveyor import (
     dispatch as conveyor_dispatch,
     guards,
     plan,
+    reporting,
     rules,
     states,
 )
@@ -46,7 +48,8 @@ from storage.domain.models import (
 )
 from waves.domain.models import Increment, IncrementItem, Wave
 
-from .runs import create_run
+from .errors import InvalidRunStateError, RunServiceError
+from .runs import cancel_run, create_run
 
 __all__ = [
     'ANCHOR_TYPES',
@@ -58,6 +61,10 @@ __all__ = [
     'sync_batch_tasks',
     'dispatch_batch',
     'conveyor_on_run_finished',
+    'stop_batch',
+    'pause_batch',
+    'resume_batch',
+    'store_batch_report',
 ]
 
 logger = logging.getLogger(__name__)
@@ -75,6 +82,19 @@ DISPATCH_MODES = (
 SYNC_TASK_STATUSES = (
     AgentTask.TaskStatus.RUNNING,
     AgentTask.TaskStatus.AWAITING_HUMAN,
+)
+
+#: Терминальные статусы пакета (стоп-кран на них — no-op).
+TERMINAL_BATCH_STATUSES = (
+    AgentTaskBatch.BatchStatus.CANCELLED,
+    AgentTaskBatch.BatchStatus.COMPLETED,
+)
+
+#: Активные статусы запуска (их гасит ``cancel_run``).
+ACTIVE_RUN_STATUSES = (
+    AgentRun.Status.QUEUED,
+    AgentRun.Status.RUNNING,
+    AgentRun.Status.PAUSED_HUMAN,
 )
 
 
@@ -499,8 +519,9 @@ def _apply_task_outcome(task, new_status, *, event_kind, run,
         return False
     states.ensure_transition('task', task.status, new_status)
     task.status = new_status
-    if error_code is not None:
-        task.error_code = str(error_code)[:64]
+    # Аудит Шага 3 (п. 2.6): успех после retry не должен тащить старый
+    # error_code — без нового кода поле очищается.
+    task.error_code = str(error_code)[:64] if error_code is not None else ''
     task.save(allow_status_change=True)
     _task_event(task, event_kind, run, meta=meta)
     if new_status == AgentTask.TaskStatus.AWAITING_HUMAN:
@@ -613,6 +634,8 @@ def _complete_batch_if_done(batch):
         actor=None,
         actor_label='dispatcher',
     )
+    # Автосборка отчёта диспетчера при завершении пакета (шаг 4.2).
+    store_batch_report(batch, user=None)
     return True
 
 
@@ -757,3 +780,199 @@ def conveyor_on_run_finished(run_id):
             _complete_batch_if_done(locked.batch)
         transaction.on_commit(_enqueue_dispatch_tick)
     return None
+
+
+def _sync_task_if_terminable(task):
+    """Сверить одну задачу, если её статус допускает сверку с запуском."""
+    if task.status in SYNC_TASK_STATUSES:
+        _sync_one_task(task)
+
+
+def stop_batch(batch, user):
+    """Идемпотентный стоп-кран пакета (шаг 4.1).
+
+    Терминальный пакет (``cancelled``/``completed``) → no-op без событий.
+    ``draft`` → сразу ``draft → cancelled`` (запусков нет), событие
+    ``stopped``, ``stopped_by``/``stopped_at``. ``running``/``paused`` → под
+    блокировкой пакета: ``→ stopping``, свежая сверка (доехавшие сами задачи
+    сохраняют свой итог), затем по перечитанным заново задачам: активный
+    запуск гасится существующим ``cancel_run`` (гонка ``run_terminal`` —
+    сначала сверка задачи), задача → ``cancelled`` + событие ``cancelled``;
+    затем пакет ``stopping → cancelled`` + событие ``stopped``. События —
+    с ``actor=user`` (человеческий акт).
+    """
+    with transaction.atomic():
+        locked = (
+            AgentTaskBatch.objects.select_for_update()
+            .select_related('project', 'company')
+            .get(pk=batch.pk)
+        )
+        if locked.status in TERMINAL_BATCH_STATUSES:
+            return locked
+        now = timezone.now()
+        if locked.status == AgentTaskBatch.BatchStatus.DRAFT:
+            states.ensure_transition('batch', locked.status, 'cancelled')
+            locked.status = AgentTaskBatch.BatchStatus.CANCELLED
+            locked.stopped_by = user
+            locked.stopped_at = now
+            locked.save(allow_status_change=True)
+            AgentTaskEvent.objects.create(
+                batch=locked,
+                task=None,
+                kind=AgentTaskEvent.EventKind.STOPPED,
+                actor=user,
+            )
+            return locked
+        states.ensure_transition('batch', locked.status, 'stopping')
+        locked.status = AgentTaskBatch.BatchStatus.STOPPING
+        locked.save(allow_status_change=True)
+        sync_batch_tasks(locked)
+        task_ids = list(
+            AgentTask.objects.filter(batch=locked)
+            .order_by('pk')
+            .values_list('pk', flat=True)
+        )
+        for task_id in task_ids:
+            task = (
+                AgentTask.objects.select_for_update(of=('self',))
+                .select_related('batch', 'agent_run', 'batch__project')
+                .get(pk=task_id)
+            )
+            if task.status in states.TERMINAL_TASK_STATUSES:
+                continue
+            run = task.agent_run
+            if run is not None:
+                run.refresh_from_db()
+                if run.status in ACTIVE_RUN_STATUSES:
+                    try:
+                        cancel_run(run.pk, actor=user)
+                    except (InvalidRunStateError, RunServiceError) as exc:
+                        if getattr(exc, 'code', '') != 'run_terminal':
+                            raise
+                        _sync_task_if_terminable(task)
+                else:
+                    # Запуск завершился сам (гонка): сверить итог задачи.
+                    _sync_task_if_terminable(task)
+            task.refresh_from_db()
+            if task.status in states.TERMINAL_TASK_STATUSES:
+                continue
+            states.ensure_transition('task', task.status, 'cancelled')
+            task.status = AgentTask.TaskStatus.CANCELLED
+            task.save(allow_status_change=True)
+            AgentTaskEvent.objects.create(
+                batch=locked,
+                task=task,
+                kind=AgentTaskEvent.EventKind.CANCELLED,
+                actor=user,
+            )
+        states.ensure_transition('batch', locked.status, 'cancelled')
+        locked.status = AgentTaskBatch.BatchStatus.CANCELLED
+        locked.stopped_by = user
+        locked.stopped_at = now
+        locked.save(allow_status_change=True)
+        AgentTaskEvent.objects.create(
+            batch=locked,
+            task=None,
+            kind=AgentTaskEvent.EventKind.STOPPED,
+            actor=user,
+        )
+    return locked
+
+
+def pause_batch(batch, user):
+    """Пауза пакета: ``running → paused`` + событие ``paused`` (actor=user).
+
+    Не-``running`` → ``ValidationError`` ``invalid_transition`` от статусной
+    машины (как в ``start_batch``).
+    """
+    with transaction.atomic():
+        locked = (
+            AgentTaskBatch.objects.select_for_update()
+            .select_related('project', 'company')
+            .get(pk=batch.pk)
+        )
+        states.ensure_transition('batch', locked.status, 'paused')
+        locked.status = AgentTaskBatch.BatchStatus.PAUSED
+        locked.save(allow_status_change=True)
+        AgentTaskEvent.objects.create(
+            batch=locked,
+            task=None,
+            kind=AgentTaskEvent.EventKind.PAUSED,
+            actor=user,
+        )
+    return locked
+
+
+def resume_batch(batch, user):
+    """Резюм пакета: ``paused → running`` + событие ``resumed`` (actor=user).
+
+    Затем ``sync_batch_tasks``: если во время паузы все задачи доехали до
+    терминальных — пакет завершается ``completed`` здесь же (с автосборкой
+    отчёта). Если режим ``semi``/``auto`` и пакет всё ещё ``running`` —
+    после коммита ставится тик диспетчера.
+    """
+    with transaction.atomic():
+        locked = (
+            AgentTaskBatch.objects.select_for_update()
+            .select_related('project', 'company')
+            .get(pk=batch.pk)
+        )
+        states.ensure_transition('batch', locked.status, 'running')
+        locked.status = AgentTaskBatch.BatchStatus.RUNNING
+        locked.save(allow_status_change=True)
+        AgentTaskEvent.objects.create(
+            batch=locked,
+            task=None,
+            kind=AgentTaskEvent.EventKind.RESUMED,
+            actor=user,
+        )
+        sync_batch_tasks(locked)
+        if (
+            locked.status == AgentTaskBatch.BatchStatus.RUNNING
+            and locked.mode in DISPATCH_MODES
+        ):
+            transaction.on_commit(_enqueue_dispatch_tick)
+    return locked
+
+
+def store_batch_report(batch, *, user=None):
+    """Собрать и сохранить отчёт диспетчера в ``batch.report`` (шаг 4.2).
+
+    ``tasks_data``/``events_data`` — плоские значения из БД (без промптов и
+    секретов); уроки (``AgentLesson``) пока недоступны — change
+    ``agent-lessons-skill-evolution`` не применён → ``lessons.available=False``,
+    ``lessons.count=None``. Событие ``report_built``: ``actor=user`` для
+    кнопки; ``actor=None``, ``actor_label='dispatcher'`` для автосборки.
+    Повторная сборка перезаписывает снимок (история — в событиях).
+    """
+    tasks_data = list(
+        AgentTask.objects.filter(batch=batch).values(
+            'id', 'status', 'error_code', 'attempts', 'verdict',
+        )
+    )
+    events_data = list(
+        AgentTaskEvent.objects.filter(batch=batch).values(
+            'task_id', 'kind', 'created_at',
+        )
+    )
+    try:
+        from institute.domain.models import AgentLesson  # noqa: F401
+    except ImportError:
+        lessons_available = False
+    else:
+        lessons_available = True
+    report = reporting.build_batch_report(
+        tasks_data, events_data, now=timezone.now(),
+        lessons_available=lessons_available,
+    )
+    with transaction.atomic():
+        batch.report = report
+        batch.save(update_fields=['report'])
+        AgentTaskEvent.objects.create(
+            batch=batch,
+            task=None,
+            kind=AgentTaskEvent.EventKind.REPORT_BUILT,
+            actor=user if user is not None else None,
+            actor_label='' if user is not None else 'dispatcher',
+        )
+    return report
