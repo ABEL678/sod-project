@@ -668,6 +668,17 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'agent_builder.sweep_runs',
         'schedule': crontab(minute='*/1'),
     },
+    # Конвейер ИИ-задач (change agent-task-conveyor, шаг 3): диспетчер
+    # semi/auto-пакетов и сверочный тик (итоги запусков + retry) раз в минуту;
+    # идемпотентны, ручные пакеты диспетчер не трогает.
+    'agent-builder-conveyor-dispatch-tick': {
+        'task': 'agent_builder.conveyor_dispatch_tick',
+        'schedule': crontab(minute='*/1'),
+    },
+    'agent-builder-conveyor-sync-tick': {
+        'task': 'agent_builder.conveyor_sync_tick',
+        'schedule': crontab(minute='*/1'),
+    },
     # Конструктор ИИ-агентов (волна 8, шаг 8.5): очистка событий и спанов
     # старше AGENT_BUILDER_TRACE_RETENTION_DAYS раз в сутки; AgentRun
     # сохраняется с пометкой trace_purged_at; идемпотентно.

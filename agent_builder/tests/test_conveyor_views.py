@@ -508,3 +508,111 @@ class ConveyorStartTests(ConveyorViewsTestBase):
         self.assertEqual(batch.status, 'completed')
         html = response.content.decode('utf-8')
         self.assertIn('Завершён', html)
+
+
+class ConveyorSemiAndBadgeTests(ConveyorViewsTestBase):
+    def _semi_form(self, **overrides):
+        data = {
+            'name': 'Полуавтомат-пакет',
+            'anchor_type': 'section',
+            'anchor_section': str(self.section.pk),
+            'kind': 'graph_run',
+            'graph': str(self.graph.pk),
+            'mode': 'semi',
+            'max_parallel': '5',
+            'max_retries': '2',
+            'task_timeout_s': '900',
+        }
+        data.update(overrides)
+        return data
+
+    def test_post_create_semi_batch_passes(self):
+        self.client.force_login(self.gip)
+        response = self.client.post(
+            self._url('batch_create', self.project.pk),
+            data=self._semi_form(),
+        )
+        batch = AgentTaskBatch.objects.get(name='Полуавтомат-пакет')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(batch.mode, 'semi')
+        self.assertEqual(
+            response['Location'],
+            reverse('conveyor:batch_detail', args=[self.project.pk, batch.pk]),
+        )
+
+    def test_form_has_semi_option_and_disabled_auto(self):
+        self.client.force_login(self.gip)
+        html = self.client.get(
+            self._url('batch_create', self.project.pk),
+        ).content.decode('utf-8')
+        self.assertIn('value="semi"', html)
+        self.assertIn('Полуавтомат', html)
+        self.assertIn('value="auto" disabled', html)
+        self.assertIn('Автопилот (позже)', html)
+
+    def test_semi_batch_detail_shows_note_and_skipped_error_code(self):
+        batch = self._batch(mode='semi')
+        conveyor.start_batch(batch, self.gip)
+        conveyor.dispatch_batch(batch)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, 'completed')
+        self.assertTrue(all(
+            t.status == 'skipped' and t.error_code == 'verification_required'
+            for t in batch.tasks.all()
+        ))
+        self.client.force_login(self.gip)
+        html = self.client.get(
+            self._url('batch_detail', self.project.pk, batch.pk),
+        ).content.decode('utf-8')
+        self.assertIn('data-role="conveyor-dispatcher-note"', html)
+        self.assertIn('задачи запускает диспетчер автоматически', html)
+        self.assertIn('data-role="conveyor-task-error-code"', html)
+        self.assertIn('verification_required', html)
+        self.assertIn('Пропущена', html)
+        self.assertNotIn('data-role="conveyor-start-batch"', html)
+
+    def test_tab_badge_shown_when_awaiting_human(self):
+        batch = self._batch()
+        task = batch.tasks.order_by('pk').first()
+        task.status = 'awaiting_human'
+        task.save(allow_status_change=True)
+        self.client.force_login(self.gip)
+        html = self.client.get(
+            reverse('storage:project_detail', args=[self.project.pk])
+            + '?tab=conveyor',
+        ).content.decode('utf-8')
+        self.assertIn('data-role="conveyor-awaiting-badge"', html)
+        self.assertIn('data-role="conveyor-awaiting-badge">1<', html)
+        self.assertIn('ждёт человека: 1', html)
+
+    def test_non_manager_does_not_see_badge(self):
+        batch = self._batch()
+        task = batch.tasks.order_by('pk').first()
+        task.status = 'awaiting_human'
+        task.save(allow_status_change=True)
+        self.client.force_login(self.dev)
+        html = self.client.get(
+            reverse('storage:project_detail', args=[self.project.pk]),
+        ).content.decode('utf-8')
+        self.assertNotIn('data-role="conveyor-awaiting-badge"', html)
+
+    def test_detail_shows_hitl_link_for_awaiting_human(self):
+        batch = self._batch()
+        conveyor.start_batch(batch, self.gip)
+        batch.refresh_from_db()
+        task = batch.tasks.order_by('pk').first()
+        conveyor.start_task(task, self.gip)
+        task.refresh_from_db()
+        run = task.agent_run
+        run.status = 'paused_human'
+        run.save(update_fields=['status'])
+        self.client.force_login(self.gip)
+        html = self.client.get(
+            self._url('batch_detail', self.project.pk, batch.pk),
+        ).content.decode('utf-8')
+        task.refresh_from_db()
+        self.assertEqual(task.status, 'awaiting_human')
+        self.assertIn('Ждёт человека', html)
+        self.assertIn('data-role="conveyor-hitl-link"', html)
+        self.assertIn('решить в конструкторе', html)
+        self.assertIn(f'/agent-builder/runs/{run.pk}/', html)

@@ -31,3 +31,68 @@ def purge_traces():
     from agent_builder.services import purge_traces as purge_traces_service
 
     return purge_traces_service()
+
+
+@shared_task(ignore_result=True, name='agent_builder.conveyor_dispatch_tick')
+def conveyor_dispatch_tick():
+    """Тик диспетчера конвейера (beat раз в минуту): пакеты semi/auto → старт.
+
+    Все пакеты ``status='running'``, ``mode in ('semi','auto')`` →
+    ``dispatch_batch`` каждый. Возвращает число запущенных задач.
+    """
+    from agent_builder.models import AgentTaskBatch
+    from agent_builder.services.conveyor import dispatch_batch
+
+    started = 0
+    batch_ids = list(
+        AgentTaskBatch.objects.filter(
+            status=AgentTaskBatch.BatchStatus.RUNNING,
+            mode__in=(AgentTaskBatch.BatchMode.SEMI, AgentTaskBatch.BatchMode.AUTO),
+        ).order_by('pk').values_list('pk', flat=True)
+    )
+    for batch_id in batch_ids:
+        batch = AgentTaskBatch.objects.get(pk=batch_id)
+        started += dispatch_batch(batch)
+    return started
+
+
+@shared_task(ignore_result=True, name='agent_builder.conveyor_sync_tick')
+def conveyor_sync_tick():
+    """Сверочный тик конвейера (beat раз в минуту).
+
+    Все пакеты ``status='running'`` (любой режим) → ``sync_batch_tasks``
+    (подберёт итоги запусков и retry), затем ``dispatch_batch`` для
+    ``semi``/``auto`` (поднимет retry и следующую волну). Возвращает число
+    запущенных задач.
+    """
+    from agent_builder.models import AgentTaskBatch
+    from agent_builder.services.conveyor import (
+        dispatch_batch,
+        sync_batch_tasks,
+    )
+
+    started = 0
+    batch_ids = list(
+        AgentTaskBatch.objects.filter(
+            status=AgentTaskBatch.BatchStatus.RUNNING,
+        ).order_by('pk').values_list('pk', flat=True)
+    )
+    for batch_id in batch_ids:
+        batch = AgentTaskBatch.objects.get(pk=batch_id)
+        sync_batch_tasks(batch)
+        batch.refresh_from_db()
+        if batch.mode in (
+            AgentTaskBatch.BatchMode.SEMI, AgentTaskBatch.BatchMode.AUTO,
+        ):
+            started += dispatch_batch(batch)
+    return started
+
+
+@shared_task(ignore_result=True, name='agent_builder.conveyor_on_run_finished')
+def conveyor_on_run_finished(run_id):
+    """Колбэк конвейера на завершение запуска (хук ``append_events``)."""
+    from agent_builder.services.conveyor import (
+        conveyor_on_run_finished as conveyor_on_run_finished_service,
+    )
+
+    return conveyor_on_run_finished_service(run_id)

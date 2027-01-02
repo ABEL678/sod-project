@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import json
+import logging
 
+from django.db import transaction
 from django.db.models import Max
 
 from agent_builder.models import AgentRun, AgentRunEvent
@@ -18,6 +20,27 @@ from agent_builder.models import AgentRun, AgentRunEvent
 __all__ = ['next_seq', 'append_events']
 
 EVENT_TYPE_MAX = 40
+RUN_FINISHED_EVENT = 'run.finished'
+
+logger = logging.getLogger(__name__)
+
+
+def _enqueue_conveyor_on_run_finished(run_id):
+    """Поставить колбэк конвейера на завершение запуска (после коммита).
+
+    Ленивый импорт tasks — без циклических импортов. Сбой постановки
+    (брокер недоступен) не ломает финализацию запуска: только WARNING;
+    формат и порядок событий не меняются.
+    """
+    try:
+        from agent_builder import tasks
+
+        tasks.conveyor_on_run_finished.delay(run_id)
+    except Exception as exc:  # pragma: no cover — сбой брокера не роняет запуск
+        logger.warning(
+            'агент-билдер: не удалось поставить conveyor_on_run_finished '
+            'для запуска %s: %s', run_id, exc,
+        )
 
 
 def next_seq(run_id):
@@ -38,12 +61,15 @@ def append_events(run_id, events):
     """
     seq = next_seq(run_id) - 1
     objects = []
+    has_run_finished = False
     for event in events or ():
         if not isinstance(event, dict):
             continue
         event_type = str(event.get('type') or '')[:EVENT_TYPE_MAX]
         if not event_type:
             continue
+        if event_type == RUN_FINISHED_EVENT:
+            has_run_finished = True
         payload = event.get('payload')
         payload = dict(payload) if isinstance(payload, dict) else {}
         node_id = event.get('node_id')
@@ -60,4 +86,10 @@ def append_events(run_id, events):
         AgentRun.objects.filter(pk=run_id, trace_purged_at__isnull=False).update(
             trace_purged_at=None,
         )
+        if has_run_finished:
+            # Хук конвейера (шаг 3.2): после коммита — колбэк завершения
+            # запуска. Формат и порядок событий выше не меняются.
+            transaction.on_commit(
+                lambda: _enqueue_conveyor_on_run_finished(run_id),
+            )
     return seq

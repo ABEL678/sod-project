@@ -1,8 +1,8 @@
-"""Сервисы конвейера ИИ-задач (шаг 2.1, change ``agent-task-conveyor``).
+"""Сервисы конвейера ИИ-задач (шаги 2.1, 3.1–3.2, change ``agent-task-conveyor``).
 
-Тонкий сервисный слой поверх домена Шага 1: создание пакета и задач из
-состава якоря, ручной запуск пакета и задачи, идемпотентная сверка задач с
-их запусками. Правила:
+Тонкий сервисный слой поверх домена: создание пакета и задач из состава
+якоря, ручной запуск пакета и задачи, диспетчер (режимы ``semi``/``auto``),
+retry-политика сверки, колбэк завершения запуска. Правила:
 
 * переходы статусов — только через ``domain.conveyor.states.ensure_transition``
   и ``save(allow_status_change=True)``;
@@ -11,16 +11,25 @@
 * ошибки — ``ValidationError`` с ``code`` (явная валидация якоря ДО
   ``create`` — UI получает ``ValidationError``, а не ``IntegrityError``);
 * запуск графа — через существующий сервис ``services.runs.create_run``
-  (никаких ORM-вставок ``AgentRun`` в обход сервиса);
+  с ``idempotency_key`` (защита от двойной постановки одной попытки);
 * ``input_ref`` и ``meta`` событий — соответствуют согласованному контракту.
 """
 
 from __future__ import annotations
 
+import logging
+
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.urls import reverse
 
-from agent_builder.domain.conveyor import guards, plan, rules, states
+from agent_builder.domain.conveyor import (
+    dispatch as conveyor_dispatch,
+    guards,
+    plan,
+    rules,
+    states,
+)
 from agent_builder.models import (
     AgentGraph,
     AgentGraphVersion,
@@ -42,11 +51,21 @@ __all__ = [
     'start_batch',
     'start_task',
     'sync_batch_tasks',
+    'dispatch_batch',
+    'conveyor_on_run_finished',
 ]
+
+logger = logging.getLogger(__name__)
 
 ANCHOR_TYPES = ('wave', 'increment', 'section')
 #: Виды задач, исполняемые в шаге 2 (остальные адаптеры — шаги 3–6).
 SUPPORTED_KINDS = ('graph_run',)
+
+#: Режимы, в которых задачи запускает диспетчер (ручной не трогаем).
+DISPATCH_MODES = (
+    AgentTaskBatch.BatchMode.SEMI,
+    AgentTaskBatch.BatchMode.AUTO,
+)
 
 SYNC_TASK_STATUSES = (
     AgentTask.TaskStatus.RUNNING,
@@ -244,11 +263,29 @@ def preview_task_count(project, anchor_type, anchor_id) -> int:
     return len(plan.build_task_specs(items))
 
 
+def _enqueue_dispatch_tick():
+    """Поставить Celery-тик диспетчера (через ``on_commit``).
+
+    Отказ постановки (брокер недоступен) не должен ломать основной сценарий
+    (старт пакета, завершение запуска, финализацию): только WARNING.
+    """
+    try:
+        from agent_builder import tasks
+
+        tasks.conveyor_dispatch_tick.delay()
+    except Exception as exc:  # pragma: no cover — сбой брокера не роняет транзакцию
+        logger.warning(
+            'конвейер: не удалось поставить тик диспетчера: %s', exc,
+        )
+
+
 def start_batch(batch, user):
     """Перевести пакет ``draft → running`` и записать событие ``started``.
 
     Повторный вызов отклоняется ``invalid_transition`` (переход
-    ``running → running`` запрещён статусной машиной).
+    ``running → running`` запрещён статусной машиной). Для режимов
+    ``semi``/``auto`` после коммита ставится тик диспетчера — первая волна
+    не ждёт минуту.
     """
     with transaction.atomic():
         states.ensure_transition('batch', batch.status, 'running')
@@ -260,39 +297,50 @@ def start_batch(batch, user):
             kind=AgentTaskEvent.EventKind.STARTED,
             actor=user,
         )
+        if batch.mode in DISPATCH_MODES:
+            transaction.on_commit(_enqueue_dispatch_tick)
     return batch
 
 
-def start_task(task, user):
-    """Ручной запуск задачи пакета в режиме ``manual``.
+def start_task(task, user=None, *, actor_label=''):
+    """Запуск задачи пакета: ручной (``user``) или диспетчером (``user=None``).
 
-    Проверки: пакет в ``running`` (иначе ``batch_not_running``), задача
-    ``pending`` (иначе ``task_not_pending``), вид ``graph_run`` и граф заданы
-    (иначе ``adapter_missing``). Запуск создаётся существующим сервисом
-    ``create_run`` (последняя версия графа); в той же транзакции задача
-    переходит ``pending → running``, ``attempts += 1``, ``agent_run = run`` и
-    пишется событие ``started`` (actor=user, run=run).
+    Проверки (под блокировкой строки задачи — TOCTOU-fix: двойной клик или
+    гонка с диспетчером даёт ``task_not_pending``): пакет в ``running``
+    (``batch_not_running``), задача ``pending`` (``task_not_pending``), вид
+    ``graph_run`` и граф заданы (``adapter_missing``). Запуск создаётся
+    существующим сервисом ``create_run`` (последняя версия графа) с
+    ``idempotency_key='conveyor:task:{task.pk}:{попытка}'`` — защита от
+    двойной постановки одного Attempt. В той же транзакции задача переходит
+    ``pending → running``, ``attempts += 1``, ``agent_run = run``; пишется
+    событие ``started`` (``actor=user``, ``actor_label`` — у диспетчера
+    ``'dispatcher'``; ручной путь — без изменений).
     """
     with transaction.atomic():
-        batch = task.batch
+        locked = (
+            AgentTask.objects.select_for_update(of=('self',))
+            .select_related('batch', 'graph')
+            .get(pk=task.pk)
+        )
+        batch = locked.batch
         if batch.status != AgentTaskBatch.BatchStatus.RUNNING:
             raise ValidationError(
                 'Пакет не в статусе «В работе» — задача не может стартовать.',
                 code='batch_not_running',
             )
-        if task.status != AgentTask.TaskStatus.PENDING:
+        if locked.status != AgentTask.TaskStatus.PENDING:
             raise ValidationError(
                 'Запускать можно только ожидающую задачу.',
                 code='task_not_pending',
             )
-        if task.kind != 'graph_run' or not task.graph_id:
+        if locked.kind != 'graph_run' or not locked.graph_id:
             raise ValidationError(
                 'Адаптер для задачи недоступен.',
                 code='adapter_missing',
             )
         version = (
             AgentGraphVersion.objects.select_related('graph')
-            .filter(graph_id=task.graph_id)
+            .filter(graph_id=locked.graph_id)
             .order_by('-version', '-pk')
             .first()
         )
@@ -301,27 +349,30 @@ def start_task(task, user):
                 'У графа нет версии — запуск невозможен.',
                 code='adapter_missing',
             )
+        attempt_no = (locked.attempts or 0) + 1
         run = create_run(
             version,
-            input={'document_version_id': task.input_ref.get('document_version_id')},
+            input={'document_version_id': locked.input_ref.get('document_version_id')},
             user=user,
             company=batch.company,
             project=batch.project,
             created_by=user,
+            idempotency_key=f'conveyor:task:{locked.pk}:{attempt_no}',
         )
-        states.ensure_transition('task', task.status, 'running')
-        task.status = AgentTask.TaskStatus.RUNNING
-        task.attempts = (task.attempts or 0) + 1
-        task.agent_run = run
-        task.save(allow_status_change=True)
+        states.ensure_transition('task', locked.status, 'running')
+        locked.status = AgentTask.TaskStatus.RUNNING
+        locked.attempts = attempt_no
+        locked.agent_run = run
+        locked.save(allow_status_change=True)
         AgentTaskEvent.objects.create(
             batch=batch,
-            task=task,
+            task=locked,
             kind=AgentTaskEvent.EventKind.STARTED,
             actor=user,
+            actor_label=actor_label,
             run=run,
         )
-    return task
+    return locked
 
 
 def _task_event(task, kind, run, *, meta=None):
@@ -335,6 +386,45 @@ def _task_event(task, kind, run, *, meta=None):
         run=run,
         meta=meta or {},
     )
+
+
+def _notify_escalation(task, run):
+    """Уведомление колокольчика об эскалации (задача ждёт решения человека).
+
+    Использует существующий серверный API уведомлений
+    ``issues.notify.create_notification`` (Волна 3, модель
+    ``issues.Notification``); новый канал не заводится. Получатель — ГИП
+    проекта (или автор пакета, если ГИП не назначен). Ошибка уведомления не
+    ломает сверку.
+    """
+    try:
+        from issues.notify import create_notification
+
+        batch = task.batch
+        project = batch.project
+        recipient = project.gip or batch.created_by
+        if recipient is None:
+            return
+        url = ''
+        if run is not None:
+            url = reverse('agent_builder:run-detail', args=[run.pk])
+        run_label = f' #{run.pk}' if run is not None else ''
+        create_notification(
+            recipient=recipient,
+            actor=None,
+            verb='status_changed',
+            project=project,
+            message=(
+                f'Задача конвейера «{task.title[:120]}» ждёт решения человека '
+                f'(запуск{run_label}).'
+            ),
+            url=url,
+        )
+    except Exception as exc:  # уведомления не роняют основной сценарий
+        logger.warning(
+            'конвейер: не удалось создать уведомление об эскалации задачи %s: %s',
+            getattr(task, 'pk', None), exc,
+        )
 
 
 def _apply_task_outcome(task, new_status, *, event_kind, run,
@@ -352,6 +442,29 @@ def _apply_task_outcome(task, new_status, *, event_kind, run,
         task.error_code = str(error_code)[:64]
     task.save(allow_status_change=True)
     _task_event(task, event_kind, run, meta=meta)
+    if new_status == AgentTask.TaskStatus.AWAITING_HUMAN:
+        _notify_escalation(task, run)
+    return True
+
+
+def _apply_retry(task, run, error_code):
+    """Транзиентная ошибка запуска: вернуть задачу в ``pending`` (retry).
+
+    ``error_code`` сохраняется; событие ``retry`` с meta
+    ``{"error_code": ..., "attempt": task.attempts}`` (actor_label
+    'dispatcher'). Диспетчер поднимет задачу следующим тиком.
+    """
+    if task.status == AgentTask.TaskStatus.PENDING:
+        return False
+    states.ensure_transition('task', task.status, 'pending')
+    attempt = task.attempts or 0
+    task.status = AgentTask.TaskStatus.PENDING
+    task.error_code = str(error_code)[:64]
+    task.save(allow_status_change=True)
+    _task_event(
+        task, AgentTaskEvent.EventKind.RETRY, run,
+        meta={'error_code': error_code, 'attempt': attempt},
+    )
     return True
 
 
@@ -380,10 +493,19 @@ def _sync_one_task(task):
             event_kind=AgentTaskEvent.EventKind.COMPLETED, run=run,
         )
     if run_status == AgentRun.Status.FAILED:
+        error_code = run.error_code or ''
+        if (
+            task.status == AgentTask.TaskStatus.RUNNING
+            and error_code in rules.TRANSIENT_ERROR_CODES
+            and rules.can_retry(
+                error_code, task.attempts, task.batch.max_retries,
+            )
+        ):
+            return _apply_retry(task, run, error_code)
         return _apply_task_outcome(
             task, AgentTask.TaskStatus.FAILED,
             event_kind=AgentTaskEvent.EventKind.FAILED, run=run,
-            error_code=run.error_code or 'failed',
+            error_code=error_code or 'failed',
         )
     if run_status == AgentRun.Status.CANCELLED:
         return _apply_task_outcome(
@@ -405,13 +527,41 @@ def _sync_one_task(task):
     return False
 
 
+def _complete_batch_if_done(batch):
+    """Завершить пакет, если все его задачи в терминальных статусах.
+
+    Пишет событие ``completed`` уровня пакета (actor=None,
+    actor_label='dispatcher'). Возвращает True, если пакет завершён.
+    """
+    if batch.status != AgentTaskBatch.BatchStatus.RUNNING:
+        return False
+    statuses = list(
+        AgentTask.objects.filter(batch=batch).values_list('status', flat=True)
+    )
+    if not statuses or not all(
+        status in states.TERMINAL_TASK_STATUSES for status in statuses
+    ):
+        return False
+    states.ensure_transition('batch', batch.status, 'completed')
+    batch.status = AgentTaskBatch.BatchStatus.COMPLETED
+    batch.save(allow_status_change=True)
+    AgentTaskEvent.objects.create(
+        batch=batch,
+        task=None,
+        kind=AgentTaskEvent.EventKind.COMPLETED,
+        actor=None,
+        actor_label='dispatcher',
+    )
+    return True
+
+
 def sync_batch_tasks(batch):
     """Идемпотентная сверка задач пакета с их запусками.
 
     Отбираются только задачи с ``agent_run`` в статусах ``running`` /
     ``awaiting_human``. Одна задача = одна чистая операция сверки
-    (``_sync_one_task``) — функцию можно переиспользовать из колбэка
-    завершения/сверочного тика шага 3. События сверки служебные
+    (``_sync_one_task``); для транзиентных ошибок запуска работает
+    retry-политика (``_apply_retry``). События сверки служебные
     (``actor=None``, ``actor_label='dispatcher'``).
 
     После сверки, если все задачи пакета в терминальных статусах и пакет в
@@ -425,27 +575,124 @@ def sync_batch_tasks(batch):
                 agent_run__isnull=False,
                 status__in=SYNC_TASK_STATUSES,
             )
-            .select_related('agent_run')
+            .select_related('agent_run', 'batch')
             .order_by('pk')
         )
         for task in tasks:
             _sync_one_task(task)
-        if batch.status == AgentTaskBatch.BatchStatus.RUNNING:
-            statuses = list(
-                AgentTask.objects.filter(batch=batch)
-                .values_list('status', flat=True)
-            )
-            if statuses and all(
-                status in states.TERMINAL_TASK_STATUSES for status in statuses
-            ):
-                states.ensure_transition('batch', batch.status, 'completed')
-                batch.status = AgentTaskBatch.BatchStatus.COMPLETED
-                batch.save(allow_status_change=True)
-                AgentTaskEvent.objects.create(
-                    batch=batch,
-                    task=None,
-                    kind=AgentTaskEvent.EventKind.COMPLETED,
-                    actor=None,
-                    actor_label='dispatcher',
-                )
+        _complete_batch_if_done(batch)
     return batch
+
+
+def _skip_task(task, reason):
+    """Задача не стартует в semi/auto: ``skipped``, ``error_code``, событие."""
+    states.ensure_transition('task', task.status, 'skipped')
+    task.status = AgentTask.TaskStatus.SKIPPED
+    task.error_code = str(reason)[:64]
+    task.save(allow_status_change=True)
+    _task_event(
+        task, AgentTaskEvent.EventKind.DISPATCHED, None,
+        meta={'result': 'skipped', 'reason': reason},
+    )
+
+
+def dispatch_batch(batch) -> int:
+    """Тик диспетчера по одному пакету в режиме ``semi``/``auto``.
+
+    Ручные пакеты диспетчер не трогает (``0``). Под блокировкой строки
+    пакета: свежая сверка (``sync_batch_tasks``), подсчёт занятых слотов
+    (``running`` + ``awaiting_human``), план ``dispatch_plan``; задачи по
+    порядку ``pk``:
+
+    * ``kind != 'graph_run'`` или нет графа → ``skipped``/``adapter_missing``
+      + событие ``dispatched`` с meta ``{"result": "skipped", "reason":
+      "adapter_missing"}``;
+    * у последней версии графа нет узла ``verification`` → ``skipped``/
+      ``verification_required`` + событие ``dispatched`` с meta;
+    * иначе событие ``dispatched`` (пустой meta) → ``start_task`` от имени
+      диспетчера.
+
+    Возвращает число запущенных задач (skipped не считаются). Если все
+    задачи оказались терминальными — пакет завершается ``completed``.
+    """
+    with transaction.atomic():
+        locked_batch = (
+            AgentTaskBatch.objects.select_for_update()
+            .select_related('project', 'company')
+            .get(pk=batch.pk)
+        )
+        if (
+            locked_batch.status != AgentTaskBatch.BatchStatus.RUNNING
+            or locked_batch.mode not in DISPATCH_MODES
+        ):
+            return 0
+        sync_batch_tasks(locked_batch)
+        if locked_batch.status != AgentTaskBatch.BatchStatus.RUNNING:
+            return 0
+        tasks = list(
+            AgentTask.objects.filter(batch=locked_batch)
+            .select_related('batch', 'graph')
+            .order_by('pk')
+        )
+        pending = [
+            task for task in tasks
+            if task.status == AgentTask.TaskStatus.PENDING
+        ]
+        occupied = sum(
+            1 for task in tasks
+            if task.status in (
+                AgentTask.TaskStatus.RUNNING,
+                AgentTask.TaskStatus.AWAITING_HUMAN,
+            )
+        )
+        limit = conveyor_dispatch.dispatch_plan(
+            len(pending), occupied, locked_batch.max_parallel,
+        )
+        started = 0
+        for task in pending[:limit]:
+            if task.kind != 'graph_run' or not task.graph_id:
+                _skip_task(task, 'adapter_missing')
+                continue
+            version = (
+                AgentGraphVersion.objects.filter(graph_id=task.graph_id)
+                .order_by('-version', '-pk')
+                .first()
+            )
+            graph_json = version.graph_json if version is not None else None
+            if not conveyor_dispatch.graph_has_verification_node(graph_json):
+                _skip_task(task, 'verification_required')
+                continue
+            _task_event(task, AgentTaskEvent.EventKind.DISPATCHED, None)
+            start_task(task, actor_label='dispatcher')
+            started += 1
+        sync_batch_tasks(locked_batch)
+        return started
+
+
+def conveyor_on_run_finished(run_id):
+    """Колбэк завершения запуска (хук ``events.append_events``).
+
+    Задачи с ``agent_run_id == run_id`` нет → no-op. Иначе под блокировкой
+    задачи — сверка одной задачи (``_sync_one_task``), при необходимости
+    завершение пакета и ``transaction.on_commit`` → постановка тика
+    диспетчера (следующий слот занимает без ожидания минуты).
+    """
+    task_id = (
+        AgentTask.objects.filter(agent_run_id=run_id)
+        .values_list('pk', flat=True).first()
+    )
+    if task_id is None:
+        return None
+    with transaction.atomic():
+        locked = (
+            AgentTask.objects.select_for_update(of=('self',))
+            .select_related('batch', 'batch__project', 'agent_run')
+            .filter(pk=task_id, agent_run_id=run_id).first()
+        )
+        if locked is None:
+            return None
+        if locked.status in SYNC_TASK_STATUSES:
+            _sync_one_task(locked)
+            _complete_batch_if_done(locked.batch)
+        transaction.on_commit(_enqueue_dispatch_tick)
+    return None

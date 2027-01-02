@@ -358,6 +358,7 @@
                            aria-selected="{% if active_tab == 'conveyor' %}true{% else %}false{% endif %}">
                             <i class="bi bi-diagram-3" aria-hidden="true"></i>
                             Конвейер
+                            {% if conveyor_awaiting_human_count %}<span class="badge bg-warning text-dark" data-role="conveyor-awaiting-badge">{{ conveyor_awaiting_human_count }}</span>{% endif %}
                         </a>
                         {% endif %}{# /can_manage_participants для ИИ-вкладок #}
                         {% if vor_builder_configured %}

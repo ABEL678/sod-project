@@ -44,6 +44,7 @@ from waves.domain.models import Increment, Wave
 __all__ = [
     'BATCH_STATUS_BADGES',
     'TASK_STATUS_BADGES',
+    'conveyor_awaiting_human_count',
     'conveyor_tab_context',
     'conveyor_tab_view',
     'conveyor_preview_view',
@@ -189,6 +190,10 @@ def _batch_rows(project):
             .annotate(
                 total=Count('pk'),
                 done=Count('pk', filter=Q(status__in=terminal_set)),
+                awaiting=Count(
+                    'pk',
+                    filter=Q(status=AgentTask.TaskStatus.AWAITING_HUMAN),
+                ),
             )
         )
     }
@@ -203,11 +208,20 @@ def _batch_rows(project):
             'status_badge': BATCH_STATUS_BADGES.get(batch.status, 'bg-secondary'),
             'done': counts_row.get('done', 0),
             'total': counts_row.get('total', 0),
+            'awaiting': counts_row.get('awaiting', 0),
             'detail_url': reverse(
                 'conveyor:batch_detail', args=[project.pk, batch.pk],
             ),
         })
     return rows
+
+
+def conveyor_awaiting_human_count(project):
+    """Число задач проекта в статусе ``awaiting_human`` (бейдж вкладки)."""
+    return AgentTask.objects.filter(
+        batch__project=project,
+        status=AgentTask.TaskStatus.AWAITING_HUMAN,
+    ).count()
 
 
 def conveyor_tab_context(user, project):
@@ -217,11 +231,14 @@ def conveyor_tab_context(user, project):
     в storage-шаблоне карточки проекта подключается через include
     ``agent_builder/conveyor/_tab.html`` (логика и шаблоны конвейера живут в
     ``agent_builder``, в storage — только точка включения вкладки).
+    ``awaiting_human_count`` — счётчик задач «ждёт человека» по проекту для
+    бейджа вкладки (MVP-оповещение об эскалациях).
     """
     context = {
         'project': project,
         'rows': _batch_rows(project),
         'create_url': reverse('conveyor:batch_create', args=[project.pk]),
+        'awaiting_human_count': conveyor_awaiting_human_count(project),
     }
     return context
 
@@ -418,6 +435,16 @@ def batch_detail_view(request, project_id, batch_id):
                 reverse('agent_builder:run-detail', args=[run.pk])
                 if run is not None else ''
             ),
+            'show_error_code': (
+                task.status in (
+                    AgentTask.TaskStatus.SKIPPED,
+                    AgentTask.TaskStatus.FAILED,
+                )
+                and bool(task.error_code)
+            ),
+            'is_awaiting_human': (
+                task.status == AgentTask.TaskStatus.AWAITING_HUMAN
+            ),
             'can_start': can_start,
             'start_url': reverse(
                 'conveyor:task_start', args=[project.pk, batch.pk, task.pk],
@@ -425,7 +452,7 @@ def batch_detail_view(request, project_id, batch_id):
         })
     done = sum(
         1 for task in tasks
-        if task.status in ('succeeded', 'failed', 'cancelled', 'skipped')
+        if task.status in conveyor_states.TERMINAL_TASK_STATUSES
     )
     context = {
         'project': project,

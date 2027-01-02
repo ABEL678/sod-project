@@ -108,9 +108,11 @@
           <div class="col-md-4 mb-3">
             <label class="form-label small" for="conveyorMode">Режим доверия</label>
             <select class="form-select form-select-sm" id="conveyorMode" name="mode">
-              <option value="manual" selected>Ручной</option>
+              <option value="manual"{% if form_data.mode != 'semi' %} selected{% endif %}>Ручной</option>
+              <option value="semi"{% if form_data.mode == 'semi' %} selected{% endif %}>Полуавтомат</option>
+              <option value="auto" disabled>Автопилот (позже)</option>
             </select>
-            <div class="form-text">Полуавтомат/автопилот — позже.</div>
+            <div class="form-text">Полуавтомат: задачи запускает диспетчер.</div>
           </div>
           <div class="col-md-4 mb-3">
             <label class="form-label small" for="conveyorGraph">Граф агента <span class="text-danger">*</span></label>

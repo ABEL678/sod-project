@@ -33,6 +33,11 @@
 
   <div class="card shadow-sm mb-3" data-role="conveyor-batch-card">
     <div class="card-body">
+      {% if batch.mode == 'semi' %}
+        <div class="alert alert-info py-2 small mb-2" role="status" data-role="conveyor-dispatcher-note">
+          Режим «Полуавтомат»: задачи запускает диспетчер автоматически.
+        </div>
+      {% endif %}
       <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
         <span class="badge {{ status_badge }}" data-role="conveyor-batch-status">{{ status_label }}</span>
         <span class="badge bg-light text-dark border" data-role="conveyor-batch-mode">{{ mode_label }}</span>
@@ -75,7 +80,15 @@
               <td>{{ row.task.title }}</td>
               <td>{{ row.kind_label }}</td>
               <td>{% if row.task.graph %}{{ row.task.graph.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
-              <td><span class="badge {{ row.status_badge }}" data-role="conveyor-task-status">{{ row.status_label }}</span></td>
+              <td>
+                <span class="badge {{ row.status_badge }}" data-role="conveyor-task-status">{{ row.status_label }}</span>
+                {% if row.show_error_code %}
+                  <div class="small text-muted" data-role="conveyor-task-error-code"><code>{{ row.task.error_code }}</code></div>
+                {% endif %}
+                {% if row.is_awaiting_human and row.run_url %}
+                  <div class="small"><a href="{{ row.run_url }}" data-role="conveyor-hitl-link">решить в конструкторе</a></div>
+                {% endif %}
+              </td>
               <td>{{ row.task.attempts }}</td>
               <td>
                 {% if row.run_url %}

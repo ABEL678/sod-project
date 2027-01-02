@@ -19,8 +19,10 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.test import TestCase
 
+from agent_builder.domain.conveyor import dispatch as conveyor_dispatch
 from agent_builder.domain.conveyor import plan
 from agent_builder.models import (
     AgentGraph,
@@ -143,10 +145,11 @@ class ConveyorServiceTestBase(TestCase):
         return increment
 
     def _create_kwargs(self, **overrides):
+        increment = getattr(self, 'increment', None)
         kwargs = {
             'project': self.project,
             'anchor_type': 'increment',
-            'anchor_id': self.increment.pk,
+            'anchor_id': increment.pk if increment is not None else None,
             'name': 'Пакет проверок комплекта',
             'mode': 'manual',
             'kind': 'graph_run',
@@ -424,6 +427,52 @@ class StartTaskTests(ConveyorServiceTestBase):
         for value in task.input_ref.values():
             self.assertIsInstance(value, int)
 
+    def test_start_task_race_second_call_gets_task_not_pending(self):
+        """TOCTOU: второй вызов со старым инстансом задачи перечитывает строку под блокировкой."""
+        batch = self._running_batch()
+        task = batch.tasks.order_by('pk').first()
+        stale_instance = task
+        conveyor.start_task(stale_instance, self.gip)
+        with self.assertRaises(ValidationError) as ctx:
+            conveyor.start_task(stale_instance, self.gip)
+        self.assertEqual(ctx.exception.code, 'task_not_pending')
+        task.refresh_from_db()
+        self.assertIsNotNone(task.agent_run_id)
+        self.assertEqual(AgentRun.objects.filter(pk=task.agent_run_id).count(), 1)
+
+    def test_start_task_dispatcher_event_has_no_actor(self):
+        batch = self._running_batch()
+        task = batch.tasks.order_by('pk').first()
+        conveyor.start_task(task, actor_label='dispatcher')
+        task.refresh_from_db()
+        self.assertEqual(task.status, 'running')
+        event = AgentTaskEvent.objects.get(batch=batch, task=task, kind='started')
+        self.assertIsNone(event.actor)
+        self.assertEqual(event.actor_label, 'dispatcher')
+
+    def test_start_task_idempotency_key_prevents_double_attempt(self):
+        batch = self._running_batch()
+        task = batch.tasks.order_by('pk').first()
+        conveyor.start_task(task, self.gip)
+        task.refresh_from_db()
+        self.assertEqual(
+            task.agent_run.idempotency_key, f'conveyor:task:{task.pk}:1',
+        )
+
+    def test_start_batch_semi_schedules_dispatch_tick_on_commit(self):
+        batch = self._batch(mode='semi')
+        with patch('agent_builder.tasks.conveyor_dispatch_tick.delay') as tick:
+            with self.captureOnCommitCallbacks(execute=True):
+                conveyor.start_batch(batch, self.gip)
+        tick.assert_called_once_with()
+
+    def test_start_batch_manual_does_not_schedule_tick(self):
+        batch = self._batch(mode='manual')
+        with patch('agent_builder.tasks.conveyor_dispatch_tick.delay') as tick:
+            with self.captureOnCommitCallbacks(execute=True):
+                conveyor.start_batch(batch, self.gip)
+        tick.assert_not_called()
+
 
 class SyncBatchTasksTests(ConveyorServiceTestBase):
     def setUp(self):
@@ -508,14 +557,15 @@ class SyncBatchTasksTests(ConveyorServiceTestBase):
         self.assertEqual(event.actor_label, 'dispatcher')
 
     def test_failed_and_budget_and_cancelled_mappings(self):
-        self._set_run_status(self.first, 'failed', error_code='timeout')
+        # Нетранзиентный код — без retry (retry-политика проверяется отдельно).
+        self._set_run_status(self.first, 'failed', error_code='verification_failed')
         self._set_run_status(self.second, 'budget_exceeded')
         conveyor.sync_batch_tasks(self.batch)
         self.first.refresh_from_db()
         self.second.refresh_from_db()
         self.batch.refresh_from_db()
         self.assertEqual(self.first.status, 'failed')
-        self.assertEqual(self.first.error_code, 'timeout')
+        self.assertEqual(self.first.error_code, 'verification_failed')
         self.assertEqual(self.second.status, 'failed')
         self.assertEqual(self.second.error_code, 'budget_exceeded')
         self.assertEqual(self.batch.status, 'completed')
@@ -583,6 +633,340 @@ class SyncBatchTasksTests(ConveyorServiceTestBase):
         conveyor.sync_batch_tasks(self.batch)
         self.first.refresh_from_db()
         self.assertEqual(self.first.status, 'running')
+
+
+class RetryPolicySyncTests(ConveyorServiceTestBase):
+    """Retry-политика сверки (шаг 3.1): транзиентные коды → pending."""
+
+    def setUp(self):
+        super().setUp()
+        self.increment = self._increment()
+        self.batch = self._running_batch(max_retries=2)
+        qs = self.batch.tasks.order_by('pk')
+        self.task = qs[0]
+        self.second = qs[1]
+
+    def test_transient_timeout_retries_while_attempts_below_limit(self):
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+        self._set_run_status(self.task, 'failed', error_code='timeout')
+        conveyor.sync_batch_tasks(self.batch)
+        self.task.refresh_from_db()
+        self.batch.refresh_from_db()
+        self.assertEqual(self.task.status, 'pending')
+        self.assertEqual(self.task.error_code, 'timeout')
+        self.assertEqual(self.task.attempts, 1)
+        event = AgentTaskEvent.objects.get(
+            batch=self.batch, task=self.task, kind='retry',
+        )
+        self.assertIsNone(event.actor)
+        self.assertEqual(event.actor_label, 'dispatcher')
+        self.assertEqual(event.meta, {'error_code': 'timeout', 'attempt': 1})
+        self.assertEqual(self.batch.status, 'running')
+
+    def test_retry_exhausted_after_max_attempts_fails_without_retry(self):
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+        self._set_run_status(self.task, 'failed', error_code='timeout')
+        conveyor.sync_batch_tasks(self.batch)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'pending')
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.attempts, 2)
+        self._set_run_status(self.task, 'failed', error_code='timeout')
+        conveyor.sync_batch_tasks(self.batch)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'failed')
+        self.assertEqual(self.task.error_code, 'timeout')
+        self.assertEqual(
+            AgentTaskEvent.objects.filter(
+                batch=self.batch, task=self.task, kind='retry',
+            ).count(),
+            1,
+        )
+        event = AgentTaskEvent.objects.get(
+            batch=self.batch, task=self.task, kind='failed',
+        )
+        self.assertEqual(event.actor_label, 'dispatcher')
+
+    def test_guardrail_violation_fails_immediately_without_retry(self):
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+        run = self.task.agent_run
+        run.status = 'failed'
+        run.error_code = 'guardrail_violation'
+        run.save(update_fields=['status', 'error_code'])
+        conveyor.sync_batch_tasks(self.batch)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'failed')
+        self.assertEqual(self.task.error_code, 'guardrail_violation')
+        self.assertFalse(
+            AgentTaskEvent.objects.filter(
+                batch=self.batch, task=self.task, kind='retry',
+            ).exists(),
+        )
+
+    def test_zero_max_retries_never_retries_transient(self):
+        batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+            max_retries=0,
+        )
+        task = batch.tasks.order_by('pk').first()
+        conveyor.start_task(task, self.gip)
+        task.refresh_from_db()
+        self._set_run_status(task, 'failed', error_code='rate_limited')
+        conveyor.sync_batch_tasks(batch)
+        task.refresh_from_db()
+        self.assertEqual(task.status, 'failed')
+        self.assertEqual(task.error_code, 'rate_limited')
+
+
+class DispatchBatchTests(ConveyorServiceTestBase):
+    """Диспетчер semi/auto (шаги 3.1–3.2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.section_batch = self._batch(
+            anchor_type='section', anchor_id=self.section_ar.pk, mode='semi',
+        )
+
+    def test_manual_batch_not_touched(self):
+        manual = self._batch(
+            anchor_type='section', anchor_id=self.section_kr.pk, mode='manual',
+        )
+        started = conveyor.dispatch_batch(manual)
+        self.assertEqual(started, 0)
+        self.assertFalse(
+            AgentTaskEvent.objects.filter(batch=manual, kind='dispatched').exists(),
+        )
+        self.assertTrue(
+            all(t.status == 'pending' for t in manual.tasks.all()),
+        )
+
+    def test_semi_without_verification_node_skips_tasks_and_completes(self):
+        detail_before = AgentTaskEvent.objects.filter(
+            batch=self.section_batch, kind='dispatched',
+        ).count()
+        self.assertEqual(detail_before, 0)
+        conveyor.start_batch(self.section_batch, self.gip)
+        self.section_batch.refresh_from_db()
+        self.assertEqual(self.section_batch.status, 'running')
+        started = conveyor.dispatch_batch(self.section_batch)
+        self.assertEqual(started, 0)
+        self.section_batch.refresh_from_db()
+        self.assertEqual(self.section_batch.status, 'completed')
+        tasks = list(self.section_batch.tasks.order_by('pk'))
+        self.assertEqual(len(tasks), 2)
+        for task in tasks:
+            self.assertEqual(task.status, 'skipped')
+            self.assertEqual(task.error_code, 'verification_required')
+            event = AgentTaskEvent.objects.get(
+                batch=self.section_batch, task=task, kind='dispatched',
+            )
+            self.assertEqual(
+                event.meta, {'result': 'skipped', 'reason': 'verification_required'},
+            )
+            self.assertEqual(event.actor_label, 'dispatcher')
+            self.assertIsNone(event.actor)
+        self.assertEqual(AgentRun.objects.count(), 0)
+
+    def test_semi_with_verification_node_starts_tasks(self):
+        sections_batch = self._batch(
+            anchor_type='section', anchor_id=self.section_ar.pk, mode='semi',
+        )
+        conveyor.start_batch(sections_batch, self.gip)
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            started = conveyor.dispatch_batch(sections_batch)
+        self.assertEqual(started, 2)
+        sections_batch.refresh_from_db()
+        self.assertEqual(sections_batch.status, 'running')
+        for task in sections_batch.tasks.order_by('pk'):
+            self.assertEqual(task.status, 'running')
+            self.assertEqual(task.attempts, 1)
+            self.assertIsNotNone(task.agent_run_id)
+            dispatched = AgentTaskEvent.objects.get(
+                batch=sections_batch, task=task, kind='dispatched',
+            )
+            self.assertEqual(dispatched.meta, {})
+            self.assertEqual(dispatched.actor_label, 'dispatcher')
+            started_event = AgentTaskEvent.objects.get(
+                batch=sections_batch, task=task, kind='started',
+            )
+            self.assertIsNone(started_event.actor)
+            self.assertEqual(started_event.actor_label, 'dispatcher')
+            self.assertEqual(started_event.run_id, task.agent_run_id)
+
+    def _three_doc_batch(self, *, max_parallel=2):
+        """Пакет semi по разделу АР с тремя задачами (два документа + дубль)."""
+        original = conveyor._collect_anchor_items
+        doc_ar_pk, version_ar_pk = self.doc_ar.pk, self.version_ar.pk
+
+        def fake_items(project, anchor_type, anchor):
+            items = original(project, anchor_type, anchor)
+            if (
+                anchor_type == 'section'
+                and getattr(anchor, 'pk', None) == self.section_ar.pk
+            ):
+                return items + [(doc_ar_pk, 'Доп. документ', version_ar_pk)]
+            return items
+
+        with patch.object(conveyor, '_collect_anchor_items', side_effect=fake_items):
+            batch = conveyor.create_batch(**self._create_kwargs(
+                anchor_type='section', anchor_id=self.section_ar.pk,
+                mode='semi', max_parallel=max_parallel,
+            ))
+        conveyor.start_batch(batch, self.gip)
+        return batch
+
+    def test_max_parallel_two_three_pending_starts_two(self):
+        batch = self._three_doc_batch(max_parallel=2)
+        self.assertEqual(batch.tasks.count(), 3)
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            started = conveyor.dispatch_batch(batch)
+        self.assertEqual(started, 2)
+        statuses = list(batch.tasks.order_by('pk').values_list('status', flat=True))
+        self.assertEqual(statuses.count('running'), 2)
+        self.assertEqual(statuses.count('pending'), 1)
+
+    def test_awaiting_human_holds_slot_blocking_third(self):
+        batch = self._three_doc_batch(max_parallel=2)
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            conveyor.dispatch_batch(batch)
+        tasks = list(batch.tasks.order_by('pk'))
+        self.assertEqual([t.status for t in tasks], ['running', 'running', 'pending'])
+        self._set_run_status(tasks[0], 'paused_human')
+        conveyor.sync_batch_tasks(batch)
+        tasks[0].refresh_from_db()
+        self.assertEqual(tasks[0].status, 'awaiting_human')
+        # awaiting_human держит слот (1) + running держит второй → третья
+        # pending не стартует. Освобождаем running → succeeded, тогда третий
+        # pending стартует (слот freeing 1 из 2).
+        self._set_run_status(tasks[1], 'succeeded')
+        conveyor.sync_batch_tasks(batch)
+        tasks[0].refresh_from_db()
+        tasks[1].refresh_from_db()
+        self.assertEqual(tasks[0].status, 'awaiting_human')
+        self.assertEqual(tasks[1].status, 'succeeded')
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            started = conveyor.dispatch_batch(batch)
+        self.assertEqual(started, 1)
+        tasks[2].refresh_from_db()
+        self.assertEqual(tasks[2].status, 'running')
+
+    def test_other_kind_skips_adapter_missing(self):
+        batch = self.section_batch
+        for task in batch.tasks.order_by('pk'):
+            task.kind = 'report'
+            task.save()
+        conveyor.start_batch(batch, self.gip)
+        with patch.object(
+            conveyor_dispatch, 'graph_has_verification_node', return_value=True,
+        ):
+            started = conveyor.dispatch_batch(batch)
+        batch.refresh_from_db()
+        self.assertEqual(started, 0)
+        self.assertEqual(batch.status, 'completed')
+        for task in batch.tasks.order_by('pk'):
+            self.assertEqual(task.status, 'skipped')
+            self.assertEqual(task.error_code, 'adapter_missing')
+            event = AgentTaskEvent.objects.get(
+                batch=batch, task=task, kind='dispatched',
+            )
+            self.assertEqual(
+                event.meta, {'result': 'skipped', 'reason': 'adapter_missing'},
+            )
+
+
+class ConveyorOnRunFinishedTests(ConveyorServiceTestBase):
+    def setUp(self):
+        super().setUp()
+        self.batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        self.task = self.batch.tasks.order_by('pk').first()
+        conveyor.start_task(self.task, self.gip)
+        self.task.refresh_from_db()
+
+    def test_run_without_task_is_noop(self):
+        other = AgentRun.objects.create(
+            graph_version=AgentGraphVersion.objects.filter(graph=self.graph).first(),
+            company=self.company, created_by=self.gip, status='succeeded',
+        )
+        with patch('agent_builder.tasks.conveyor_dispatch_tick.delay') as tick:
+            with self.captureOnCommitCallbacks(execute=True):
+                result = conveyor.conveyor_on_run_finished(other.pk)
+        self.assertIsNone(result)
+        tick.assert_not_called()
+
+    def test_run_with_task_syncs_and_schedules_tick(self):
+        self._set_run_status(self.task, 'succeeded')
+        with patch('agent_builder.tasks.conveyor_dispatch_tick.delay') as tick:
+            with self.captureOnCommitCallbacks(execute=True):
+                conveyor.conveyor_on_run_finished(self.task.agent_run_id)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, 'succeeded')
+        tick.assert_called_once_with()
+
+    def test_append_events_run_finished_calls_hook_after_commit(self):
+        from agent_builder.services.events import append_events
+
+        with patch('agent_builder.tasks.conveyor_on_run_finished.delay') as hook:
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    append_events(self.task.agent_run_id, [{
+                        'type': 'run.finished', 'node_id': None,
+                        'payload': {'status': 'failed', 'error_code': 'timeout'},
+                    }])
+            hook.assert_called_once_with(self.task.agent_run_id)
+
+    def test_append_events_without_run_finished_does_not_call_hook(self):
+        from agent_builder.services.events import append_events
+
+        with patch('agent_builder.tasks.conveyor_on_run_finished.delay') as hook:
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    append_events(self.task.agent_run_id, [{
+                        'type': 'node.started', 'node_id': 'n1',
+                        'payload': {},
+                    }])
+            hook.assert_not_called()
+
+
+class EscalationNotificationTests(ConveyorServiceTestBase):
+    def test_awaiting_human_notifies_project_gip(self):
+        from issues.models import Notification
+        from storage.domain.models import ProjectMembership
+
+        ProjectMembership.objects.update_or_create(
+            project=self.project, user=self.gip,
+            defaults={'role_in_project': 'gip'},
+        )
+        batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        task = batch.tasks.order_by('pk').first()
+        conveyor.start_task(task, self.gip)
+        task.refresh_from_db()
+        self._set_run_status(task, 'paused_human')
+        conveyor.sync_batch_tasks(batch)
+        task.refresh_from_db()
+        self.assertEqual(task.status, 'awaiting_human')
+        notifications = list(Notification.objects.filter(
+            recipient=self.gip, project=self.project,
+        ))
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(notifications[0].verb, 'status_changed')
+        self.assertIn(str(task.agent_run_id), notifications[0].url)
+        self.assertIsNone(notifications[0].actor)
 
 
 class PlanDomainTests(TestCase):

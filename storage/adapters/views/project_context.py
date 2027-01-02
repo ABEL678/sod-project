@@ -412,6 +412,13 @@ class _ProjectContextMixin:
         )
 
         if can_manage_participants:
+            # Бейдж вкладки «Конвейер» (шаг 3.2): задачи, ждущие человека, по
+            # проекту — MVP-оповещение об эскалациях (без нового канала).
+            from agent_builder.views_conveyor import conveyor_awaiting_human_count
+
+            context['conveyor_awaiting_human_count'] = conveyor_awaiting_human_count(
+                project,
+            )
             context['participants'] = list_project_participants(user, project)
             context['membership_role_choices'] = ProjectMembership.ROLE_IN_PROJECT_CHOICES
             # Ф0.2 (спека 4.0 §2.2 п. 5): блок «Руководители разделов» на

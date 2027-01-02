@@ -39,7 +39,12 @@
               <td>{{ row.anchor_label }}</td>
               <td>{{ row.mode_label }}</td>
               <td><span class="badge {{ row.status_badge }}" data-role="conveyor-batch-status">{{ row.status_label }}</span></td>
-              <td>{{ row.done }}/{{ row.total }}</td>
+              <td>
+                {{ row.done }}/{{ row.total }}
+                {% if row.awaiting %}
+                  <span class="badge bg-warning text-dark" data-role="conveyor-awaiting">ждёт человека: {{ row.awaiting }}</span>
+                {% endif %}
+              </td>
               <td>{% if row.batch.created_by %}{{ row.batch.created_by.username }}{% else %}—{% endif %}</td>
               <td>{{ row.batch.created_at|date:"d.m.Y H:i" }}</td>
             </tr>
