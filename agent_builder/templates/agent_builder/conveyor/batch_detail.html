@@ -1,0 +1,106 @@
+{% extends 'storage/base.html' %}
+
+{% comment %}
+Страница пакета ИИ-задач (change agent-task-conveyor, шаг 2.2): шапка пакета,
+кнопка «Запустить пакет» (только в draft), таблица задач с кнопкой
+«Запустить» (только batch=running, mode=manual, task=pending). Мёртвых
+кнопок (стоп-кран, пауза, отчёт) нет — это шаги 3–6.
+{% endcomment %}
+
+{% block title %}{{ batch.name }} — Конвейер — Stream-CAD{% endblock %}
+
+{% block topbar %}
+  {% include 'storage/_topbar.html' with topbar_project=project topbar_title="Пакет ИИ-задач" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+      <h1 class="h4 mb-0">{{ batch.name }}</h1>
+      <div class="small text-muted">{{ project.code }} — {{ project.name }}</div>
+    </div>
+    <a href="{{ tab_url }}" class="btn btn-sm btn-outline-secondary" data-role="conveyor-back">← К конвейеру</a>
+  </div>
+
+  {% if messages %}
+    <div class="flash-stack mb-3" data-role="conveyor-messages">
+      {% for message in messages %}
+        <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} mb-0">{{ message }}</div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="card shadow-sm mb-3" data-role="conveyor-batch-card">
+    <div class="card-body">
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <span class="badge {{ status_badge }}" data-role="conveyor-batch-status">{{ status_label }}</span>
+        <span class="badge bg-light text-dark border" data-role="conveyor-batch-mode">{{ mode_label }}</span>
+        <span class="small text-muted">Якорь: {{ anchor_label }}</span>
+        <span class="ms-auto small text-muted">Прогресс: {{ done_count }}/{{ total_count }}</span>
+        {% if can_start_batch %}
+          <form method="post" action="{{ batch_start_url }}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-primary" data-role="conveyor-start-batch">
+              <i class="bi bi-play-fill me-1" aria-hidden="true"></i>Запустить пакет
+            </button>
+          </form>
+        {% endif %}
+      </div>
+      <div class="small text-muted">
+        Лимиты: параллельно {{ batch.max_parallel }}, повторов {{ batch.max_retries }}, таймаут {{ batch.task_timeout_s }} с.
+        Автор: {% if batch.created_by %}{{ batch.created_by.username }}{% else %}—{% endif %}
+        · {{ batch.created_at|date:"d.m.Y H:i" }}
+      </div>
+    </div>
+  </div>
+
+  {% if task_rows %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle" data-role="conveyor-tasks-table">
+        <thead class="table-light">
+          <tr>
+            <th scope="col">Название</th>
+            <th scope="col">Тип</th>
+            <th scope="col">Граф</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Попытки</th>
+            <th scope="col">Запуск</th>
+            <th scope="col"><span class="visually-hidden">Действия</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in task_rows %}
+            <tr data-task-id="{{ row.task.pk }}" data-status="{{ row.task.status }}">
+              <td>{{ row.task.title }}</td>
+              <td>{{ row.kind_label }}</td>
+              <td>{% if row.task.graph %}{{ row.task.graph.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+              <td><span class="badge {{ row.status_badge }}" data-role="conveyor-task-status">{{ row.status_label }}</span></td>
+              <td>{{ row.task.attempts }}</td>
+              <td>
+                {% if row.run_url %}
+                  <a href="{{ row.run_url }}" data-role="conveyor-run-link">#{{ row.task.agent_run_id }}</a>
+                {% elif row.task.agent_run_id %}
+                  #{{ row.task.agent_run_id }}
+                {% else %}
+                  <span class="text-muted">—</span>
+                {% endif %}
+              </td>
+              <td class="text-end">
+                {% if row.can_start %}
+                  <form method="post" action="{{ row.start_url }}" class="d-inline">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-primary" data-role="conveyor-start-task">Запустить</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="alert alert-light border">В пакете нет задач.</div>
+  {% endif %}
+</main>
+{% endblock %}

@@ -1,0 +1,159 @@
+{% extends 'storage/base.html' %}
+{% load static %}
+
+{% comment %}
+Форма создания пакета ИИ-задач (change agent-task-conveyor, шаг 2.2).
+Якорь: тип (цикл/комплект/раздел) + объект соответствующего списка; тип задач
+в шаге 2 — только «Запуск графа»; режим — только «Ручной»; лимиты с
+дефолтами. Под выбором якоря — живой счётчик задач (preview, JSON) с
+блокировкой кнопки создания при пустом составе (static/js/conveyor_batch_form.js).
+{% endcomment %}
+
+{% block title %}Создать пакет — {{ project.name }} — Stream-CAD{% endblock %}
+
+{% block extra_css %}
+<style>
+  .conveyor-tab .badge.bg-warning { color: #3a2a00 !important; }
+</style>
+{% endblock %}
+
+{% block topbar %}
+  {% include 'storage/_topbar.html' with topbar_project=project topbar_title="Создать пакет" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+      <h1 class="h4 mb-0">Создать пакет ИИ-задач</h1>
+      <div class="small text-muted">{{ project.code }} — {{ project.name }}</div>
+    </div>
+    <a href="{{ back_url }}" class="btn btn-sm btn-outline-secondary" data-role="conveyor-back">← К проекту</a>
+  </div>
+
+  {% if errors %}
+    <div class="alert alert-danger" role="alert" data-role="conveyor-form-errors">
+      <ul class="mb-0">
+        {% for error in errors %}<li>{{ error }}</li>{% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+
+  <div class="card shadow-sm" style="max-width: 860px;">
+    <div class="card-body">
+      <form method="post" action="{% url 'conveyor:batch_create' project.pk %}"
+            data-role="conveyor-batch-form"
+            data-preview-url="{{ preview_url }}">
+        {% csrf_token %}
+
+        <div class="mb-3">
+          <label class="form-label small" for="conveyorName">Название пакета <span class="text-danger">*</span></label>
+          <input class="form-control form-control-sm" id="conveyorName" name="name" type="text"
+                 maxlength="255" required value="{{ form_data.name }}"
+                 placeholder="Например: Проверка комплекта перед предъявлением">
+        </div>
+
+        <div class="mb-3">
+          <label class="form-label small" for="conveyorAnchorType">Тип якоря <span class="text-danger">*</span></label>
+          <select class="form-select form-select-sm" id="conveyorAnchorType" name="anchor_type" required>
+            <option value="wave"{% if form_data.anchor_type == 'wave' %} selected{% endif %}>Цикл работ</option>
+            <option value="increment"{% if form_data.anchor_type == 'increment' %} selected{% endif %}>Комплект</option>
+            <option value="section"{% if form_data.anchor_type == 'section' %} selected{% endif %}>Раздел</option>
+          </select>
+        </div>
+
+        <div class="mb-3" data-anchor-group="wave"{% if form_data.anchor_type != 'wave' %} hidden{% endif %}>
+          <label class="form-label small" for="conveyorAnchorWave">Цикл работ</label>
+          <select class="form-select form-select-sm" id="conveyorAnchorWave" name="anchor_wave">
+            <option value="">— выберите цикл —</option>
+            {% for wave in anchors.waves %}
+              <option value="{{ wave.id }}"{% if form_data.anchor_wave == wave.id|stringformat:"s" %} selected{% endif %}>{{ wave.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="mb-3" data-anchor-group="increment"{% if form_data.anchor_type != 'increment' %} hidden{% endif %}>
+          <label class="form-label small" for="conveyorAnchorIncrement">Комплект</label>
+          <select class="form-select form-select-sm" id="conveyorAnchorIncrement" name="anchor_increment">
+            <option value="">— выберите комплект —</option>
+            {% for item in anchors.increments %}
+              <option value="{{ item.id }}"{% if form_data.anchor_increment == item.id|stringformat:"s" %} selected{% endif %}>{{ item.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="mb-3" data-anchor-group="section"{% if form_data.anchor_type != 'section' %} hidden{% endif %}>
+          <label class="form-label small" for="conveyorAnchorSection">Раздел</label>
+          <select class="form-select form-select-sm" id="conveyorAnchorSection" name="anchor_section">
+            <option value="">— выберите раздел —</option>
+            {% for item in anchors.sections %}
+              <option value="{{ item.id }}"{% if form_data.anchor_section == item.id|stringformat:"s" %} selected{% endif %}>{{ item.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="alert alert-light border py-2 small mb-3" role="status" aria-live="polite"
+             data-role="conveyor-task-count">
+          Выберите якорь — число задач появится здесь.
+        </div>
+
+        <div class="row">
+          <div class="col-md-4 mb-3">
+            <label class="form-label small" for="conveyorKind">Тип задач</label>
+            <select class="form-select form-select-sm" id="conveyorKind" name="kind">
+              <option value="graph_run" selected>Запуск графа</option>
+            </select>
+            <div class="form-text">Другие типы — позже.</div>
+          </div>
+          <div class="col-md-4 mb-3">
+            <label class="form-label small" for="conveyorMode">Режим доверия</label>
+            <select class="form-select form-select-sm" id="conveyorMode" name="mode">
+              <option value="manual" selected>Ручной</option>
+            </select>
+            <div class="form-text">Полуавтомат/автопилот — позже.</div>
+          </div>
+          <div class="col-md-4 mb-3">
+            <label class="form-label small" for="conveyorGraph">Граф агента <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" id="conveyorGraph" name="graph" required>
+              <option value="">— выберите граф —</option>
+              {% for graph in graphs %}
+                <option value="{{ graph.pk }}"{% if form_data.graph == graph.pk|stringformat:"s" %} selected{% endif %}>{{ graph.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="col-md-4 mb-3">
+            <label class="form-label small" for="conveyorMaxParallel">Параллельных задач</label>
+            <input class="form-control form-control-sm" id="conveyorMaxParallel" name="max_parallel"
+                   type="number" min="1" max="20" value="{{ form_data.max_parallel }}">
+            <div class="form-text">1–20</div>
+          </div>
+          <div class="col-md-4 mb-3">
+            <label class="form-label small" for="conveyorMaxRetries">Повторов</label>
+            <input class="form-control form-control-sm" id="conveyorMaxRetries" name="max_retries"
+                   type="number" min="0" max="5" value="{{ form_data.max_retries }}">
+            <div class="form-text">0–5</div>
+          </div>
+          <div class="col-md-4 mb-3">
+            <label class="form-label small" for="conveyorTimeout">Таймаут задачи, с</label>
+            <input class="form-control form-control-sm" id="conveyorTimeout" name="task_timeout_s"
+                   type="number" min="60" max="3600" value="{{ form_data.task_timeout_s }}">
+            <div class="form-text">60–3600</div>
+          </div>
+        </div>
+
+        <div class="d-flex gap-2">
+          <button type="submit" class="btn btn-primary btn-sm" data-role="conveyor-submit">Создать пакет</button>
+          <a href="{{ cancel_url }}" class="btn btn-sm btn-outline-secondary">Отмена</a>
+        </div>
+      </form>
+    </div>
+  </div>
+</main>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/conveyor_batch_form.js' %}?v=20270102-c1"></script>
+{% endblock %}

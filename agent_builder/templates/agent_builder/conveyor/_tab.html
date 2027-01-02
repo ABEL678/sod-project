@@ -1,0 +1,55 @@
+{% comment %}
+Вкладка «Конвейер» страницы проекта (change agent-task-conveyor, шаг 2.2):
+список пакетов ИИ-задач проекта + кнопка «Создать пакет». Включается в
+карточку проекта (storage/project_detail.html) при ?tab=conveyor; тот же
+шаблон отдаёт маршрут conveyor:panel (фрагмент).
+{% endcomment %}
+<div class="conveyor-tab" data-role="conveyor-tab">
+  <div class="toolbar d-flex align-items-center gap-2 mb-2">
+    <span class="fw-semibold">
+      <i class="bi bi-diagram-3 me-2" aria-hidden="true"></i>Пакеты ИИ-задач
+    </span>
+    <span class="badge bg-light text-dark border">{{ rows|length }}</span>
+    <span class="toolbar-spacer"></span>
+    <a class="btn btn-sm btn-primary" href="{{ create_url }}" data-role="conveyor-create-batch">
+      <i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Создать пакет
+    </a>
+  </div>
+
+  {% if rows %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle" data-role="conveyor-batches-table">
+        <thead class="table-light">
+          <tr>
+            <th scope="col">Название</th>
+            <th scope="col">Якорь</th>
+            <th scope="col">Режим</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Прогресс</th>
+            <th scope="col">Создал</th>
+            <th scope="col">Дата</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr data-batch-id="{{ row.batch.pk }}" data-status="{{ row.batch.status }}">
+              <td>
+                <a href="{{ row.detail_url }}" data-role="conveyor-batch-link">{{ row.batch.name }}</a>
+              </td>
+              <td>{{ row.anchor_label }}</td>
+              <td>{{ row.mode_label }}</td>
+              <td><span class="badge {{ row.status_badge }}" data-role="conveyor-batch-status">{{ row.status_label }}</span></td>
+              <td>{{ row.done }}/{{ row.total }}</td>
+              <td>{% if row.batch.created_by %}{{ row.batch.created_by.username }}{% else %}—{% endif %}</td>
+              <td>{{ row.batch.created_at|date:"d.m.Y H:i" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="alert alert-light border" data-role="conveyor-empty">
+      Пакетов ИИ-задач пока нет. Нажмите «Создать пакет», чтобы собрать задания по циклу, комплекту или разделу.
+    </div>
+  {% endif %}
+</div>

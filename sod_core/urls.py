@@ -47,6 +47,9 @@ urlpatterns = [
     # конструктор ИИ-агентов. Каркас — пустой urlpatterns; страницы и API
     # добавляются в волнах 6–7. Существующие маршруты не меняются.
     path('agent-builder/', include('agent_builder.urls')),
+    # Конвейер ИИ-задач (openspec changes/agent-task-conveyor, шаг 2.2):
+    # вкладка «Конвейер» и страницы пакетов на маршрутах /projects/<id>/conveyor/…
+    path('', include('agent_builder.urls_conveyor')),
     # Интеграция с Вор-билдером (openspec changes/vor-builder-integration):
     # панель «Сгенерировать ВОР», health-индикатор в карточке проекта.
     path('vor-builder/', include('vor_builder.urls')),

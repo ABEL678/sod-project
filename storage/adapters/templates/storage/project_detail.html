@@ -345,6 +345,20 @@
                                 База знаний
                             </a>
                         {% endif %}
+                        {# Вкладка «Конвейер» (change agent-task-conveyor, шаг 2.2): только управляющие #}
+                        <a class="app-tab {% if active_tab == 'conveyor' %}active{% endif %}"
+                           id="conveyorTab"
+                           href="{% url 'storage:project_detail' project.pk %}?tab=conveyor"
+                           hx-get="{% url 'storage:project_detail' project.pk %}?tab=conveyor"
+                           hx-target="#mainTabs" hx-select="#mainTabs"
+                           hx-swap="outerHTML show:window:top"
+                           hx-push-url="true" hx-indicator="#mainTabs"
+                           role="tab"
+                           data-role="conveyor-tab"
+                           aria-selected="{% if active_tab == 'conveyor' %}true{% else %}false{% endif %}">
+                            <i class="bi bi-diagram-3" aria-hidden="true"></i>
+                            Конвейер
+                        </a>
                         {% endif %}{# /can_manage_participants для ИИ-вкладок #}
                         {% if vor_builder_configured %}
                             {# Вкладка «Сгенерировать ВОР» (Вор-билдер) — после «Базы знаний» #}
@@ -639,6 +653,9 @@
                          hx-get="{% url 'vor_builder:panel' project.pk %}"
                          hx-trigger="load"
                          hx-swap="innerHTML"></div>
+                {% elif active_tab == 'conveyor' and can_manage_participants %}
+                    {# Конвейер ИИ-задач (change agent-task-conveyor, шаг 2.2): панель из agent_builder #}
+                    {% include 'agent_builder/conveyor/_tab.html' %}
                 {% elif active_tab == 'tasks' %}
                     {# Этап 3 (спека 4.1): список заданий между смежными разделами. #}
                     <div class="toolbar" data-role="tasks-toolbar">

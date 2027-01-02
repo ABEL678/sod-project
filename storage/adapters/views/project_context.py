@@ -105,6 +105,7 @@ class _ProjectContextMixin:
         if can_manage_participants:
             allowed_tabs += (
                 'participants', 'trash', 'ai-search', 'ai-report', 'ai-kb',
+                'conveyor',
             )
         # Вкладка «Сгенерировать ВОР» (Вор-билдер) — всем участникам проекта,
         # если интеграция настроена (тот же гейт, что у слота панели).
@@ -447,6 +448,13 @@ class _ProjectContextMixin:
 
             context.update(cycles_tab_context(user, project))
         context['can_view_cycles'] = can_view_cycles_flag
+
+        # Конвейер ИИ-задач (change agent-task-conveyor, шаг 2.2): контекст
+        # панели вкладки строит agent_builder; в storage — только включение.
+        if active_tab == 'conveyor' and can_manage_participants:
+            from agent_builder.views_conveyor import conveyor_tab_context
+
+            context.update(conveyor_tab_context(user, project))
 
         if active_tab == 'rfi':
             from storage.domain.services import _rfi_can_create
