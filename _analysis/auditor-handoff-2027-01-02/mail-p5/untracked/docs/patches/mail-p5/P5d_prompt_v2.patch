@@ -1,0 +1,279 @@
+diff --git a/mail/domain/classify.py b/mail/domain/classify.py
+index ef43c4c..e703248 100644
+--- a/mail/domain/classify.py
++++ b/mail/domain/classify.py
+@@ -21,7 +21,9 @@
+   ``process_classification_queue`` из Celery Beat. Неизвестный код,
+   низкая уверенность, сбой модели — письмо остаётся без подсказки
+   (не падает), очередь при недоступной модели копится.
+-- **Промпт версионирован в коде:** ``mail_classify_v1``.
++- **Промпт версионирован в коде:** активен ``mail_classify_v2`` (P-5d:
++  различители двух путаемых границ и шкала уверенности); ``mail_classify_v1``
++  сохранён для совместимости/регресса.
+ """
+ 
+ from __future__ import annotations
+@@ -39,8 +41,12 @@ from mail.domain.models import EmailCategory, IncomingEmail
+ logger = logging.getLogger(__name__)
+ 
+ # Версия промпта сортировки (Спека P5: результат без версии промпта не
+-# записывается; LLMCallLog.prompt_version).
+-MAIL_CLASSIFY_PROMPT_VERSION = 'mail_classify_v1'
++# записывается; LLMCallLog.prompt_version). P-5d: выпущен v2 — активная
++# версия; v1 оставлен в коде, чтобы старые тесты/журналы оставались
++# воспроизводимыми.
++MAIL_CLASSIFY_PROMPT_VERSION_V1 = 'mail_classify_v1'
++MAIL_CLASSIFY_PROMPT_VERSION_V2 = 'mail_classify_v2'
++MAIL_CLASSIFY_PROMPT_VERSION = MAIL_CLASSIFY_PROMPT_VERSION_V2
+ 
+ # Порог подсказки (Спека P5: < 0.6 — «не отсортировано», письмо без
+ # подсказки; 0.6–0.75/≥0.75 — подсказка с подтверждением человеком,
+@@ -84,21 +90,35 @@ def _category_codes(categories: list[EmailCategory]) -> tuple[str, ...]:
+     return tuple(category.code for category in categories)
+ 
+ 
+-def build_mail_classify_messages(
+-    email: IncomingEmail,
+-    categories: list[EmailCategory] | None = None,
+-) -> list[dict]:
+-    """Сообщения для LLM: система (справочник из БД + правила) и письмо.
++def _category_prompt_lines(categories: list[EmailCategory]) -> list[str]:
++    """Строки справочника для системного промпта (общие для v1/v2)."""
++    lines = []
++    for category in categories:
++        description = (category.description or '').strip() or '—'
++        lines.append(
++            f'- {category.code} — {category.title}: {description}'
++        )
++    return lines
+ 
+-    Активные категории читаются на момент вызова (ТЗ 5.2/8.3: правка
+-    справочника в админке меняет промпт без релиза). В промпте — код,
+-    название и описание; правила «не уверен — без подсказки» и
+-    «SPAM — только предложение» (В12) заданы явно.
++
++def _category_prompt_label(
++    categories: list[EmailCategory],
++    code: str,
++    fallback: str,
++) -> str:
++    """Код + название для различителя, только если категория активна.
++
++    Так подсказки v2 не упоминают отключённую в админке категорию
++    (ТЗ 5.2/8.3): для неактивной остаётся нейтральное словесное описание.
+     """
+-    if categories is None:
+-        from mail.domain.services import active_categories
++    for category in categories:
++        if category.code == code:
++            return f'{code} («{category.title}»)'
++    return fallback
+ 
+-        categories = active_categories()
++
++def _system_prompt_v1(categories: list[EmailCategory]) -> str:
++    """Системный промпт v1 — сохранён без изменений (регресс/история)."""
+     lines = [
+         'Ты — классификатор входящей корреспонденции проектной '
+         'организации (СОД).',
+@@ -107,11 +127,7 @@ def build_mail_classify_messages(
+         '',
+         'Активные категории справочника (выбирай только из этого списка):',
+     ]
+-    for category in categories:
+-        description = (category.description or '').strip() or '—'
+-        lines.append(
+-            f'- {category.code} — {category.title}: {description}'
+-        )
++    lines.extend(_category_prompt_lines(categories))
+     lines.extend([
+         '',
+         'Правила:',
+@@ -122,6 +138,106 @@ def build_mail_classify_messages(
+         '3. Коды вне списка запрещены; проект, срок и исполнителя не '
+         'выдумывай — их определяет человек.',
+     ])
++    return '\n'.join(lines)
++
++
++def _system_prompt_v2(categories: list[EmailCategory]) -> str:
++    """Системный промпт v2 (P-5d): различители границ + шкала уверенности.
++
++    Формат ответа и правило «только подсказка» (В12) — как в v1.
++    """
++    lines = [
++        'Ты — классификатор входящей корреспонденции проектной '
++        'организации (СОД).',
++        'Верни ТОЛЬКО один JSON-объект, без markdown и текста вокруг:',
++        '{"category": "<код из списка>", "confidence": <число 0..1>}',
++        '',
++        'Активные категории справочника (выбирай только из этого списка):',
++    ]
++    lines.extend(_category_prompt_lines(categories))
++    contract_label = _category_prompt_label(
++        categories, 'CONTRACT', 'Договор/допсоглашение',
++    )
++    delivery_label = _category_prompt_label(
++        categories, 'DOC_DELIVERY',
++        'передача уже оформленных документов',
++    )
++    ird_label = _category_prompt_label(
++        categories, 'IRD_REQUEST', 'Запрос документа/сведений',
++    )
++    task_label = _category_prompt_label(
++        categories, 'TASK_REQUEST', 'запрос работы',
++    )
++    lines.extend([
++        '',
++        'Различай две близкие границы:',
++        f'1) {contract_label} vs {delivery_label}:',
++        '   - Договор/допсоглашение — письмо о заключении, изменении, '
++        'согласовании условий или подписании договора/допсоглашения; '
++        'предмет — условия сделки (цена, сроки, обязанности).',
++        '   - Передача документов — вручение или получение УЖЕ ОФОРМЛЕННЫХ '
++        'документов: акты, исполнительная документация, журналы, подписанные '
++        'экземпляры; предмет — сами документы и способ передачи.',
++        '   - Спор или замечание о СОДЕРЖАНИИ документа — это замечание '
++        'к документации, а не передача документов.',
++        '   Примеры: «Согласуем цену и сроки поставки по договору» — '
++        'договор; «Направляем подписанный акт выполненных работ» — '
++        'передача документов; «В акте неверно указан объём, просим '
++        'исправить» — замечание к документации.',
++        f'2) {ird_label} vs {task_label}:',
++        '   - Запрос документа/сведений — просьба выдать, прислать или '
++        'предоставить документ либо сведения (ИРД, исходные данные, '
++        'архивы).',
++        '   - Запрос работы — просьба выполнить работу или исправить '
++        'результат (сделать, исправить, переделать, выполнить раздел).',
++        '   - Если в письме есть и то и другое — решает основной предмет: '
++        'что просят в первую очередь.',
++        '   Примеры: «Прошу предоставить ГПЗУ и исходные данные» — '
++        'запрос сведений; «Прошу выполнить раздел АР» — запрос работы; '
++        '«Просим переделать ведомость объёмов» — запрос работы.',
++        '',
++        'Шкала уверенности:',
++        '- 1.0 — категория однозначна, других разумных вариантов нет;',
++        '- 0.8 — уверен, но есть второстепенные признаки другой категории;',
++        '- 0.6 и ниже — сомнение: лучше category=null, чем угадывание;',
++        '- не выдавай одно и то же значение на все письма: уверенность '
++        'должна различаться в зависимости от однозначности.',
++        '',
++        'Правила:',
++        '1. Сомневаешься — не угадывай: верни category=null или '
++        'confidence ниже 0.6, письмо останется без подсказки.',
++        '2. SPAM — только предложение: скрытие письма выполняет человек '
++        '(ПДО), модель письмо не скрывает и статус не меняет.',
++        '3. Коды вне списка запрещены; проект, срок и исполнителя не '
++        'выдумывай — их определяет человек.',
++    ])
++    return '\n'.join(lines)
++
++
++def build_mail_classify_messages(
++    email: IncomingEmail,
++    categories: list[EmailCategory] | None = None,
++    *,
++    version: str | None = None,
++) -> list[dict]:
++    """Сообщения для LLM: система (справочник из БД + правила) и письмо.
++
++    Активные категории читаются на момент вызова (ТЗ 5.2/8.3: правка
++    справочника в админке меняет промпт без релиза). ``version`` —
++    ``mail_classify_v2`` по умолчанию; ``mail_classify_v1`` оставлен для
++    совместимости. В промпте — код, название и описание; правила
++    «не уверен — без подсказки» и «SPAM — только предложение» (В12)
++    заданы явно.
++    """
++    if categories is None:
++        from mail.domain.services import active_categories
++
++        categories = active_categories()
++    version = version or MAIL_CLASSIFY_PROMPT_VERSION
++    if version == MAIL_CLASSIFY_PROMPT_VERSION_V1:
++        system_prompt = _system_prompt_v1(categories)
++    else:
++        system_prompt = _system_prompt_v2(categories)
+     body = (email.body_text or '').strip()
+     if not body:
+         body = '(тело письма пусто)'
+@@ -134,7 +250,7 @@ def build_mail_classify_messages(
+         f'Текст письма:\n{body[:MAIL_CLASSIFY_MAX_BODY_CHARS]}'
+     )
+     return [
+-        {'role': 'system', 'content': '\n'.join(lines)},
++        {'role': 'system', 'content': system_prompt},
+         {'role': 'user', 'content': user_text},
+     ]
+ 
+diff --git a/mail/tests/test_classification.py b/mail/tests/test_classification.py
+index 5791e7f..511b267 100644
+--- a/mail/tests/test_classification.py
++++ b/mail/tests/test_classification.py
+@@ -3,8 +3,9 @@
+ Проверяется:
+ - подсказка сохраняется отдельно от итоговой категории (модель не
+   применяет решение сама — правило 9, В12);
+-- журнал LLMCallLog: purpose=mail_classify, версия промпта
+-  mail_classify_v1, только метаданные (без тела письма и raw-вывода);
++- журнал LLMCallLog: purpose=mail_classify, активная версия промпта
++  mail_classify_v2 (v1 сохранён), только метаданные (без тела письма и
++  raw-вывода);
+ - неизвестный код / низкая уверенность / невалидный JSON / сбой модели —
+   письмо без подсказки, обработка не падает;
+ - SPAM — только предложение, применяет человек;
+@@ -24,6 +25,9 @@ from mail.adapters.null_transport import NullTransport
+ from mail.domain.classify import (
+     MAIL_CLASSIFY_MIN_CONFIDENCE,
+     MAIL_CLASSIFY_PROMPT_VERSION,
++    MAIL_CLASSIFY_PROMPT_VERSION_V1,
++    MAIL_CLASSIFY_PROMPT_VERSION_V2,
++    build_mail_classify_messages,
+     classify_email,
+     parse_mail_classify_output,
+     process_classification_queue,
+@@ -62,7 +66,8 @@ class ClassificationServiceTests(MailTestBase):
+         self.assertIsNotNone(email.llm_run_id)
+         run = email.llm_run
+         self.assertEqual(run.purpose, LLMCallLog.Purpose.MAIL_CLASSIFY)
+-        self.assertEqual(run.prompt_version, 'mail_classify_v1')
++        self.assertEqual(run.prompt_version, MAIL_CLASSIFY_PROMPT_VERSION)
++        self.assertEqual(run.prompt_version, 'mail_classify_v2')
+         self.assertEqual(run.provider, 'scripted')
+         self.assertEqual(run.model, 'scripted-1')
+         self.assertEqual(run.latency_ms, 7)
+@@ -79,11 +84,34 @@ class ClassificationServiceTests(MailTestBase):
+         system = provider.calls[0]['messages'][0]['content']
+         for code in active_category_codes():
+             self.assertIn(code, system)
+-        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION, 'mail_classify_v1')
++        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION, 'mail_classify_v2')
++        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION_V2, 'mail_classify_v2')
++        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION_V1, 'mail_classify_v1')
++        # v2: различители двух границ из прогона контрольного набора
++        # (коды — только для активных категорий).
++        self.assertIn('CONTRACT', system)
++        self.assertIn('DOC_DELIVERY', system)
++        self.assertIn('IRD_REQUEST', system)
++        self.assertIn('TASK_REQUEST', system)
++        self.assertIn('основной предмет', system)
++        self.assertIn('УЖЕ ОФОРМЛЕННЫХ', system)
++        # v2: дифференцированная шкала уверенности.
++        self.assertIn('1.0 — категория однозначна', system)
++        self.assertIn('0.8 — уверен', system)
++        self.assertIn('0.6 и ниже — сомнение', system)
++        self.assertIn('не выдавай одно и то же значение', system)
+         # Правила Спеки P5: «сомнение — без подсказки», «SPAM — только
+         # предложение» заданы в системном промпте явно.
+         self.assertIn('без подсказки', system)
+         self.assertIn('SPAM — только предложение', system)
++        # v1 сохранён: старый промпт по-прежнему собирается по запросу.
++        v1_system = build_mail_classify_messages(
++            email, version=MAIL_CLASSIFY_PROMPT_VERSION_V1,
++        )[0]['content']
++        self.assertIn('1. Сомневаешься', v1_system)
++        self.assertIn('SPAM — только предложение', v1_system)
++        self.assertNotIn('Различай две близкие границы', v1_system)
++        self.assertNotEqual(system, v1_system)
+         # Справочник читается из БД: отключённая категория из промпта
+         # уходит без релиза (ТЗ 5.2/8.3).
+         EmailCategory.objects.filter(code='CONTRACT').update(is_active=False)

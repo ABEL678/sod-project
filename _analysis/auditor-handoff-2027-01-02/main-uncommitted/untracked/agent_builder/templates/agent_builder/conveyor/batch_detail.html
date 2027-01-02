@@ -1,0 +1,224 @@
+{% extends 'storage/base.html' %}
+
+{% comment %}
+Страница пакета ИИ-задач (change agent-task-conveyor, шаги 2.2, 4.1–4.2,
+5.1–5.2): шапка пакета с кнопками по статусу («Запустить пакет»/«Отменить
+пакет» — draft, «Пауза» — running, «Продолжить» — paused, «Остановить
+конвейер» — running/paused с подтверждением, «Сформировать отчёт» —
+не-draft) и прогресс-бар рядом с «Прогресс: done/total»; таблица задач —
+partial _batch_tasks.html в регионе #conveyor-tasks-region (HTMX-поллинг
+every 5s, фильтры-чипы, остановка на терминальном статусе); под таблицей —
+«Повтор сеанса» (лента событий пакета, ?events=all); блок «Отчёт» при
+непустом batch.report (тайминги/уроки «None» → «неизвестно»).
+{% endcomment %}
+
+{% block title %}{{ batch.name }} — Конвейер — Stream-CAD{% endblock %}
+
+{% block topbar %}
+  {% include 'storage/_topbar.html' with topbar_project=project topbar_title="Пакет ИИ-задач" %}
+{% endblock %}
+
+{% block content %}
+<main class="container py-3 pb-5">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+      <h1 class="h4 mb-0">{{ batch.name }}</h1>
+      <div class="small text-muted">{{ project.code }} — {{ project.name }}</div>
+    </div>
+    <a href="{{ tab_url }}" class="btn btn-sm btn-outline-secondary" data-role="conveyor-back">← К конвейеру</a>
+  </div>
+
+  {% if messages %}
+    <div class="flash-stack mb-3" data-role="conveyor-messages">
+      {% for message in messages %}
+        <div class="alert {% if message.tags == 'error' %}alert-danger{% else %}alert-{{ message.tags }}{% endif %} mb-0">{{ message }}</div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="card shadow-sm mb-3" data-role="conveyor-batch-card">
+    <div class="card-body">
+      {% if batch.mode == 'semi' %}
+        <div class="alert alert-info py-2 small mb-2" role="status" data-role="conveyor-dispatcher-note">
+          Режим «Полуавтомат»: задачи запускает диспетчер автоматически.
+        </div>
+      {% endif %}
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+        <span class="badge {{ status_badge }}" data-role="conveyor-batch-status">{{ status_label }}</span>
+        <span class="badge bg-light text-dark border" data-role="conveyor-batch-mode">{{ mode_label }}</span>
+        <span class="small text-muted">Якорь: {{ anchor_label }}</span>
+        <span class="ms-auto d-inline-flex align-items-center gap-2" id="conveyor-progress" data-role="conveyor-progress">{% include 'agent_builder/conveyor/_progress.html' %}</span>
+        {% if can_start_batch %}
+          <form method="post" action="{{ batch_start_url }}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-primary" data-role="conveyor-start-batch">
+              <i class="bi bi-play-fill me-1" aria-hidden="true"></i>Запустить пакет
+            </button>
+          </form>
+        {% endif %}
+        {% if show_pause %}
+          <form method="post" action="{{ batch_pause_url }}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-warning" data-role="conveyor-pause-batch">
+              <i class="bi bi-pause-fill me-1" aria-hidden="true"></i>Пауза
+            </button>
+          </form>
+        {% endif %}
+        {% if show_resume %}
+          <form method="post" action="{{ batch_resume_url }}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-primary" data-role="conveyor-resume-batch">
+              <i class="bi bi-play-fill me-1" aria-hidden="true"></i>Продолжить
+            </button>
+          </form>
+        {% endif %}
+        {% if show_stop %}
+          <form method="post" action="{{ batch_stop_url }}" class="d-inline"
+                onsubmit="return confirm('Остановить пакет? Незавершённые запуски будут отменены');">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-danger" data-role="conveyor-stop-batch">
+              <i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Остановить конвейер
+            </button>
+          </form>
+        {% endif %}
+        {% if show_cancel %}
+          <form method="post" action="{{ batch_stop_url }}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-danger" data-role="conveyor-cancel-batch">
+              Отменить пакет
+            </button>
+          </form>
+        {% endif %}
+        {% if show_report_button %}
+          <form method="post" action="{{ batch_report_url }}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-secondary" data-role="conveyor-build-report">
+              Сформировать отчёт
+            </button>
+          </form>
+        {% endif %}
+      </div>
+      <div class="small text-muted">
+        Лимиты: параллельно {{ batch.max_parallel }}, повторов {{ batch.max_retries }}, таймаут {{ batch.task_timeout_s }} с.
+        Автор: {% if batch.created_by %}{{ batch.created_by.username }}{% else %}—{% endif %}
+        · {{ batch.created_at|date:"d.m.Y H:i" }}
+      </div>
+    </div>
+  </div>
+
+  <div id="conveyor-tasks-region" data-role="conveyor-tasks-region">
+    {% include 'agent_builder/conveyor/_batch_tasks.html' %}
+  </div>
+
+  <div class="card shadow-sm mt-3" data-role="conveyor-session-replay">
+    <div class="card-header fw-semibold">
+      Повтор сеанса
+      <span class="ms-2 small fw-normal text-muted" data-role="conveyor-events-count">событий: {{ events_total }}{% if events_truncated %} · показаны последние {{ events_shown }}{% endif %}</span>
+    </div>
+    <div class="card-body">
+      {% if event_rows %}
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0" data-role="conveyor-events-table">
+            <thead class="table-light">
+              <tr>
+                <th scope="col">Время</th>
+                <th scope="col">Событие</th>
+                <th scope="col">Актор</th>
+                <th scope="col">Задача</th>
+                <th scope="col">Запуск</th>
+                <th scope="col">Детали</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in event_rows %}
+                <tr data-event-id="{{ row.event.pk }}" data-event-kind="{{ row.event.kind }}">
+                  <td class="text-nowrap small">{{ row.time_label }}</td>
+                  <td>{{ row.kind_label }}</td>
+                  <td data-role="conveyor-event-actor">{{ row.actor_name }}</td>
+                  <td data-role="conveyor-event-task">{{ row.task_title }}</td>
+                  <td>
+                    {% if row.run_url %}
+                      <a href="{{ row.run_url }}" data-role="conveyor-event-run-link">#{{ row.event.run_id }}</a>
+                    {% else %}
+                      <span class="text-muted">—</span>
+                    {% endif %}
+                  </td>
+                  <td class="small text-muted" data-role="conveyor-event-meta">{{ row.meta_text }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if events_truncated %}
+          <div class="mt-2">
+            <a href="{{ events_all_url }}" class="btn btn-sm btn-outline-secondary" data-role="conveyor-events-all">Показать все ({{ events_total }})</a>
+          </div>
+        {% endif %}
+      {% else %}
+        <div class="text-muted small">Событий пока нет.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if report %}
+    <div class="card shadow-sm mt-3" data-role="conveyor-report">
+      <div class="card-header fw-semibold">
+        Отчёт диспетчера
+        <span class="ms-2 small fw-normal text-muted" data-role="conveyor-report-generated">сформирован {{ report.generated_at }}</span>
+      </div>
+      <div class="card-body">
+        <div class="row g-3">
+          <div class="col-lg-6">
+            <h2 class="h6">Задачи по статусам (всего: {{ report.total_tasks }})</h2>
+            <table class="table table-sm mb-0" data-role="conveyor-report-statuses">
+              <thead class="table-light">
+                <tr><th scope="col">Статус</th><th scope="col" class="text-end">Задач</th></tr>
+              </thead>
+              <tbody>
+                {% for row in report.status_rows %}
+                  <tr data-status="{{ row.status }}">
+                    <td><span class="badge {{ row.badge }}">{{ row.label }}</span></td>
+                    <td class="text-end">{{ row.count }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="col-lg-6">
+            <h2 class="h6">Коды ошибок (failed / skipped)</h2>
+            {% if report.error_rows %}
+              <table class="table table-sm mb-3" data-role="conveyor-report-error-codes">
+                <tbody>
+                  {% for row in report.error_rows %}
+                    <tr><td><code>{{ row.code }}</code></td><td class="text-end">{{ row.count }}</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            {% else %}
+              <p class="small text-muted" data-role="conveyor-report-error-codes">Нет ошибок.</p>
+            {% endif %}
+            <h2 class="h6">Тайминги</h2>
+            <ul class="list-unstyled small mb-3" data-role="conveyor-report-timings">
+              <li>От постановки в очередь до старта: <span data-timing="avg_dispatch_to_start_ms">{{ report.timings.avg_dispatch_to_start_ms }}</span></li>
+              <li>Средняя длительность задачи: <span data-timing="avg_task_duration_ms">{{ report.timings.avg_task_duration_ms }}</span></li>
+              <li>Длительность пакета: <span data-timing="batch_duration_ms">{{ report.timings.batch_duration_ms }}</span></li>
+            </ul>
+            <h2 class="h6">Ретраи и эскалации</h2>
+            <ul class="list-unstyled small mb-3" data-role="conveyor-report-retries">
+              <li>Задач с повторами: {{ report.retries.tasks_with_retries }}</li>
+              <li>Событий повтора: {{ report.retries.retry_events }}</li>
+              <li>Максимум попыток: {{ report.retries.max_attempts }}</li>
+              <li>Эскалаций: {{ report.escalations.total }} (решено: {{ report.escalations.resolved }}, ждёт: {{ report.escalations.awaiting }})</li>
+            </ul>
+            <h2 class="h6">Проверка и уроки</h2>
+            <ul class="list-unstyled small mb-0" data-role="conveyor-report-verification">
+              <li>Проверено: {{ report.verification.checked }} · непроверено независимым проходом: {{ report.verification.unchecked }}</li>
+              <li>Уроки: {% if report.lessons.available %}доступны, {{ report.lessons.count }}{% else %}недоступно (неизвестно){% endif %}</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+</main>
+{% endblock %}

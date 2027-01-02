@@ -1,0 +1,141 @@
+=== Repo state at 2027-01-02 (updated audit; handoff) ===
+git remote:
+origin	https://github.com/ABEL678/sod-project.git (fetch)
+origin	https://github.com/ABEL678/sod-project.git (push)
+git branch:
+main
+git HEAD:
+c11e39aefa401a727333c001460729f23264425e
+git log -1:
+c11e39a 2027-01-02 17:17:39 +0300 feat(agent-builder): конвейер ИИ-задач — стоп-кран, пауза/резюм и отчёт диспетчера
+audit base HEAD: b1f25cc; parallel conveyor commits: 2c244a9, 669dc9f, c11e39a
+=== git status --short (filtered: agent_builder, storage, sod_core, static) ===
+ M agent_builder/services/conveyor.py
+ M agent_builder/templates/agent_builder/conveyor/batch_detail.html
+ M agent_builder/tests/test_conveyor_views.py
+ M agent_builder/urls_conveyor.py
+ M agent_builder/views_conveyor.py
+?? agent_builder/services/conveyor_lifecycle.py
+?? agent_builder/templates/agent_builder/conveyor/_batch_tasks.html
+?? agent_builder/templates/agent_builder/conveyor/_progress.html
+?? agent_builder/tests/test_conveyor_live.py
+?? agent_builder/views_conveyor_context.py
+=== git diff --stat ===
+ agent_builder/services/conveyor.py                 | 315 ++-------------------
+ .../agent_builder/conveyor/batch_detail.html       | 124 ++++----
+ agent_builder/tests/test_conveyor_views.py         |   8 +
+ agent_builder/urls_conveyor.py                     |   5 +
+ agent_builder/views_conveyor.py                    | 108 +++----
+ 5 files changed, 137 insertions(+), 423 deletions(-)
+=== git worktree list ===
+C:/Users/abelo/sod-project                                         c11e39a [main]
+C:/Users/abelo/sod-project/.dsh-wt-p5                              38221db [p2-p5]
+C:/Users/abelo/sod-project/.dsh-wt-pv                              2af992c [feat/planned-volume]
+C:/Users/abelo/sod-project/.dsh-wt-w4                              a9b9c62 [feat/institute-agent-w4]
+C:/Users/abelo/sod-project/.worktree/llm-override-ws               9d50bcb [feat/llm-company-model-override]
+C:/Users/abelo/sod-wave0                                           4f3d652 [fix/wave0-minor]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod                   d25a3cb [docs/mpi-sod]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p0                0df2e56 [fix/mpi-wave0-sod]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p2-cache          097aa06 [feat/mpi-p2-cache]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p2-integrated     95bd79e [feat/mpi-p2-integrated]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p2-links          b58fad2 [feat/mpi-p2-links]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p2-report         96f896f [feat/mpi-p2-report]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p2-routing        a313236 [feat/mpi-p2-routing]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p3-attestation    24f563b [feat/mpi-p3-attestation]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p3-coverage       a3e8e29 [feat/mpi-p3-coverage]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p3-integrated     fdc0c3e [feat/mpi-p3-integrated]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-p3-observability  58f5aad [feat/mpi-p3-observability]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w1-core           259e639 [feat/mpi-wave1-core]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w1-integrated     fc26475 [feat/mpi-wave1-integrated]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w1-parsers        ab7e84d [feat/mpi-wave1-parsers]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2-collector      452bb32 [feat/mpi-wave2-collector]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2-coordinator    448f104 [feat/mpi-wave2-coordinator]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2-dispatch       5ceaaca [feat/mpi-wave2-dispatch]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2-integrated     7798797 [feat/mpi-wave2-integrated]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2-rag-numbers    3e204aa [feat/mpi-wave2-rag-numbers]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2-refactor       4bc2d49 [feat/mpi-wave2-refactor]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2b-integrated    b01140d [feat/mpi-wave2b-integrated]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2c-eval          5e19820 [feat/mpi-wave2c-eval]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2c-integrated    7939eef [feat/mpi-wave2c-integrated]
+C:/Users/abelo/Stream Harness/_mpi_worktrees/sod-w2c-ui            cf21d24 [feat/mpi-wave2c-ui]
+=== openspec validate stream-harness-audit-remediation --strict ===
+Change 'stream-harness-audit-remediation' is valid
+=== openspec list --json ===
+{
+  "changes": [
+    {
+      "name": "stream-harness-audit-remediation",
+      "completedTasks": 0,
+      "totalTasks": 34,
+      "lastModified": "2027-01-02T13:43:34.899Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "agent-task-conveyor",
+      "completedTasks": 0,
+      "totalTasks": 15,
+      "lastModified": "2027-01-01T12:36:20.239Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "vor-builder-integration",
+      "completedTasks": 13,
+      "totalTasks": 13,
+      "lastModified": "2026-12-29T15:38:41.262Z",
+      "status": "complete"
+    },
+    {
+      "name": "product-help-coverage",
+      "completedTasks": 0,
+      "totalTasks": 21,
+      "lastModified": "2026-12-28T22:47:41.983Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "agent-graph-builder-guidance",
+      "completedTasks": 10,
+      "totalTasks": 10,
+      "lastModified": "2026-12-28T21:38:07.126Z",
+      "status": "complete"
+    },
+    {
+      "name": "tool-gateway-run-passport",
+      "completedTasks": 0,
+      "totalTasks": 24,
+      "lastModified": "2026-12-28T21:14:34.058Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "result-verification-independent-check",
+      "completedTasks": 0,
+      "totalTasks": 19,
+      "lastModified": "2026-12-28T21:14:34.054Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "position-company-rules-layer",
+      "completedTasks": 0,
+      "totalTasks": 20,
+      "lastModified": "2026-12-28T21:14:34.050Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "agent-pilot-reproducibility",
+      "completedTasks": 6,
+      "totalTasks": 7,
+      "lastModified": "2026-12-28T21:14:34.024Z",
+      "status": "in-progress"
+    },
+    {
+      "name": "agent-lessons-skill-evolution",
+      "completedTasks": 0,
+      "totalTasks": 20,
+      "lastModified": "2026-12-28T21:14:34.021Z",
+      "status": "in-progress"
+    }
+  ],
+  "root": {
+    "path": "C:\\Users\\abelo\\sod-project",
+    "source": "nearest"
+  }
+}

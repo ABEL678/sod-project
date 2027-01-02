@@ -1,0 +1,4142 @@
+diff --git a/.env.example b/.env.example
+index b9bf6e8..1de3bab 100644
+--- a/.env.example
++++ b/.env.example
+@@ -85,3 +85,14 @@ MAIL_SECRET_KEY=
+ # Адрес владельца для email-алертов останова сбора (SMTP-контур
+ # уведомлений). Пусто → DEFAULT_FROM_EMAIL (info@stream-cad.ru).
+ MAIL_ALERT_EMAIL=
++
++# --- Почта К10 (этап P-5): локальная LLM-сортировка ---
++# Спека P5: классификация — ТОЛЬКО локальная модель (данные не покидают
++# контур, ПП № 614). OpenAI-совместимый API (vLLM/аналог), температура 0.
++# Пусто → очередь «Подтвердить» копится, письма остаются в new;
++# внешняя модель (GigaChat и др.) для сортировки писем НЕ вызывается.
++MAIL_CLASSIFY_LLM_BASE_URL=
++MAIL_CLASSIFY_LLM_MODEL=qwen2.5-7b-instruct
++MAIL_CLASSIFY_LLM_API_KEY=
++# Критерий P5: ответ локальной модели ≤ 30 с на письмо.
++MAIL_CLASSIFY_LLM_TIMEOUT=30
+diff --git "a/docs/patches/mail-p5/\320\276\321\202\321\207\321\221\321\202_P5.md" "b/docs/patches/mail-p5/\320\276\321\202\321\207\321\221\321\202_P5.md"
+new file mode 100644
+index 0000000..0478348
+--- /dev/null
++++ "b/docs/patches/mail-p5/\320\276\321\202\321\207\321\221\321\202_P5.md"
+@@ -0,0 +1,333 @@
++# P-5 — отчёт исполнителя (LLM-сортировка писем, очередь «Подтвердить», дашборд ПДО)
++
++**Дата:** 04.12.2026
++**База:** ветка `p2` @ `38221db` (Спека ред. 4, пакет К10 принят)
++**Рабочая ветка:** `p2-p5` (от `p2`), режим рабочего дерева DSH — коммитов и пуша нет
++**Патч:** `docs/patches/mail-p5/P5_classify.patch` (`git diff --binary`)
++**Миграция:** `mail/0006_incomingemail_suggested_category_and_more` — **не применена** (применяет владелец)
++**Статус:** готов к приёмке; сводка доставляется отдельно (правило 10)
++
++---
++
++## 1. Что сделано по пунктам задания
++
++### 1.1. Классификация письма (сервис `mail/domain/classify.py`)
++
++- `classify_email(email_id, provider=None, user=None)` — вход: письмо реестра; выход
++  `ClassificationOutcome` (статус `hinted|low_confidence|unknown_code|no_category|error|no_provider|missing`,
++  предложенный код + уверенность). Набор допустимых кодов и описания берутся из
++  **активного справочника `EmailCategory` в БД** на момент вызова
++  (`active_categories()`), не из константы.
++- Вызов — через контур ИИ: порт `ai_checks.ports.llm.LLMProvider`, результат пишется
++  в `ai_checks.LLMCallLog` через существующий `record_mail_classification()`
++  (purpose `mail_classify`, провайдер, модель, latency, токены, версия промпта,
++  статус). **Тело письма и raw-вывод модели в БД не попадают** (правило приватности
++  LLMCallLog; проверено тестом).
++- **LLM-ответ не применяется сам:** предложение хранится в новых полях
++  `suggested_category/suggested_confidence/suggested_at`, итоговая `category` и
++  статус письма не меняются (правило 9 Спеки; п. 2 задания).
++- Неизвестный/отключённый код → письмо остаётся без подсказки (`unknown_code`), без
++  падения. Уверенность < 0.6 → без подсказки (`low_confidence`). Невалидный JSON →
++  `no_category`. Сбой модели → статус `error` в журнале, письмо цело, обработка
++  продолжается.
++- **SPAM** — допустимая подсказка: сохраняется в `suggested_category`, но письмо не
++  скрывается и статус `spam` не ставится (В12). Применяет только человек
++  (`set_email_category(..., 'SPAM')`); покрыто тестом.
++
++### 1.2. Промпт `mail_classify_v1`
++
++- `MAIL_CLASSIFY_PROMPT_VERSION = 'mail_classify_v1'` в коде; системный промпт
++  собирается на момент вызова: код/название/описание **активных** категорий из БД +
++  правила «не уверен — оставь без подсказки», «SPAM — только предложение, скрывает
++  человек», «коды вне списка запрещены», «проект/срок/исполнителя не выдумывай».
++- В журнал пишется версия промпта; тест проверяет, что отключённая в админке
++  категория исчезает из промпта без релиза (ТЗ 5.2/8.3).
++
++### 1.3. Очередь LLM-сортировки (Спека P5, п. 26 конвейера)
++
++- Конвейер сбора после создания **нового** письма ставит его в очередь
++  (`schedule_email_classify`): один UPDATE отметки `classification_queued_at`,
++  **LLM в цикле сбора не вызывается** (синхронного вызова нет — требование задания).
++  В отчёт сбора добавлен счётчик `queued`.
++- Разбор очереди — отдельная Celery Beat-задача `mail.tasks.classify_queued_emails`
++  (`process_classification_queue`): батч 20 писем за тик, бюджет времени тика 90 с
++  (локальная модель может отвечать до 30 с/письмо — тик не накапливает
++  перекрывающиеся задачи). При недоступной/ненастроенной модели письма **остаются
++  в очереди и в статусе `new`** (критерий P5), бейдж показывает накопление.
++- `schedule_email_index` (вложения, RAG) — этап P-6, не трогался.
++- Notify-маршруты категорий не делались (Р5: уведомления — волна W).
++
++### 1.4. UI-подсказка в карточке письма
++
++- Блок «Подсказка LLM-сортировки» (`mail/templates/mail/email_card.html`): предложенный
++  код + название из БД, уверенность, модель/время/задержка из журнала, прогресс-бар.
++- Кнопки **«Подтвердить»** (POST в существующий `mail:email_category` — пишет
++  `category_confirmed_by/at` через `set_email_category`) и **«Выбрать другую»**
++  (select из активного справочника БД; сохраняется тем же действием).
++- Если категория уже подтверждена — плашка «подтверждена человеком: кто/когда» и
++  выбранная категория, кнопки скрыты. SPAM-подсказка сопровождается пояснением, что
++  скрытие выполняет человек (В12).
++- Дополнительно (сверх задания, для демонстрации приёмки): кнопка «Запросить подсказку
++  LLM» ставит письмо в очередь (без вызова модели в запросе); право — `MAIL_PDO_ROLES`.
++
++### 1.5. Очередь «Подтвердить» и фильтр реестра
++
++- Очередь = письма с подсказкой LLM без подтверждения человеком
++  (`pending_confirmation_filter`/`pending_confirmation_emails`). Единое правило
++  задано и SQL-фильтром, и свойством `IncomingEmail.needs_category_confirmation`
++  (тест согласованности).
++- В реестре: признак «Подтвердить» в строке письма, категория-подсказка в колонке
++  «Категория», фильтр **«Подтверждение → Требует подтверждения»**, кнопка
++  «Подтвердить (N)» в шапке реестра (ведёт на `?pending=1`).
++- Из очереди исключены терминальные/скрытые статусы (архив, спам — работа закрыта) и
++  контрольный набор (см. §5.4).
++
++### 1.6. Бейдж-счётчик у пункта меню «Почта»
++
++- `mail/context_processors.py` добавляет `mail_pending_count` — для ролей
++  `MAIL_PDO_ROLES` с компанией профиля, **один агрегат COUNT на страницу**
++  (`pending_confirmation_count`, тест `assertNumQueries(1)`); для остальных ролей
++  запроса нет. Бейдж выведен в топбаре (desktop-кнопка и мобильное меню).
++- Число — письма **своей компании** (мультитенантность).
++
++### 1.7. Дашборд ПДО (`/mail/dashboard/`, шаблон `mail/dashboard.html`)
++
++- Роли — `MAIL_PDO_ROLES` (pdo/gip/manager/admin); developer/viewer/customer — 403.
++  Данные только своей компании; контрольный набор исключён.
++- Три метрики, без графиков (карточки + таблица):
++  1. **объём входящей за период** — селектор 7/30 дней (`?period=7|30`);
++  2. **доля писем без ручной правки категории** за период
++     (`mail_category_manual_stats`, планка ≥ 70 % — ориентир, не блокирующее правило);
++  3. **просроченная отработка** — `due_date < сегодня` вне статусов
++     «в задании»/«зарегистрировано»/«архив» (+ скрытый спам); таблица первых 20.
++- Ссылка на дашборд — в шапке реестра (только операционным ролям).
++
++### 1.8. Контрольный набор 200 писем
++
++- `manage.py generate_mail_control_set` (`mail/domain/control_set.py`): 200 синтетических
++  писем **через сервисы реестра** (`create_incoming_email`, не IMAP), с золотой
++  разметкой по 7 категориям справочника, реалистичные темы (РЗ, поручения, заявки
++  ИРД/ГПЗУ/ТУ, замечания, накладные/трансмитталы/акты, договоры/счёта, уведомления,
++  спамоподобные). Отдельный **неактивный** ящик контрольного набора (сбор его не
++  опрашивает). Идемпотентно (детерминированные message_id), есть `--reset`.
++- `manage.py run_mail_control_set`: классифицирует набор, печатает accuracy по
++  категориям и confusion-списки; `--fake` — офлайн fake-провайдер, без `--fake` —
++  локальный провайдер из настроек (если не настроен — CommandError с подсказкой).
++- Флаг/поля разметки: `is_control_set` + `control_gold_category` (миграция mail/0006).
++
++---
++
++## 2. Файлы
++
++| Файл | Что |
++|---|---|
++| `mail/domain/classify.py` | **новый**: классификация, промпт `mail_classify_v1`, разбор ответа, подсказка в полях письма, журнал, очередь (`schedule_email_classify`, `process_classification_queue`), SQL-фильтр очереди «Подтвердить» |
++| `mail/domain/control_set.py` | **новый**: шаблоны 200 писем, генерация через сервисы реестра, прогон и accuracy/confusion, выбор компании |
++| `mail/domain/models.py` | P-5-поля `suggested_category/confidence/at`, `classification_queued_at`, `is_control_set`, `control_gold_category`; свойство `needs_category_confirmation` |
++| `mail/domain/services.py` | очередь «Подтвердить» + бейдж (COUNT), `can_view_pdo_dashboard`, метрики дашборда (`mail_dashboard_metrics`, `overdue_open_emails`, `mail_incoming_volume`, границы периода), постановка в очередь в `fetch_new_emails`, уточнение `mail_category_manual_stats` (см. §5.3), исключение контроля из метрик |
++| `mail/adapters/classify_llm.py` | **новый**: локальный OpenAI-совместимый провайдер (vLLM/аналог), температура 0, JSON, таймаут 30 с; фабрика `get_mail_classify_provider` (внешний LLM не используется — ПП № 614) |
++| `mail/adapters/fake_classify.py` | **новый**: детерминированный fake-провайдер для локального прогона/тестов |
++| `mail/tasks.py` | Beat-задача `classify_queued_emails` (разбор очереди, батч+бюджет) |
++| `mail/adapters/views.py` | `MailDashboardView`, `MailClassifyNowView` (постановка в очередь), контекст карточки (подсказка/названия из БД), флаг дашборда |
++| `mail/adapters/urls.py` | `mail:dashboard`, `mail:email_classify` |
++| `mail/adapters/filters.py` | фильтр «Подтверждение» (требует подтверждения) |
++| `mail/context_processors.py` | бейдж `mail_pending_count` (один COUNT) |
++| `mail/templates/mail/dashboard.html` | **новый**: три метрики, селектор периода, таблица просроченных |
++| `mail/templates/mail/email_card.html` | блок «Подсказка LLM»: подтвердить/выбрать другую, статус подтверждения, SPAM-пояснение, запрос подсказки, метка контрольного набора |
++| `mail/templates/mail/inbox.html`, `_inbox_table.html` | кнопки «Подтвердить (N)»/«Дашборд ПДО», фильтр, признак «Подтвердить» в строке |
++| `storage/adapters/templates/storage/_topbar.html` | бейдж очереди у пункта «Почта» (desktop + мобильное меню) |
++| `sod_core/settings.py` | настройки `MAIL_CLASSIFY_LLM_*`, Beat `mail-classify-queue` |
++| `.env.example` | переменные локальной LLM-сортировки |
++| `mail/management/commands/generate_mail_control_set.py`, `run_mail_control_set.py` | **новые** management-команды |
++| `mail/migrations/0006_incomingemail_suggested_category_and_more.py` | **новая** миграция (см. §3) |
++| `mail/tests/test_classification.py`, `test_pending_confirmation.py`, `test_pdo_dashboard.py`, `test_control_set.py`, `providers.py` | **новые** тесты и тестовый провайдер |
++| `mail/tests/test_views_registry.py`, `test_services_incoming.py` | точечно обновлены под P-5 (признак подсказки вместо заглушки; `queued` в отчёте сбора) |
++| `storage/tests/test_design_tasks_dashboard.py` | пиннутое число запросов страницы 23 → 24 (+1 бейдж, см. §5.7) |
++
++---
++
++## 3. Миграции (применяет владелец)
++
++**`mail/0006_incomingemail_suggested_category_and_more`** (зависит от `mail/0005_seed_email_categories`):
++
++| Поле `mail_incomingemail` | Тип |
++|---|---|
++| `suggested_category` | CharField(32), null, blank, db_index |
++| `suggested_confidence` | FloatField, null, blank |
++| `suggested_at` | DateTimeField, null, blank |
++| `classification_queued_at` | DateTimeField, null, blank, db_index |
++| `is_control_set` | BooleanField(default=False), db_index |
++| `control_gold_category` | CharField(32), blank, default='' |
++
++Другие приложения моделей не меняли. `makemigrations --check --dry-run` — «No changes detected».
++
++---
++
++## 4. Прогоны
++
++Окружение: PostgreSQL `sod-db-dev` (порт 5433), тестовая БД `test_sod`/клоны — dev-база не
++мигрировалась и не изменялась; `.env` в рабочее дерево не копировался (переменные окружения
++задавались в командах). Python — `.venv\Scripts\python.exe`.
++
++| Проверка | Команда | Результат |
++|---|---|---|
++| Django check | `python manage.py check` | 0 issues |
++| Миграции | `python manage.py makemigrations --check --dry-run` | No changes detected |
++| Тесты почты (К10 + новые P-5) | `python manage.py test mail --noinput --parallel 4` | **245/245 OK** (564,7 c): 193 прежних + 52 новых; точечно обновлены 2 существующих теста mail |
++| Регресс пиннутого счётчика запросов дашборда задач | `python manage.py test storage.tests.test_design_tasks_dashboard.TaskDashboardQueriesTests` | 3/3 OK (23 → 24: +1 бейдж) |
++| Контрольный набор, 200 писем, fake | `test_control_set.test_full_200_set_accuracy_meets_target` | 200/200, accuracy 1.0 (fake; планка ≥ 0.85) |
++
++Разбивка новых тестов (52, плюс точечные правки существующих):
++
++| Файл | Тестов | Покрывает |
++|---|---|---|
++| `test_classification` | 17 | подсказка без применения категории; журнал (purpose/версия/метаданные, без raw и тела); промпт из БД (отключение категории); unknown-код, низкая уверенность, невалидный JSON/` ```json `; SPAM-подсказка не применяется, применяет человек; сбой провайдера; no_provider; очередь (флаг без LLM, конвейер сбора, разбор, накопление при недоступной модели, сохранение при ошибке, бюджет времени, Beat-задача) |
++| `test_pending_confirmation` | 15 | очередь (только подсказка без подтверждения; архив/спам/контроль/чужая компания не входят); фильтр реестра и признак в строке; бейдж только MAIL_PDO_ROLES, один COUNT; карточка: подсказка/«Подтвердить»/«Выбрать другую» из БД; права pdo/gip/manager/admin — да, developer/viewer/customer — нет; запрос подсказки ставит в очередь |
++| `test_pdo_dashboard` | 10 | три метрики, планка ≥ 70 %, периоды 7/30 и некорректный период, права ролей, разграничение по компании, исключение контрольного набора, отображение |
++| `test_control_set` | 10 | генерация 200 (7 категорий, 28/29 на категорию, рег. №, неактивный ящик, идемпотентность, `--reset`, ошибки команды); прогон: accuracy по категориям/confusion, `--limit`, 200/200 ≥ 85 %, без провайдера и без `--fake` — CommandError; контроль не попадает в очередь/метрики |
++
++---
++
++## 5. Отклонения и решения (правило «не молчать»)
++
++### 5.1. Модель не применяет категорию — псевдокод Спеки P5 скорректирован заданием
++В псевдокоде Спеки (`if out["confidence"] >= 0.6: email.category = ...`) модель
++применяла категорию. Задание P-5 прямо требует: «LLM-ответ не применяется сам — только
++подсказка», SPAM — только человеком. Реализовано по заданию: отдельные поля
++`suggested_*`, итоговая `category` — только через подтверждение человеком
++(`set_email_category`). Существующий `apply_mail_classification` не удалён
++(используется прошлыми тестами/совместимость P-1), но в новом конвейере не вызывается.
++Следствие: письмо после подсказки остаётся в `new`, пока человек не подтвердит
++(очередь «Подтвердить»).
++
++### 5.2. Очередь реализована отметкой в БД + Beat, а не `.delay()` из цикла сбора
++Прямой `task.delay()` в сборе в dev-конфигурации (`CELERY_TASK_ALWAYS_EAGER=True`)
++выполнил бы LLM **синхронно внутри цикла сбора**, что запрещено заданием. Поэтому
++`schedule_email_classify` — только UPDATE `classification_queued_at`, а разбор —
++Beat-задача `classify_queued_emails` (батч 20, бюджет 90 с). Это даёт и требование
++«при недоступности модели очередь копится, письма в `new`».
++
++### 5.3. Метрика «доля писем без ручной правки категории» уточнена
++Старая формула (`category_confirmed_by is null` = без ручной правки) при запрете
++автоприменения давала бы **всегда 0 %** (любая категория ставится человеком). В
++`mail_category_manual_stats` «без ручной правки» теперь: категория не подтверждалась
++человеком **или** человек подтвердил предложение модели как есть
++(`category == suggested_category`). «Выбрал другую категорию» и «выбрал без подсказки»
++— ручная правка. Прежние тесты метрики проходят; смысл метрики — качество подсказки,
++а не факт клика. Зафиксировано в docstring сервиса.
++
++### 5.4. Что не входит в очередь «Подтвердить»
++Архив и спам (работа закрыта/скрыта — бейдж не должен «залипать»), а также контрольный
++набор (синтетика). Правило одно для SQL-фильтра, свойства строки реестра и бейджа
++(тест согласованности).
++
++### 5.5. Контрольный набор не смешивается с бизнес-данными
++Письма набора лежат в реестре (видны в карточке с меткой «Контрольный набор · gold»), но
++исключены из очереди, бейджа и всех трёх метрик дашборда — иначе 200 писем искажали бы
++объём и долю ручной правки. Ящик набора неактивен (сбор его не опрашивает), рег. №
++выдаются обычным счётчиком компании.
++
++### 5.6. Локальный провайдер — отдельная фабрика
++Для сортировки **не** используется `ai_checks.adapters.llm_http.get_llm_provider`
++(там GigaChat — облачный контур; Спека P5: сортировка только локальной моделью,
++ПП № 614). Добавлен `LocalLLMClassifier` (OpenAI-совместимый API, температура 0, JSON,
++таймаут 30 с) и фабрика `get_mail_classify_provider()` по `MAIL_CLASSIFY_LLM_*`; без
++адреса — `no_provider` (внешняя модель не вызывается). Настройки — окружение, не код.
++
++### 5.7. Пиннутый счётчик запросов storage-дашборда: 23 → 24
++Бейдж — это один дополнительный COUNT на страницу для ролей `MAIL_PDO_ROLES`
++(требование «не тяжелее одного агрегата на страницу»). Тест
++`test_design_tasks_dashboard.test_page_queries_pinned` фиксирует число запросов
++страницы для ГИПа; константа увеличена с комментарием. Это осознанное изменение
++тестового артефакта, не регресс N+1.
++
++### 5.8. Рабочее дерево внутри каталога проекта (вынужденно, из-за песочницы DSH)
++Файловая песочница DSH разрешает дочерним процессам (python) писать только внутри
++workspace: worktree в `C:\Users\abelo\sod-wt-p5` не мог ни сгенерировать миграцию, ни
++создать temp-каталоги тестов. Поэтому рабочее дерево создано как
++`C:\Users\abelo\sod-project\.dsh-wt-p5` (ветка `p2-p5`) и исключено из статуса
++основного репозитория через локальный `.git/info/exclude` (не коммитится).
++**Основная папка проекта не изменялась**: в её рабочем дереве по-прежнему только
++прежние изменения (`docs/PROGRESS.md`, docx и правка AGENTS.md владельцем — не мои).
++
++### 5.9. Тестовая БД — порт 5433, не 5434
++Контейнера/сервера на 5434 в окружении нет; по правилу приёмки использована
++стандартная тестовая БД `test_sod*` поверх `sod-db-dev` (5433). Dev-база `sod` не
++мигрировалась и не изменялась (тестовый раннер создаёт/сносит `test_*`).
++
++### 5.10. Fake-провайдер не оценивает качество модели
++`run_mail_control_set --fake` — проверка конвейера «набор → подсказка → accuracy»;
++accuracy 100 % на fake достигнута потому, что эвристика fake согласована с шаблонами
++набора. Это **не** оценка локальной модели: настоящий прогон 200 писем выполняет
++владелец на своём контуре (`--fake` не передавать).
++
++### 5.11. Небольшое дополнение сверх задания
++Кнопка «Запросить подсказку LLM» в карточке (право `MAIL_PDO_ROLES`) — чтобы подсказку
++можно было получить без ожидания сбора; она только ставит письмо в очередь. Если это
++лишнее — удаляется без влияния на остальное.
++
++---
++
++## 6. Права и приватность
++
++- Просмотр реестра — без изменений (`STAFF_ROLES`); карточка/вложения — своя компания.
++- Дашборд ПДО, подтверждение/правка категории, запрос подсказки — `MAIL_PDO_ROLES`
++  (pdo, gip, manager, admin; суперюзер — по конвенции ядра).
++  developer/viewer/customer — 403 (тесты).
++- Журнал LLM — только метаданные; тесты проверяют отсутствие тела письма/raw-полей.
++- SPAM моделью не применяется и письмо не скрывает (В12); статусная матрица
++  `STATUS_TRANSITIONS` не менялась.
++
++---
++
++## 7. Что осталось за P-6 (и за пределами P-5)
++
++1. **RAG-индексация**: `schedule_email_index` из конвейера сбора, заполнение
++   `search_vector` (GIN), OCR вложений (`ocr_status`), чанки/эмбеддинги, `search_knowledge`
++   — этап P-6; в P-5 не трогалось.
++2. **Notify-маршруты категорий** (`notify_route`) — волна W (Р5); в P-5 маршруты только
++   хранятся в справочнике.
++3. **Настоящий прогон контрольного набора** на локальной модели (accuracy ≥ 85 %) —
++   владелец, своей командой; в отчёте — только fake-проверка конвейера.
++4. **Медиана задержки классификации ≤ 3 мин** (метрика качества конвейера, Спека P5) —
++   не реализована как метрика; после эксплуатации можно добавить на дашборд (не входило
++   в три метрики задания).
++5. **Документы**: `docs/PROGRESS.md` (запись журнала) и `docs/ARCHITECTURE.md`
++   (§10 — поля P-5 и очередь) — по правилу 8 AGENTS обновляет координатор при коммите;
++   в DSH-режиме коммитов нет, раздел ниже содержит готовый текст.
++
++---
++
++## 8. Применение (для владельца)
++
++1. Применить патч `P5_classify.patch` на ветку `p2` (проверено `git apply --check` на
++   чистом дереве `p2`).
++2. `python manage.py migrate mail` — применит `mail/0006` (новых зависимостей нет).
++3. Настроить локальный провайдер (окружение): `MAIL_CLASSIFY_LLM_BASE_URL`
++   (OpenAI-совместимый `/v1`), `MAIL_CLASSIFY_LLM_MODEL`, при необходимости
++   `MAIL_CLASSIFY_LLM_API_KEY`, `MAIL_CLASSIFY_LLM_TIMEOUT=30`.
++4. Запустить Celery worker + beat (новая задача `mail.tasks.classify_queued_emails`,
++   расписание `mail-classify-queue`, раз в минуту).
++5. Контрольный набор: `manage.py generate_mail_control_set --company-id <id>` (200 писем),
++   затем `manage.py run_mail_control_set --company-id <id>` (локальная модель) —
++   accuracy ≥ 85 %; для офлайн-проверки конвейера — с `--fake`.
++
++### Текст для `docs/PROGRESS.md` (координатору)
++
++> **04.12.2026 — P-5 (LLM-сортировка почты, очередь «Подтвердить», дашборд ПДО).**
++> Подсказка LLM отдельно от категории (модель не применяет решение, В12), журнал
++> `mail_classify` без raw, очередь классификации (флаг + Beat-задача), фильтр и бейдж
++> «Подтвердить», дашборд ПДО (3 метрики, 7/30 дней), контрольный набор 200 писем
++> (generate/run, accuracy по категориям). Миграция `mail/0006`. Тесты mail — 245/245.
++> Ветка `p2-p5`; патч `docs/patches/mail-p5/P5_classify.patch`; пуша нет.
++
++### Текст для `docs/ARCHITECTURE.md` §10 (координатору)
++
++> `IncomingEmail` P-5: `suggested_category/suggested_confidence/suggested_at` — подсказка
++> LLM (категория письма и статус меняются только человеком); `classification_queued_at`
++> — очередь LLM-сортировки (разбор — Celery Beat `mail.tasks.classify_queued_emails`,
++> батч 20/тик, бюджет 90 с); `is_control_set`/`control_gold_category` — контрольный набор
++> 200 писем (accuracy; в бизнес-метриках не участвует). Порт — `ai_checks.ports.llm.LLMProvider`;
++> адаптер — `mail.adapters.classify_llm.LocalLLMClassifier` (локальный OpenAI-совместимый
++> контур, ПП № 614). Очередь «Подтвердить» = подсказка без `category_confirmed_at`
++> (архив/спам/контроль исключены); бейдж меню — один COUNT на страницу.
+diff --git a/mail/adapters/classify_llm.py b/mail/adapters/classify_llm.py
+new file mode 100644
+index 0000000..d007e62
+--- /dev/null
++++ b/mail/adapters/classify_llm.py
+@@ -0,0 +1,130 @@
++"""Адаптер локальной LLM-сортировки писем (P-5, Спека P5).
++
++Решение владельца: **классификация почты — только локальная модель**
++(данные не покидают контур, ПП № 614). Поэтому для P-5 отдельная
++фабрика, а не ``ai_checks.adapters.llm_http.get_llm_provider`` (там
++GigaChat — облачный контур, он для черновиков ответов, не для
++сортировки).
++
++Транспорт — OpenAI-совместимый API (vLLM или аналог, ТЗ 7.4):
++``POST {base_url}/chat/completions``, температура 0, JSON-ответ
++(``response_format=json_object``). Адрес, модель, ключ и таймаут —
++``settings.MAIL_CLASSIFY_LLM_*`` (окружение); без адреса фабрика
++возвращает ``None`` — очередь копится, письма остаются в ``new``
++(критерий P5), внешняя модель не вызывается.
++
++Контракт провайдера — ``ai_checks.ports.llm.LLMProvider``
++(``complete(messages, model=None, json_mode=False) -> LLMResponse``).
++"""
++
++from __future__ import annotations
++
++import time
++
++import httpx
++from django.conf import settings
++
++from ai_checks.ports.llm import LLMResponse
++
++
++class LocalLLMClassifier:
++    """OpenAI-совместимый локальный LLM (vLLM/аналог) для классификации.
++
++    Только классификация: температура 0, никаких «творческих» настроек.
++    Ошибки транспорта/формата поднимаются как RuntimeError — домен
++    записывает их в журнал LLM (status=error) и оставляет письмо без
++    подсказки (критерий P5: сбой модели не роняет обработку).
++    """
++
++    name = 'local-vllm'
++
++    def __init__(
++        self,
++        base_url: str,
++        model: str = 'qwen2.5-7b-instruct',
++        api_key: str = '',
++        timeout: float = 30.0,
++        retries: int = 1,
++    ) -> None:
++        self.base_url = (base_url or '').rstrip('/')
++        self.model = model
++        self.api_key = api_key
++        self.timeout = float(timeout)
++        self.retries = max(int(retries), 1)
++
++    def complete(
++        self,
++        messages: list[dict],
++        *,
++        model: str | None = None,
++        json_mode: bool = False,
++    ) -> LLMResponse:
++        payload = {
++            'model': model or self.model,
++            'messages': messages,
++            'temperature': 0,
++        }
++        if json_mode:
++            payload['response_format'] = {'type': 'json_object'}
++        headers = {'Content-Type': 'application/json'}
++        if self.api_key:
++            headers['Authorization'] = f'Bearer {self.api_key}'
++
++        last_error: Exception | None = None
++        for attempt in range(self.retries):
++            started = time.monotonic()
++            try:
++                with httpx.Client(timeout=self.timeout) as client:
++                    response = client.post(
++                        f'{self.base_url}/chat/completions',
++                        headers=headers,
++                        json=payload,
++                    )
++                    response.raise_for_status()
++                    data = response.json()
++                latency_ms = int((time.monotonic() - started) * 1000)
++                content = data['choices'][0]['message']['content']
++                usage = data.get('usage') or {}
++                return LLMResponse(
++                    text=content,
++                    model=data.get('model') or payload['model'],
++                    prompt_tokens=int(usage.get('prompt_tokens') or 0),
++                    completion_tokens=int(
++                        usage.get('completion_tokens') or 0,
++                    ),
++                    latency_ms=latency_ms,
++                )
++            except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
++                last_error = exc
++                if attempt < self.retries - 1:
++                    time.sleep(0.5 * (attempt + 1))
++        # В текст ошибки не попадают ни тело письма, ни промпт, ни ключ.
++        raise RuntimeError(
++            'Локальная LLM-сортировка недоступна: '
++            f'{type(last_error).__name__}',
++        )
++
++
++def get_mail_classify_provider():
++    """Фабрика локального классификатора по настройкам окружения.
++
++    ``None`` — локальная модель не настроена: домен не вызывает LLM,
++    очередь «Подтвердить»/new копится (критерий P5). Внешний LLM
++    (GigaChat) здесь принципиально не используется (ПП № 614).
++    """
++    base_url = (
++        getattr(settings, 'MAIL_CLASSIFY_LLM_BASE_URL', '') or ''
++    ).strip()
++    if not base_url:
++        return None
++    return LocalLLMClassifier(
++        base_url=base_url,
++        model=getattr(
++            settings, 'MAIL_CLASSIFY_LLM_MODEL', 'qwen2.5-7b-instruct',
++        ),
++        api_key=getattr(settings, 'MAIL_CLASSIFY_LLM_API_KEY', '') or '',
++        timeout=float(
++            getattr(settings, 'MAIL_CLASSIFY_LLM_TIMEOUT', 30) or 30,
++        ),
++        retries=1,
++    )
+diff --git a/mail/adapters/fake_classify.py b/mail/adapters/fake_classify.py
+new file mode 100644
+index 0000000..732a3f2
+--- /dev/null
++++ b/mail/adapters/fake_classify.py
+@@ -0,0 +1,134 @@
++"""Fake-провайдер LLM-сортировки (P-5) — без сети, детерминированный.
++
++Назначение (задание P-5): локальный прогон контрольного набора
++(``manage.py run_mail_control_set --fake``) и тесты классификации —
++без настоящей модели и без сети. Это НЕ замена боевому адаптеру
++(``mail.adapters.classify_llm.LocalLLMClassifier``) и не оценка
++качества модели: настоящий провайдер запускает владелец своей командой.
++
++Поведение: подсчёт ключевых слов по категориям справочника в тексте
++запроса (тема + тело письма), лучшая категория, уверенность из числа
++совпадений. Нет совпадений — модель «не уверена» (category=null,
++confidence=0.2): домен оставит письмо без подсказки. SPAM — такое же
++предложение, как и любая другая категория (применяет только человек).
++
++Контракт — ``ai_checks.ports.llm.LLMProvider``.
++"""
++
++from __future__ import annotations
++
++import json
++
++from ai_checks.ports.llm import LLMResponse
++
++# Ключевые слова (нижний регистр, подстроки) — естественная лексика
++# деловой переписки. Порядок кортежа — приоритет при равенстве очков.
++FAKE_CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
++    (
++        'SPAM',
++        (
++            'акци', 'реклам', 'кредит', 'выигра', 'розыгрыш', 'рассылк',
++            'скидк', 'подписк', 'заработ', 'спам',
++        ),
++    ),
++    (
++        'IRD_REQUEST',
++        (
++            'ирд', 'исходн', 'гпзу', 'разрешительн', 'исходные данные',
++            'технические условия', ' тз ',
++        ),
++    ),
++    (
++        'REVIEW_REMARK',
++        (
++            'замечани', 'не согласова', 'экспертиз', 'отклонен',
++            'исправ', 'доработ', 'не принято',
++        ),
++    ),
++    (
++        'DOC_DELIVERY',
++        (
++            'накладн', 'переда', 'акт ', 'комплект', 'трансмиттал',
++            'передача документ', 'передаём документ',
++        ),
++    ),
++    (
++        'CONTRACT',
++        (
++            'договор', 'соглашени', 'согласован', 'контракт', 'счёт',
++            'счет ', 'оплат', 'контрагент',
++        ),
++    ),
++    (
++        'INFO',
++        (
++            'уведомл', 'информац', 'приглаш', 'реквизит', 'напомина',
++            'сообщаем', 'для сведения',
++        ),
++    ),
++    (
++        'TASK_REQUEST',
++        (
++            'рз ', 'рз №', 'поручен', 'прошу', 'просим', 'выполнить',
++            'подготов', 'задани', 'требуется', 'провести',
++        ),
++    ),
++)
++
++
++class FakeMailClassifyProvider:
++    """Детерминированный fake-провайдер классификации (офлайн, тесты)."""
++
++    name = 'fake'
++    model = 'fake-classify-1'
++
++    def __init__(self, latency_ms: int = 5) -> None:
++        self.latency_ms = latency_ms
++        self.calls: list[dict] = []
++
++    def complete(
++        self,
++        messages: list[dict],
++        *,
++        model: str | None = None,
++        json_mode: bool = False,
++    ) -> LLMResponse:
++        self.calls.append({
++            'messages': messages,
++            'model': model,
++            'json_mode': json_mode,
++        })
++        text = self._last_user_text(messages).lower()
++        scores = {
++            code: sum(text.count(keyword) for keyword in keywords)
++            for code, keywords in FAKE_CATEGORY_KEYWORDS
++        }
++        best_code = None
++        best_score = 0
++        for code, _keywords in FAKE_CATEGORY_KEYWORDS:
++            if scores.get(code, 0) > best_score:
++                best_code, best_score = code, scores[code]
++        if best_score == 0:
++            payload = {'category': None, 'confidence': 0.2}
++        else:
++            payload = {
++                'category': best_code,
++                'confidence': round(min(0.6 + 0.1 * best_score, 0.95), 2),
++            }
++        return LLMResponse(
++            text=json.dumps(payload, ensure_ascii=False),
++            model=model or self.model,
++            prompt_tokens=sum(
++                len(str(message.get('content') or ''))
++                for message in messages
++            ),
++            completion_tokens=len(json.dumps(payload)),
++            latency_ms=self.latency_ms,
++        )
++
++    @staticmethod
++    def _last_user_text(messages: list[dict]) -> str:
++        for message in reversed(messages or []):
++            if message.get('role') == 'user':
++                return str(message.get('content') or '')
++        return ''
+diff --git a/mail/adapters/filters.py b/mail/adapters/filters.py
+index 799eebd..7ebdb89 100644
+--- a/mail/adapters/filters.py
++++ b/mail/adapters/filters.py
+@@ -11,6 +11,7 @@ from django.utils import timezone
+ 
+ import django_filters
+ 
++from mail.domain.classify import pending_confirmation_filter
+ from mail.domain.models import IncomingEmail
+ from mail.domain.services import category_choices
+ 
+@@ -128,10 +129,27 @@ class IncomingEmailFilter(django_filters.FilterSet):
+             'aria-label': 'Фильтр по сроку отработки',
+         }),
+     )
++    # P-5: очередь «Подтвердить» — признак «требует подтверждения»
++    # (подсказка LLM есть, человек категорию не подтверждал).
++    pending = django_filters.ChoiceFilter(
++        method='filter_pending',
++        label='Подтверждение',
++        empty_label='Все письма',
++        choices=[('1', 'Требует подтверждения')],
++        widget=forms.Select(attrs={
++            'form': FILTER_FORM_ID,
++            'class': 'form-select form-select-sm',
++            'hx-get': '',
++            'hx-target': '#mail-list',
++            'hx-trigger': 'change',
++            'hx-include': 'closest form',
++            'aria-label': 'Фильтр по очереди подтверждения категории',
++        }),
++    )
+ 
+     class Meta:
+         model = IncomingEmail
+-        fields = ['status', 'category', 'project', 'assigned_to', 'due']
++        fields = ['status', 'category', 'project', 'assigned_to', 'due', 'pending']
+ 
+     def __init__(self, *args, **kwargs):
+         """Справочник категорий — из БД на момент запроса (P5).
+@@ -155,3 +173,9 @@ class IncomingEmailFilter(django_filters.FilterSet):
+         if value == 'no_due':
+             return queryset.filter(due_date__isnull=True)
+         return queryset
++
++    def filter_pending(self, queryset, name, value):
++        """«Требует подтверждения» — очередь «Подтвердить» (P-5)."""
++        if value == '1':
++            return pending_confirmation_filter(queryset)
++        return queryset
+diff --git a/mail/adapters/urls.py b/mail/adapters/urls.py
+index 59381d3..19b5135 100644
+--- a/mail/adapters/urls.py
++++ b/mail/adapters/urls.py
+@@ -10,6 +10,8 @@ app_name = 'mail'
+ urlpatterns = [
+     # P-1: реестр «Почта» — список с фильтрами и HTMX-перегрузкой.
+     path('', views.MailInboxView.as_view(), name='inbox'),
++    # P-5: дашборд ПДО — три метрики (MAIL_PDO_ROLES, период 7/30 дней).
++    path('dashboard/', views.MailDashboardView.as_view(), name='dashboard'),
+     # P-2: ручной (аварийный) сбор — роль ПДО (Спека P2).
+     path('fetch/', views.MailFetchNowView.as_view(), name='fetch_now'),
+     path('<int:email_id>/', views.MailEmailCardView.as_view(), name='email_card'),
+@@ -24,6 +26,12 @@ urlpatterns = [
+         views.MailCategoryActionView.as_view(),
+         name='email_category',
+     ),
++    # P-5: поставить письмо в очередь LLM-сортировки (подсказка).
++    path(
++        '<int:email_id>/classify/',
++        views.MailClassifyNowView.as_view(),
++        name='email_classify',
++    ),
+     path(
+         '<int:email_id>/spam/',
+         views.MailSpamActionView.as_view(),
+diff --git a/mail/adapters/views.py b/mail/adapters/views.py
+index 8986559..20df847 100644
+--- a/mail/adapters/views.py
++++ b/mail/adapters/views.py
+@@ -24,6 +24,7 @@ from django.views.generic import TemplateView
+ from mail.adapters.filters import IncomingEmailFilter
+ from mail.domain.models import EmailAttachment, IncomingEmail, OutgoingEmail
+ from mail.domain.services import (
++    MAIL_DASHBOARD_DEFAULT_PERIOD,
+     active_category_codes,
+     assign_email,
+     can_assign_email,
+@@ -32,10 +33,13 @@ from mail.domain.services import (
+     can_fetch_mail,
+     can_mark_spam,
+     can_view_mail_registry,
++    can_view_pdo_dashboard,
++    category_choices,
+     create_task_from_email,
+     fetch_mail_all,
+     forward_email,
+     get_mail_company,
++    mail_dashboard_metrics,
+     mark_email_as_spam,
+     register_email_document,
+     reply_to_task,
+@@ -68,9 +72,19 @@ def _mail_context_flags(user) -> dict:
+         # P-3: конвертации «Создать задание / Зарегистрировать документ /
+         # Перенаправить» и черновики ответов — MAIL_PDO_ROLES.
+         'can_convert_email': can_convert_email(user),
++        # P-5: дашборд ПДО — те же операционные роли (MAIL_PDO_ROLES).
++        'can_view_pdo_dashboard': can_view_pdo_dashboard(user),
+     }
+ 
+ 
++def _category_options() -> list[dict]:
++    """Активный справочник категорий для форм UI (P5: из БД, не константа)."""
++    return [
++        {'code': code, 'title': title}
++        for code, title in category_choices()
++    ]
++
++
+ def _get_visible_email(user, email_id: int) -> IncomingEmail:
+     """Письмо из видимого реестра или 404 (чужие письма не видны)."""
+     email = (
+@@ -146,6 +160,41 @@ class MailInboxView(MailAccessMixin, TemplateView):
+         )
+ 
+ 
++class MailDashboardView(MailAccessMixin, TemplateView):
++    """Дашборд ПДО (P-5, Спека P5/В14): три метрики, без графиков.
++
++    Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin). Период — селектор
++    7/30 дней (GET ``period``). Метрики: объём входящей за период,
++    доля писем без ручной правки категории (планка ≥ 70 % — ориентир),
++    просроченная отработка. Разграничение по компании пользователя.
++    """
++
++    template_name = 'mail/dashboard.html'
++
++    def get_context_data(self, **kwargs):
++        if not can_view_pdo_dashboard(self.request.user):
++            raise PermissionDenied(
++                'Дашборд ПДО — право инженера ПДО, ГИПа, РО и админа',
++            )
++        company = get_mail_company(self.request.user)
++        if company is None:
++            raise PermissionDenied('Нет компании для дашборда ПДО')
++        period_raw = (self.request.GET.get('period') or '').strip()
++        try:
++            days = int(period_raw)
++        except (TypeError, ValueError):
++            days = MAIL_DASHBOARD_DEFAULT_PERIOD
++        metrics = mail_dashboard_metrics(company, days)
++        context = super().get_context_data(**kwargs)
++        context.update(metrics)
++        context['company'] = company
++        context['manual_share_percent'] = (
++            round(metrics['manual_share'] * 100, 1)
++            if metrics['manual_share'] is not None else None
++        )
++        return context
++
++
+ class MailFetchNowView(MailAccessMixin, View):
+     """Ручной (аварийный) сбор почты — роль ПДО (Спека P2).
+ 
+@@ -203,7 +252,8 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
+     def get_context_data(self, **kwargs):
+         context = super().get_context_data(**kwargs)
+         email = _get_visible_email(self.request.user, kwargs['email_id'])
+-        company = get_mail_company(self.request.user)
++        options = _category_options()
++        titles = {item['code']: item['title'] for item in options}
+         context.update({
+             'email': email,
+             'attachments': email.attachments.all(),
+@@ -211,6 +261,10 @@ class MailEmailCardView(MailAccessMixin, TemplateView):
+             'document_links': email.document_links.select_related('document'),
+             # P5: коды — активный справочник EmailCategory (БД).
+             'category_choices': active_category_codes(),
++            # P-5: подсказка LLM — code + title из БД на момент запроса.
++            'category_options': options,
++            'suggested_title': titles.get(email.suggested_category or '', ''),
++            'confirmed_title': titles.get(email.category or '', ''),
+             'project_choices': Project.objects.filter(
+                 company=email.company, is_deleted=False,
+             ).order_by('code'),
+@@ -288,6 +342,43 @@ class MailCategoryActionView(MailEmailActionMixin, View):
+         return None
+ 
+ 
++class MailClassifyNowView(MailEmailActionMixin, View):
++    """Постановка письма в очередь LLM-сортировки (кнопка карточки, P-5).
++
++    Классификация в запросе НЕ выполняется (LLM ≤ 30 с): письмо
++    помечается в очереди, разбор — Celery Beat
++    (``mail.tasks.classify_queued_emails``). Право — MAIL_PDO_ROLES
++    (``can_change_category``): подсказку запрашивает оператор почты.
++    """
++
++    success_message = ''
++
++    def run_action(self, request, email):
++        if not can_change_category(request.user):
++            raise PermissionDenied(
++                'Запрос LLM-подсказки — право инженера ПДО, ГИПа, РО и админа',
++            )
++        if (
++            email.suggested_category
++            and email.category_confirmed_at is None
++            and email.llm_run_id
++        ):
++            messages.info(
++                request,
++                'Подсказка уже есть — подтвердите категорию или выберите другую.',
++            )
++            return None
++        from mail.domain.classify import schedule_email_classify
++
++        schedule_email_classify(email.pk)
++        messages.success(
++            request,
++            'Письмо поставлено в очередь LLM-сортировки; подсказка '
++            'появится после обработки (без вызова модели в запросе).',
++        )
++        return None
++
++
+ class MailSpamActionView(MailEmailActionMixin, View):
+     """Пометка «Спам» — скрытие из общих списков (восстановимо)."""
+ 
+diff --git a/mail/context_processors.py b/mail/context_processors.py
+index a84b5b2..b21d83e 100644
+--- a/mail/context_processors.py
++++ b/mail/context_processors.py
+@@ -1,16 +1,36 @@
+-"""Контекст-процессор пункта меню «Почта» (P-2, UI-навигация).
++"""Контекст-процессор пункта меню «Почта» (P-2/P-5, UI-навигация).
+ 
+-Добавляет в каждый шаблон флаг ``can_view_mail_menu``: пункт основного
+-меню виден инженеру ПДО, ГИПу, РО и админу (mail.domain.services,
+-скоуп MAIL_PDO_ROLES). На приложных страницах дополнительного запроса
+-нет: топбар уже обращается к ``user.userprofile``, и Django кэширует
+-обратную OneToOne-связь на объекте пользователя в рамках запроса.
++Добавляет в каждый шаблон:
++
++- ``can_view_mail_menu`` — пункт основного меню виден инженеру ПДО,
++  ГИПу, РО и админу (mail.domain.services, скоуп MAIL_PDO_ROLES);
++- ``mail_pending_count`` — бейдж-счётчик очереди «Подтвердить» (P-5):
++  письма компании с подсказкой LLM без подтверждения человеком.
++
++Стоимость — не тяжелее ОДНОГО агрегата на страницу (Спека P5): один
++``COUNT`` для ролей MAIL_PDO_ROLES с компанией профиля. Для остальных
++ролей и анонимов запроса нет вовсе. На приложных страницах
++дополнительного запроса к профилю нет: топбар и так обращается к
++``user.userprofile``, Django кэширует обратную OneToOne в рамках
++запроса.
+ """
+ 
+-from mail.domain.services import can_view_mail_menu
++from mail.domain.services import (
++    can_view_mail_menu,
++    get_mail_company,
++    pending_confirmation_count,
++)
+ 
+ 
+ def mail_menu(request):
+     if not request.user.is_authenticated:
+-        return {'can_view_mail_menu': False}
+-    return {'can_view_mail_menu': can_view_mail_menu(request.user)}
++        return {'can_view_mail_menu': False, 'mail_pending_count': 0}
++    allowed = can_view_mail_menu(request.user)
++    if not allowed:
++        return {'can_view_mail_menu': False, 'mail_pending_count': 0}
++    return {
++        'can_view_mail_menu': True,
++        'mail_pending_count': pending_confirmation_count(
++            get_mail_company(request.user),
++        ),
++    }
+diff --git a/mail/domain/classify.py b/mail/domain/classify.py
+new file mode 100644
+index 0000000..ef43c4c
+--- /dev/null
++++ b/mail/domain/classify.py
+@@ -0,0 +1,441 @@
++"""LLM-сортировка входящих писем — P-5 (MASTER_SPEC_3_0.md, P5).
++
++Границы этапа и правила:
++
++- **Только подсказка.** Модель не применяет категорию и не меняет
++  статус письма (правило 9 Спеки: черновик-предложение с
++  подтверждением человека; В12: SPAM — только предложение). Предложение
++  хранится в ``IncomingEmail.suggested_category/confidence/at``,
++  итоговая категория и отметка ``category_confirmed_by/at`` — за
++  человеком (``set_email_category``).
++- **Категории — из БД.** Набор кодов и описания берутся из активного
++  справочника ``EmailCategory`` на момент вызова
++  (``active_categories()``), а не из константы.
++- **Журнал — только метаданные.** Каждый вызов пишется в
++  ``ai_checks.LLMCallLog`` через ``record_mail_classification``:
++  purpose=mail_classify, провайдер, модель, задержка, токены, версия
++  промпта, статус. Тела письма и raw-вывода модели в БД нет
++  (правило приватности LLMCallLog).
++- **Очередь, а не синхронный вызов в сборе.** Конвейер сбора только
++  помечает письмо (``classification_queued_at``); разбор очереди —
++  ``process_classification_queue`` из Celery Beat. Неизвестный код,
++  низкая уверенность, сбой модели — письмо остаётся без подсказки
++  (не падает), очередь при недоступной модели копится.
++- **Промпт версионирован в коде:** ``mail_classify_v1``.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++import time
++from dataclasses import dataclass, field
++
++from django.db.models import Q
++from django.utils import timezone
++
++from mail.domain.models import EmailCategory, IncomingEmail
++
++logger = logging.getLogger(__name__)
++
++# Версия промпта сортировки (Спека P5: результат без версии промпта не
++# записывается; LLMCallLog.prompt_version).
++MAIL_CLASSIFY_PROMPT_VERSION = 'mail_classify_v1'
++
++# Порог подсказки (Спека P5: < 0.6 — «не отсортировано», письмо без
++# подсказки; 0.6–0.75/≥0.75 — подсказка с подтверждением человеком,
++# авто-применения в P-5 нет вовсе).
++MAIL_CLASSIFY_MIN_CONFIDENCE = 0.6
++
++# Тело письма в промпт — не больше 6 000 знаков (Спека P5).
++MAIL_CLASSIFY_MAX_BODY_CHARS = 6000
++
++# Сколько писем разбирает один тик очереди (Celery Beat, раз в минуту).
++MAIL_CLASSIFY_QUEUE_BATCH = 20
++
++# Бюджет времени на один тик разбора очереди: локальная модель может
++# отвечать до 30 с на письмо (критерий P5), поэтому тик ограничен ~90 с,
++# чтобы Beat не накапливал перекрывающиеся задачи при недоступной модели;
++# неразобранные письма остаются в очереди до следующего тика.
++MAIL_CLASSIFY_QUEUE_TIME_BUDGET = 90.0
++
++
++@dataclass
++class ClassificationOutcome:
++    """Результат одной попытки классификации (для UI/команд/тестов)."""
++
++    email_id: int
++    # hinted | low_confidence | unknown_code | no_category | error |
++    # no_provider | missing
++    status: str
++    category: str | None = None
++    confidence: float | None = None
++    raw_category: str | None = None
++    run: object | None = None
++    error: str = ''
++    extra: dict = field(default_factory=dict)
++
++    @property
++    def has_hint(self) -> bool:
++        return self.status == 'hinted'
++
++
++def _category_codes(categories: list[EmailCategory]) -> tuple[str, ...]:
++    return tuple(category.code for category in categories)
++
++
++def build_mail_classify_messages(
++    email: IncomingEmail,
++    categories: list[EmailCategory] | None = None,
++) -> list[dict]:
++    """Сообщения для LLM: система (справочник из БД + правила) и письмо.
++
++    Активные категории читаются на момент вызова (ТЗ 5.2/8.3: правка
++    справочника в админке меняет промпт без релиза). В промпте — код,
++    название и описание; правила «не уверен — без подсказки» и
++    «SPAM — только предложение» (В12) заданы явно.
++    """
++    if categories is None:
++        from mail.domain.services import active_categories
++
++        categories = active_categories()
++    lines = [
++        'Ты — классификатор входящей корреспонденции проектной '
++        'организации (СОД).',
++        'Верни ТОЛЬКО один JSON-объект, без markdown и текста вокруг:',
++        '{"category": "<код из списка>", "confidence": <число 0..1>}',
++        '',
++        'Активные категории справочника (выбирай только из этого списка):',
++    ]
++    for category in categories:
++        description = (category.description or '').strip() or '—'
++        lines.append(
++            f'- {category.code} — {category.title}: {description}'
++        )
++    lines.extend([
++        '',
++        'Правила:',
++        '1. Сомневаешься — не угадывай: верни category=null или '
++        'confidence ниже 0.6, письмо останется без подсказки.',
++        '2. SPAM — только предложение: скрытие письма выполняет человек '
++        '(ПДО), модель письмо не скрывает и статус не меняет.',
++        '3. Коды вне списка запрещены; проект, срок и исполнителя не '
++        'выдумывай — их определяет человек.',
++    ])
++    body = (email.body_text or '').strip()
++    if not body:
++        body = '(тело письма пусто)'
++    sender = (email.sender_name or '').strip()
++    sender_email = (email.sender_email or '').strip()
++    sender_line = f'{sender} <{sender_email}>'.strip()
++    user_text = (
++        f'Тема: {email.subject or "(без темы)"}\n'
++        f'Отправитель: {sender_line or "неизвестен"}\n\n'
++        f'Текст письма:\n{body[:MAIL_CLASSIFY_MAX_BODY_CHARS]}'
++    )
++    return [
++        {'role': 'system', 'content': '\n'.join(lines)},
++        {'role': 'user', 'content': user_text},
++    ]
++
++
++def parse_mail_classify_output(text: str) -> dict | None:
++    """Разбор ответа модели: JSON-объект {"category", "confidence"}.
++
++    Устойчиво к markdown-обёртке (``\\`\\`\\`json ... \\`\\`\\```) и тексту
++    вокруг JSON. Возвращает None, если JSON не найден/не разобран или
++    это не объект. Код нормализуется (upper, пробелы → «_»), значение
++    null/'' → None. Уверенность — число 0..1 (запятая допустима);
++    нечисло → None.
++    """
++    raw = (text or '').strip()
++    if not raw:
++        return None
++    if raw.startswith('```'):
++        raw = raw.strip('`').strip()
++        if raw[:4].lower() == 'json':
++            raw = raw[4:].strip()
++    start = raw.find('{')
++    end = raw.rfind('}')
++    if start < 0 or end <= start:
++        return None
++    try:
++        data = json.loads(raw[start:end + 1])
++    except (TypeError, ValueError):
++        return None
++    if not isinstance(data, dict):
++        return None
++    category = data.get('category')
++    if category is not None:
++        category = str(category).strip().upper().replace(' ', '_')
++        if category in ('', 'NULL', 'NONE'):
++            category = None
++    return {
++        'category': category,
++        'confidence': _parse_confidence(data.get('confidence')),
++    }
++
++
++def _parse_confidence(value) -> float | None:
++    if value is None or value == '':
++        return None
++    try:
++        confidence = float(str(value).strip().replace(',', '.'))
++    except (TypeError, ValueError):
++        return None
++    if confidence != confidence:  # NaN
++        return None
++    return min(max(confidence, 0.0), 1.0)
++
++
++def classify_email(
++    email_id: int,
++    *,
++    provider=None,
++    user=None,
++) -> ClassificationOutcome:
++    """Классифицирует письмо: подсказка + запись журнала (P-5).
++
++    provider — ``LLMProvider`` (тесты/команды передают fake); без него
++    берётся локальный адаптер из настроек. Возвращает outcome; наружу
++    исключения модели не идут (критерий P5: сбой не роняет обработку).
++    """
++    from mail.domain.services import (
++        active_categories,
++        record_mail_classification,
++    )
++
++    email = (
++        IncomingEmail.objects
++        .select_related('company', 'email_account')
++        .filter(pk=email_id)
++        .first()
++    )
++    if email is None:
++        logger.warning('LLM-сортировка: письмо %s не найдено', email_id)
++        return ClassificationOutcome(email_id=email_id, status='missing')
++
++    if provider is None:
++        from mail.adapters.classify_llm import get_mail_classify_provider
++
++        provider = get_mail_classify_provider()
++    if provider is None:
++        # Локальная модель не настроена: внешнюю для сортировки не
++        # берём (ПП № 614). Письмо остаётся в new, очередь копится.
++        logger.warning(
++            'LLM-сортировка письма %s: локальная модель не настроена '
++            '(MAIL_CLASSIFY_LLM_BASE_URL пуст)',
++            email_id,
++        )
++        return ClassificationOutcome(
++            email_id=email_id, status='no_provider',
++        )
++
++    categories = active_categories()
++    codes = _category_codes(categories)
++
++    provider_name = getattr(provider, 'name', 'unknown')
++    provider_model = getattr(provider, 'model', '') or 'unknown'
++    messages = build_mail_classify_messages(email, categories)
++    started = time.monotonic()
++    try:
++        response = provider.complete(messages, json_mode=True)
++    except Exception as exc:  # noqa: BLE001 — сбой модели не роняет письмо
++        latency_ms = int((time.monotonic() - started) * 1000)
++        logger.exception(
++            'LLM-сортировка письма %s: вызов модели упал: %s',
++            email_id, type(exc).__name__,
++        )
++        run = record_mail_classification(
++            email,
++            provider=provider_name,
++            model=provider_model,
++            latency_ms=latency_ms,
++            status='error',
++            error_message=f'{type(exc).__name__}: {exc}'[:1000],
++            prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
++            user=user,
++        )
++        return ClassificationOutcome(
++            email_id=email_id,
++            status='error',
++            run=run,
++            error=f'{type(exc).__name__}: {exc}'[:500],
++        )
++
++    latency_ms = response.latency_ms
++    if latency_ms is None:
++        latency_ms = int((time.monotonic() - started) * 1000)
++    run = record_mail_classification(
++        email,
++        provider=provider_name,
++        model=response.model or provider_model,
++        latency_ms=latency_ms,
++        prompt_tokens=response.prompt_tokens,
++        completion_tokens=response.completion_tokens,
++        status='ok',
++        prompt_version=MAIL_CLASSIFY_PROMPT_VERSION,
++        user=user,
++    )
++
++    parsed = parse_mail_classify_output(response.text)
++    raw_category = parsed['category'] if parsed else None
++    confidence = parsed['confidence'] if parsed else None
++
++    if parsed is None or not raw_category:
++        status = 'no_category'
++        stored_category, stored_confidence = None, None
++    elif raw_category not in codes:
++        # Неизвестный/отключённый код: письмо без подсказки, не падаем.
++        status = 'unknown_code'
++        stored_category, stored_confidence = None, None
++        logger.info(
++            'LLM-сортировка письма %s: код %r вне активного справочника',
++            email_id, raw_category,
++        )
++    elif confidence is None or confidence < MAIL_CLASSIFY_MIN_CONFIDENCE:
++        status = 'low_confidence'
++        stored_category, stored_confidence = None, None
++    else:
++        status = 'hinted'
++        stored_category, stored_confidence = raw_category, confidence
++
++    email.suggested_category = stored_category
++    email.suggested_confidence = stored_confidence
++    email.suggested_at = timezone.now() if stored_category else None
++    email.llm_run = run
++    email.save(update_fields=[
++        'suggested_category', 'suggested_confidence', 'suggested_at',
++        'llm_run', 'updated_at',
++    ])
++    return ClassificationOutcome(
++        email_id=email_id,
++        status=status,
++        category=stored_category,
++        confidence=stored_confidence,
++        raw_category=raw_category,
++        run=run,
++    )
++
++
++# ---------------------------------------------------------------------------
++# Очередь LLM-сортировки (Спека P5/P2 п. 26)
++# ---------------------------------------------------------------------------
++
++
++def schedule_email_classify(email_id: int) -> bool:
++    """Ставит письмо в очередь LLM-сортировки (без вызова модели).
++
++    Конвейер сбора вызывает это после создания нового письма: один
++    UPDATE отметки ``classification_queued_at``, LLM не вызывается
++    (Спека P5: синхронный вызов в момент сбора — нет). Идемпотентно:
++    уже стоящее в очереди письмо отметку не переписывает.
++
++    Возвращает True, если письмо оказалось в очереди (поставлено сейчас
++    или стояло раньше).
++    """
++    updated = (
++        IncomingEmail.objects
++        .filter(pk=email_id, classification_queued_at__isnull=True)
++        .update(classification_queued_at=timezone.now())
++    )
++    return bool(updated) or IncomingEmail.objects.filter(
++        pk=email_id, classification_queued_at__isnull=False,
++    ).exists()
++
++
++def queued_for_classification(limit: int | None = None):
++    """Письма в очереди классификации (FIFO по постановке)."""
++    queryset = (
++        IncomingEmail.objects
++        .filter(classification_queued_at__isnull=False)
++        .order_by('classification_queued_at', 'pk')
++    )
++    if limit is not None:
++        queryset = queryset[:max(int(limit), 0)]
++    return queryset
++
++
++def process_classification_queue(
++    limit: int | None = None,
++    *,
++    provider=None,
++    time_budget: float | None = None,
++) -> dict:
++    """Разбирает очередь: классифицирует до ``limit`` писем за тик.
++
++    Отметка очереди снимается после успешной попытки (в т.ч. при
++    неизвестном коде/низкой уверенности — модель ответила). Если модель
++    не настроена/недоступна, письмо остаётся в очереди: она копится,
++    письма остаются в new (критерий P5). Тик ограничен
++    ``MAIL_CLASSIFY_QUEUE_TIME_BUDGET`` (90 с), чтобы воркер Beat не
++    накапливал задачи при медленной/недоступной модели.
++
++    Возвращает счётчики: processed, hinted, skipped, errors, remaining.
++    """
++    limit = MAIL_CLASSIFY_QUEUE_BATCH if limit is None else limit
++    budget = (
++        MAIL_CLASSIFY_QUEUE_TIME_BUDGET
++        if time_budget is None else float(time_budget)
++    )
++    deadline = time.monotonic() + max(budget, 0.0)
++    counts = {
++        'processed': 0, 'hinted': 0, 'skipped': 0, 'errors': 0,
++        'remaining': 0,
++    }
++    for email in list(queued_for_classification(limit)):
++        if time.monotonic() >= deadline:
++            logger.info(
++                'Очередь LLM-сортировки: бюджет времени тика исчерпан — '
++                'остаток разберётся следующим тиком',
++            )
++            break
++        outcome = classify_email(email.pk, provider=provider)
++        counts['processed'] += 1
++        if outcome.status == 'hinted':
++            counts['hinted'] += 1
++        elif outcome.status == 'error':
++            counts['errors'] += 1
++        if outcome.status in ('no_provider', 'error'):
++            # Модель недоступна — оставляем в очереди (копится).
++            counts['skipped'] += 1
++        else:
++            IncomingEmail.objects.filter(pk=email.pk).update(
++                classification_queued_at=None,
++            )
++    counts['remaining'] = (
++        IncomingEmail.objects
++        .filter(classification_queued_at__isnull=False)
++        .count()
++    )
++    return counts
++
++
++# ---------------------------------------------------------------------------
++# Очередь «Подтвердить» (P-5): письма с подсказкой без подтверждения
++# ---------------------------------------------------------------------------
++
++
++def pending_confirmation_filter(queryset):
++    """Фильтр «требует подтверждения»: подсказка есть, человек не решил.
++
++    Терминальные/скрытые статусы (архив, спам) в очередь не входят:
++    работа по ним закрыта, а бейдж-счётчик не должен «залипать».
++    Контрольный набор (P-5) — не реальная корреспонденция, в очереди не
++    участвует.
++    """
++    return (
++        queryset
++        .filter(
++            suggested_category__isnull=False,
++            category_confirmed_at__isnull=True,
++            is_control_set=False,
++        )
++        .exclude(
++            Q(suggested_category='')
++            | Q(status__in=(
++                IncomingEmail.Status.ARCHIVED,
++                IncomingEmail.Status.SPAM,
++            )),
++        )
++    )
+diff --git a/mail/domain/control_set.py b/mail/domain/control_set.py
+new file mode 100644
+index 0000000..c4c7831
+--- /dev/null
++++ b/mail/domain/control_set.py
+@@ -0,0 +1,496 @@
++"""Контрольный набор 200 писем для LLM-сортировки (P-5, критерий P5).
++
++Назначение: измерить accuracy сортировки на размеченном наборе
++(критерий P5 — ≥ 85 % на 200 письмах). Письма синтетические,
++создаются через сервисы реестра (``create_incoming_email``), не через
++IMAP и не через API транспорта — реальный ящик не нужен.
++
++Разметка:
++- ``IncomingEmail.is_control_set=True`` — письмо контрольного набора
++  (в метрики дашборда и очередь «Подтвердить» не входит);
++- ``IncomingEmail.control_gold_category`` — золотая категория
++  (эталон для accuracy, решение LLM туда не пишется).
++
++Прогон (``run_mail_control_set``) классифицирует набор тем же путём,
++что и боевой конвейер (``mail.domain.classify.classify_email``:
++подсказка + журнал LLM), и считает accuracy по категориям и
++confusion-списки. Локально — fake-провайдером
++(``mail.adapters.fake_classify``); настоящий провайдер запускает
++владелец на своём контуре.
++"""
++
++from __future__ import annotations
++
++import logging
++from datetime import timedelta
++
++from django.utils import timezone
++
++from mail.domain.models import EmailAccount, IncomingEmail
++
++logger = logging.getLogger(__name__)
++
++# Отдельный (неактивный) ящик контрольного набора: сбор его никогда не
++# опрашивает (active=False), письма создаются сервисом реестра.
++CONTROL_ACCOUNT_HOST = 'control.invalid'
++CONTROL_ACCOUNT_LOGIN = 'control-set@control.invalid'
++CONTROL_ACCOUNT_NAME = 'Контрольный набор LLM (P-5)'
++CONTROL_MESSAGE_ID_PREFIX = 'control-p5'
++
++# Планка критерия P5: accuracy контрольного набора ≥ 85 %.
++CONTROL_SET_ACCURACY_TARGET = 0.85
++CONTROL_SET_DEFAULT_COUNT = 200
++
++# Порядок категорий в генерации — 7 сидов справочника (mail/0005).
++CONTROL_SET_CATEGORY_ORDER = (
++    'TASK_REQUEST',
++    'IRD_REQUEST',
++    'REVIEW_REMARK',
++    'DOC_DELIVERY',
++    'CONTRACT',
++    'INFO',
++    'SPAM',
++)
++
++# Реалистичные шаблоны писем: {n} — номер письма в наборе.
++CONTROL_SET_TEMPLATES: dict[str, tuple[dict, ...]] = {
++    'TASK_REQUEST': (
++        {
++            'subject': 'РЗ № {n} на корректировку раздела ОВ',
++            'body': (
++                'Направляем рабочее задание РЗ № {n} на корректировку '
++                'раздела ОВ по объекту «Северный». Просим выполнить '
++                'корректировку в срок до 20.12.2026 и сообщить о готовности.'
++            ),
++            'sender_name': 'Пётр Заказчиков',
++            'sender_email': 'p.zakazchikov@customer.example.ru',
++        },
++        {
++            'subject': 'Поручение по объекту «Северный»: подготовить расчёт',
++            'body': (
++                'Поручение по объекту «Северный»: необходимо подготовить '
++                'расчёт воздухообмена по разделу ОВ и согласовать его с ГИПом.'
++            ),
++            'sender_name': 'Ирина ГИПова',
++            'sender_email': 'i.gipova@customer.example.ru',
++        },
++        {
++            'subject': 'Задание на разработку раздела ЭОМ',
++            'body': (
++                'Задание на разработку раздела ЭОМ: требуется провести '
++                'расчёт нагрузок и выпустить комплект до конца месяца.'
++            ),
++            'sender_name': 'Сергей Электриков',
++            'sender_email': 's.elektrikov@customer.example.ru',
++        },
++        {
++            'subject': 'Прошу согласовать график выполнения работ',
++            'body': (
++                'Прошу согласовать график выполнения проектных работ по '
++                'договору; прошу подтвердить сроки до 15.01.2027.'
++            ),
++            'sender_name': 'Анна Плановская',
++            'sender_email': 'a.plan@customer.example.ru',
++        },
++    ),
++    'IRD_REQUEST': (
++        {
++            'subject': 'Запрос ИРД по объекту «Западный»',
++            'body': (
++                'Просим предоставить ИРД (исходно-разрешительную '
++                'документацию) по объекту «Западный» для начала '
++                'проектирования.'
++            ),
++            'sender_name': 'Олег Изыскателев',
++            'sender_email': 'o.izyskaniya@customer.example.ru',
++        },
++        {
++            'subject': 'Запрос ГПЗУ и технических условий',
++            'body': (
++                'Прошу предоставить ГПЗУ и технические условия для '
++                'проектирования наружных сетей. Без них невозможно '
++                'продолжить разработку раздела НВК.'
++            ),
++            'sender_name': 'Мария Снабженцева',
++            'sender_email': 'm.snab@customer.example.ru',
++        },
++        {
++            'subject': 'Исходные данные для проектирования раздела КР',
++            'body': (
++                'Направляем запрос исходных данных для раздела КР: '
++                'необходимы отчёты по геологическим изысканиям и '
++                'исходные данные по фундаментам.'
++            ),
++            'sender_name': 'Виктор Геологов',
++            'sender_email': 'v.geolog@customer.example.ru',
++        },
++        {
++            'subject': 'Запрос ИРД: отсутствуют исходные данные по фундаментам',
++            'body': (
++                'Запрос ИРД повторно: отсутствуют исходные данные по '
++                'фундаментам и разрешительная документация на земельный '
++                'участок.'
++            ),
++            'sender_name': 'Оксана Документова',
++            'sender_email': 'o.doc@customer.example.ru',
++        },
++    ),
++    'REVIEW_REMARK': (
++        {
++            'subject': 'Замечания к рабочей документации по разделу ОВ',
++            'body': (
++                'Направляем замечания к РД по разделу ОВ: замечания '
++                'касаются вентиляции. Просим исправить до повторной сдачи '
++                'комплекта.'
++            ),
++            'sender_name': 'Вадим Экспертов',
++            'sender_email': 'v.expert@expertise.example.ru',
++        },
++        {
++            'subject': 'Замечания экспертизы к разделу АР',
++            'body': (
++                'Экспертиза выдала замечания к разделу АР; часть решений '
++                'отклонена. Замечания прилагаются, требуется доработка.'
++            ),
++            'sender_name': 'Галина Экспертова',
++            'sender_email': 'g.expert@expertise.example.ru',
++        },
++        {
++            'subject': 'Не согласовано: замечания заказчика к планировкам',
++            'body': (
++                'Не согласовано: замечания заказчика к планировкам этажей. '
++                'Просим исправить и направить на повторное рассмотрение.'
++            ),
++            'sender_name': 'Николай Строгий',
++            'sender_email': 'n.strict@customer.example.ru',
++        },
++        {
++            'subject': 'Замечания к сметной документации',
++            'body': (
++                'Замечания к сметам: требуется доработка разделов и '
++                'уточнение объёмов работ. Замечания во вложении.'
++            ),
++            'sender_name': 'Елена Сметчикова',
++            'sender_email': 'e.smeta@customer.example.ru',
++        },
++    ),
++    'DOC_DELIVERY': (
++        {
++            'subject': 'Передача документации по накладной № {n}',
++            'body': (
++                'Передаём комплект документации по накладной № {n}. Акт '
++                'приёмки во вложении; просим подтвердить получение.'
++            ),
++            'sender_name': 'Артём Курьеров',
++            'sender_email': 'a.kurier@contractor.example.ru',
++        },
++        {
++            'subject': 'Трансмиттал № {n}: передача комплекта РД',
++            'body': (
++                'Направляем трансмиттал № {n} на комплект рабочей '
++                'документации по разделу АР.'
++            ),
++            'sender_name': 'Дарья Трансмитталова',
++            'sender_email': 'd.transmittal@contractor.example.ru',
++        },
++        {
++            'subject': 'Накладная на передачу документов № {n}',
++            'body': (
++                'Направляем накладную на передачу документов; акт '
++                'приёмки-передачи прилагается. Комплект передан в '
++                'полном объёме.'
++            ),
++            'sender_name': 'Кирилл Логистов',
++            'sender_email': 'k.logist@contractor.example.ru',
++        },
++        {
++            'subject': 'Акт приёмки-передачи документации',
++            'body': (
++                'Передаём акт приёмки-передачи по комплекту документации '
++                'раздела КЖ. Подписанный экземпляр вернём курьером.'
++            ),
++            'sender_name': 'Светлана Актовна',
++            'sender_email': 's.akt@contractor.example.ru',
++        },
++    ),
++    'CONTRACT': (
++        {
++            'subject': 'Договор № {n}/2026 на проектирование',
++            'body': (
++                'Направляем договор № {n}/2026 на проектирование объекта. '
++                'Просим согласовать и подписать в двух экземплярах.'
++            ),
++            'sender_name': 'Роман Договоров',
++            'sender_email': 'r.dogovor@contractor.example.ru',
++        },
++        {
++            'subject': 'Дополнительное соглашение к договору подряда',
++            'body': (
++                'Направляем дополнительное соглашение к договору подряда '
++                'об изменении сроков; просим подписать.'
++            ),
++            'sender_name': 'Людмила Контрактова',
++            'sender_email': 'l.contract@contractor.example.ru',
++        },
++        {
++            'subject': 'Счёт на оплату проектных работ',
++            'body': (
++                'Направляем счёт на оплату проектных работ за декабрь. '
++                'Просим оплатить до 25.12.2026.'
++            ),
++            'sender_name': 'Бухгалтерия Подрядчика',
++            'sender_email': 'buh@contractor.example.ru',
++        },
++        {
++            'subject': 'Согласование договора с контрагентом',
++            'body': (
++                'Просим согласовать договор с контрагентом до конца недели '
++                'и направить замечания по тексту договора.'
++            ),
++            'sender_name': 'Максим Юристов',
++            'sender_email': 'm.urist@contractor.example.ru',
++        },
++    ),
++    'INFO': (
++        {
++            'subject': 'Уведомление о смене реквизитов',
++            'body': (
++                'Уведомляем о смене реквизитов организации. '
++                'Информационное письмо, действий не требуется.'
++            ),
++            'sender_name': 'Наталья Реквизитова',
++            'sender_email': 'n.rekvizity@contractor.example.ru',
++        },
++        {
++            'subject': 'Информационное письмо: график работы в праздники',
++            'body': (
++                'Информационное письмо: график работы офиса в праздничные '
++                'дни. Для сведения.'
++            ),
++            'sender_name': 'Отдел кадров',
++            'sender_email': 'hr@customer.example.ru',
++        },
++        {
++            'subject': 'Приглашаем на совещание по проекту',
++            'body': (
++                'Приглашаем на совещание по проекту «Северный»; для '
++                'сведения направляем повестку.'
++            ),
++            'sender_name': 'Алексей Секретарёв',
++            'sender_email': 'a.secretar@customer.example.ru',
++        },
++        {
++            'subject': 'Напоминаем о сроке предоставления отчётности',
++            'body': (
++                'Напоминаем о сроке предоставления отчётности за квартал. '
++                'Информационное письмо, ответ не требуется.'
++            ),
++            'sender_name': 'Ольга Отчётова',
++            'sender_email': 'o.otchet@customer.example.ru',
++        },
++    ),
++    'SPAM': (
++        {
++            'subject': 'Акция! Скидка 40 % на проектные услуги',
++            'body': (
++                'Рекламная рассылка: только сегодня скидка 40 % на '
++                'проектные услуги. Подписка на новости отрасли.'
++            ),
++            'sender_name': 'Отдел рекламы',
++            'sender_email': 'promo@spam.example.ru',
++        },
++        {
++            'subject': 'Выиграйте сертификат — розыгрыш недели',
++            'body': (
++                'Розыгрыш призов недели: участие бесплатно, выиграйте '
++                'сертификат на обучение.'
++            ),
++            'sender_name': 'Розыгрыш',
++            'sender_email': 'win@spam.example.ru',
++        },
++        {
++            'subject': 'Кредит на развитие бизнеса под 5 %',
++            'body': (
++                'Кредит для проектных организаций под 5 %: реклама банка, '
++                'одобрение за 5 минут.'
++            ),
++            'sender_name': 'Банк',
++            'sender_email': 'credit@spam.example.ru',
++        },
++        {
++            'subject': 'Подписка на рассылку новостей отрасли',
++            'body': (
++                'Оформите подписку на рассылку новостей отрасли: рекламные '
++                'материалы и акции партнёров.'
++            ),
++            'sender_name': 'Рассылка',
++            'sender_email': 'subscribe@spam.example.ru',
++        },
++    ),
++}
++
++
++def resolve_control_company(company_id: int | None = None):
++    """Компания контрольного набора: явный id или единственная в БД."""
++    from storage.domain.models import Company
++
++    if company_id is not None:
++        company = Company.objects.filter(pk=company_id).first()
++        if company is None:
++            raise ValueError(f'Компания {company_id} не найдена')
++        return company
++    companies = list(Company.objects.order_by('pk')[:2])
++    if not companies:
++        raise ValueError('В БД нет ни одной компании')
++    if len(companies) > 1:
++        raise ValueError('Компаний несколько — укажите --company-id')
++    return companies[0]
++
++
++def get_control_account(company) -> EmailAccount:
++    """Неактивный ящик контрольного набора компании (создаётся один раз)."""
++    account, _ = EmailAccount.objects.get_or_create(
++        company=company,
++        host=CONTROL_ACCOUNT_HOST,
++        login=CONTROL_ACCOUNT_LOGIN,
++        defaults={
++            'name': CONTROL_ACCOUNT_NAME,
++            # Неактивный ящик: Beat-сбор его никогда не опрашивает.
++            'active': False,
++            'port': 993,
++        },
++    )
++    return account
++
++
++def _control_raw(index: int, template: dict):
++    """Сырое письмо контрольного набора (без вложений — набор лёгкий)."""
++    from mail.ports.mail_transport import RawEmail
++
++    number = index + 1
++    return RawEmail(
++        message_id=f'{CONTROL_MESSAGE_ID_PREFIX}-{index:04d}@control.invalid',
++        received_at=timezone.now() - timedelta(hours=(index * 7) % (14 * 24)),
++        uid=str(number),
++        subject=template['subject'].format(n=number),
++        sender_name=template['sender_name'],
++        sender_email=template['sender_email'],
++        body_text=template['body'].format(n=number),
++        body_html='',
++        raw_bytes=b'',
++        attachments=[],
++    )
++
++
++def generate_control_set(
++    company,
++    count: int = CONTROL_SET_DEFAULT_COUNT,
++    *,
++    reset: bool = False,
++) -> dict:
++    """Создаёт контрольный набор писем через сервисы реестра (P-5).
++
++    Идемпотентно: message_id детерминированы
++    (``control-p5-0000@control.invalid``), повторный вызов возвращает
++    существующие письма, не создавая дублей. ``reset=True`` — удалить
++    прежний набор компании и создать заново.
++
++    Возвращает счётчики: total (сколько писем в наборе), created,
++    existing, deleted, per_category (золотое распределение).
++    """
++    from mail.domain.services import create_incoming_email
++
++    count = max(int(count), 0)
++    if count == 0:
++        raise ValueError('Количество писем контрольного набора должно быть > 0')
++    account = get_control_account(company)
++    deleted = 0
++    if reset:
++        deleted, _ = (
++            IncomingEmail.objects
++            .filter(company=company, is_control_set=True)
++            .delete()
++        )
++    # Удаление писем не сбрасывает счётчик номеров компании — это
++    # нормально: рег. № контрольного набора идут общим потоком «П-YY-N».
++
++    created = 0
++    existing = 0
++    per_category: dict[str, int] = {}
++    for index in range(count):
++        code = CONTROL_SET_CATEGORY_ORDER[index % len(CONTROL_SET_CATEGORY_ORDER)]
++        templates = CONTROL_SET_TEMPLATES[code]
++        template = templates[(index // len(CONTROL_SET_CATEGORY_ORDER)) % len(templates)]
++        email, was_created = create_incoming_email(account, _control_raw(index, template))
++        if was_created:
++            created += 1
++        else:
++            existing += 1
++        per_category[code] = per_category.get(code, 0) + 1
++        if email.is_control_set and email.control_gold_category == code:
++            continue
++        # Разметка набора: письмо контрольного набора + золотая категория.
++        IncomingEmail.objects.filter(pk=email.pk).update(
++            is_control_set=True,
++            control_gold_category=code,
++        )
++    return {
++        'company': company,
++        'account': account,
++        'total': count,
++        'created': created,
++        'existing': existing,
++        'deleted': deleted,
++        'per_category': per_category,
++    }
++
++
++def run_control_set(company, provider, limit: int | None = None) -> dict:
++    """Классифицирует контрольный набор и считает accuracy (P-5).
++
++    provider — ``LLMProvider`` (fake или локальный адаптер). Возвращает
++    total/correct/accuracy, per_category ({code: {total, correct}}),
++    confusion ({gold: {predicted|'—': count}}) и результаты по письмам.
++    """
++    from mail.domain.classify import classify_email
++
++    queryset = (
++        IncomingEmail.objects
++        .filter(company=company, is_control_set=True)
++        .order_by('pk')
++    )
++    emails = list(queryset[:int(limit)] if limit else queryset)
++    results = []
++    per_category: dict[str, dict] = {}
++    confusion: dict[str, dict] = {}
++    correct = 0
++    for email in emails:
++        outcome = classify_email(email.pk, provider=provider)
++        predicted = outcome.category if outcome.status == 'hinted' else None
++        gold = email.control_gold_category
++        bucket = per_category.setdefault(gold, {'total': 0, 'correct': 0})
++        bucket['total'] += 1
++        if predicted == gold:
++            bucket['correct'] += 1
++            correct += 1
++        else:
++            key = predicted or '—'
++            bucket = confusion.setdefault(gold, {})
++            bucket[key] = bucket.get(key, 0) + 1
++        results.append({
++            'email_id': email.pk,
++            'gold': gold,
++            'predicted': predicted,
++            'status': outcome.status,
++        })
++    total = len(results)
++    return {
++        'company': company,
++        'total': total,
++        'correct': correct,
++        'accuracy': (correct / total) if total else None,
++        'target': CONTROL_SET_ACCURACY_TARGET,
++        'per_category': per_category,
++        'confusion': confusion,
++        'results': results,
++    }
+diff --git a/mail/domain/models.py b/mail/domain/models.py
+index fcdd17e..c2838b6 100644
+--- a/mail/domain/models.py
++++ b/mail/domain/models.py
+@@ -211,6 +211,11 @@ class IncomingEmail(models.Model):
+     (ai_checks.LLMCallLog, правило 9 Спеки). Запись появляется на этапе
+     P-5 (purpose ``mail_classify``); метаданные, без raw-текста.
+ 
++    P-5: ``suggested_category/confidence/at`` — подсказка LLM, отдельная
++    от ``category`` (модель ничего не применяет сама); ``is_control_set``
++    и ``control_gold_category`` — контрольный набор писем с золотой
++    разметкой (accuracy), в бизнес-метрики не входит.
++
+     ``search_vector`` — tsvector-колонка по body_text (GIN-индекс ниже);
+     заполнение — конвейер RAG-индексации P6, в P-1 колонка пустая.
+     """
+@@ -300,6 +305,59 @@ class IncomingEmail(models.Model):
+         related_name='incoming_emails',
+         verbose_name='Запись журнала LLM (Ф0–Ф2)',
+     )
++    # ── P-5: подсказка LLM-сортировки (Спека P5, правило 9) ──
++    # Модель НЕ применяет категорию сама: предложение хранится отдельно
++    # от ``category`` и является черновиком-подсказкой. Человек
++    # подтверждает/правит через ``set_email_category`` → заполняются
++    # category_confirmed_by/at. Так «Подтвердить» (очередь P-5) — это
++    # письма с подсказкой без подтверждения, а SPAM (В12) применяет
++    # только человек. Код подсказки — из активного справочника
++    # EmailCategory на момент вызова; неизвестный код не сохраняется.
++    suggested_category = models.CharField(
++        max_length=32,
++        null=True,
++        blank=True,
++        db_index=True,
++        verbose_name='Подсказка LLM: категория',
++    )
++    suggested_confidence = models.FloatField(
++        null=True,
++        blank=True,
++        verbose_name='Подсказка LLM: уверенность',
++    )
++    suggested_at = models.DateTimeField(
++        null=True,
++        blank=True,
++        verbose_name='Подсказка LLM: когда получена',
++    )
++    # Очередь LLM-сортировки (P-5, Спека P5 «schedule_email_classify»):
++    # конвейер сбора только ставит отметку (один UPDATE, без вызова
++    # LLM); Celery Beat разбирает очередь отдельной задачей. Так сбор
++    # не ждёт модель, а при недоступной модели очередь копится
++    # (критерий P5), письма остаются в new.
++    classification_queued_at = models.DateTimeField(
++        null=True,
++        blank=True,
++        db_index=True,
++        verbose_name='Поставлено в очередь LLM-сортировки',
++    )
++    # ── P-5: контрольный набор 200 писем (критерий P5) ──
++    # Синтетические письма с золотой разметкой создаются через сервисы
++    # реестра (management-команда generate_mail_control_set). В метрики
++    # дашборда ПДО и в очередь «Подтвердить» не входят: они не реальная
++    # корреспонденция (иначе 200 писем искажали бы объём и долю ручной
++    # правки). gold-категория — эталон для accuracy, а не решение LLM.
++    is_control_set = models.BooleanField(
++        default=False,
++        db_index=True,
++        verbose_name='Письмо контрольного набора',
++    )
++    control_gold_category = models.CharField(
++        max_length=32,
++        blank=True,
++        default='',
++        verbose_name='Контрольный набор: золотая категория',
++    )
+     assigned_to = models.ForeignKey(
+         settings.AUTH_USER_MODEL,
+         on_delete=models.SET_NULL,
+@@ -389,6 +447,26 @@ class IncomingEmail(models.Model):
+         no = self.registered_no or self.message_id
+         return f'{no} — {self.subject or "(без темы)"}'
+ 
++    @property
++    def needs_category_confirmation(self) -> bool:
++        """Письмо в очереди «Подтвердить» (P-5).
++
++        Подсказка LLM есть, человек категорию не подтверждал; архив и
++        спам — работа закрыта/скрыта, контрольный набор — синтетика.
++        То же правило задаёт SQL-фильтр
++        ``mail.domain.classify.pending_confirmation_filter`` (бейдж и
++        фильтр реестра), см. тест согласованности.
++        """
++        return bool(
++            self.suggested_category
++            and self.category_confirmed_at is None
++            and not self.is_control_set
++            and self.status not in (
++                self.Status.ARCHIVED,
++                self.Status.SPAM,
++            )
++        )
++
+ 
+ class EmailAttachment(models.Model):
+     """Вложение входящего письма (Спека P1).
+diff --git a/mail/domain/services.py b/mail/domain/services.py
+index 03d2581..64ae395 100644
+--- a/mail/domain/services.py
++++ b/mail/domain/services.py
+@@ -10,8 +10,11 @@
+ - смена статуса/категории/привязки проекта и исполнителя с проверкой
+   прав; «спам» — скрытие из общих списков, восстановимо;
+ - конвертации «Создать задание» / «Зарегистрировать документ» /
+-  «Перенаправить» и LLM-сортировка — этапы P-3 и P-5, здесь только
+-  статусы и связи.
++  «Перенаправить» — этап P-3;
++- P-5: подсказка LLM-сортировки (отдельный модуль
++  ``mail.domain.classify``), очередь «Подтвердить» и бейдж-счётчик,
++  дашборд ПДО (три метрики), постановка новых писем в очередь
++  классификации из цикла сбора.
+ 
+ Отложено в P-2 (Спека P2): ImapSmtpAdapter, Celery-задача fetch_mail_all,
+ redis-лок от параллельных запусков, шифрование секрета, лимиты цикла.
+@@ -29,6 +32,7 @@ from django.contrib.auth.models import User  # type: ignore[attr-defined]
+ from django.core.exceptions import PermissionDenied
+ from django.core.files.base import ContentFile
+ from django.db import transaction
++from django.db.models import F, Q
+ from django.utils import timezone
+ 
+ from mail.adapters import default_fetch_lock, default_transport
+@@ -428,15 +432,24 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
+     accepted_today = mail_daily_incoming_count(account.company) if limit else 0
+     created_count = 0
+     skipped_count = 0
++    queued_count = 0
+     limit_reached = False
+     for raw in raws:
+         if limit and accepted_today >= limit:
+             limit_reached = True
+             break
+-        _, created = create_incoming_email(account, raw)
++        email, created = create_incoming_email(account, raw)
+         if created:
+             created_count += 1
+             accepted_today += 1
++            # P-5 (Спека P5, п. 26 конвейера): новое письмо ставится в
++            # очередь LLM-сортировки. Это только отметка очереди — LLM в
++            # момент сбора НЕ вызывается (разбор очереди — Celery Beat,
++            # mail.domain.classify.process_classification_queue).
++            from mail.domain.classify import schedule_email_classify
++
++            if schedule_email_classify(email.pk):
++                queued_count += 1
+         else:
+             skipped_count += 1
+     if limit_reached:
+@@ -445,6 +458,7 @@ def fetch_new_emails(account_id: int, transport=None) -> dict:
+         'fetched': len(raws),
+         'created': created_count,
+         'skipped': skipped_count,
++        'queued': queued_count,
+     }
+     if limit_reached:
+         report.update({
+@@ -968,22 +982,39 @@ def mail_category_manual_stats(
+ ) -> dict:
+     """Метрика P5 «доля писем без ручной правки категории» (В14, п. 25).
+ 
+-    Считается по ``category_confirmed_by/at``: письмо попадает в
+-    знаменатель, если у него проставлена категория; в числитель
+-    «без ручной правки» — если категорию не подтверждал и не исправлял
+-    человек. Период — по ``received_at`` (объём входящей за период).
+-    UI не делается: метрика входит в дашборд ПДО этапа P-5.
++    Считается по ``category_confirmed_by/at`` и подсказке LLM. Письмо
++    попадает в знаменатель, если у него проставлена категория; в
++    числитель «без ручной правки» — если человек категорию не
++    подтверждал/не исправлял ИЛИ подтвердил предложение модели как есть
++    (``category == suggested_category``). Ручная правка — выбор другой
++    категории, чем предложила модель, либо выбор категории без
++    подсказки. Так метрика осмысленна и в P-5, где модель ничего не
++    применяет сама (только подсказывает): «один клик по подсказке» не
++    считается ручной правкой, «выбрал другое» — считается.
++
++    Период — по ``received_at`` (объём входящей за период).
++    Контрольный набор 200 писем (P-5) в метрику не входит: это
++    синтетика для accuracy, не корреспонденция.
+     """
+     queryset = IncomingEmail.objects.filter(
+         company=company,
+         received_at__gte=since,
++        # P-5: контрольный набор 200 писем — синтетика для accuracy, в
++        # бизнес-метрику «доля без ручной правки» не входит.
++        is_control_set=False,
+     )
+     if until is not None:
+         queryset = queryset.filter(received_at__lt=until)
+     classified = queryset.exclude(category__isnull=True).exclude(category='')
+     total = classified.count()
+-    manual = classified.filter(category_confirmed_by__isnull=False).count()
+-    without_manual = total - manual
++    without_manual = classified.filter(
++        Q(category_confirmed_by__isnull=True)
++        | (
++            Q(suggested_category__isnull=False)
++            & Q(category=F('suggested_category'))
++        ),
++    ).count()
++    manual = total - without_manual
+     return {
+         'total': total,
+         'manual': manual,
+@@ -992,6 +1023,141 @@ def mail_category_manual_stats(
+     }
+ 
+ 
++# ---------------------------------------------------------------------------
++# P-5: очередь «Подтвердить», бейдж-счётчик и дашборд ПДО (Спека P5, В14)
++#
++# Очередь «Подтвердить» — письма с подсказкой LLM без подтверждения
++# человеком (category_confirmed_at пуст). Счётчик бейджа у пункта меню
++# «Почта» — ОДИН агрегат на страницу (COUNT через
++# pending_confirmation_filter), без выборки писем.
++# ---------------------------------------------------------------------------
++
++# Периоды дашборда ПДО — 7 и 30 дней (Спека P5: селектор).
++MAIL_DASHBOARD_PERIODS = (7, 30)
++MAIL_DASHBOARD_DEFAULT_PERIOD = 7
++# Планка «доля писем без ручной правки категории» — ориентир ≥ 70 %.
++MAIL_MANUAL_SHARE_TARGET = 0.70
++# Сколько просроченных писем показывает таблица дашборда.
++MAIL_DASHBOARD_OVERDUE_LIMIT = 20
++# Просроченная отработка — письма с due_date < сегодня ВНЕ статусов
++# «в задании» / «зарегистрировано» / «архив» (Спека P5, формулировка
++# задания). Спам исключён отдельно: он скрыт из работы и списков.
++MAIL_OVERDUE_EXCLUDED_STATUSES = (
++    IncomingEmail.Status.IN_TASK,
++    IncomingEmail.Status.REGISTERED,
++    IncomingEmail.Status.ARCHIVED,
++    IncomingEmail.Status.SPAM,
++)
++
++
++def can_view_pdo_dashboard(user: User) -> bool:
++    """Дашборд ПДО — операционные роли контура (MAIL_PDO_ROLES)."""
++    if user.is_superuser:
++        return True
++    return _profile_role(user) in MAIL_PDO_ROLES
++
++
++def pending_confirmation_emails(company: Company, *, only_ids: bool = False):
++    """Письма компании в очереди «Подтвердить» (Спека P5)."""
++    from mail.domain.classify import pending_confirmation_filter
++
++    queryset = IncomingEmail.objects.filter(company=company)
++    if not only_ids:
++        queryset = queryset.select_related('project', 'assigned_to')
++    return pending_confirmation_filter(queryset)
++
++
++def pending_confirmation_count(company: Company | None) -> int:
++    """Счётчик бейджа меню «Почта»: один агрегат COUNT (Спека P5)."""
++    if company is None:
++        return 0
++    return pending_confirmation_emails(company, only_ids=True).count()
++
++
++def mail_period_bounds(days: int) -> tuple:
++    """Границы периода дашборда: [сейчас − days, сейчас) в UTC-времени."""
++    try:
++        days = int(days)
++    except (TypeError, ValueError):
++        days = MAIL_DASHBOARD_DEFAULT_PERIOD
++    if days <= 0:
++        days = MAIL_DASHBOARD_DEFAULT_PERIOD
++    until = timezone.now()
++    return until - timedelta(days=days), until
++
++
++def mail_incoming_volume(company: Company, since, until=None) -> int:
++    """Объём входящей корреспонденции компании за период (без контроля)."""
++    queryset = IncomingEmail.objects.filter(
++        company=company,
++        is_control_set=False,
++        received_at__gte=since,
++    )
++    if until is not None:
++        queryset = queryset.filter(received_at__lt=until)
++    return queryset.count()
++
++
++def overdue_open_emails(company: Company):
++    """Просроченная отработка: due_date < сегодня вне «в работе»/архива."""
++    today = timezone.localdate()
++    return (
++        IncomingEmail.objects
++        .filter(
++            company=company,
++            is_control_set=False,
++            due_date__isnull=False,
++            due_date__lt=today,
++        )
++        .exclude(status__in=MAIL_OVERDUE_EXCLUDED_STATUSES)
++        .select_related('project', 'assigned_to')
++        .order_by('due_date', 'pk')
++    )
++
++
++def mail_dashboard_metrics(
++    company: Company,
++    days: int = MAIL_DASHBOARD_DEFAULT_PERIOD,
++) -> dict:
++    """Три метрики дашборда ПДО за период (Спека P5, В14).
++
++    - объём входящей за период (7/30 дней);
++    - доля писем без ручной правки категории (mail_category_manual_stats;
++      планка ≥ 70 % — ориентир, не блокирующее правило);
++    - просроченная отработка (due_date < сегодня вне
++      in_task/registered/archived).
++
++    Контрольный набор 200 писем исключён из всех трёх метрик.
++    """
++    try:
++        days = int(days)
++    except (TypeError, ValueError):
++        days = MAIL_DASHBOARD_DEFAULT_PERIOD
++    if days not in MAIL_DASHBOARD_PERIODS:
++        days = MAIL_DASHBOARD_DEFAULT_PERIOD
++    since, until = mail_period_bounds(days)
++    stats = mail_category_manual_stats(company, since=since, until=until)
++    share = stats['without_manual_share']
++    overdue = overdue_open_emails(company)
++    return {
++        'days': days,
++        'periods': MAIL_DASHBOARD_PERIODS,
++        'since': since,
++        'until': until,
++        'volume': mail_incoming_volume(company, since, until),
++        'manual_total': stats['total'],
++        'manual_count': stats['manual'],
++        'manual_without': stats['without_manual'],
++        'manual_share': share,
++        'manual_share_target': MAIL_MANUAL_SHARE_TARGET,
++        'manual_share_met': (
++            share is not None and share >= MAIL_MANUAL_SHARE_TARGET
++        ),
++        'overdue_count': overdue.count(),
++        'overdue_emails': list(overdue[:MAIL_DASHBOARD_OVERDUE_LIMIT]),
++    }
++
++
+ def change_status(user: User, email_id: int, new_status: str) -> IncomingEmail:
+     """Смена статуса по матрице переходов (правило 2 Спеки).
+ 
+diff --git a/mail/management/commands/generate_mail_control_set.py b/mail/management/commands/generate_mail_control_set.py
+new file mode 100644
+index 0000000..36aba5e
+--- /dev/null
++++ b/mail/management/commands/generate_mail_control_set.py
+@@ -0,0 +1,80 @@
++"""``generate_mail_control_set`` — контрольный набор 200 писем (P-5).
++
++Критерий P5: accuracy на контрольном наборе из 200 размеченных писем
++≥ 85 %. Команда создаёт набор через сервисы реестра
++(``create_incoming_email``), не через IMAP: письма получают
++``is_control_set=True`` и ``control_gold_category`` (золотая разметка),
++в метрики дашборда и очередь «Подтвердить» не входят.
++
++Примеры:
++    manage.py generate_mail_control_set --company-id 1
++    manage.py generate_mail_control_set --company-id 1 --count 200 --reset
++"""
++
++from __future__ import annotations
++
++from django.core.management.base import BaseCommand, CommandError
++
++from mail.domain.control_set import (
++    CONTROL_SET_DEFAULT_COUNT,
++    generate_control_set,
++    resolve_control_company,
++)
++
++
++class Command(BaseCommand):
++    help = (
++        'Создаёт контрольный набор синтетических писем с золотой '
++        'разметкой категорий (P-5, по умолчанию 200 писем).'
++    )
++
++    def add_arguments(self, parser):
++        parser.add_argument(
++            '--company-id',
++            type=int,
++            default=None,
++            help='Компания набора (по умолчанию — единственная в БД).',
++        )
++        parser.add_argument(
++            '--count',
++            type=int,
++            default=CONTROL_SET_DEFAULT_COUNT,
++            help=f'Число писем (по умолчанию {CONTROL_SET_DEFAULT_COUNT}).',
++        )
++        parser.add_argument(
++            '--reset',
++            action='store_true',
++            help='Удалить прежний контрольный набор компании и создать заново.',
++        )
++
++    def handle(self, *args, **options):
++        try:
++            company = resolve_control_company(options['company_id'])
++            report = generate_control_set(
++                company,
++                options['count'],
++                reset=options['reset'],
++            )
++        except ValueError as error:
++            raise CommandError(str(error)) from error
++
++        self.stdout.write(
++            f'Контрольный набор компании «{company.name}»: '
++            f'писем {report["total"]} (создано {report["created"]}, '
++            f'уже было {report["existing"]}, удалено {report["deleted"]}).'
++        )
++        self.stdout.write(
++            f'Ящик набора: {report["account"].name} '
++            f'({report["account"].login}@{report["account"].host}), '
++            'неактивен — сбор его не опрашивает.'
++        )
++        distribution = ', '.join(
++            f'{code}: {count}'
++            for code, count in sorted(report['per_category'].items())
++        )
++        self.stdout.write(f'Золотое распределение: {distribution}.')
++        self.stdout.write(
++            'Дальше: manage.py run_mail_control_set --company-id '
++            f'{company.pk} --fake (локальная проверка) '
++            'или без --fake — по настроенному локальному провайдеру.'
++        )
+diff --git a/mail/management/commands/run_mail_control_set.py b/mail/management/commands/run_mail_control_set.py
+new file mode 100644
+index 0000000..2272652
+--- /dev/null
++++ b/mail/management/commands/run_mail_control_set.py
+@@ -0,0 +1,132 @@
++"""``run_mail_control_set`` — прогон контрольного набора и accuracy (P-5).
++
++Классифицирует набор тем же путём, что боевой конвейер
++(``classify_email``: подсказка в ``suggested_category`` + журнал LLM),
++и печатает accuracy по категориям и confusion-списки.
++
++Провайдер: локальный (``MAIL_CLASSIFY_LLM_*``) — по умолчанию; для
++локальной проверки без сети — ``--fake`` (детерминированный
++fake-провайдер, настоящую модель не заменяет и качество не оценивает).
++
++Примеры:
++    manage.py run_mail_control_set --company-id 1 --fake
++    manage.py run_mail_control_set --company-id 1
++    manage.py run_mail_control_set --company-id 1 --limit 20 --fake
++"""
++
++from __future__ import annotations
++
++from django.core.management.base import BaseCommand, CommandError
++
++from mail.domain.control_set import (
++    resolve_control_company,
++    run_control_set,
++)
++
++
++class Command(BaseCommand):
++    help = (
++        'Классифицирует контрольный набор писем и печатает accuracy '
++        'по категориям и confusion-списки (P-5).'
++    )
++
++    def add_arguments(self, parser):
++        parser.add_argument(
++            '--company-id',
++            type=int,
++            default=None,
++            help='Компания набора (по умолчанию — единственная в БД).',
++        )
++        parser.add_argument(
++            '--limit',
++            type=int,
++            default=0,
++            help='Ограничить число писем прогона (0 — весь набор).',
++        )
++        parser.add_argument(
++            '--fake',
++            action='store_true',
++            help=(
++                'Использовать fake-провайдер (офлайн, детерминированный) '
++                'вместо локальной модели.'
++            ),
++        )
++
++    def handle(self, *args, **options):
++        try:
++            company = resolve_control_company(options['company_id'])
++        except ValueError as error:
++            raise CommandError(str(error)) from error
++
++        if options['fake']:
++            from mail.adapters.fake_classify import FakeMailClassifyProvider
++
++            provider = FakeMailClassifyProvider()
++        else:
++            from mail.adapters.classify_llm import get_mail_classify_provider
++
++            provider = get_mail_classify_provider()
++            if provider is None:
++                raise CommandError(
++                    'Локальная модель не настроена '
++                    '(MAIL_CLASSIFY_LLM_BASE_URL пуст). Для локальной '
++                    'проверки запустите с --fake; настоящий прогон — '
++                    'по настроенному локальному провайдеру.'
++                )
++
++        report = run_control_set(
++            company,
++            provider,
++            limit=options['limit'] or None,
++        )
++        total = report['total']
++        if not total:
++            raise CommandError(
++                'Контрольный набор пуст: сначала выполните '
++                'generate_mail_control_set.'
++            )
++
++        provider_name = getattr(provider, 'name', 'unknown')
++        provider_model = getattr(provider, 'model', '') or '—'
++        accuracy = report['accuracy']
++        target = report['target']
++        met = accuracy is not None and accuracy >= target
++        self.stdout.write(
++            f'Контрольный набор компании «{company.name}»: писем {total}.'
++        )
++        self.stdout.write(
++            f'Провайдер: {provider_name} ({provider_model}).'
++        )
++        self.stdout.write(
++            f'Точность (accuracy): {accuracy * 100:.1f}% '
++            f'({report["correct"]}/{total}); '
++            f'планка ≥ {target * 100:.0f}% — '
++            f'{"достигнута" if met else "НЕ достигнута"}.'
++        )
++        self.stdout.write('По категориям:')
++        for code in sorted(report['per_category']):
++            bucket = report['per_category'][code]
++            share = (
++                bucket['correct'] / bucket['total'] * 100
++                if bucket['total'] else 0.0
++            )
++            self.stdout.write(
++                f'  {code}: {bucket["correct"]}/{bucket["total"]} '
++                f'({share:.1f}%)'
++            )
++        self.stdout.write('Ошибки (confusion):')
++        if not report['confusion']:
++            self.stdout.write('  нет — все письма классифицированы верно.')
++        else:
++            for gold in sorted(report['confusion']):
++                pairs = ', '.join(
++                    f'{predicted}: {count}'
++                    for predicted, count in sorted(
++                        report['confusion'][gold].items(),
++                    )
++                )
++                self.stdout.write(f'  {gold} → {pairs}')
++        self.stdout.write(
++            'Примечание: подсказки сохранены в suggested_category писем; '
++            'категория и статус письма моделью не менялись (правило 9, В12).'
++        )
+diff --git a/mail/migrations/0006_incomingemail_suggested_category_and_more.py b/mail/migrations/0006_incomingemail_suggested_category_and_more.py
+new file mode 100644
+index 0000000..bad482c
+--- /dev/null
++++ b/mail/migrations/0006_incomingemail_suggested_category_and_more.py
+@@ -0,0 +1,49 @@
++# Generated by Django 6.1.2 on 2026-12-04 14:52
++#
++# P-5 (MASTER_SPEC_3_0.md, P5): подсказка LLM-сортировки отдельно от
++# итоговой категории (модель не применяет категорию сама — правило 9,
++# В12) и разметка контрольного набора 200 писем (accuracy).
++# Миграция не применяется в dev-базе исполнителем (DSH): применяет
++# владелец по регламенту.
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('mail', '0005_seed_email_categories'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='incomingemail',
++            name='suggested_category',
++            field=models.CharField(blank=True, db_index=True, max_length=32, null=True, verbose_name='Подсказка LLM: категория'),
++        ),
++        migrations.AddField(
++            model_name='incomingemail',
++            name='suggested_confidence',
++            field=models.FloatField(blank=True, null=True, verbose_name='Подсказка LLM: уверенность'),
++        ),
++        migrations.AddField(
++            model_name='incomingemail',
++            name='suggested_at',
++            field=models.DateTimeField(blank=True, null=True, verbose_name='Подсказка LLM: когда получена'),
++        ),
++        migrations.AddField(
++            model_name='incomingemail',
++            name='classification_queued_at',
++            field=models.DateTimeField(blank=True, db_index=True, null=True, verbose_name='Поставлено в очередь LLM-сортировки'),
++        ),
++        migrations.AddField(
++            model_name='incomingemail',
++            name='is_control_set',
++            field=models.BooleanField(db_index=True, default=False, verbose_name='Письмо контрольного набора'),
++        ),
++        migrations.AddField(
++            model_name='incomingemail',
++            name='control_gold_category',
++            field=models.CharField(blank=True, default='', max_length=32, verbose_name='Контрольный набор: золотая категория'),
++        ),
++    ]
+diff --git a/mail/tasks.py b/mail/tasks.py
+index c134d87..8f7ed7e 100644
+--- a/mail/tasks.py
++++ b/mail/tasks.py
+@@ -58,3 +58,38 @@ def fetch_mail_all() -> int:
+                 report.get('created'), report.get('skipped'),
+             )
+     return sum(1 for report in reports if not report.get('failed') and not report.get('skipped'))
++
++
++@shared_task(name='mail.tasks.classify_queued_emails')
++def classify_queued_emails() -> dict:
++    """Разбор очереди LLM-сортировки (P-5, Спека P5).
++
++    Beat тикает раз в минуту; за тик классифицируется не больше
++    ``MAIL_CLASSIFY_QUEUE_BATCH`` писем. Конвейер сбора только ставит
++    письма в очередь (``classification_queued_at``) — LLM в момент
++    сбора не вызывается. Если локальная модель не настроена/недоступна,
++    письма остаются в очереди (она копится, письма в new — критерий P5).
++    Исключения наружу не поднимаются: Beat-задача не должна умирать.
++    """
++    from mail.domain.classify import process_classification_queue
++
++    try:
++        counts = process_classification_queue()
++    except Exception as error:  # noqa: BLE001 — Beat-задача не должна умирать
++        logger.error(
++            'classify_queued_emails: разбор очереди не выполнен: %s: %s',
++            type(error).__name__, error,
++        )
++        return {
++            'processed': 0, 'hinted': 0, 'skipped': 0,
++            'errors': 0, 'remaining': 0,
++        }
++    if counts['processed']:
++        logger.info(
++            'classify_queued_emails: обработано=%s подсказок=%s '
++            'ошибок=%s в очереди=%s',
++            counts['processed'], counts['hinted'],
++            counts['errors'], counts['remaining'],
++        )
++    return counts
++
+diff --git a/mail/templates/mail/_inbox_table.html b/mail/templates/mail/_inbox_table.html
+index 0578d25..1cea35e 100644
+--- a/mail/templates/mail/_inbox_table.html
++++ b/mail/templates/mail/_inbox_table.html
+@@ -2,6 +2,9 @@
+ P-1: HTMX-фрагмент реестра писем — перегружается формой фильтров.
+ Спам скрыт из общих списков (виден только держателям права «спам»
+ при явном фильтре статуса).
++P-5: письмо с подсказкой LLM без подтверждения человеком помечается
++в реестре признаком «Подтвердить» (очередь «Подтвердить», фильтр
++«Подтверждение»).
+ {% endcomment %}
+ <div id="mail-list" data-role="mail-list">
+   <div class="table-responsive">
+@@ -48,8 +51,20 @@ P-1: HTMX-фрагмент реестра писем — перегружает
+                 {% elif email.status == 'registered' %}text-bg-success
+                 {% elif email.status == 'spam' %}text-bg-danger
+                 {% else %}text-bg-secondary{% endif %}">{{ email.get_status_display }}</span>
++              {% if email.needs_category_confirmation %}
++                <span class="badge text-bg-warning ms-1"
++                      data-role="mail-needs-confirm"
++                      title="Есть подсказка LLM — требуется подтверждение категории человеком">
++                  Подтвердить
++                </span>
++              {% endif %}
++            </td>
++            <td class="small">
++              {% if email.category %}{{ email.category }}
++              {% elif email.suggested_category %}
++                <span class="text-secondary">{{ email.suggested_category }} (подсказка)</span>
++              {% else %}—{% endif %}
+             </td>
+-            <td class="small">{{ email.category|default:"—" }}</td>
+             <td class="small">{{ email.project.code|default:"—" }}</td>
+             <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
+             <td class="text-nowrap small">
+diff --git a/mail/templates/mail/dashboard.html b/mail/templates/mail/dashboard.html
+new file mode 100644
+index 0000000..99a6a40
+--- /dev/null
++++ b/mail/templates/mail/dashboard.html
+@@ -0,0 +1,137 @@
++{% extends 'storage/base.html' %}
++{% comment %}
++P-5 (MASTER_SPEC_3_0.md, P5/В14): дашборд ПДО — три метрики за период,
++без графиков (простые карточки и таблица):
++
++1. объём входящей корреспонденции за период (7/30 дней, селектор);
++2. доля писем без ручной правки категории (mail_category_manual_stats;
++   планка ≥ 70 % — ориентир, не блокирующее правило);
++3. просроченная отработка: due_date < сегодня вне статусов
++   «в задании»/«зарегистрировано»/«архив» (+ скрытый спам).
++
++Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin); данные — только своей
++компании. Контрольный набор писем в метрики не входит.
++{% endcomment %}
++{% block title %}Дашборд ПДО — Stream-CAD{% endblock %}
++{% block content %}
++<div class="container-fluid py-3" data-role="mail-dashboard">
++  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
++    <div>
++      <a href="{% url 'mail:inbox' %}" class="text-decoration-none small">&larr; Реестр писем</a>
++      <h1 class="h4 mb-0 mt-1">Дашборд ПДО</h1>
++      <div class="text-secondary small">
++        Почтовый контур К10 · {{ company.name }} · период: последние {{ days }} дней
++        ({{ since|date:"d.m.Y H:i" }} — {{ until|date:"d.m.Y H:i" }})
++      </div>
++    </div>
++    <div class="ms-auto">
++      <form method="get" class="d-flex align-items-end gap-2" data-role="mail-dashboard-period">
++        <div>
++          <label class="form-label small mb-1" for="mailDashboardPeriod">Период</label>
++          <select id="mailDashboardPeriod" name="period" class="form-select form-select-sm"
++                  aria-label="Период дашборда: 7 или 30 дней">
++            {% for option in periods %}
++              <option value="{{ option }}" {% if option == days %}selected{% endif %}>
++                {{ option }} дней
++              </option>
++            {% endfor %}
++          </select>
++        </div>
++        <button type="submit" class="btn btn-sm btn-outline-primary">Показать</button>
++      </form>
++    </div>
++  </div>
++
++  <div class="row g-3 mb-3">
++    <div class="col-md-4">
++      <div class="card shadow-sm h-100" data-role="metric-volume">
++        <div class="card-body">
++          <div class="text-secondary small mb-1">Объём входящей за период</div>
++          <div class="display-6" data-role="metric-volume-value">{{ volume }}</div>
++          <div class="text-secondary small">писем получено за {{ days }} дней (без контрольного набора)</div>
++        </div>
++      </div>
++    </div>
++    <div class="col-md-4">
++      <div class="card shadow-sm h-100" data-role="metric-manual-share">
++        <div class="card-body">
++          <div class="text-secondary small mb-1">Доля писем без ручной правки категории</div>
++          <div class="display-6" data-role="metric-manual-share-value">
++            {% if manual_share_percent is not None %}{{ manual_share_percent }} %{% else %}—{% endif %}
++          </div>
++          <div class="small mb-1">
++            <span class="badge {% if manual_share_met %}text-bg-success{% else %}text-bg-warning{% endif %}">
++              планка ≥ 70 %
++            </span>
++            {% if manual_share_met %}достигнута{% elif manual_share_percent is not None %}ниже ориентира{% else %}нет данных{% endif %}
++          </div>
++          <div class="text-secondary small">
++            категория проставлена у {{ manual_total }} писем; правил человек — {{ manual_count }};
++            без ручной правки — {{ manual_without }}
++          </div>
++        </div>
++      </div>
++    </div>
++    <div class="col-md-4">
++      <div class="card shadow-sm h-100" data-role="metric-overdue">
++        <div class="card-body">
++          <div class="text-secondary small mb-1">Просроченная отработка</div>
++          <div class="display-6" data-role="metric-overdue-value">{{ overdue_count }}</div>
++          <div class="text-secondary small">
++            писем со сроком раньше сегодня вне статусов «в задании»,
++            «зарегистрировано» и «архив»
++          </div>
++          <a class="small" href="{% url 'mail:inbox' %}?due=overdue">Открыть просроченные в реестре</a>
++        </div>
++      </div>
++    </div>
++  </div>
++
++  <div class="card shadow-sm">
++    <div class="card-header small text-secondary">
++      Просроченные письма (первые {{ overdue_emails|length }} из {{ overdue_count }})
++    </div>
++    <div class="card-body p-0">
++      <div class="table-responsive">
++        <table class="table table-sm mb-0" data-role="mail-overdue-table">
++          <thead>
++            <tr>
++              <th scope="col">Рег. №</th>
++              <th scope="col">Тема</th>
++              <th scope="col">Отправитель</th>
++              <th scope="col">Срок</th>
++              <th scope="col">Статус</th>
++              <th scope="col">Проект</th>
++              <th scope="col">Исполнитель</th>
++            </tr>
++          </thead>
++          <tbody>
++            {% for email in overdue_emails %}
++              <tr data-role="mail-overdue-row">
++                <td class="text-nowrap">
++                  <a href="{% url 'mail:email_card' email.pk %}">{{ email.registered_no }}</a>
++                </td>
++                <td>{{ email.subject|default:"(без темы)"|truncatechars:60 }}</td>
++                <td class="small">
++                  {{ email.sender_name|default:"—" }}
++                  {% if email.sender_email %}<div class="text-secondary">{{ email.sender_email }}</div>{% endif %}
++                </td>
++                <td class="text-nowrap small">{{ email.due_date|date:"d.m.Y" }}</td>
++                <td class="small">{{ email.get_status_display }}</td>
++                <td class="small">{{ email.project.code|default:"—" }}</td>
++                <td class="small">{{ email.assigned_to.username|default:"—" }}</td>
++              </tr>
++            {% empty %}
++              <tr>
++                <td colspan="7" class="text-center text-secondary py-4">
++                  Просроченных писем нет.
++                </td>
++              </tr>
++            {% endfor %}
++          </tbody>
++        </table>
++      </div>
++    </div>
++  </div>
++</div>
++{% endblock %}
+diff --git a/mail/templates/mail/email_card.html b/mail/templates/mail/email_card.html
+index fd00b4e..ba1e86a 100644
+--- a/mail/templates/mail/email_card.html
++++ b/mail/templates/mail/email_card.html
+@@ -1,11 +1,12 @@
+ {% extends 'storage/base.html' %}
+ {% comment %}
+-P-1: карточка письма — вложения, панель действий, индикатор
+-LLM-подсказки. P-3: конвертации «Создать задание» /
+-«Зарегистрировать документ» / «Перенаправить» — реальные формы
+-(право MAIL_PDO_ROLES); привязка проекта/исполнителя и «Спам» —
+-действия P-1. Данные LLM-подсказки (категория + уверенность)
+-придут в этапе P-5 — разметка индикатора уже есть.
++P-1: карточка письма — вложения, панель действий.
++P-3: конвертации «Создать задание» / «Зарегистрировать документ» /
++«Перенаправить» — реальные формы (право MAIL_PDO_ROLES).
++P-5: блок «Подсказка LLM» — предложенная категория из активного
++справочника EmailCategory (БД) + уверенность + кнопки «Подтвердить» и
++«Выбрать другую». Подтверждение пишет category_confirmed_by/at через
++set_email_category; модель категорию не применяет (правило 9, В12).
+ {% endcomment %}
+ {% block title %}Письмо {{ email.registered_no }} — Stream-CAD{% endblock %}
+ {% block content %}
+@@ -75,6 +76,12 @@ LLM-подсказки. P-3: конвертации «Создать задан
+             {{ email.received_at|date:"d.m.Y H:i" }}
+             <span class="text-secondary">· Ящик:</span>
+             {{ email.email_account.name }}
++            {% if email.is_control_set %}
++              <span class="badge text-bg-light border" data-role="mail-control-set"
++                    title="Синтетическое письмо контрольного набора P-5 (в метриках не участвует)">
++                Контрольный набор · gold: {{ email.control_gold_category }}
++              </span>
++            {% endif %}
+           </div>
+           <dl class="row mb-0 small">
+             <dt class="col-sm-3 text-secondary">Отправитель</dt>
+@@ -129,28 +136,98 @@ LLM-подсказки. P-3: конвертации «Создать задан
+     <div class="col-lg-4">
+       <div class="card shadow-sm mb-3" data-role="mail-llm-hint">
+         <div class="card-header small text-secondary">
+-          Подсказка LLM-сортировки <span class="badge text-bg-light border">P-5</span>
++          Подсказка LLM-сортировки
+         </div>
+         <div class="card-body small">
+-          {% if email.category and email.category_confidence %}
++          {% if email.suggested_category %}
+             <div class="mb-1">
+-              Категория: <strong>{{ email.category }}</strong>
+-              · уверенность: {{ email.category_confidence|floatformat:2 }}
++              Предложенная категория:
++              <strong data-role="mail-suggested-code">{{ email.suggested_category }}</strong>
++              {% if suggested_title %}<span class="text-secondary">— {{ suggested_title }}</span>{% endif %}
+             </div>
+-            <div class="progress mb-2" style="height: 6px;">
+-              <div class="progress-bar" style="width: {% widthratio email.category_confidence 1 100 %}%;"></div>
++            <div class="mb-2 text-secondary">
++              уверенность:
++              <span data-role="mail-suggested-confidence">{{ email.suggested_confidence|floatformat:2 }}</span>
++              {% if email.llm_run %}
++                · {{ email.llm_run.model }} · {{ email.llm_run.created_at|date:"d.m.Y H:i" }}
++                {% if email.llm_run.latency_ms %}· {{ email.llm_run.latency_ms }} мс{% endif %}
++              {% endif %}
+             </div>
+-            <div class="d-flex gap-2">
+-              <button type="button" class="btn btn-sm btn-success" disabled
+-                      title="Подтверждение категории — этап P-5">Принять</button>
+-              <button type="button" class="btn btn-sm btn-outline-secondary" disabled
+-                      title="Изменение категории — этап P-5">Изменить</button>
++            <div class="progress mb-2" style="height: 6px;">
++              <div class="progress-bar bg-info"
++                   style="width: {% widthratio email.suggested_confidence 1 100 %}%;"></div>
+             </div>
++
++            {% if email.category_confirmed_at %}
++              <div class="alert alert-success py-1 px-2 mb-2" data-role="mail-category-confirmed">
++                Категория подтверждена человеком{% if email.category_confirmed_by %}:
++                  {{ email.category_confirmed_by.get_full_name|default:email.category_confirmed_by.username }}{% endif %}
++                {% if email.category_confirmed_at %} · {{ email.category_confirmed_at|date:"d.m.Y H:i" }}{% endif %}
++                {% if email.category and email.category != email.suggested_category %}
++                  (выбрано: {{ email.category }}{% if confirmed_title %} — {{ confirmed_title }}{% endif %})
++                {% endif %}
++              </div>
++            {% elif can_change_category %}
++              <form method="post" action="{% url 'mail:email_category' email.pk %}"
++                    class="d-flex gap-2 mb-2" data-role="mail-confirm-hint">
++                {% csrf_token %}
++                <input type="hidden" name="category" value="{{ email.suggested_category }}">
++                <input type="hidden" name="category_confidence" value="{{ email.suggested_confidence|floatformat:2 }}">
++                <button type="submit" class="btn btn-sm btn-success" data-role="mail-confirm-category">
++                  <i class="bi bi-check2 me-1" aria-hidden="true"></i>Подтвердить
++                </button>
++              </form>
++              <details data-role="mail-choose-other">
++                <summary class="btn btn-sm btn-outline-secondary d-inline-block">Выбрать другую</summary>
++                <form method="post" action="{% url 'mail:email_category' email.pk %}" class="mt-2">
++                  {% csrf_token %}
++                  <select name="category" class="form-select form-select-sm mb-2" required
++                          aria-label="Категория из справочника">
++                    <option value="">— выберите из справочника —</option>
++                    {% for option in category_options %}
++                      <option value="{{ option.code }}"
++                              {% if email.category == option.code %}selected{% endif %}>
++                        {{ option.code }} — {{ option.title }}
++                      </option>
++                    {% endfor %}
++                  </select>
++                  <input name="category_confidence" type="number" min="0" max="1" step="0.01"
++                         class="form-control form-control-sm mb-2" placeholder="уверенность 0..1 (необязательно)">
++                  <button type="submit" class="btn btn-sm btn-primary w-100">Сохранить категорию</button>
++                </form>
++              </details>
++            {% endif %}
++
++            {% if email.suggested_category == 'SPAM' %}
++              <div class="alert alert-warning py-1 px-2 mt-2 mb-0" data-role="mail-spam-hint-note">
++                SPAM — только предложение: письмо скрывает человек кнопкой «Спам»
++                (решение модели не применяется, В12).
++              </div>
++            {% endif %}
+           {% else %}
+-            <span class="text-secondary">
+-              Данные подсказки появятся после включения LLM-сортировки (этап P-5,
+-              журнал вызовов Ф0–Ф2).
++            <span class="text-secondary" data-role="mail-no-hint">
++              Подсказки нет: модель не предложила категорию, уверенность ниже
++              0.6 или письмо ещё не классифицировано — категорию выбирает человек.
+             </span>
++            {% if email.llm_run %}
++              <div class="text-secondary mt-2" data-role="mail-last-run">
++                Последний вызов LLM: {{ email.llm_run.get_status_display|lower }}
++                · {{ email.llm_run.model }}
++                · {{ email.llm_run.created_at|date:"d.m.Y H:i" }}
++                {% if email.llm_run.prompt_version %}· промпт {{ email.llm_run.prompt_version }}{% endif %}
++              </div>
++            {% endif %}
++          {% endif %}
++
++          {% if can_change_category %}
++            <form method="post" action="{% url 'mail:email_classify' email.pk %}" class="mt-2">
++              {% csrf_token %}
++              <button type="submit" class="btn btn-sm btn-outline-secondary"
++                      data-role="mail-classify-request"
++                      title="Поставить письмо в очередь LLM-сортировки (без вызова модели в запросе)">
++                <i class="bi bi-stars me-1" aria-hidden="true"></i>Запросить подсказку LLM
++              </button>
++            </form>
+           {% endif %}
+         </div>
+       </div>
+@@ -163,10 +240,14 @@ LLM-подсказки. P-3: конвертации «Создать задан
+               {% csrf_token %}
+               <div class="row g-2">
+                 <div class="col-7">
+-                  <select name="category" class="form-select form-select-sm" required>
++                  <select name="category" class="form-select form-select-sm" required
++                          aria-label="Категория из справочника">
+                     <option value="">— выберите —</option>
+-                    {% for code in category_choices %}
+-                      <option value="{{ code }}" {% if email.category == code %}selected{% endif %}>{{ code }}</option>
++                    {% for option in category_options %}
++                      <option value="{{ option.code }}"
++                              {% if email.category == option.code %}selected{% endif %}>
++                        {{ option.code }} — {{ option.title }}
++                      </option>
+                     {% endfor %}
+                   </select>
+                 </div>
+diff --git a/mail/templates/mail/inbox.html b/mail/templates/mail/inbox.html
+index 8135c14..466ca40 100644
+--- a/mail/templates/mail/inbox.html
++++ b/mail/templates/mail/inbox.html
+@@ -3,6 +3,8 @@
+ P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр входящих
+ писем с фильтрами. HTMX: форма фильтров перегружает только список
+ (#mail-list), рендер — mail/_inbox_table.html.
++P-5: ссылки на дашборд ПДО и очередь «Подтвердить» (бейдж-счётчик —
++контекст-процессор mail.context_processors.mail_menu).
+ {% endcomment %}
+ {% block title %}Почта — Stream-CAD{% endblock %}
+ {% block content %}
+@@ -11,10 +13,22 @@ P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр 
+     <div>
+       <h1 class="h4 mb-1">Почта</h1>
+       <div class="text-secondary small">
+-        Реестр внешней корреспонденции (К10). LLM-сортировка — этап P-5.
++        Реестр внешней корреспонденции (К10). Подсказка LLM-сортировки
++        применяется только после подтверждения человеком.
+       </div>
+     </div>
+     <div class="ms-auto d-flex gap-2 flex-wrap">
++      {% if can_view_pdo_dashboard %}
++        <a class="btn btn-sm btn-outline-secondary" data-role="mail-dashboard-link"
++           href="{% url 'mail:dashboard' %}">
++          <i class="bi bi-speedometer2 me-1" aria-hidden="true"></i>Дашборд ПДО
++        </a>
++      {% endif %}
++      <a class="btn btn-sm btn-outline-warning" data-role="mail-pending-link"
++         href="{% url 'mail:inbox' %}?pending=1"
++         title="Письма с подсказкой LLM без подтверждения категории человеком">
++        <i class="bi bi-patch-check me-1" aria-hidden="true"></i>Подтвердить{% if mail_pending_count %} ({{ mail_pending_count }}){% endif %}
++      </a>
+       {% if can_fetch_mail %}
+         <form method="post" action="{% url 'mail:fetch_now' %}" data-role="mail-fetch-now">
+           {% csrf_token %}
+@@ -76,7 +90,11 @@ P-1 (MASTER_SPEC_3_0.md, P1): страница «Почта» — реестр 
+       {{ filter.form.due }}
+     </div>
+     <div class="col-6 col-md-2">
+-      <button type="reset" class="btn btn-sm btn-outline-secondary w-100"
++      <label class="form-label small mb-1" for="mailPendingFilter">Подтверждение</label>
++      {{ filter.form.pending }}
++    </div>
++    <div class="col-12 text-end">
++      <button type="reset" class="btn btn-sm btn-outline-secondary"
+               onclick="window.location='{% url 'mail:inbox' %}'">Сбросить</button>
+     </div>
+   </form>
+diff --git a/mail/tests/providers.py b/mail/tests/providers.py
+new file mode 100644
+index 0000000..72c337d
+--- /dev/null
++++ b/mail/tests/providers.py
+@@ -0,0 +1,48 @@
++"""Тестовые LLM-провайдеры почтового контура (P-5).
++
++ScriptedProvider — детерминированные ответы без сети: JSON-строки,
++dict, «сырой» текст или исключения. Используется тестами
++классификации/очереди/дашборда; боевой путь — локальный адаптер
++(mail.adapters.classify_llm), fake для команд — mail.adapters.fake_classify.
++"""
++
++from __future__ import annotations
++
++import json
++
++from ai_checks.ports.llm import LLMResponse
++
++
++class ScriptedProvider:
++    """Провайдер с заранее заданными ответами (без сети)."""
++
++    name = 'scripted'
++    model = 'scripted-1'
++
++    def __init__(self, payloads: list, latency_ms: int = 7):
++        self.payloads = list(payloads)
++        self.latency_ms = latency_ms
++        self.calls: list[dict] = []
++
++    def complete(self, messages, *, model=None, json_mode=False):
++        self.calls.append({
++            'messages': messages,
++            'model': model,
++            'json_mode': json_mode,
++        })
++        payload = self.payloads.pop(0) if self.payloads else {
++            'category': None, 'confidence': 0.0,
++        }
++        if isinstance(payload, Exception):
++            raise payload
++        text = (
++            payload if isinstance(payload, str)
++            else json.dumps(payload, ensure_ascii=False)
++        )
++        return LLMResponse(
++            text=text,
++            model=self.model,
++            prompt_tokens=10,
++            completion_tokens=5,
++            latency_ms=self.latency_ms,
++        )
+diff --git a/mail/tests/test_classification.py b/mail/tests/test_classification.py
+new file mode 100644
+index 0000000..5791e7f
+--- /dev/null
++++ b/mail/tests/test_classification.py
+@@ -0,0 +1,303 @@
++"""P-5: LLM-сортировка письма — подсказка, журнал, очередь (Спека P5).
++
++Проверяется:
++- подсказка сохраняется отдельно от итоговой категории (модель не
++  применяет решение сама — правило 9, В12);
++- журнал LLMCallLog: purpose=mail_classify, версия промпта
++  mail_classify_v1, только метаданные (без тела письма и raw-вывода);
++- неизвестный код / низкая уверенность / невалидный JSON / сбой модели —
++  письмо без подсказки, обработка не падает;
++- SPAM — только предложение, применяет человек;
++- промпт строится по активному справочнику EmailCategory из БД;
++- очередь: конвейер сбора только помечает письмо, LLM в цикле сбора не
++  вызывается; разбор очереди — отдельный процесс/задача.
++"""
++
++from __future__ import annotations
++
++from unittest import mock
++
++from django.test import override_settings
++
++from ai_checks.domain.models import LLMCallLog
++from mail.adapters.null_transport import NullTransport
++from mail.domain.classify import (
++    MAIL_CLASSIFY_MIN_CONFIDENCE,
++    MAIL_CLASSIFY_PROMPT_VERSION,
++    classify_email,
++    parse_mail_classify_output,
++    process_classification_queue,
++    schedule_email_classify,
++)
++from mail.domain.models import EmailCategory, IncomingEmail
++from mail.domain.services import (
++    active_category_codes,
++    fetch_new_emails,
++    set_email_category,
++)
++from mail.tasks import classify_queued_emails
++from mail.tests.base import MailTestBase
++from mail.tests.providers import ScriptedProvider
++
++
++class ClassificationServiceTests(MailTestBase):
++    """Подсказка, журнал и устойчивость к «плохим» ответам модели."""
++
++    def test_hint_saved_without_applying_category(self):
++        email, _ = self._create_email('mid-p5-hint@example.ru')
++        provider = ScriptedProvider([
++            {'category': 'IRD_REQUEST', 'confidence': 0.82},
++        ])
++        outcome = classify_email(email.pk, provider=provider)
++        self.assertEqual(outcome.status, 'hinted')
++        self.assertEqual(outcome.category, 'IRD_REQUEST')
++        email.refresh_from_db()
++        # Подсказка — отдельное поле: категория и статус письма не тронуты.
++        self.assertEqual(email.suggested_category, 'IRD_REQUEST')
++        self.assertAlmostEqual(email.suggested_confidence, 0.82)
++        self.assertIsNotNone(email.suggested_at)
++        self.assertIsNone(email.category)
++        self.assertEqual(email.status, IncomingEmail.Status.NEW)
++        # Журнал LLM: purpose/версия промпта/метаданные, ссылка из письма.
++        self.assertIsNotNone(email.llm_run_id)
++        run = email.llm_run
++        self.assertEqual(run.purpose, LLMCallLog.Purpose.MAIL_CLASSIFY)
++        self.assertEqual(run.prompt_version, 'mail_classify_v1')
++        self.assertEqual(run.provider, 'scripted')
++        self.assertEqual(run.model, 'scripted-1')
++        self.assertEqual(run.latency_ms, 7)
++        self.assertEqual(run.prompt_tokens, 10)
++        self.assertEqual(run.completion_tokens, 5)
++        self.assertEqual(run.status, LLMCallLog.Status.OK)
++        # Запрос — в JSON-режиме (структурированный вывод, Спека P5).
++        self.assertTrue(provider.calls[0]['json_mode'])
++
++    def test_prompt_uses_active_categories_from_db(self):
++        email, _ = self._create_email('mid-p5-prompt@example.ru')
++        provider = ScriptedProvider([{'category': 'INFO', 'confidence': 0.9}])
++        classify_email(email.pk, provider=provider)
++        system = provider.calls[0]['messages'][0]['content']
++        for code in active_category_codes():
++            self.assertIn(code, system)
++        self.assertEqual(MAIL_CLASSIFY_PROMPT_VERSION, 'mail_classify_v1')
++        # Правила Спеки P5: «сомнение — без подсказки», «SPAM — только
++        # предложение» заданы в системном промпте явно.
++        self.assertIn('без подсказки', system)
++        self.assertIn('SPAM — только предложение', system)
++        # Справочник читается из БД: отключённая категория из промпта
++        # уходит без релиза (ТЗ 5.2/8.3).
++        EmailCategory.objects.filter(code='CONTRACT').update(is_active=False)
++        email2, _ = self._create_email('mid-p5-prompt2@example.ru')
++        provider2 = ScriptedProvider([{'category': 'INFO', 'confidence': 0.9}])
++        classify_email(email2.pk, provider=provider2)
++        system2 = provider2.calls[0]['messages'][0]['content']
++        self.assertNotIn('CONTRACT', system2)
++        self.assertIn('INFO', system2)
++
++    def test_unknown_code_leaves_no_hint(self):
++        email, _ = self._create_email('mid-p5-unknown@example.ru')
++        provider = ScriptedProvider([
++            {'category': 'NO_SUCH_CODE', 'confidence': 0.95},
++        ])
++        outcome = classify_email(email.pk, provider=provider)
++        self.assertEqual(outcome.status, 'unknown_code')
++        self.assertIsNone(outcome.category)
++        email.refresh_from_db()
++        self.assertIsNone(email.suggested_category)
++        self.assertIsNone(email.category)
++        self.assertEqual(email.status, IncomingEmail.Status.NEW)
++        # Вызов всё равно в журнале (метаданные), письмо не упало.
++        self.assertEqual(
++            LLMCallLog.objects.filter(purpose='mail_classify').count(), 1,
++        )
++
++    def test_low_confidence_leaves_no_hint(self):
++        email, _ = self._create_email('mid-p5-low@example.ru')
++        provider = ScriptedProvider([
++            {'category': 'INFO', 'confidence': MAIL_CLASSIFY_MIN_CONFIDENCE - 0.1},
++        ])
++        outcome = classify_email(email.pk, provider=provider)
++        self.assertEqual(outcome.status, 'low_confidence')
++        email.refresh_from_db()
++        self.assertIsNone(email.suggested_category)
++        self.assertIsNone(email.suggested_at)
++
++    def test_invalid_json_leaves_no_hint(self):
++        email, _ = self._create_email('mid-p5-json@example.ru')
++        provider = ScriptedProvider(['Не могу ответить — нет данных'])
++        outcome = classify_email(email.pk, provider=provider)
++        self.assertEqual(outcome.status, 'no_category')
++        email.refresh_from_db()
++        self.assertIsNone(email.suggested_category)
++        self.assertEqual(email.status, IncomingEmail.Status.NEW)
++
++    def test_json_in_markdown_fence_is_parsed(self):
++        parsed = parse_mail_classify_output(
++            '```json\n{"category": " spam ", "confidence": "0,77"}\n```',
++        )
++        self.assertEqual(parsed['category'], 'SPAM')
++        self.assertAlmostEqual(parsed['confidence'], 0.77)
++
++    def test_spam_hint_is_only_suggestion(self):
++        """В12: подсказка SPAM не скрывает письмо; применяет человек."""
++        email, _ = self._create_email('mid-p5-spam@example.ru')
++        provider = ScriptedProvider([{'category': 'SPAM', 'confidence': 0.97}])
++        outcome = classify_email(email.pk, provider=provider)
++        self.assertEqual(outcome.status, 'hinted')
++        email.refresh_from_db()
++        self.assertEqual(email.suggested_category, 'SPAM')
++        self.assertIsNone(email.category)
++        self.assertEqual(email.status, IncomingEmail.Status.NEW)
++        # Человек подтверждает SPAM — только теперь письмо скрывается.
++        set_email_category(self.pdo, email.pk, 'SPAM')
++        email.refresh_from_db()
++        self.assertEqual(email.status, IncomingEmail.Status.SPAM)
++        self.assertEqual(email.category, 'SPAM')
++        self.assertEqual(email.category_confirmed_by, self.pdo)
++
++    def test_provider_error_is_journaled_and_email_kept(self):
++        email, _ = self._create_email('mid-p5-error@example.ru')
++        provider = ScriptedProvider([RuntimeError('local model down')])
++        outcome = classify_email(email.pk, provider=provider)
++        self.assertEqual(outcome.status, 'error')
++        email.refresh_from_db()
++        self.assertIsNone(email.suggested_category)
++        self.assertIsNotNone(email.llm_run_id)
++        run = email.llm_run
++        self.assertEqual(run.status, LLMCallLog.Status.ERROR)
++        self.assertIn('RuntimeError', run.error_message)
++        self.assertEqual(run.purpose, LLMCallLog.Purpose.MAIL_CLASSIFY)
++
++    def test_no_provider_configured_keeps_email_untouched(self):
++        email, _ = self._create_email('mid-p5-noprovider@example.ru')
++        with override_settings(MAIL_CLASSIFY_LLM_BASE_URL=''):
++            outcome = classify_email(email.pk)
++        self.assertEqual(outcome.status, 'no_provider')
++        email.refresh_from_db()
++        self.assertIsNone(email.suggested_category)
++        self.assertEqual(
++            LLMCallLog.objects.filter(purpose='mail_classify').count(), 0,
++        )
++
++    def test_journal_has_no_mail_body_or_raw_output(self):
++        email, _ = self._create_email(
++            'mid-p5-private@example.ru',
++            body_text='Секретное тело письма заказчика',
++        )
++        provider = ScriptedProvider([
++            {'category': 'TASK_REQUEST', 'confidence': 0.9},
++        ])
++        classify_email(email.pk, provider=provider)
++        run = LLMCallLog.objects.get(purpose='mail_classify')
++        stored = ' '.join(
++            str(value) for value in run.__dict__.values() if value is not None
++        )
++        self.assertNotIn('Секретное тело письма', stored)
++        raw_fields = [
++            field.name
++            for field in LLMCallLog._meta.get_fields()
++            if 'raw' in field.name.lower() or 'response' in field.name.lower()
++        ]
++        self.assertEqual(raw_fields, [])
++
++
++class ClassificationQueueTests(MailTestBase):
++    """Очередь: конвейер сбора только ставит письмо, LLM — не в сборе."""
++
++    def test_schedule_sets_flag_and_does_not_call_llm(self):
++        email, _ = self._create_email('mid-p5-queue@example.ru')
++        with mock.patch(
++            'mail.domain.classify.classify_email',
++            side_effect=AssertionError('LLM вызвана синхронно в постановке'),
++        ):
++            self.assertTrue(schedule_email_classify(email.pk))
++        email.refresh_from_db()
++        self.assertIsNotNone(email.classification_queued_at)
++        first_queued_at = email.classification_queued_at
++        # Идемпотентно: повторная постановка не переписывает отметку.
++        self.assertTrue(schedule_email_classify(email.pk))
++        email.refresh_from_db()
++        self.assertEqual(email.classification_queued_at, first_queued_at)
++
++    def test_fetch_cycle_queues_new_emails_without_llm(self):
++        raws = [
++            self._raw('mid-p5-fetch-1@example.ru'),
++            self._raw('mid-p5-fetch-2@example.ru'),
++        ]
++        with mock.patch(
++            'mail.domain.classify.classify_email',
++            side_effect=AssertionError('LLM вызвана в цикле сбора'),
++        ):
++            report = fetch_new_emails(
++                self.account.pk, transport=NullTransport(inbox=raws),
++            )
++        self.assertEqual(report['created'], 2)
++        self.assertEqual(report['queued'], 2)
++        queued = IncomingEmail.objects.filter(
++            email_account=self.account,
++            classification_queued_at__isnull=False,
++        )
++        self.assertEqual(queued.count(), 2)
++        # Подсказок нет: разбор очереди — не в цикле сбора.
++        self.assertFalse(queued.exclude(suggested_category__isnull=True).exists())
++
++    def test_process_queue_classifies_and_clears_flag(self):
++        email, _ = self._create_email('mid-p5-proc@example.ru')
++        schedule_email_classify(email.pk)
++        provider = ScriptedProvider([
++            {'category': 'DOC_DELIVERY', 'confidence': 0.88},
++        ])
++        counts = process_classification_queue(provider=provider)
++        self.assertEqual(counts['processed'], 1)
++        self.assertEqual(counts['hinted'], 1)
++        self.assertEqual(counts['remaining'], 0)
++        email.refresh_from_db()
++        self.assertEqual(email.suggested_category, 'DOC_DELIVERY')
++        self.assertIsNone(email.classification_queued_at)
++
++    def test_queue_accumulates_when_model_not_configured(self):
++        email, _ = self._create_email('mid-p5-accum@example.ru')
++        schedule_email_classify(email.pk)
++        with override_settings(MAIL_CLASSIFY_LLM_BASE_URL=''):
++            counts = process_classification_queue()
++        self.assertEqual(counts['processed'], 1)
++        self.assertEqual(counts['skipped'], 1)
++        self.assertEqual(counts['remaining'], 1)
++        email.refresh_from_db()
++        self.assertIsNotNone(email.classification_queued_at)
++        self.assertIsNone(email.suggested_category)
++
++    def test_queue_keeps_message_on_provider_error(self):
++        email, _ = self._create_email('mid-p5-errqueue@example.ru')
++        schedule_email_classify(email.pk)
++        counts = process_classification_queue(
++            provider=ScriptedProvider([RuntimeError('down')]),
++        )
++        self.assertEqual(counts['errors'], 1)
++        self.assertEqual(counts['remaining'], 1)
++        email.refresh_from_db()
++        self.assertIsNotNone(email.classification_queued_at)
++
++    def test_queue_respects_time_budget(self):
++        """Тик ограничен бюджетом времени (модель может отвечать до 30 с)."""
++        emails = [
++            self._create_email(f'mid-p5-budget-{index}@example.ru')[0]
++            for index in range(3)
++        ]
++        for email in emails:
++            schedule_email_classify(email.pk)
++        counts = process_classification_queue(
++            provider=ScriptedProvider([]), time_budget=0,
++        )
++        self.assertEqual(counts['processed'], 0)
++        self.assertEqual(counts['remaining'], 3)
++
++    def test_beat_task_processes_queue(self):
++        email, _ = self._create_email('mid-p5-beat@example.ru')
++        schedule_email_classify(email.pk)
++        with override_settings(MAIL_CLASSIFY_LLM_BASE_URL=''):
++            result = classify_queued_emails()
++        self.assertEqual(result['processed'], 1)
++        self.assertEqual(result['remaining'], 1)
++        email.refresh_from_db()
++        self.assertIsNotNone(email.classification_queued_at)
+diff --git a/mail/tests/test_control_set.py b/mail/tests/test_control_set.py
+new file mode 100644
+index 0000000..0b28503
+--- /dev/null
++++ b/mail/tests/test_control_set.py
+@@ -0,0 +1,213 @@
++"""P-5: контрольный набор 200 писем — генерация и прогон accuracy.
++
++Проверяется:
++- generate_mail_control_set создаёт 200 писем через сервисы реестра,
++  с золотой разметкой по 7 категориям, идемпотентно, с --reset;
++- письма набора не входят в очередь «Подтвердить» и метрики дашборда;
++- run_mail_control_set печатает accuracy по категориям и confusion;
++- без настроенного локального провайдера и без --fake — CommandError
++  (внешняя модель для сортировки не используется).
++"""
++
++from __future__ import annotations
++
++from collections import Counter
++from io import StringIO
++
++from django.core.management import call_command
++from django.core.management.base import CommandError
++from django.test import override_settings
++
++from mail.domain.control_set import (
++    CONTROL_ACCOUNT_HOST,
++    CONTROL_SET_CATEGORY_ORDER,
++    generate_control_set,
++    run_control_set,
++)
++from mail.adapters.fake_classify import FakeMailClassifyProvider
++from mail.domain.models import EmailAccount, IncomingEmail
++from mail.domain.services import (
++    mail_dashboard_metrics,
++    pending_confirmation_count,
++)
++from mail.tests.base import MailTestBase
++
++
++class ControlSetGenerationTests(MailTestBase):
++    def test_generate_200_set_and_idempotent(self):
++        out = StringIO()
++        call_command(
++            'generate_mail_control_set',
++            '--company-id', str(self.company.pk),
++            '--count', '200',
++            stdout=out,
++        )
++        emails = IncomingEmail.objects.filter(
++            company=self.company, is_control_set=True,
++        )
++        self.assertEqual(emails.count(), 200)
++        self.assertEqual(
++            set(emails.values_list('control_gold_category', flat=True)),
++            set(CONTROL_SET_CATEGORY_ORDER),
++        )
++        counts = Counter(
++            emails.values_list('control_gold_category', flat=True),
++        )
++        self.assertEqual(sum(counts.values()), 200)
++        # 200 = 7×28 + 4: четыре категории по 29, три по 28.
++        self.assertEqual(sorted(counts.values()), [28, 28, 28, 29, 29, 29, 29])
++        # Рег. № «П-YY-N» выдал сервис реестра (не IMAP).
++        self.assertTrue(all(email.registered_no for email in emails))
++        account = EmailAccount.objects.get(
++            company=self.company, host=CONTROL_ACCOUNT_HOST,
++        )
++        self.assertFalse(account.active)
++        self.assertIn('создано 200', out.getvalue())
++
++        # Повторный вызов — без дублей (message_id детерминированы).
++        out2 = StringIO()
++        call_command(
++            'generate_mail_control_set',
++            '--company-id', str(self.company.pk),
++            stdout=out2,
++        )
++        self.assertEqual(
++            IncomingEmail.objects.filter(
++                company=self.company, is_control_set=True,
++            ).count(),
++            200,
++        )
++        self.assertIn('создано 0', out2.getvalue())
++        self.assertIn('уже было 200', out2.getvalue())
++
++    def test_generate_reset_recreates_set(self):
++        generate_control_set(self.company, 7)
++        out = StringIO()
++        call_command(
++            'generate_mail_control_set',
++            '--company-id', str(self.company.pk),
++            '--count', '7',
++            '--reset',
++            stdout=out,
++        )
++        self.assertIn('удалено 7', out.getvalue())
++        self.assertEqual(
++            IncomingEmail.objects.filter(
++                company=self.company, is_control_set=True,
++            ).count(),
++            7,
++        )
++
++    def test_generate_requires_company_when_several(self):
++        with self.assertRaises(CommandError):
++            call_command('generate_mail_control_set', stdout=StringIO())
++
++    def test_control_emails_not_in_queue_or_metrics(self):
++        generate_control_set(self.company, 7)
++        run_control_set(self.company, FakeMailClassifyProvider())
++        self.assertEqual(pending_confirmation_count(self.company), 0)
++        metrics = mail_dashboard_metrics(self.company, 7)
++        self.assertEqual(metrics['volume'], 0)
++        self.assertEqual(metrics['manual_total'], 0)
++        self.assertEqual(metrics['overdue_count'], 0)
++        # Подсказки сохранены в suggested_category, категория/статус — нет.
++        for email in IncomingEmail.objects.filter(
++            company=self.company, is_control_set=True,
++        ):
++            self.assertIsNotNone(email.suggested_category)
++            self.assertIsNone(email.category)
++            self.assertEqual(email.status, IncomingEmail.Status.NEW)
++
++
++class ControlSetRunTests(MailTestBase):
++    def setUp(self):
++        super().setUp()
++        generate_control_set(self.company, 21)
++
++    def test_run_prints_accuracy_and_confusion(self):
++        out = StringIO()
++        call_command(
++            'run_mail_control_set',
++            '--company-id', str(self.company.pk),
++            '--fake',
++            stdout=out,
++        )
++        text = out.getvalue()
++        self.assertIn('Точность (accuracy)', text)
++        self.assertIn('планка ≥ 85%', text)
++        self.assertIn('По категориям:', text)
++        self.assertIn('Ошибки (confusion):', text)
++        for code in CONTROL_SET_CATEGORY_ORDER:
++            self.assertIn(f'{code}: ', text)
++        self.assertIn('Провайдер: fake', text)
++        # Fake-провайдер согласован с шаблонами набора: 21/21.
++        self.assertIn('100.0%', text)
++        self.assertIn('достигнута', text)
++
++    def test_run_accuracy_by_category(self):
++        report = run_control_set(
++            self.company, FakeMailClassifyProvider(),
++        )
++        self.assertEqual(report['total'], 21)
++        self.assertGreaterEqual(report['accuracy'], 0.85)
++        for code in CONTROL_SET_CATEGORY_ORDER:
++            bucket = report['per_category'][code]
++            self.assertEqual(bucket['total'], 3, code)
++            self.assertEqual(bucket['correct'], 3, code)
++        self.assertEqual(report['confusion'], {})
++
++    def test_full_200_set_accuracy_meets_target(self):
++        """Критерий P5: accuracy ≥ 85 % на контрольном наборе 200 писем.
++
++        Прогон fake-провайдером — проверка конвейера «набор → подсказка →
++        accuracy», а не оценка качества модели: настоящий прогон
++        выполняет владелец на локальном провайдере.
++        """
++        generate_control_set(self.company, 200)
++        report = run_control_set(self.company, FakeMailClassifyProvider())
++        self.assertEqual(report['total'], 200)
++        self.assertEqual(
++            IncomingEmail.objects.filter(
++                company=self.company, is_control_set=True,
++            ).count(),
++            200,
++        )
++        # Fake согласован с шаблонами набора: все 200 — верно.
++        self.assertEqual(report['accuracy'], 1.0)
++        self.assertGreaterEqual(report['accuracy'], report['target'])
++        for code in CONTROL_SET_CATEGORY_ORDER:
++            bucket = report['per_category'][code]
++            self.assertEqual(bucket['correct'], bucket['total'], code)
++
++    def test_run_limit(self):
++        out = StringIO()
++        call_command(
++            'run_mail_control_set',
++            '--company-id', str(self.company.pk),
++            '--limit', '7',
++            '--fake',
++            stdout=out,
++        )
++        self.assertIn('писем 7', out.getvalue())
++
++    def test_run_without_local_provider_raises(self):
++        with override_settings(MAIL_CLASSIFY_LLM_BASE_URL=''):
++            with self.assertRaises(CommandError) as context:
++                call_command(
++                    'run_mail_control_set',
++                    '--company-id', str(self.company.pk),
++                    stdout=StringIO(),
++                )
++        self.assertIn('--fake', str(context.exception))
++
++    def test_run_empty_set_raises(self):
++        IncomingEmail.objects.filter(
++            company=self.company, is_control_set=True,
++        ).delete()
++        with self.assertRaises(CommandError):
++            call_command(
++                'run_mail_control_set',
++                '--company-id', str(self.company.pk),
++                '--fake',
++                stdout=StringIO(),
++            )
+diff --git a/mail/tests/test_pdo_dashboard.py b/mail/tests/test_pdo_dashboard.py
+new file mode 100644
+index 0000000..6da531c
+--- /dev/null
++++ b/mail/tests/test_pdo_dashboard.py
+@@ -0,0 +1,209 @@
++"""P-5: дашборд ПДО — три метрики, периоды, права, компания.
++
++Проверяется:
++- метрики: объём входящей за период, доля писем без ручной правки
++  категории (планка ≥ 70 % — ориентир), просроченная отработка
++  (due_date < сегодня вне in_task/registered/archived);
++- селектор периода 7/30 дней;
++- права: pdo/gip/manager/admin — да, developer/viewer/customer — нет;
++- разграничение по компании;
++- контрольный набор писем в метрики не входит.
++"""
++
++from __future__ import annotations
++
++from datetime import timedelta
++
++from django.urls import reverse
++from django.utils import timezone
++
++from mail.domain.classify import classify_email
++from mail.domain.control_set import generate_control_set, run_control_set
++from mail.adapters.fake_classify import FakeMailClassifyProvider
++from mail.domain.models import IncomingEmail
++from mail.domain.services import (
++    MAIL_DASHBOARD_PERIODS,
++    can_view_pdo_dashboard,
++    mail_dashboard_metrics,
++    pending_confirmation_count,
++    set_email_category,
++)
++from mail.tests.base import MailTestBase
++from mail.tests.providers import ScriptedProvider
++
++
++class DashboardBase(MailTestBase):
++    def setUp(self):
++        super().setUp()
++        self.today = timezone.localdate()
++        self.overdue = self._email(
++            'mid-dash-overdue@example.ru',
++            days_ago=1,
++            due=self.today - timedelta(days=2),
++        )
++        # Подсказка совпала с решением человека — «без ручной правки».
++        self.same = self._email(
++            'mid-dash-same@example.ru', hint='INFO', category='INFO',
++        )
++        # Человек выбрал другую категорию — ручная правка.
++        self.changed = self._email(
++            'mid-dash-changed@example.ru', hint='INFO', category='CONTRACT',
++        )
++        # Без подсказки, категория выбрана вручную — ручная правка.
++        self.manual = self._email(
++            'mid-dash-manual@example.ru', category='CONTRACT',
++        )
++        # Просрочено, но уже «в задании» — в просрочку не входит.
++        self.in_task = self._email(
++            'mid-dash-intask@example.ru',
++            due=self.today - timedelta(days=5),
++        )
++        IncomingEmail.objects.filter(pk=self.in_task.pk).update(
++            status=IncomingEmail.Status.IN_TASK,
++        )
++
++    def _email(
++        self,
++        message_id: str,
++        *,
++        days_ago: int = 0,
++        due=None,
++        hint: str | None = None,
++        category: str | None = None,
++    ):
++        email, _ = self._create_email(message_id)
++        updates = {}
++        if days_ago:
++            updates['received_at'] = timezone.now() - timedelta(days=days_ago)
++        if due is not None:
++            updates['due_date'] = due
++        if updates:
++            IncomingEmail.objects.filter(pk=email.pk).update(**updates)
++        if hint:
++            classify_email(
++                email.pk,
++                provider=ScriptedProvider([{
++                    'category': hint, 'confidence': 0.9,
++                }]),
++            )
++        if category:
++            set_email_category(self.pdo, email.pk, category)
++        email.refresh_from_db()
++        return email
++
++
++class DashboardMetricsTests(DashboardBase):
++    """Три метрики на уровне сервиса (без HTTP)."""
++
++    def test_volume_manual_share_and_overdue(self):
++        metrics = mail_dashboard_metrics(self.company, 7)
++        self.assertEqual(metrics['days'], 7)
++        self.assertEqual(metrics['volume'], 5)
++        self.assertEqual(metrics['manual_total'], 3)
++        self.assertEqual(metrics['manual_without'], 1)
++        self.assertEqual(metrics['manual_count'], 2)
++        self.assertAlmostEqual(metrics['manual_share'], 1 / 3)
++        self.assertFalse(metrics['manual_share_met'])
++        self.assertEqual(metrics['overdue_count'], 1)
++        self.assertEqual(
++            [email.pk for email in metrics['overdue_emails']],
++            [self.overdue.pk],
++        )
++
++    def test_manual_share_target_met(self):
++        """Планка ≥ 70 %: 7 из 9 подтверждены как предложено моделью."""
++        for index in range(6):
++            self._email(
++                f'mid-dash-good-{index}@example.ru',
++                hint='INFO',
++                category='INFO',
++            )
++        metrics = mail_dashboard_metrics(self.company, 7)
++        self.assertEqual(metrics['manual_total'], 9)
++        self.assertEqual(metrics['manual_without'], 7)
++        self.assertAlmostEqual(metrics['manual_share'], 7 / 9)
++        self.assertTrue(metrics['manual_share_met'])
++
++    def test_period_bounds_7_and_30_days(self):
++        self._email('mid-dash-old@example.ru', days_ago=20)
++        seven = mail_dashboard_metrics(self.company, 7)
++        thirty = mail_dashboard_metrics(self.company, 30)
++        self.assertEqual(seven['volume'], 5)
++        self.assertEqual(thirty['volume'], 6)
++        self.assertEqual(seven['periods'], MAIL_DASHBOARD_PERIODS)
++
++    def test_metrics_scoped_to_company(self):
++        from mail.domain.services import create_incoming_email
++
++        create_incoming_email(
++            self.other_account,
++            self._raw('mid-dash-other@example.ru', subject='Чужое письмо'),
++        )
++        metrics = mail_dashboard_metrics(self.company, 7)
++        self.assertEqual(metrics['volume'], 5)
++        other = mail_dashboard_metrics(self.other_company, 7)
++        self.assertEqual(other['volume'], 1)
++
++    def test_control_set_excluded_from_metrics(self):
++        generate_control_set(self.company, 7)
++        run_control_set(self.company, FakeMailClassifyProvider())
++        metrics = mail_dashboard_metrics(self.company, 7)
++        self.assertEqual(metrics['volume'], 5)
++        self.assertEqual(metrics['manual_total'], 3)
++        self.assertEqual(metrics['overdue_count'], 1)
++        self.assertEqual(pending_confirmation_count(self.company), 0)
++
++
++class DashboardViewTests(DashboardBase):
++    """HTTP: селектор периода, права ролей, разграничение по компании."""
++
++    def test_dashboard_renders_three_metrics(self):
++        self.client.force_login(self.pdo)
++        response = self.client.get(reverse('mail:dashboard'))
++        self.assertEqual(response.status_code, 200)
++        self.assertTemplateUsed(response, 'mail/dashboard.html')
++        self.assertEqual(response.context['volume'], 5)
++        self.assertEqual(response.context['overdue_count'], 1)
++        self.assertAlmostEqual(response.context['manual_share'], 1 / 3)
++        content = response.content.decode()
++        for marker in (
++            'metric-volume', 'metric-manual-share', 'metric-overdue',
++            'mail-dashboard-period',
++        ):
++            self.assertIn(marker, content)
++
++    def test_period_selector_switches_metrics(self):
++        self._email('mid-dash-old@example.ru', days_ago=20)
++        self.client.force_login(self.gip)
++        seven = self.client.get(reverse('mail:dashboard'), {'period': '7'})
++        thirty = self.client.get(reverse('mail:dashboard'), {'period': '30'})
++        self.assertEqual(seven.context['days'], 7)
++        self.assertEqual(seven.context['volume'], 5)
++        self.assertEqual(thirty.context['days'], 30)
++        self.assertEqual(thirty.context['volume'], 6)
++        # Некорректный период — значения по умолчанию (7 дней), без 500.
++        broken = self.client.get(reverse('mail:dashboard'), {'period': 'vse'})
++        self.assertEqual(broken.status_code, 200)
++        self.assertEqual(broken.context['days'], 7)
++
++    def test_dashboard_rights(self):
++        for user in (self.pdo, self.gip, self.manager, self.admin_user):
++            self.assertTrue(can_view_pdo_dashboard(user), user.username)
++            self.client.force_login(user)
++            response = self.client.get(reverse('mail:dashboard'))
++            self.assertEqual(response.status_code, 200, user.username)
++
++    def test_dashboard_forbidden_for_other_roles(self):
++        for user in (self.developer, self.viewer, self.customer):
++            self.assertFalse(can_view_pdo_dashboard(user), user.username)
++            self.client.force_login(user)
++            response = self.client.get(reverse('mail:dashboard'))
++            self.assertEqual(response.status_code, 403, user.username)
++
++    def test_dashboard_link_visible_only_for_operational_roles(self):
++        self.client.force_login(self.pdo)
++        content = self.client.get(reverse('mail:inbox')).content.decode()
++        self.assertIn('mail-dashboard-link', content)
++        self.client.force_login(self.developer)
++        content = self.client.get(reverse('mail:inbox')).content.decode()
++        self.assertNotIn('mail-dashboard-link', content)
+diff --git a/mail/tests/test_pending_confirmation.py b/mail/tests/test_pending_confirmation.py
+new file mode 100644
+index 0000000..12d0612
+--- /dev/null
++++ b/mail/tests/test_pending_confirmation.py
+@@ -0,0 +1,259 @@
++"""P-5: очередь «Подтвердить», бейдж-счётчик и карточка письма.
++
++Проверяется:
++- очередь = письма с подсказкой LLM без подтверждения человеком
++  (архив/спам, контрольный набор и чужая компания не входят);
++- фильтр «требует подтверждения» в реестре и признак в строке списка;
++- бейдж-счётчик у пункта меню «Почта» — только роли MAIL_PDO_ROLES,
++  число писем своей компании;
++- карточка: подсказка + «Подтвердить» (пишет category_confirmed_by/at
++  через set_email_category) + «Выбрать другую» из справочника БД;
++- права: pdo/gip/manager/admin подтверждают, developer/viewer/customer —
++  нет; «Запросить подсказку» только ставит письмо в очередь.
++"""
++
++from __future__ import annotations
++
++from django.db import connection
++from django.test.utils import CaptureQueriesContext
++from django.urls import reverse
++
++from mail.domain.classify import (
++    classify_email,
++    pending_confirmation_filter,
++    schedule_email_classify,
++)
++from mail.domain.models import IncomingEmail
++from mail.domain.services import (
++    create_incoming_email,
++    pending_confirmation_count,
++    pending_confirmation_emails,
++    set_email_category,
++)
++from mail.tests.base import MailTestBase
++from mail.tests.providers import ScriptedProvider
++
++
++class PendingQueueBase(MailTestBase):
++    """Одна подсказка в очереди + письма, которые в очередь не входят."""
++
++    def setUp(self):
++        super().setUp()
++        self.hinted, _ = self._create_email('mid-pend-hint@example.ru')
++        self._hint(self.hinted)
++
++        self.confirmed, _ = self._create_email('mid-pend-conf@example.ru')
++        self._hint(self.confirmed)
++        set_email_category(self.pdo, self.confirmed.pk, 'INFO')
++
++        self.plain, _ = self._create_email('mid-pend-plain@example.ru')
++
++        self.control, _ = self._create_email('mid-pend-control@example.ru')
++        self._hint(self.control)
++        IncomingEmail.objects.filter(pk=self.control.pk).update(
++            is_control_set=True,
++        )
++
++        self.archived, _ = self._create_email('mid-pend-arch@example.ru')
++        self._hint(self.archived)
++        IncomingEmail.objects.filter(pk=self.archived.pk).update(
++            status=IncomingEmail.Status.ARCHIVED,
++        )
++
++        self.other, _ = create_incoming_email(
++            self.other_account,
++            self._raw('mid-pend-other@example.ru', subject='Чужая подсказка'),
++        )
++        self._hint(self.other)
++
++    def _hint(self, email, category='IRD_REQUEST', confidence=0.85):
++        return classify_email(
++            email.pk,
++            provider=ScriptedProvider([{
++                'category': category, 'confidence': confidence,
++            }]),
++        )
++
++
++class PendingQueueServiceTests(PendingQueueBase):
++    """Очередь на уровне сервисов (без HTTP)."""
++
++    def test_queue_contains_only_unconfirmed_hints(self):
++        self.assertEqual(pending_confirmation_count(self.company), 1)
++        emails = list(pending_confirmation_emails(self.company))
++        self.assertEqual([email.pk for email in emails], [self.hinted.pk])
++
++    def test_queue_filter_excludes_control_archived_and_other_company(self):
++        queryset = pending_confirmation_filter(
++            IncomingEmail.objects.filter(company=self.company),
++        )
++        ids = set(queryset.values_list('pk', flat=True))
++        self.assertIn(self.hinted.pk, ids)
++        self.assertNotIn(self.confirmed.pk, ids)   # человек подтвердил
++        self.assertNotIn(self.plain.pk, ids)       # подсказки нет
++        self.assertNotIn(self.control.pk, ids)     # контрольный набор
++        self.assertNotIn(self.archived.pk, ids)    # архив — работа закрыта
++        self.assertNotIn(self.other.pk, ids)       # чужая компания
++
++    def test_badge_count_is_zero_for_unknown_company(self):
++        self.assertEqual(pending_confirmation_count(None), 0)
++        self.assertEqual(pending_confirmation_count(self.other_company), 1)
++
++    def test_badge_count_is_single_aggregate(self):
++        """Бейдж — не тяжелее одного агрегата на страницу (Спека P5)."""
++        with CaptureQueriesContext(connection) as captured:
++            count = pending_confirmation_count(self.company)
++        self.assertEqual(count, 1)
++        self.assertEqual(len(captured), 1)
++        self.assertIn('COUNT', captured[0]['sql'].upper())
++
++    def test_row_marker_property_matches_queue_filter(self):
++        """Признак в реестре и SQL-очередь — одно правило."""
++        queue_ids = set(
++            pending_confirmation_filter(
++                IncomingEmail.objects.filter(company=self.company),
++            ).values_list('pk', flat=True),
++        )
++        for email in IncomingEmail.objects.filter(company=self.company):
++            self.assertEqual(
++                email.needs_category_confirmation,
++                email.pk in queue_ids,
++                email.pk,
++            )
++
++
++class PendingQueueViewsTests(PendingQueueBase):
++    """Фильтр реестра, бейдж в топбаре, карточка и права."""
++
++    def test_registry_pending_filter_and_marker(self):
++        self.client.force_login(self.developer)
++        response = self.client.get(reverse('mail:inbox'), {'pending': '1'})
++        self.assertEqual(response.status_code, 200)
++        emails = list(response.context['emails'])
++        self.assertEqual([email.pk for email in emails], [self.hinted.pk])
++        content = response.content.decode()
++        self.assertIn('mail-needs-confirm', content)
++        self.assertIn(self.hinted.registered_no, content)
++        self.assertNotIn(self.confirmed.registered_no, content)
++
++        # Без фильтра письма видны все (кроме спама), признак — только у
++        # письма с неподтверждённой подсказкой.
++        response_all = self.client.get(reverse('mail:inbox'))
++        self.assertEqual(
++            response_all.content.decode().count('mail-needs-confirm'), 1,
++        )
++
++    def test_topbar_badge_only_for_mail_roles(self):
++        self.client.force_login(self.pdo)
++        response = self.client.get(reverse('storage:project_list'))
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.context['mail_pending_count'], 1)
++        self.assertTrue(response.context['can_view_mail_menu'])
++        self.assertIn('mail-pending-badge', response.content.decode())
++
++        # developer — штатная роль, но вне MAIL_PDO_ROLES: меню нет,
++        # бейджа нет, COUNT не выполняется.
++        self.client.force_login(self.developer)
++        response = self.client.get(reverse('storage:project_list'))
++        self.assertFalse(response.context['can_view_mail_menu'])
++        self.assertEqual(response.context['mail_pending_count'], 0)
++        self.assertNotIn('mail-pending-badge', response.content.decode())
++
++    def test_card_shows_hint_and_confirm_buttons(self):
++        self.client.force_login(self.pdo)
++        response = self.client.get(
++            reverse('mail:email_card', args=[self.hinted.pk]),
++        )
++        self.assertEqual(response.status_code, 200)
++        content = response.content.decode()
++        self.assertIn('data-role="mail-suggested-code"', content)
++        self.assertIn('IRD_REQUEST', content)
++        self.assertIn('mail-confirm-category', content)
++        self.assertIn('Выбрать другую', content)
++        self.assertIn('mail-classify-request', content)
++        # Справочник «другой категории» — из БД (title, не только код).
++        self.assertIn('Договоры и ОРД', content)
++
++    def test_confirm_sets_confirmed_fields_and_leaves_queue(self):
++        url = reverse('mail:email_category', args=[self.hinted.pk])
++        self.client.force_login(self.pdo)
++        response = self.client.post(
++            url, {'category': 'IRD_REQUEST', 'category_confidence': '0.85'},
++        )
++        self.assertEqual(response.status_code, 302)
++        self.hinted.refresh_from_db()
++        self.assertEqual(self.hinted.category, 'IRD_REQUEST')
++        self.assertEqual(self.hinted.category_confirmed_by, self.pdo)
++        self.assertIsNotNone(self.hinted.category_confirmed_at)
++        self.assertEqual(self.hinted.status, IncomingEmail.Status.CLASSIFIED)
++        # Подсказка не стирается — видна история решения модели.
++        self.assertEqual(self.hinted.suggested_category, 'IRD_REQUEST')
++        self.assertEqual(pending_confirmation_count(self.company), 0)
++
++    def test_choose_another_category(self):
++        url = reverse('mail:email_category', args=[self.hinted.pk])
++        self.client.force_login(self.gip)
++        response = self.client.post(url, {'category': 'CONTRACT'})
++        self.assertEqual(response.status_code, 302)
++        self.hinted.refresh_from_db()
++        self.assertEqual(self.hinted.category, 'CONTRACT')
++        self.assertEqual(self.hinted.suggested_category, 'IRD_REQUEST')
++        self.assertEqual(self.hinted.category_confirmed_by, self.gip)
++
++    def test_operational_roles_can_confirm(self):
++        for index, user in enumerate(
++            (self.pdo, self.gip, self.manager, self.admin_user),
++        ):
++            email, _ = self._create_email(f'mid-pend-role-{index}@example.ru')
++            self._hint(email)
++            self.client.force_login(user)
++            response = self.client.post(
++                reverse('mail:email_category', args=[email.pk]),
++                {'category': 'INFO'},
++            )
++            self.assertEqual(response.status_code, 302, user.username)
++            email.refresh_from_db()
++            self.assertEqual(email.category_confirmed_by, user)
++
++    def test_non_operational_roles_cannot_confirm(self):
++        url = reverse('mail:email_category', args=[self.hinted.pk])
++        self.client.force_login(self.developer)
++        self.assertEqual(self.client.post(url, {'category': 'INFO'}).status_code, 403)
++        self.client.force_login(self.viewer)
++        self.assertEqual(self.client.post(url, {'category': 'INFO'}).status_code, 403)
++        # Внешняя роль в почтовый контур не допускается вовсе.
++        self.client.force_login(self.customer)
++        self.assertEqual(self.client.post(url, {'category': 'INFO'}).status_code, 403)
++        self.hinted.refresh_from_db()
++        self.assertIsNone(self.hinted.category)
++
++    def test_classify_now_enqueues_without_llm_call(self):
++        url = reverse('mail:email_classify', args=[self.plain.pk])
++        self.client.force_login(self.pdo)
++        response = self.client.post(url)
++        self.assertEqual(response.status_code, 302)
++        self.plain.refresh_from_db()
++        self.assertIsNotNone(self.plain.classification_queued_at)
++        self.assertIsNone(self.plain.suggested_category)
++
++    def test_classify_now_denied_for_other_roles(self):
++        url = reverse('mail:email_classify', args=[self.plain.pk])
++        for user in (self.developer, self.viewer, self.customer):
++            self.client.force_login(user)
++            self.assertEqual(
++                self.client.post(url).status_code, 403, user.username,
++            )
++        self.assertIsNone(
++            IncomingEmail.objects.get(pk=self.plain.pk).classification_queued_at,
++        )
++
++
++class ScheduleServiceSmokeTests(MailTestBase):
++    """Постановка в очередь доступна сервисом (для команд/задач)."""
++
++    def test_schedule_marks_email(self):
++        email, _ = self._create_email('mid-pend-sched@example.ru')
++        self.assertTrue(schedule_email_classify(email.pk))
++        self.assertIsNotNone(
++            IncomingEmail.objects.get(pk=email.pk).classification_queued_at,
++        )
+diff --git a/mail/tests/test_services_incoming.py b/mail/tests/test_services_incoming.py
+index 226266e..2a45231 100644
+--- a/mail/tests/test_services_incoming.py
++++ b/mail/tests/test_services_incoming.py
+@@ -91,12 +91,20 @@ class FetchCycleTests(MailTestBase):
+             self._raw('mid-f2@example.ru'),
+         ]
+         report = fetch_new_emails(self.account.pk, transport=NullTransport(inbox=raws))
+-        self.assertEqual(report, {'fetched': 2, 'created': 2, 'skipped': 0})
++        # P-5: в отчёте появился счётчик queued — новые письма поставлены
++        # в очередь LLM-сортировки (без вызова модели в цикле сбора).
++        self.assertEqual(
++            report,
++            {'fetched': 2, 'created': 2, 'skipped': 0, 'queued': 2},
++        )
+         # Повторная попытка сбора того же письма (критерий приёмки P-1).
+         repeat = fetch_new_emails(
+             self.account.pk, transport=NullTransport(inbox=[raws[0]]),
+         )
+-        self.assertEqual(repeat, {'fetched': 1, 'created': 0, 'skipped': 1})
++        self.assertEqual(
++            repeat,
++            {'fetched': 1, 'created': 0, 'skipped': 1, 'queued': 0},
++        )
+         self.assertEqual(self.account.incoming_emails.count(), 2)
+ 
+     def test_fetch_unknown_or_inactive_account_raises(self):
+diff --git a/mail/tests/test_views_registry.py b/mail/tests/test_views_registry.py
+index 8fea272..44cc79a 100644
+--- a/mail/tests/test_views_registry.py
++++ b/mail/tests/test_views_registry.py
+@@ -141,7 +141,7 @@ class EmailCardTests(MailTestBase):
+     """Карточка письма: вложения, действия, LLM-индикатор, доступ."""
+ 
+     def test_card_shows_attachments_actions_and_llm_placeholder(self):
+-        """Карточка: вложение с SHA-256, панель действий, метка P-5."""
++        """Карточка: вложение с SHA-256, панель действий, блок подсказки LLM."""
+         email, _ = self._create_email('mid-card@example.ru')
+         self.client.force_login(self.gip)
+         response = self.client.get(reverse('mail:email_card', args=[email.pk]))
+@@ -150,8 +150,11 @@ class EmailCardTests(MailTestBase):
+         self.assertIn('gpzu_scan.pdf', content)
+         self.assertIn(email.attachments.first().sha256[:12], content)
+         self.assertIn(reverse('mail:email_create_task', args=[email.pk]), content)
++        # P-5: блок подсказки LLM на месте, запрос подсказки доступен роли
++        # MAIL_PDO_ROLES (вместо заглушки «этап P-5»).
+         self.assertIn('mail-llm-hint', content)
+-        self.assertIn('P-5', content)
++        self.assertIn('mail-classify-request', content)
++        self.assertIn(reverse('mail:email_classify', args=[email.pk]), content)
+         self.assertIn(email.registered_no, content)
+ 
+     def test_card_hidden_for_other_company(self):
+diff --git a/sod_core/settings.py b/sod_core/settings.py
+index 37a6e9c..d280b8b 100644
+--- a/sod_core/settings.py
++++ b/sod_core/settings.py
+@@ -139,6 +139,23 @@ MAIL_DAILY_INCOMING_LIMIT = int(
+     os.environ.get('MAIL_DAILY_INCOMING_LIMIT', '10000') or 0,
+ )
+ 
++# ─── Почтовый контур К10, этап P-5: локальная LLM-сортировка ───
++# Спека P5 (решение владельца, ПП № 614): классификация писем — ТОЛЬКО
++# локальная модель (данные не покидают контур). Адаптер —
++# OpenAI-совместимый API (vLLM или аналог, см. ТЗ 7.4), температура 0,
++# структурированный вывод JSON. Адрес/модель/ключ — окружение; без
++# MAIL_CLASSIFY_LLM_BASE_URL очередь копится, письма остаются в new
++# (критерий P5), внешняя модель для сортировки не вызывается.
++MAIL_CLASSIFY_LLM_BASE_URL = os.environ.get('MAIL_CLASSIFY_LLM_BASE_URL', '')
++MAIL_CLASSIFY_LLM_MODEL = os.environ.get(
++    'MAIL_CLASSIFY_LLM_MODEL', 'qwen2.5-7b-instruct',
++)
++MAIL_CLASSIFY_LLM_API_KEY = os.environ.get('MAIL_CLASSIFY_LLM_API_KEY', '')
++# Критерий P5: локальная модель отвечает ≤ 30 с на письмо.
++MAIL_CLASSIFY_LLM_TIMEOUT = int(
++    os.environ.get('MAIL_CLASSIFY_LLM_TIMEOUT', '30') or 30,
++)
++
+ # Этап 19: фича-флаг ИИ-контура. По умолчанию выключен — при False
+ # контур неактивен (URL/сервисы/задачи), таблицы существуют пустыми.
+ AI_CHECKS_ENABLED = env_bool('AI_CHECKS_ENABLED', False)
+@@ -383,6 +400,14 @@ CELERY_BEAT_SCHEDULE = {
+         'task': 'mail.tasks.fetch_mail_all',
+         'schedule': crontab(minute='*/1'),
+     },
++    # P-5 (Спека P5): разбор очереди LLM-сортировки. Сбор только
++    # помечает новые письма (classification_queued_at), классификация —
++    # отдельным тиком (батч 20 писем), чтобы LLM не вызывалась в цикле
++    # сбора. Без локальной модели письма остаются в очереди и new.
++    'mail-classify-queue': {
++        'task': 'mail.tasks.classify_queued_emails',
++        'schedule': crontab(minute='*/1'),
++    },
+ }
+ 
+ USE_I18N = True
+diff --git a/storage/adapters/templates/storage/_topbar.html b/storage/adapters/templates/storage/_topbar.html
+index ce45465..0004c35 100644
+--- a/storage/adapters/templates/storage/_topbar.html
++++ b/storage/adapters/templates/storage/_topbar.html
+@@ -69,6 +69,11 @@
+                 <li>
+                     <a class="dropdown-item" href="{% url 'mail:inbox' %}">
+                         <i class="bi bi-envelope me-2" aria-hidden="true"></i>Почта
++                        {% if mail_pending_count %}
++                            <span class="badge rounded-pill text-bg-warning ms-1"
++                                  data-role="mail-pending-badge-mobile"
++                                  title="Очередь «Подтвердить»: {{ mail_pending_count }}">{{ mail_pending_count }}</span>
++                        {% endif %}
+                     </a>
+                 </li>
+             {% endif %}
+@@ -114,11 +119,17 @@
+         {# Волна P: пункт «Почта» — только роли контура (ПДО, ГИП, РО, админ) #}
+         {% if can_view_mail_menu %}
+             <a href="{% url 'mail:inbox' %}"
+-               class="btn btn-sm btn-outline-secondary topbar-action-desktop"
++               class="btn btn-sm btn-outline-secondary position-relative topbar-action-desktop"
+                title="Почта — реестр корреспонденции"
+                aria-label="Почта">
+                 <i class="bi bi-envelope" aria-hidden="true"></i>
+                 <span class="d-none d-xl-inline ms-1">Почта</span>
++                {# P-5: бейдж-счётчик очереди «Подтвердить» (один агрегат на страницу) #}
++                {% if mail_pending_count %}
++                    <span class="badge rounded-pill text-bg-warning ms-1"
++                          data-role="mail-pending-badge"
++                          title="Очередь «Подтвердить»: {{ mail_pending_count }}">{{ mail_pending_count }}</span>
++                {% endif %}
+             </a>
+         {% endif %}
+ 
+diff --git a/storage/tests/test_design_tasks_dashboard.py b/storage/tests/test_design_tasks_dashboard.py
+index 2dec04e..d2cc9df 100644
+--- a/storage/tests/test_design_tasks_dashboard.py
++++ b/storage/tests/test_design_tasks_dashboard.py
+@@ -50,7 +50,10 @@ User = get_user_model()
+ # +1 — состав проекта (ProjectMembership) для проверки прав ГИП
+ # (_is_project_gip, перевод ГИП на состав). Константа, от числа задач
+ # не зависит.
+-DASHBOARD_PAGE_QUERIES = 23
++# +1 — P-5: бейдж-счётчик очереди «Подтвердить» у пункта меню «Почта»
++# (mail.context_processors.mail_menu, один COUNT на страницу для ролей
++# MAIL_PDO_ROLES; для gip-страницы дашборда запрос выполняется).
++DASHBOARD_PAGE_QUERIES = 24
+ 
+ 
+ class DashboardTestBase(TestCase):

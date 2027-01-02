@@ -1,0 +1,58 @@
+ M .env.example
+ M mail/adapters/filters.py
+ M mail/adapters/urls.py
+ M mail/adapters/views.py
+ M mail/context_processors.py
+ M mail/domain/models.py
+ M mail/domain/services.py
+ M mail/tasks.py
+ M mail/templates/mail/_inbox_table.html
+ M mail/templates/mail/email_card.html
+ M mail/templates/mail/inbox.html
+ M mail/tests/test_services_incoming.py
+ M mail/tests/test_views_registry.py
+ M sod_core/settings.py
+ M static/css/app.css
+ M static/css/redesign.css
+ M storage/adapters/templates/storage/_topbar.html
+ M storage/adapters/templates/storage/base.html
+ M storage/tests/test_design_tasks_dashboard.py
+?? docs/patches/mail-p5/
+?? mail/adapters/classify_llm.py
+?? mail/adapters/fake_classify.py
+?? mail/domain/classify.py
+?? mail/domain/control_set.py
+?? mail/management/commands/generate_mail_control_set.py
+?? mail/management/commands/run_mail_control_set.py
+?? mail/migrations/0006_incomingemail_suggested_category_and_more.py
+?? mail/templates/mail/dashboard.html
+?? mail/tests/providers.py
+?? mail/tests/test_classification.py
+?? mail/tests/test_control_set.py
+?? mail/tests/test_p5b_ui.py
+?? mail/tests/test_p5c_sticky.py
+?? mail/tests/test_pdo_dashboard.py
+?? mail/tests/test_pending_confirmation.py
+=== head ===
+38221db 2026-12-04 14:24:40 +0300 docs: ТЗ 3.0 — внесены формулировки пакета К10 и стратегической сверки (14/16 блоков, 2 пропущены по основанию); отчёт внесения
+=== diffstat ===
+ .env.example                                    |  11 ++
+ mail/adapters/filters.py                        |  26 ++-
+ mail/adapters/urls.py                           |   8 +
+ mail/adapters/views.py                          | 128 +++++++++++--
+ mail/context_processors.py                      |  38 +++-
+ mail/domain/models.py                           |  78 ++++++++
+ mail/domain/services.py                         | 229 ++++++++++++++++++++++--
+ mail/tasks.py                                   |  35 ++++
+ mail/templates/mail/_inbox_table.html           |  43 ++++-
+ mail/templates/mail/email_card.html             | 137 +++++++++++---
+ mail/templates/mail/inbox.html                  | 135 ++++++++------
+ mail/tests/test_services_incoming.py            |  12 +-
+ mail/tests/test_views_registry.py               |   7 +-
+ sod_core/settings.py                            |  25 +++
+ static/css/app.css                              |   6 +-
+ static/css/redesign.css                         |  66 ++++++-
+ storage/adapters/templates/storage/_topbar.html |  13 +-
+ storage/adapters/templates/storage/base.html    |   2 +-
+ storage/tests/test_design_tasks_dashboard.py    |   5 +-
+ 19 files changed, 882 insertions(+), 122 deletions(-)
