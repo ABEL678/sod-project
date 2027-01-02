@@ -1,0 +1,714 @@
+diff --git a/agent_builder/services/conveyor.py b/agent_builder/services/conveyor.py
+index 2d9f4ad..6d3c06d 100644
+--- a/agent_builder/services/conveyor.py
++++ b/agent_builder/services/conveyor.py
+@@ -2,7 +2,12 @@
+ 
+ Тонкий сервисный слой поверх домена: создание пакета и задач из состава
+ якоря, ручной запуск пакета и задачи, диспетчер (режимы ``semi``/``auto``),
+-retry-политика сверки, колбэк завершения запуска. Правила:
++retry-политика сверки, колбэк завершения запуска.
++
++Жизненный цикл пакета (стоп-кран, пауза/резюм, отчёт диспетчера,
++уведомления об эскалации) вынесен в ``services/conveyor_lifecycle.py``
++(задача 0 аудита Шага 4) и реэкспортируется фасадом ниже — существующие
++импорты ``agent_builder.services.conveyor`` не меняются. Правила:
+ 
+ * переходы статусов — только через ``domain.conveyor.states.ensure_transition``
+   и ``save(allow_status_change=True)``;
+@@ -21,14 +26,11 @@ import logging
+ 
+ from django.core.exceptions import ValidationError
+ from django.db import transaction
+-from django.urls import reverse
+-from django.utils import timezone
+ 
+ from agent_builder.domain.conveyor import (
+     dispatch as conveyor_dispatch,
+     guards,
+     plan,
+-    reporting,
+     rules,
+     states,
+ )
+@@ -42,13 +44,13 @@ from agent_builder.models import (
+ )
+ from storage.domain.models import (
+     Document,
+-    DocumentVersion,
+     Section,
+-    SectionAssignment,
+ )
+ from waves.domain.models import Increment, IncrementItem, Wave
+ 
+-from .errors import InvalidRunStateError, RunServiceError
++# Импорты сохранены и после сплита задачи 0: на них ссылаются
++# существующие тесты Шагов 2–4 (``patch.object(conveyor, 'cancel_run', …)``).
++from .errors import InvalidRunStateError, RunServiceError  # noqa: F401
+ from .runs import cancel_run, create_run
+ 
+ __all__ = [
+@@ -413,101 +415,6 @@ def _task_event(task, kind, run, *, meta=None):
+     )
+ 
+ 
+-def _escalation_recipients(task):
+-    """Получатели уведомления об эскалации (без дублей по ``user.pk``).
+-
+-    Базовый получатель — ГИП проекта (или автор пакета ``created_by``, если
+-    ГИП не назначен). Дополнительно — руководитель группы раздела задачи
+-    (``SectionAssignment``): для якоря-раздела это ``batch.section``, для
+-    комплекта/цикла — раздел документа из
+-    ``task.input_ref['document_version_id']`` (только в пределах проекта).
+-    """
+-    batch = task.batch
+-    project = batch.project
+-    recipients = []
+-    seen = set()
+-
+-    def add(user):
+-        if user is None or user.pk in seen:
+-            return
+-        seen.add(user.pk)
+-        recipients.append(user)
+-
+-    add(project.gip or batch.created_by)
+-    section_ids = set()
+-    if batch.section_id:
+-        section_ids.add(batch.section_id)
+-    input_ref = task.input_ref if isinstance(task.input_ref, dict) else {}
+-    version_id = input_ref.get('document_version_id')
+-    if version_id is not None:
+-        section_ids.update(
+-            DocumentVersion.objects.filter(
+-                pk=version_id, document__project_id=project.pk,
+-            ).values_list('document__section_id', flat=True)
+-        )
+-    if section_ids:
+-        assignments = (
+-            SectionAssignment.objects.filter(
+-                project=project, section_id__in=section_ids,
+-            )
+-            .select_related('user')
+-            .order_by('pk')
+-        )
+-        for assignment in assignments:
+-            add(assignment.user)
+-    return recipients
+-
+-
+-def _notify_escalation(task, run):
+-    """Уведомления колокольчика об эскалации (задача ждёт решения человека).
+-
+-    Использует существующий серверный API уведомлений
+-    ``issues.notify.create_notification`` (Волна 3, модель
+-    ``issues.Notification``); новый канал не заводится. Получатели (без
+-    дублей — ГИП может быть и руководителем раздела): ГИП проекта (или
+-    автор пакета, если ГИП не назначен) и руководитель группы раздела
+-    задачи (``SectionAssignment``). Ошибка уведомления не ломает сверку.
+-    """
+-    try:
+-        from issues.notify import create_notification
+-
+-        batch = task.batch
+-        project = batch.project
+-        recipients = _escalation_recipients(task)
+-        if not recipients:
+-            return
+-        url = ''
+-        if run is not None:
+-            url = reverse('agent_builder:run-detail', args=[run.pk])
+-        run_label = f' #{run.pk}' if run is not None else ''
+-        message = (
+-            f'Задача конвейера «{task.title[:120]}» ждёт решения человека '
+-            f'(запуск{run_label}).'
+-        )
+-        for recipient in recipients:
+-            try:
+-                create_notification(
+-                    recipient=recipient,
+-                    actor=None,
+-                    verb='status_changed',
+-                    project=project,
+-                    message=message,
+-                    url=url,
+-                )
+-            except Exception as exc:  # уведомления не роняют основной сценарий
+-                logger.warning(
+-                    'конвейер: не удалось создать уведомление об эскалации '
+-                    'задачи %s для пользователя %s: %s',
+-                    getattr(task, 'pk', None),
+-                    getattr(recipient, 'pk', None), exc,
+-                )
+-    except Exception as exc:  # уведомления не роняют основной сценарий
+-        logger.warning(
+-            'конвейер: не удалось создать уведомление об эскалации задачи %s: %s',
+-            getattr(task, 'pk', None), exc,
+-        )
+-
+-
+ def _apply_task_outcome(task, new_status, *, event_kind, run,
+                         error_code=None, meta=None):
+     """Перевести задачу в итоговый статус запуска и записать событие.
+@@ -782,197 +689,15 @@ def conveyor_on_run_finished(run_id):
+     return None
+ 
+ 
+-def _sync_task_if_terminable(task):
+-    """Сверить одну задачу, если её статус допускает сверку с запуском."""
+-    if task.status in SYNC_TASK_STATUSES:
+-        _sync_one_task(task)
+-
+-
+-def stop_batch(batch, user):
+-    """Идемпотентный стоп-кран пакета (шаг 4.1).
+-
+-    Терминальный пакет (``cancelled``/``completed``) → no-op без событий.
+-    ``draft`` → сразу ``draft → cancelled`` (запусков нет), событие
+-    ``stopped``, ``stopped_by``/``stopped_at``. ``running``/``paused`` → под
+-    блокировкой пакета: ``→ stopping``, свежая сверка (доехавшие сами задачи
+-    сохраняют свой итог), затем по перечитанным заново задачам: активный
+-    запуск гасится существующим ``cancel_run`` (гонка ``run_terminal`` —
+-    сначала сверка задачи), задача → ``cancelled`` + событие ``cancelled``;
+-    затем пакет ``stopping → cancelled`` + событие ``stopped``. События —
+-    с ``actor=user`` (человеческий акт).
+-    """
+-    with transaction.atomic():
+-        locked = (
+-            AgentTaskBatch.objects.select_for_update()
+-            .select_related('project', 'company')
+-            .get(pk=batch.pk)
+-        )
+-        if locked.status in TERMINAL_BATCH_STATUSES:
+-            return locked
+-        now = timezone.now()
+-        if locked.status == AgentTaskBatch.BatchStatus.DRAFT:
+-            states.ensure_transition('batch', locked.status, 'cancelled')
+-            locked.status = AgentTaskBatch.BatchStatus.CANCELLED
+-            locked.stopped_by = user
+-            locked.stopped_at = now
+-            locked.save(allow_status_change=True)
+-            AgentTaskEvent.objects.create(
+-                batch=locked,
+-                task=None,
+-                kind=AgentTaskEvent.EventKind.STOPPED,
+-                actor=user,
+-            )
+-            return locked
+-        states.ensure_transition('batch', locked.status, 'stopping')
+-        locked.status = AgentTaskBatch.BatchStatus.STOPPING
+-        locked.save(allow_status_change=True)
+-        sync_batch_tasks(locked)
+-        task_ids = list(
+-            AgentTask.objects.filter(batch=locked)
+-            .order_by('pk')
+-            .values_list('pk', flat=True)
+-        )
+-        for task_id in task_ids:
+-            task = (
+-                AgentTask.objects.select_for_update(of=('self',))
+-                .select_related('batch', 'agent_run', 'batch__project')
+-                .get(pk=task_id)
+-            )
+-            if task.status in states.TERMINAL_TASK_STATUSES:
+-                continue
+-            run = task.agent_run
+-            if run is not None:
+-                run.refresh_from_db()
+-                if run.status in ACTIVE_RUN_STATUSES:
+-                    try:
+-                        cancel_run(run.pk, actor=user)
+-                    except (InvalidRunStateError, RunServiceError) as exc:
+-                        if getattr(exc, 'code', '') != 'run_terminal':
+-                            raise
+-                        _sync_task_if_terminable(task)
+-                else:
+-                    # Запуск завершился сам (гонка): сверить итог задачи.
+-                    _sync_task_if_terminable(task)
+-            task.refresh_from_db()
+-            if task.status in states.TERMINAL_TASK_STATUSES:
+-                continue
+-            states.ensure_transition('task', task.status, 'cancelled')
+-            task.status = AgentTask.TaskStatus.CANCELLED
+-            task.save(allow_status_change=True)
+-            AgentTaskEvent.objects.create(
+-                batch=locked,
+-                task=task,
+-                kind=AgentTaskEvent.EventKind.CANCELLED,
+-                actor=user,
+-            )
+-        states.ensure_transition('batch', locked.status, 'cancelled')
+-        locked.status = AgentTaskBatch.BatchStatus.CANCELLED
+-        locked.stopped_by = user
+-        locked.stopped_at = now
+-        locked.save(allow_status_change=True)
+-        AgentTaskEvent.objects.create(
+-            batch=locked,
+-            task=None,
+-            kind=AgentTaskEvent.EventKind.STOPPED,
+-            actor=user,
+-        )
+-    return locked
+-
+-
+-def pause_batch(batch, user):
+-    """Пауза пакета: ``running → paused`` + событие ``paused`` (actor=user).
+-
+-    Не-``running`` → ``ValidationError`` ``invalid_transition`` от статусной
+-    машины (как в ``start_batch``).
+-    """
+-    with transaction.atomic():
+-        locked = (
+-            AgentTaskBatch.objects.select_for_update()
+-            .select_related('project', 'company')
+-            .get(pk=batch.pk)
+-        )
+-        states.ensure_transition('batch', locked.status, 'paused')
+-        locked.status = AgentTaskBatch.BatchStatus.PAUSED
+-        locked.save(allow_status_change=True)
+-        AgentTaskEvent.objects.create(
+-            batch=locked,
+-            task=None,
+-            kind=AgentTaskEvent.EventKind.PAUSED,
+-            actor=user,
+-        )
+-    return locked
+-
+-
+-def resume_batch(batch, user):
+-    """Резюм пакета: ``paused → running`` + событие ``resumed`` (actor=user).
+-
+-    Затем ``sync_batch_tasks``: если во время паузы все задачи доехали до
+-    терминальных — пакет завершается ``completed`` здесь же (с автосборкой
+-    отчёта). Если режим ``semi``/``auto`` и пакет всё ещё ``running`` —
+-    после коммита ставится тик диспетчера.
+-    """
+-    with transaction.atomic():
+-        locked = (
+-            AgentTaskBatch.objects.select_for_update()
+-            .select_related('project', 'company')
+-            .get(pk=batch.pk)
+-        )
+-        states.ensure_transition('batch', locked.status, 'running')
+-        locked.status = AgentTaskBatch.BatchStatus.RUNNING
+-        locked.save(allow_status_change=True)
+-        AgentTaskEvent.objects.create(
+-            batch=locked,
+-            task=None,
+-            kind=AgentTaskEvent.EventKind.RESUMED,
+-            actor=user,
+-        )
+-        sync_batch_tasks(locked)
+-        if (
+-            locked.status == AgentTaskBatch.BatchStatus.RUNNING
+-            and locked.mode in DISPATCH_MODES
+-        ):
+-            transaction.on_commit(_enqueue_dispatch_tick)
+-    return locked
+-
+ 
+-def store_batch_report(batch, *, user=None):
+-    """Собрать и сохранить отчёт диспетчера в ``batch.report`` (шаг 4.2).
+-
+-    ``tasks_data``/``events_data`` — плоские значения из БД (без промптов и
+-    секретов); уроки (``AgentLesson``) пока недоступны — change
+-    ``agent-lessons-skill-evolution`` не применён → ``lessons.available=False``,
+-    ``lessons.count=None``. Событие ``report_built``: ``actor=user`` для
+-    кнопки; ``actor=None``, ``actor_label='dispatcher'`` для автосборки.
+-    Повторная сборка перезаписывает снимок (история — в событиях).
+-    """
+-    tasks_data = list(
+-        AgentTask.objects.filter(batch=batch).values(
+-            'id', 'status', 'error_code', 'attempts', 'verdict',
+-        )
+-    )
+-    events_data = list(
+-        AgentTaskEvent.objects.filter(batch=batch).values(
+-            'task_id', 'kind', 'created_at',
+-        )
+-    )
+-    try:
+-        from institute.domain.models import AgentLesson  # noqa: F401
+-    except ImportError:
+-        lessons_available = False
+-    else:
+-        lessons_available = True
+-    report = reporting.build_batch_report(
+-        tasks_data, events_data, now=timezone.now(),
+-        lessons_available=lessons_available,
+-    )
+-    with transaction.atomic():
+-        batch.report = report
+-        batch.save(update_fields=['report'])
+-        AgentTaskEvent.objects.create(
+-            batch=batch,
+-            task=None,
+-            kind=AgentTaskEvent.EventKind.REPORT_BUILT,
+-            actor=user if user is not None else None,
+-            actor_label='' if user is not None else 'dispatcher',
+-        )
+-    return report
++# Фасад задачи 0 (аудит Шага 4): жизненный цикл пакета вынесен в
++# `services/conveyor_lifecycle.py`. Импорт после определений модуля —
++# `conveyor_lifecycle` сам импортирует константы и помощники сверки отсюда;
++# все существующие импорты `agent_builder.services.conveyor` не меняются.
++from .conveyor_lifecycle import (  # noqa: E402
++    _notify_escalation,
++    pause_batch,
++    resume_batch,
++    stop_batch,
++    store_batch_report,
++)
+diff --git a/agent_builder/templates/agent_builder/conveyor/batch_detail.html b/agent_builder/templates/agent_builder/conveyor/batch_detail.html
+index 82de2c6..8af8ddd 100644
+--- a/agent_builder/templates/agent_builder/conveyor/batch_detail.html
++++ b/agent_builder/templates/agent_builder/conveyor/batch_detail.html
+@@ -1,13 +1,15 @@
+ {% extends 'storage/base.html' %}
+ 
+ {% comment %}
+-Страница пакета ИИ-задач (change agent-task-conveyor, шаги 2.2 и 4.1–4.2):
+-шапка пакета с кнопками по статусу («Запустить пакет»/«Отменить пакет» —
+-draft, «Пауза» — running, «Продолжить» — paused, «Остановить конвейер» —
+-running/paused с подтверждением, «Сформировать отчёт» — не-draft), таблица
+-задач с кнопкой «Запустить» (только batch=running, mode=manual,
+-task=pending) и серверно отрендеренный блок «Отчёт» при непустом
+-batch.report (тайминги/уроки «None» → «неизвестно»).
++Страница пакета ИИ-задач (change agent-task-conveyor, шаги 2.2, 4.1–4.2,
++5.1–5.2): шапка пакета с кнопками по статусу («Запустить пакет»/«Отменить
++пакет» — draft, «Пауза» — running, «Продолжить» — paused, «Остановить
++конвейер» — running/paused с подтверждением, «Сформировать отчёт» —
++не-draft) и прогресс-бар рядом с «Прогресс: done/total»; таблица задач —
++partial _batch_tasks.html в регионе #conveyor-tasks-region (HTMX-поллинг
++every 5s, фильтры-чипы, остановка на терминальном статусе); под таблицей —
++«Повтор сеанса» (лента событий пакета, ?events=all); блок «Отчёт» при
++непустом batch.report (тайминги/уроки «None» → «неизвестно»).
+ {% endcomment %}
+ 
+ {% block title %}{{ batch.name }} — Конвейер — Stream-CAD{% endblock %}
+@@ -45,7 +47,7 @@ batch.report (тайминги/уроки «None» → «неизвестно»)
+         <span class="badge {{ status_badge }}" data-role="conveyor-batch-status">{{ status_label }}</span>
+         <span class="badge bg-light text-dark border" data-role="conveyor-batch-mode">{{ mode_label }}</span>
+         <span class="small text-muted">Якорь: {{ anchor_label }}</span>
+-        <span class="ms-auto small text-muted">Прогресс: {{ done_count }}/{{ total_count }}</span>
++        <span class="ms-auto d-inline-flex align-items-center gap-2" id="conveyor-progress" data-role="conveyor-progress">{% include 'agent_builder/conveyor/_progress.html' %}</span>
+         {% if can_start_batch %}
+           <form method="post" action="{{ batch_start_url }}" class="d-inline">
+             {% csrf_token %}
+@@ -104,61 +106,59 @@ batch.report (тайминги/уроки «None» → «неизвестно»)
+     </div>
+   </div>
+ 
+-  {% if task_rows %}
+-    <div class="table-responsive">
+-      <table class="table table-sm table-hover align-middle" data-role="conveyor-tasks-table">
+-        <thead class="table-light">
+-          <tr>
+-            <th scope="col">Название</th>
+-            <th scope="col">Тип</th>
+-            <th scope="col">Граф</th>
+-            <th scope="col">Статус</th>
+-            <th scope="col">Попытки</th>
+-            <th scope="col">Запуск</th>
+-            <th scope="col"><span class="visually-hidden">Действия</span></th>
+-          </tr>
+-        </thead>
+-        <tbody>
+-          {% for row in task_rows %}
+-            <tr data-task-id="{{ row.task.pk }}" data-status="{{ row.task.status }}">
+-              <td>{{ row.task.title }}</td>
+-              <td>{{ row.kind_label }}</td>
+-              <td>{% if row.task.graph %}{{ row.task.graph.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+-              <td>
+-                <span class="badge {{ row.status_badge }}" data-role="conveyor-task-status">{{ row.status_label }}</span>
+-                {% if row.show_error_code %}
+-                  <div class="small text-muted" data-role="conveyor-task-error-code"><code>{{ row.task.error_code }}</code></div>
+-                {% endif %}
+-                {% if row.is_awaiting_human and row.run_url %}
+-                  <div class="small"><a href="{{ row.run_url }}" data-role="conveyor-hitl-link">решить в конструкторе</a></div>
+-                {% endif %}
+-              </td>
+-              <td>{{ row.task.attempts }}</td>
+-              <td>
+-                {% if row.run_url %}
+-                  <a href="{{ row.run_url }}" data-role="conveyor-run-link">#{{ row.task.agent_run_id }}</a>
+-                {% elif row.task.agent_run_id %}
+-                  #{{ row.task.agent_run_id }}
+-                {% else %}
+-                  <span class="text-muted">—</span>
+-                {% endif %}
+-              </td>
+-              <td class="text-end">
+-                {% if row.can_start %}
+-                  <form method="post" action="{{ row.start_url }}" class="d-inline">
+-                    {% csrf_token %}
+-                    <button type="submit" class="btn btn-sm btn-outline-primary" data-role="conveyor-start-task">Запустить</button>
+-                  </form>
+-                {% endif %}
+-              </td>
+-            </tr>
+-          {% endfor %}
+-        </tbody>
+-      </table>
++  <div id="conveyor-tasks-region" data-role="conveyor-tasks-region">
++    {% include 'agent_builder/conveyor/_batch_tasks.html' %}
++  </div>
++
++  <div class="card shadow-sm mt-3" data-role="conveyor-session-replay">
++    <div class="card-header fw-semibold">
++      Повтор сеанса
++      <span class="ms-2 small fw-normal text-muted" data-role="conveyor-events-count">событий: {{ events_total }}{% if events_truncated %} · показаны последние {{ events_shown }}{% endif %}</span>
+     </div>
+-  {% else %}
+-    <div class="alert alert-light border">В пакете нет задач.</div>
+-  {% endif %}
++    <div class="card-body">
++      {% if event_rows %}
++        <div class="table-responsive">
++          <table class="table table-sm align-middle mb-0" data-role="conveyor-events-table">
++            <thead class="table-light">
++              <tr>
++                <th scope="col">Время</th>
++                <th scope="col">Событие</th>
++                <th scope="col">Актор</th>
++                <th scope="col">Задача</th>
++                <th scope="col">Запуск</th>
++                <th scope="col">Детали</th>
++              </tr>
++            </thead>
++            <tbody>
++              {% for row in event_rows %}
++                <tr data-event-id="{{ row.event.pk }}" data-event-kind="{{ row.event.kind }}">
++                  <td class="text-nowrap small">{{ row.time_label }}</td>
++                  <td>{{ row.kind_label }}</td>
++                  <td data-role="conveyor-event-actor">{{ row.actor_name }}</td>
++                  <td data-role="conveyor-event-task">{{ row.task_title }}</td>
++                  <td>
++                    {% if row.run_url %}
++                      <a href="{{ row.run_url }}" data-role="conveyor-event-run-link">#{{ row.event.run_id }}</a>
++                    {% else %}
++                      <span class="text-muted">—</span>
++                    {% endif %}
++                  </td>
++                  <td class="small text-muted" data-role="conveyor-event-meta">{{ row.meta_text }}</td>
++                </tr>
++              {% endfor %}
++            </tbody>
++          </table>
++        </div>
++        {% if events_truncated %}
++          <div class="mt-2">
++            <a href="{{ events_all_url }}" class="btn btn-sm btn-outline-secondary" data-role="conveyor-events-all">Показать все ({{ events_total }})</a>
++          </div>
++        {% endif %}
++      {% else %}
++        <div class="text-muted small">Событий пока нет.</div>
++      {% endif %}
++    </div>
++  </div>
+ 
+   {% if report %}
+     <div class="card shadow-sm mt-3" data-role="conveyor-report">
+diff --git a/agent_builder/tests/test_conveyor_views.py b/agent_builder/tests/test_conveyor_views.py
+index d84005b..c7d58e1 100644
+--- a/agent_builder/tests/test_conveyor_views.py
++++ b/agent_builder/tests/test_conveyor_views.py
+@@ -772,3 +772,11 @@ class ConveyorStep4ViewsTests(ConveyorViewsTestBase):
+         self.client.force_login(self.gip)
+         html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
+         self.assertNotIn('data-role="conveyor-report"', html)
++
++
++# Шаг 5: тесты живого холста и «Повтора сеанса» вынесены в отдельный модуль
++# (лимит 800 строк на файл); импорт подключает их к прогону
++# agent_builder.tests.test_conveyor_views.
++from agent_builder.tests.test_conveyor_live import (  # noqa: E402, F401
++    ConveyorStep5ViewsTests,
++)
+diff --git a/agent_builder/urls_conveyor.py b/agent_builder/urls_conveyor.py
+index 97c03e6..714aaf1 100644
+--- a/agent_builder/urls_conveyor.py
++++ b/agent_builder/urls_conveyor.py
+@@ -16,6 +16,7 @@
+ * ``conveyor:batch_pause``     POST …/conveyor/<batch_id>/pause/;
+ * ``conveyor:batch_resume``    POST …/conveyor/<batch_id>/resume/;
+ * ``conveyor:batch_report``    POST …/conveyor/<batch_id>/report/;
++* ``conveyor:batch_tasks``     GET  …/conveyor/<batch_id>/tasks/ (partial);
+ * ``conveyor:task_start``      POST …/conveyor/<batch_id>/tasks/<task_id>/start/.
+ """
+ 
+@@ -62,6 +63,10 @@ urlpatterns = [
+         'projects/<int:project_id>/conveyor/<int:batch_id>/report/',
+         views_conveyor.batch_report_view, name='batch_report',
+     ),
++    path(
++        'projects/<int:project_id>/conveyor/<int:batch_id>/tasks/',
++        views_conveyor.batch_tasks_view, name='batch_tasks',
++    ),
+     path(
+         'projects/<int:project_id>/conveyor/<int:batch_id>/tasks/<int:task_id>/start/',
+         views_conveyor.task_start_view, name='task_start',
+diff --git a/agent_builder/views_conveyor.py b/agent_builder/views_conveyor.py
+index e78301d..0c93ebb 100644
+--- a/agent_builder/views_conveyor.py
++++ b/agent_builder/views_conveyor.py
+@@ -34,6 +34,12 @@ from agent_builder.models import (
+     AgentTaskBatch,
+ )
+ from agent_builder.services import conveyor as conveyor_service
++from agent_builder.views_conveyor_context import (
++    BATCH_STATUS_BADGES,
++    TASK_STATUS_BADGES,
++    batch_tasks_context as _batch_tasks_context,
++    events_context as _events_context,
++)
+ from storage.domain.models import Section
+ from storage.domain.services import (
+     can_manage_project_participants,
+@@ -55,30 +61,10 @@ __all__ = [
+     'batch_pause_view',
+     'batch_resume_view',
+     'batch_report_view',
++    'batch_tasks_view',
+     'task_start_view',
+ ]
+ 
+-#: Бейджи статусов пакета (Bootstrap bg-классы, без нового CSS).
+-BATCH_STATUS_BADGES = {
+-    AgentTaskBatch.BatchStatus.DRAFT: 'bg-secondary',
+-    AgentTaskBatch.BatchStatus.RUNNING: 'bg-primary',
+-    AgentTaskBatch.BatchStatus.PAUSED: 'bg-warning text-dark',
+-    AgentTaskBatch.BatchStatus.STOPPING: 'bg-warning text-dark',
+-    AgentTaskBatch.BatchStatus.CANCELLED: 'bg-dark',
+-    AgentTaskBatch.BatchStatus.COMPLETED: 'bg-success',
+-}
+-
+-#: Бейджи статусов задачи конвейера.
+-TASK_STATUS_BADGES = {
+-    AgentTask.TaskStatus.PENDING: 'bg-secondary',
+-    AgentTask.TaskStatus.RUNNING: 'bg-primary',
+-    AgentTask.TaskStatus.AWAITING_HUMAN: 'bg-warning text-dark',
+-    AgentTask.TaskStatus.SUCCEEDED: 'bg-success',
+-    AgentTask.TaskStatus.FAILED: 'bg-danger',
+-    AgentTask.TaskStatus.CANCELLED: 'bg-dark',
+-    AgentTask.TaskStatus.SKIPPED: 'bg-light text-dark border',
+-}
+-
+ #: Разрешённый режим формы шага 2 — только ручной.
+ FORM_MODE_MANUAL = 'manual'
+ FORM_KIND_GRAPH_RUN = 'graph_run'
+@@ -402,6 +388,32 @@ def batch_create_view(request, project_id):
+     return render(request, 'agent_builder/conveyor/batch_form.html', context)
+ 
+ 
++@login_required
++@require_GET
++def batch_tasks_view(request, project_id, batch_id):
++    """``GET /projects/<id>/conveyor/<batch_id>/tasks/`` — partial задач (5.1).
++
++    HTMX-поллинг: рендерит только ``_batch_tasks.html`` (таблица задач,
++    фильтры-чипы, прогресс). Права/404/сверка — как в ``batch_detail_view``.
++    Фильтры GET: ``?task_status=``, ``?task_kind=`` (неизвестные → «Все»).
++    """
++    project = _get_project_or_404(request.user, project_id)
++    _require_manager(request.user, project)
++    batch = _get_batch_or_404(project, batch_id)
++    conveyor_service.sync_batch_tasks(batch)
++    batch.refresh_from_db()
++    context = _batch_tasks_context(
++        project, batch,
++        status=request.GET.get('task_status'),
++        kind=request.GET.get('task_kind'),
++    )
++    # В ответе partial — OOB-обновление прогресс-бара в шапке страницы.
++    context['tasks_oob'] = True
++    return render(
++        request, 'agent_builder/conveyor/_batch_tasks.html', context,
++    )
++
++
+ @login_required
+ @require_GET
+ def batch_detail_view(request, project_id, batch_id):
+@@ -409,54 +421,19 @@ def batch_detail_view(request, project_id, batch_id):
+ 
+     Перед рендером — идемпотентная сверка задач с их запусками
+     (``sync_batch_tasks``), чтобы обновление страницы показывало актуальные
+-    статусы. Таблица задач и кнопки ручного запуска (только режим ``manual``).
++    статусы. Таблица задач — через partial ``_batch_tasks.html`` (поллинг
++    HTMX, шаг 5.1), под ней — «Повтор сеанса» (лента событий, ``?events=all``).
+     """
+     project = _get_project_or_404(request.user, project_id)
+     _require_manager(request.user, project)
+     batch = _get_batch_or_404(project, batch_id)
+     conveyor_service.sync_batch_tasks(batch)
+     batch.refresh_from_db()
+-    tasks = list(
+-        AgentTask.objects.filter(batch=batch)
+-        .select_related('graph', 'agent_run', 'position', 'skill')
+-        .order_by('pk')
+-    )
+-    task_rows = []
+-    for task in tasks:
+-        can_start = (
+-            batch.status == AgentTaskBatch.BatchStatus.RUNNING
+-            and batch.mode == AgentTaskBatch.BatchMode.MANUAL
+-            and task.status == AgentTask.TaskStatus.PENDING
+-        )
+-        run = task.agent_run
+-        task_rows.append({
+-            'task': task,
+-            'status_label': task.get_status_display(),
+-            'status_badge': TASK_STATUS_BADGES.get(task.status, 'bg-secondary'),
+-            'kind_label': task.get_kind_display(),
+-            'run': run,
+-            'run_url': (
+-                reverse('agent_builder:run-detail', args=[run.pk])
+-                if run is not None else ''
+-            ),
+-            'show_error_code': (
+-                task.status in (
+-                    AgentTask.TaskStatus.SKIPPED,
+-                    AgentTask.TaskStatus.FAILED,
+-                )
+-                and bool(task.error_code)
+-            ),
+-            'is_awaiting_human': (
+-                task.status == AgentTask.TaskStatus.AWAITING_HUMAN
+-            ),
+-            'can_start': can_start,
+-            'start_url': reverse(
+-                'conveyor:task_start', args=[project.pk, batch.pk, task.pk],
+-            ),
+-        })
+-    done = sum(
+-        1 for task in tasks
+-        if task.status in conveyor_states.TERMINAL_TASK_STATUSES
++    show_all_events = (request.GET.get('events') or '').strip() == 'all'
++    tasks_context = _batch_tasks_context(
++        project, batch,
++        status=request.GET.get('task_status'),
++        kind=request.GET.get('task_kind'),
+     )
+     status = batch.status
+     context = {
+@@ -466,9 +443,6 @@ def batch_detail_view(request, project_id, batch_id):
+         'mode_label': batch.get_mode_display(),
+         'status_label': batch.get_status_display(),
+         'status_badge': BATCH_STATUS_BADGES.get(status, 'bg-secondary'),
+-        'task_rows': task_rows,
+-        'done_count': done,
+-        'total_count': len(tasks),
+         'can_start_batch': status == AgentTaskBatch.BatchStatus.DRAFT,
+         'show_pause': status == AgentTaskBatch.BatchStatus.RUNNING,
+         'show_resume': status == AgentTaskBatch.BatchStatus.PAUSED,
+@@ -495,7 +469,9 @@ def batch_detail_view(request, project_id, batch_id):
+         ),
+         'report': _report_context(batch),
+         'tab_url': reverse('conveyor:panel', args=[project.pk]),
++        **_events_context(project, batch, show_all=show_all_events),
+     }
++    context.update(tasks_context)
+     return render(request, 'agent_builder/conveyor/batch_detail.html', context)
+ 
+ 

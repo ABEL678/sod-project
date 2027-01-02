@@ -1,0 +1,17 @@
+ M agent_builder/services/conveyor.py
+ M agent_builder/templates/agent_builder/conveyor/batch_detail.html
+ M agent_builder/tests/test_conveyor_views.py
+ M agent_builder/urls_conveyor.py
+ M agent_builder/views_conveyor.py
+?? agent_builder/services/conveyor_lifecycle.py
+?? agent_builder/templates/agent_builder/conveyor/_batch_tasks.html
+?? agent_builder/templates/agent_builder/conveyor/_progress.html
+?? agent_builder/tests/test_conveyor_live.py
+?? agent_builder/views_conveyor_context.py
+=== diffstat ===
+ agent_builder/services/conveyor.py                 | 315 ++-------------------
+ .../agent_builder/conveyor/batch_detail.html       | 124 ++++----
+ agent_builder/tests/test_conveyor_views.py         |   8 +
+ agent_builder/urls_conveyor.py                     |   5 +
+ agent_builder/views_conveyor.py                    | 108 +++----
+ 5 files changed, 137 insertions(+), 423 deletions(-)

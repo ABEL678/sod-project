@@ -1,0 +1,193 @@
+<header class="topbar">
+    <a class="brand" href="{% url 'storage:project_list' %}" style="text-decoration: none; color: inherit;">
+        {% if user.userprofile.company.logo %}
+            <img src="{{ user.userprofile.company.logo.url }}"
+                 alt="{{ user.userprofile.company.name }}"
+                 style="height: 100%; max-height: 48px; width: auto; object-fit: contain; margin-right: 8px;">
+        {% else %}
+            <span class="brand-mark">СОД</span>
+        {% endif %}
+    </a>
+    <div class="brand-watermark">
+        <span class="brand-text">Stream-CAD</span>
+        <span class="brand-slogan">Управляйте потоком чертежей</span>
+    </div>
+    <div class="topbar-left">
+        <nav class="crumb">
+            {# Задача 11: title — полный текст обрезанных крошек (tooltip) #}
+            {% firstof user.userprofile.company.name topbar_company.name topbar_project.company.name "Моя компания" as crumb_company %}
+            {% firstof topbar_title topbar_project.name "Проекты" as crumb_title %}
+            <a href="{% url 'storage:project_list' %}" class="company-link"
+               title="{{ crumb_company }}">
+                <span class="topbar-company">{{ crumb_company }}</span>
+            </a>
+            <span>/</span>
+            <span class="doc" title="{{ crumb_title }}">{{ crumb_title }}</span>
+            {% if topbar_project %}<span class="small text-muted ms-2" data-role="project-stage">Стадия: {{ topbar_project.get_stage_display|default:"—" }}</span>{% endif %}
+            {% if topbar_project %}<span class="small text-muted ms-2" data-role="project-gip">ГИП: {% if topbar_project.gip %}{{ topbar_project.gip.get_full_name|default:topbar_project.gip.username }}{% else %}—{% endif %}</span>{% endif %}
+        </nav>
+    </div>
+    <div class="spacer"></div>
+
+    {% if user.is_authenticated %}
+    <div class="dropdown topbar-mobile-menu">
+        <button type="button"
+                class="topbar-icon-btn"
+                data-bs-toggle="dropdown"
+                aria-expanded="false"
+                title="Меню"
+                aria-label="Открыть меню">
+            <i class="bi bi-list-ul" aria-hidden="true"></i>
+        </button>
+        <ul class="dropdown-menu dropdown-menu-end">
+            {# W6-1: «Управление» на мобильном — в меню «ещё», как и остальные вкладки #}
+            {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' or user.is_superuser %}
+                {% if request.resolver_match.url_name == 'project_list' %}
+                    <li>
+                        <a class="dropdown-item" href="{% url 'storage:dashboard' %}">
+                            <i class="bi bi-gear me-2" aria-hidden="true"></i>Управление
+                        </a>
+                    </li>
+                {% endif %}
+            {% endif %}
+            {% if topbar_project %}
+                <li>
+                    <a class="dropdown-item" href="{% url 'issues:issue_registry' topbar_project.pk %}">
+                        <i class="bi bi-list-check me-2" aria-hidden="true"></i>Замечания проекта
+                    </a>
+                </li>
+            {% endif %}
+            <li>
+                <a class="dropdown-item" href="{% url 'issues:my_issues' %}">
+                    <i class="bi bi-chat-left-text me-2" aria-hidden="true"></i>Мои замечания
+                    {% if my_open_issues_count %}
+                        <span class="badge rounded-pill text-bg-primary ms-1">{{ my_open_issues_count }}</span>
+                    {% endif %}
+                </a>
+            </li>
+            {% if can_view_mail_menu %}
+                <li>
+                    <a class="dropdown-item" href="{% url 'mail:inbox' %}">
+                        <i class="bi bi-envelope me-2" aria-hidden="true"></i>Почта
+                        {% if mail_pending_count %}
+                            <span class="badge rounded-pill text-bg-warning ms-1"
+                                  data-role="mail-pending-badge-mobile"
+                                  title="Очередь «Подтвердить»: {{ mail_pending_count }}">{{ mail_pending_count }}</span>
+                        {% endif %}
+                    </a>
+                </li>
+            {% endif %}
+            <li>
+                <a class="dropdown-item" href="{% url 'help:article' 'start' %}">
+                    <i class="bi bi-question-circle me-2" aria-hidden="true"></i>Помощь
+                </a>
+            </li>
+        </ul>
+    </div>
+
+        {% if user.userprofile.role == 'admin' or user.userprofile.role == 'gip' or user.is_superuser %}
+            {% if request.resolver_match.url_name == 'project_list' %}
+                <a href="{% url 'storage:dashboard' %}" class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+                   title="Только для администратора и ГИП"
+                   aria-label="Управление (только для администратора и ГИП)">
+                    <i class="bi bi-gear" aria-hidden="true"></i> Управление
+                </a>
+            {% endif %}
+        {% endif %}
+
+        {% if topbar_project %}
+            <a href="{% url 'issues:my_issues' %}" class="btn btn-sm btn-outline-secondary position-relative topbar-action-desktop"
+               title="Мои замечания — назначенные мне и созданные мной">
+                <i class="bi bi-chat-left-text" aria-hidden="true"></i>
+                <span class="d-none d-xl-inline ms-1">Мои замечания</span>
+                {% if my_open_issues_count %}
+                    <span class="badge rounded-pill text-bg-primary ms-1">{{ my_open_issues_count }}</span>
+                {% endif %}
+            </a>
+        {% else %}
+            {# Волна 3: личный инбокс замечаний + колокольчик уведомлений #}
+            <a href="{% url 'issues:my_issues' %}" class="btn btn-sm btn-outline-secondary position-relative topbar-action-desktop"
+               title="Мои замечания — назначенные мне и созданные мной">
+                <i class="bi bi-chat-left-text" aria-hidden="true"></i>
+                <span class="d-none d-xl-inline ms-1">Мои замечания</span>
+                {% if my_open_issues_count %}
+                    <span class="badge rounded-pill text-bg-primary ms-1">{{ my_open_issues_count }}</span>
+                {% endif %}
+            </a>
+        {% endif %}
+
+        {# Волна P: пункт «Почта» — только роли контура (ПДО, ГИП, РО, админ) #}
+        {% if can_view_mail_menu %}
+            <a href="{% url 'mail:inbox' %}"
+               class="btn btn-sm btn-outline-secondary position-relative topbar-action-desktop"
+               title="Почта — реестр корреспонденции"
+               aria-label="Почта">
+                <i class="bi bi-envelope" aria-hidden="true"></i>
+                <span class="d-none d-xl-inline ms-1">Почта</span>
+                {# P-5: бейдж-счётчик очереди «Подтвердить» (один агрегат на страницу) #}
+                {% if mail_pending_count %}
+                    <span class="badge rounded-pill text-bg-warning ms-1"
+                          data-role="mail-pending-badge"
+                          title="Очередь «Подтвердить»: {{ mail_pending_count }}">{{ mail_pending_count }}</span>
+                {% endif %}
+            </a>
+        {% endif %}
+
+        {% comment %}
+            W4-2: раздел «РВИ» — отдельная вкладка на странице проектов (не в топбаре).
+            W5-2-b: кнопка «РВИ» из верхнего хедера убрана по решению владельца;
+            вкладка «РВИ» в project_list.html остаётся.
+        {% endcomment %}
+
+        {# Вкладка «Помощь» (H1: статичная ссылка на start; контекстность — H3) #}
+        <a href="{% url 'help:article' 'start' %}"
+           class="btn btn-sm btn-outline-secondary topbar-action-desktop"
+           title="Помощь" aria-label="Помощь">
+            <i class="bi bi-question-circle" aria-hidden="true"></i>
+            <span class="d-none d-xl-inline ms-1">Помощь</span>
+        </a>
+
+        {# 2B: кнопка обратной связи #}
+        <button type="button"
+                class="btn btn-sm btn-outline-secondary"
+                data-bs-toggle="modal"
+                data-bs-target="#feedbackModal"
+                title="Сообщить об ошибке"
+                aria-label="Сообщить об ошибке">
+            <i class="bi bi-bug" aria-hidden="true"></i>
+        </button>
+
+        <div class="dropdown notif-bell">
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary dropdown-toggle"
+                    data-bs-toggle="dropdown"
+                    data-bs-auto-close="outside"
+                    aria-expanded="false"
+                    aria-label="Уведомления"
+                    title="Уведомления">
+                <i class="bi bi-bell" aria-hidden="true"></i>
+                {% if unread_notifications_count %}
+                    <span class="notif-count">{{ unread_notifications_count }}</span>
+                {% endif %}
+            </button>
+            <div class="dropdown-menu notif-menu"
+                 hx-get="{% url 'issues:notifications_partial' %}"
+                 hx-trigger="show.bs.dropdown from:closest .dropdown"
+                 hx-swap="innerHTML"
+                 aria-label="Список уведомлений"><div class="notif-empty">Загрузка…</div></div>
+        </div>
+
+        <div class="avatar" title="{{ user.get_full_name|default:user.username }}">
+            {{ user.username|slice:":2"|upper }}
+        </div>
+
+        <form method="post" action="{% url 'logout' %}" class="d-inline">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-sm btn-outline-secondary" title="Выйти">
+                <i class="bi bi-box-arrow-right"></i> Выйти
+            </button>
+        </form>
+    {% else %}
+        <a href="{% url 'login' %}" class="btn">Войти</a>
+    {% endif %}
+</header>

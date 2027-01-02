@@ -1,0 +1,753 @@
+"""Вьюхи страницы «Почта» (P-1/P-2/P-3) — тонкие, HTMX-фрагменты.
+
+Правила: бизнес-логика — только в mail.domain.services; здесь состав
+контекста, права и редиректы. Действия P-3 («Создать задание»,
+«Зарегистрировать документ», «Перенаправить») — реальные формы с
+предзаполнением (Спека P3, правило 3 «НЕТ UI — НЕТ ФИЧИ»); ответы «Re:»
+из задания, черновики «Fwd:», карточка исходящего с явной отправкой.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.models import User  # type: ignore[attr-defined]
+from django.core.exceptions import PermissionDenied
+from django.http import FileResponse, HttpResponse, Http404
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.views import View
+from django.views.generic import TemplateView
+
+from mail.adapters.filters import IncomingEmailFilter
+from mail.domain.models import EmailAttachment, IncomingEmail, OutgoingEmail
+from mail.domain.services import (
+    MAIL_DASHBOARD_DEFAULT_PERIOD,
+    active_category_codes,
+    assign_email,
+    can_assign_email,
+    can_change_category,
+    can_convert_email,
+    can_fetch_mail,
+    can_mark_spam,
+    can_view_mail_registry,
+    can_view_pdo_dashboard,
+    category_choices,
+    category_titles,
+    create_task_from_email,
+    fetch_mail_all,
+    forward_email,
+    get_mail_company,
+    mail_dashboard_metrics,
+    mark_email_as_spam,
+    parse_category_confidence,
+    register_email_document,
+    reply_to_task,
+    restore_email_from_spam,
+    send_outgoing_email,
+    set_email_category,
+    stalled_accounts,
+    visible_emails,
+)
+from storage.domain.models import DesignTask, Project, Section, UserProfile
+
+
+class MailAccessMixin(LoginRequiredMixin):
+    """Доступ к почтовому контуру: вход, затем штатные роли компании."""
+
+    def dispatch(self, request, *args, **kwargs):
+        # Аноним — редирект на вход (LoginRequiredMixin); вошедшему без
+        # штатной роли — 403 по конвенции ядра (PermissionDenied).
+        if request.user.is_authenticated and not can_view_mail_registry(request.user):
+            raise PermissionDenied('Нет доступа к разделу «Почта»')
+        return super().dispatch(request, *args, **kwargs)
+
+
+def _mail_context_flags(user) -> dict:
+    return {
+        'can_assign_email': can_assign_email(user),
+        'can_change_category': can_change_category(user),
+        'can_mark_spam': can_mark_spam(user),
+        'can_fetch_mail': can_fetch_mail(user),
+        # P-3: конвертации «Создать задание / Зарегистрировать документ /
+        # Перенаправить» и черновики ответов — MAIL_PDO_ROLES.
+        'can_convert_email': can_convert_email(user),
+        # P-5: дашборд ПДО — те же операционные роли (MAIL_PDO_ROLES).
+        'can_view_pdo_dashboard': can_view_pdo_dashboard(user),
+    }
+
+
+def _category_options() -> list[dict]:
+    """Активный справочник категорий для форм UI (P5: из БД, не константа)."""
+    return [
+        {'code': code, 'title': title}
+        for code, title in category_choices()
+    ]
+
+
+def _get_visible_email(user, email_id: int) -> IncomingEmail:
+    """Письмо из видимого реестра или 404 (чужие письма не видны)."""
+    email = (
+        visible_emails(user)
+        .filter(pk=email_id)
+        .first()
+    )
+    if email is None:
+        # Для пользователя с правом «спам» письмо-спам тоже видно.
+        if can_mark_spam(user):
+            company = get_mail_company(user)
+            email = IncomingEmail.objects.filter(pk=email_id, company=company).first()
+        if email is None:
+            raise Http404('Письмо не найдено')
+    return email
+
+
+class MailInboxView(MailAccessMixin, TemplateView):
+    """Страница «Почта»: реестр с фильтрами (HTMX-перегрузка списка)."""
+
+    template_name = 'mail/inbox.html'
+    partial_template_name = 'mail/_inbox_table.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        company = get_mail_company(self.request.user)
+        filter_set = IncomingEmailFilter(
+            self.request.GET or None,
+            queryset=visible_emails(self.request.user),
+        )
+        # Скоупы справочников фильтров — только своя компания.
+        filter_set.filters['project'].queryset = Project.objects.filter(
+            company=company,
+            is_deleted=False,
+        ).order_by('code')
+        # assigned_to модели — FK на User: queryset фильтра обязан быть
+        # User, иначе ModelChoiceField падает с ValueError «Cannot query
+        # "UserProfile"» (регрессия P-1.1). Скоуп — штатные пользователи
+        # своей компании (внешние роли заказчик/смежник — исключены).
+        filter_set.filters['assigned_to'].queryset = (
+            User.objects
+            .filter(userprofile__company=company)
+            .exclude(userprofile__role__in=('customer', 'contractor'))
+        )
+        emails = list(filter_set.qs)
+        # P-5b: человекочитаемые названия категорий из справочника БД —
+        # одним запросом на страницу (не N+1). Код остаётся вторичной
+        # меткой/тултипом; для старой (отключённой) категории название
+        # всё равно показываем, а отсутствующий в справочнике код —
+        # как есть, без падения.
+        titles = category_titles(include_inactive=True)
+        for email in emails:
+            email.category_title = titles.get(email.category or '', '')
+            email.suggested_category_title = titles.get(
+                email.suggested_category or '', '',
+            )
+        context.update({
+            'filter': filter_set,
+            'emails': emails,
+            'status_choices': IncomingEmail.Status.choices,
+            # P5: коды — активный справочник EmailCategory (правка
+            # администратором без релиза, ТЗ 5.2/8.3).
+            'category_choices': active_category_codes(),
+            # P-2: бейдж «сбор остановлен N минут» (чек-лист §3.5) —
+            # ящики компании с достижением порога неудач; реестр при
+            # этом открывается (не 500).
+            'stalled_accounts': stalled_accounts(company),
+            **_mail_context_flags(self.request.user),
+        })
+        return context
+
+    def render_to_response(self, context, **response_kwargs):
+        # HTMX: отдаём только фрагмент списка (_inbox_table.html).
+        template_names = (
+            [self.partial_template_name] if self.request.htmx else [self.template_name]
+        )
+        response_kwargs.setdefault('content_type', self.content_type)
+        return self.response_class(
+            request=self.request,
+            template=template_names,
+            context=context,
+            using=self.template_engine,
+            **response_kwargs,
+        )
+
+
+class MailDashboardView(MailAccessMixin, TemplateView):
+    """Дашборд ПДО (P-5, Спека P5/В14): три метрики, без графиков.
+
+    Роли — MAIL_PDO_ROLES (pdo/gip/manager/admin). Период — селектор
+    7/30 дней (GET ``period``). Метрики: объём входящей за период,
+    доля писем без ручной правки категории (планка ≥ 70 % — ориентир),
+    просроченная отработка. Разграничение по компании пользователя.
+    """
+
+    template_name = 'mail/dashboard.html'
+
+    def get_context_data(self, **kwargs):
+        if not can_view_pdo_dashboard(self.request.user):
+            raise PermissionDenied(
+                'Дашборд ПДО — право инженера ПДО, ГИПа, РО и админа',
+            )
+        company = get_mail_company(self.request.user)
+        if company is None:
+            raise PermissionDenied('Нет компании для дашборда ПДО')
+        period_raw = (self.request.GET.get('period') or '').strip()
+        try:
+            days = int(period_raw)
+        except (TypeError, ValueError):
+            days = MAIL_DASHBOARD_DEFAULT_PERIOD
+        metrics = mail_dashboard_metrics(company, days)
+        context = super().get_context_data(**kwargs)
+        context.update(metrics)
+        context['company'] = company
+        context['manual_share_percent'] = (
+            round(metrics['manual_share'] * 100, 1)
+            if metrics['manual_share'] is not None else None
+        )
+        return context
+
+
+class MailFetchNowView(MailAccessMixin, View):
+    """Ручной (аварийный) сбор почты — роль ПДО (Спека P2).
+
+    POST /mail/fetch/ — синхронный цикл по активным ящикам компании
+    пользователя (force=True — без учёта poll_interval, лок действует);
+    транспорт — боевой ImapSmtpAdapter (SMTP/IMAP с TLS). Отчёт
+    fetched/created/skipped/failed — в django.messages без секретов.
+    """
+
+    def post(self, request):
+        if not can_fetch_mail(request.user):
+            raise PermissionDenied('Ручной сбор почты — право инженера ПДО, ГИПа, РО и админа')
+        company = get_mail_company(request.user)
+        reports = fetch_mail_all(company=company, force=True)
+        fetched = sum(report.get('fetched', 0) for report in reports)
+        created = sum(report.get('created', 0) for report in reports)
+        skipped = sum(report.get('skipped', 0) for report in reports)
+        failed = [report for report in reports if report.get('failed')]
+        locked = [report for report in reports if report.get('reason') == 'locked']
+        # В11 (ТЗ 3.10): остановка по суточному лимиту компании — отдельное
+        # предупреждение; принятые до превышения письма уже в реестре.
+        limit_stopped = [report for report in reports if report.get('limit_reached')]
+        if failed:
+            messages.error(
+                request,
+                f'Сбор остановлен: {len(failed)} ящик(ов) с ошибкой. '
+                'Проверьте настройки ящика; при повторных сбоях уйдёт алерт.',
+            )
+        else:
+            messages.success(
+                request,
+                f'Сбор почты завершён: получено {fetched}, новых {created}, '
+                f'дублей пропущено {skipped}.',
+            )
+        for report in limit_stopped:
+            messages.warning(
+                request,
+                f'Сбор остановлен по суточному лимиту организации: принято '
+                f'{report.get("accepted_today")} из {report.get("limit")} писем. '
+                'Письма до превышения сохранены; лимит обнулится на следующие сутки.',
+            )
+        if locked:
+            messages.warning(
+                request,
+                'Часть ящиков пропущена: сбор уже идёт (лок другого запуска).',
+            )
+        return redirect(reverse('mail:inbox'))
+
+
+class MailEmailCardView(MailAccessMixin, TemplateView):
+    """Карточка письма: вложения, панель действий, индикатор LLM-подсказки."""
+
+    template_name = 'mail/email_card.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        email = _get_visible_email(self.request.user, kwargs['email_id'])
+        options = _category_options()
+        # P-5b: названия — из справочника БД, включая отключённые категории
+        # (письмо со старой категорией/золотой разметкой не должно терять
+        # подпись). Формы по-прежнему предлагают только активные коды.
+        titles = category_titles(include_inactive=True)
+        context.update({
+            'email': email,
+            'attachments': email.attachments.all(),
+            'task_links': email.task_links.select_related('task'),
+            'document_links': email.document_links.select_related('document'),
+            # P5: коды — активный справочник EmailCategory (БД).
+            'category_choices': active_category_codes(),
+            # P-5: подсказка LLM — code + title из БД на момент запроса.
+            'category_options': options,
+            'suggested_title': titles.get(email.suggested_category or '', ''),
+            'confirmed_title': titles.get(email.category or '', ''),
+            'control_gold_title': titles.get(
+                email.control_gold_category or '', '',
+            ),
+            'project_choices': Project.objects.filter(
+                company=email.company, is_deleted=False,
+            ).order_by('code'),
+            'staff_choices': (
+                UserProfile.objects
+                .filter(company=email.company)
+                .exclude(role__in=('customer', 'contractor'))
+                .select_related('user')
+            ),
+            **_mail_context_flags(self.request.user),
+        })
+        return context
+
+
+class MailEmailActionMixin(MailAccessMixin):
+    """Общая механика POST-действий над письмом."""
+
+    def post(self, request, email_id: int):
+        email = _get_visible_email(request.user, email_id)
+        try:
+            result = self.run_action(request, email)
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            messages.error(request, str(error))
+        else:
+            if result is not None:
+                messages.success(request, self.success_message.format(**result))
+        return redirect(reverse('mail:email_card', args=[email.pk]))
+
+    def run_action(self, request, email):
+        raise NotImplementedError
+
+
+class MailAssignActionView(MailEmailActionMixin, View):
+    """Привязка письма к проекту и исполнителю — ГИП и РО."""
+
+    success_message = 'Письмо привязано к проекту и исполнителю.'
+
+    def run_action(self, request, email):
+        project_id = (request.POST.get('project_id') or '').strip() or None
+        assignee_id = (request.POST.get('assignee_id') or '').strip() or None
+        if project_id is not None and not project_id.isdigit():
+            project_id = None
+        if assignee_id is not None and not assignee_id.isdigit():
+            assignee_id = None
+        if project_id is None and assignee_id is None:
+            raise ValueError('Выберите проект или исполнителя')
+        assign_email(
+            request.user,
+            email.pk,
+            project_id=int(project_id) if project_id else None,
+            assignee_id=int(assignee_id) if assignee_id else None,
+        )
+        return None
+
+
+class MailCategoryActionView(MailEmailActionMixin, View):
+    """Подтверждение/изменение категории (LLM-подсказка — P-5)."""
+
+    success_message = 'Категория письма обновлена.'
+
+    def run_action(self, request, email):
+        category = (request.POST.get('category') or '').strip()
+        # P-5b: «0.1» и «0,1» — оба формата; ошибка — человекочитаемая,
+        # без технического текста float()/ValueError в баннере.
+        confidence = parse_category_confidence(
+            request.POST.get('category_confidence'),
+        )
+        set_email_category(request.user, email.pk, category, confidence)
+        return None
+
+
+class MailClassifyNowView(MailEmailActionMixin, View):
+    """Постановка письма в очередь LLM-сортировки (кнопка карточки, P-5).
+
+    Классификация в запросе НЕ выполняется (LLM ≤ 30 с): письмо
+    помечается в очереди, разбор — Celery Beat
+    (``mail.tasks.classify_queued_emails``). Право — MAIL_PDO_ROLES
+    (``can_change_category``): подсказку запрашивает оператор почты.
+    """
+
+    success_message = ''
+
+    def run_action(self, request, email):
+        if not can_change_category(request.user):
+            raise PermissionDenied(
+                'Запрос LLM-подсказки — право инженера ПДО, ГИПа, РО и админа',
+            )
+        if (
+            email.suggested_category
+            and email.category_confirmed_at is None
+            and email.llm_run_id
+        ):
+            messages.info(
+                request,
+                'Подсказка уже есть — подтвердите категорию или выберите другую.',
+            )
+            return None
+        from mail.domain.classify import schedule_email_classify
+
+        schedule_email_classify(email.pk)
+        messages.success(
+            request,
+            'Письмо поставлено в очередь LLM-сортировки; подсказка '
+            'появится после обработки (без вызова модели в запросе).',
+        )
+        return None
+
+
+class MailSpamActionView(MailEmailActionMixin, View):
+    """Пометка «Спам» — скрытие из общих списков (восстановимо)."""
+
+    success_message = 'Письмо помечено как спам (восстановимо).'
+
+    def run_action(self, request, email):
+        mark_email_as_spam(request.user, email.pk)
+        return None
+
+
+class MailSpamRestoreActionView(MailEmailActionMixin, View):
+    """Восстановление письма из спама."""
+
+    success_message = 'Письмо восстановлено из спама.'
+
+    def run_action(self, request, email):
+        restore_email_from_spam(request.user, email.pk)
+        return None
+
+
+class _MailConversionContextMixin(MailAccessMixin):
+    """Общая механика конвертаций P-3: право, письмо, разделы компании."""
+
+    success_message = ''
+
+    def _guard(self, request, email_id: int):
+        """Письмо + право конвертации; (email, None) или (None, response)."""
+        email = _get_visible_email(request.user, email_id)
+        if not can_convert_email(request.user):
+            raise PermissionDenied(self.permission_message)
+        return email
+
+    def _sections_by_project(self, company):
+        """Разделы проектов компании (для optgroup в формах), без COMMON.
+
+        Формат под шаблоны: [{'project': <Project>, 'sections': [...]}].
+        """
+        project_sections: list[dict] = []
+        for project in Project.objects.filter(
+            company=company, is_deleted=False,
+        ).order_by('code'):
+            sections = list(
+                Section.objects.filter(project=project)
+                .exclude(code='COMMON')
+                .order_by('code', 'name')
+            )
+            project_sections.append({'project': project, 'sections': sections})
+        return project_sections
+
+    def _parse_due(self, raw: str, errors: list[str]):
+        if not raw:
+            return None
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            errors.append('Некорректный формат срока.')
+            return None
+
+
+class MailCreateTaskFormView(_MailConversionContextMixin, View):
+    """«Создать задание» (Спека P3 п. 1).
+
+    GET — форма, предзаполненная по письму (тема → название, текст
+    (первые 2000 знаков) → описание, срок письма → срок); POST —
+    create_task_from_email: задание DRAFT, EmailTaskLink, письмо →
+    in_task. Исполнитель и срок — выбор ГИПа в форме.
+    """
+
+    template_name = 'mail/email_create_task_form.html'
+    permission_message = 'Конвертация письма в задание — право инженера ПДО, ГИПа, РО и админа'
+
+    def _context(self, email, errors=None, form_data=None):
+        company = email.company
+        default_data = {
+            'project_id': str(email.project_id or ''),
+            'source_section_id': '',
+            'target_section_id': '',
+            'title': email.subject or '',
+            'description': (email.body_text or '')[:2000],
+            'assignee_id': str(email.assigned_to_id or ''),
+            'due_date': email.due_date.isoformat() if email.due_date else '',
+            'priority': 'normal',
+            # В8: копирование вложений в задание — по умолчанию выключено.
+            'copy_attachments': False,
+        }
+        return {
+            'email': email,
+            'projects': Project.objects.filter(
+                company=company, is_deleted=False,
+            ).order_by('code'),
+            'project_sections': self._sections_by_project(company),
+            'staff_choices': (
+                UserProfile.objects
+                .filter(company=company)
+                .exclude(role__in=('customer', 'contractor'))
+                .select_related('user')
+            ),
+            'priority_choices': DesignTask.Priority.choices,
+            'errors': errors or [],
+            'form_data': form_data or default_data,
+        }
+
+    def get(self, request, email_id: int):
+        email = self._guard(request, email_id)
+        return render(request, self.template_name, self._context(email))
+
+    def post(self, request, email_id: int):
+        email = self._guard(request, email_id)
+        data = {
+            key: (request.POST.get(key) or '').strip()
+            for key in (
+                'project_id', 'source_section_id', 'target_section_id',
+                'title', 'description', 'assignee_id', 'due_date', 'priority',
+            )
+        }
+        # В8: чекбокс «Копировать вложения в задание» (default — выключен).
+        data['copy_attachments'] = bool(request.POST.get('copy_attachments'))
+        errors: list[str] = []
+        for field in ('project_id', 'source_section_id', 'target_section_id'):
+            if not data[field].isdigit():
+                errors.append('Выберите проект и оба раздела задания.')
+                break
+        due_date = self._parse_due(data['due_date'], errors)
+        if errors:
+            return render(
+                request, self.template_name,
+                self._context(email, errors=errors, form_data=data),
+                status=400,
+            )
+        try:
+            task, converted = create_task_from_email(
+                request.user,
+                email_id,
+                project_id=int(data['project_id']),
+                source_section_id=int(data['source_section_id']),
+                target_section_id=int(data['target_section_id']),
+                title=data['title'],
+                description=data['description'],
+                assignee_id=int(data['assignee_id']) if data['assignee_id'].isdigit() else None,
+                due_date=due_date,
+                priority=data['priority'] or 'normal',
+                copy_attachments=data['copy_attachments'],
+            )
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            return render(
+                request, self.template_name,
+                self._context(email, errors=[str(error)], form_data=data),
+                status=400,
+            )
+        messages.success(
+            request,
+            f'Задание #{task.pk} создано из письма {converted.registered_no}; '
+            'письмо переведено в статус «В задании».',
+        )
+        return redirect(reverse('storage:task_detail', args=[task.project_id, task.pk]))
+
+
+class MailRegisterDocumentFormView(_MailConversionContextMixin, View):
+    """«Зарегистрировать документ» (Спека P3 п. 2): вложения письма
+    уходят в регистрацию входящего документа ядра (upload_document),
+    EmailDocumentLink, письмо → registered."""
+
+    template_name = 'mail/email_register_document_form.html'
+    permission_message = 'Регистрация документа из письма — право инженера ПДО, ГИПа, РО и админа'
+
+    def _context(self, email, errors=None, form_data=None):
+        default_data = {
+            'section_id': '',
+            'name': email.subject or '',
+            'code': '',
+        }
+        return {
+            'email': email,
+            'attachments': list(email.attachments.all()),
+            'project_sections': self._sections_by_project(email.company),
+            'errors': errors or [],
+            'form_data': form_data or default_data,
+        }
+
+    def get(self, request, email_id: int):
+        email = self._guard(request, email_id)
+        return render(request, self.template_name, self._context(email))
+
+    def post(self, request, email_id: int):
+        email = self._guard(request, email_id)
+        data = {
+            key: (request.POST.get(key) or '').strip()
+            for key in ('section_id', 'name', 'code')
+        }
+        if not data['section_id'].isdigit():
+            return render(
+                request, self.template_name,
+                self._context(email, errors=['Выберите раздел регистрации.'], form_data=data),
+                status=400,
+            )
+        try:
+            document, converted = register_email_document(
+                request.user,
+                email_id,
+                section_id=int(data['section_id']),
+                name=data['name'],
+                code=data['code'],
+            )
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            return render(
+                request, self.template_name,
+                self._context(email, errors=[str(error)], form_data=data),
+                status=400,
+            )
+        messages.success(
+            request,
+            f'Документ «{document.name}» ({document.code}) зарегистрирован из письма '
+            f'{converted.registered_no}; письмо переведено в статус «Зарегистрировано». '
+            'Связь — в блоке «Связи» карточки письма.',
+        )
+        # Редирект — в карточку письма (прослеживаемость через блок
+        # «Связи»): карточка документа ядра для pdo может быть закрыта
+        # check_read_permission (матрица чтения ядра не включает pdo —
+        # расхождение зафиксировано в отчёте P-3, решение за владельцем).
+        return redirect(reverse('mail:email_card', args=[converted.pk]))
+
+
+class MailForwardFormView(_MailConversionContextMixin, View):
+    """«Перенаправить» (Спека P3): черновик исходящего «Fwd: …» с цитатой
+    письма; отправка — отдельное действие с правом ГИП/РО."""
+
+    template_name = 'mail/email_forward_form.html'
+    permission_message = 'Перенаправление письма — право инженера ПДО, ГИПа, РО и админа'
+
+    def get(self, request, email_id: int):
+        email = self._guard(request, email_id)
+        return render(
+            request, self.template_name,
+            {'email': email, 'errors': [], 'form_data': {'recipient': '', 'comment': ''}},
+        )
+
+    def post(self, request, email_id: int):
+        email = self._guard(request, email_id)
+        data = {
+            'recipient': (request.POST.get('recipient') or '').strip(),
+            'comment': (request.POST.get('comment') or '').strip(),
+        }
+        try:
+            draft = forward_email(
+                request.user, email_id,
+                recipient=data['recipient'],
+                comment=data['comment'],
+            )
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            return render(
+                request, self.template_name,
+                {'email': email, 'errors': [str(error)], 'form_data': data},
+                status=400,
+            )
+        messages.success(request, 'Черновик перенаправления создан; отправка — отдельным действием.')
+        return redirect(reverse('mail:outgoing_card', args=[draft.pk]))
+
+
+class MailOutgoingCardView(MailAccessMixin, TemplateView):
+    """Карточка исходящего письма: черновик/ошибка, кнопка «Отправить»
+    (право ГИП/РО — право отправки как у привязки), рег. № «ИСХ-YY-N».
+    """
+
+    template_name = 'mail/email_outgoing_card.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        outgoing = (
+            OutgoingEmail.objects
+            .select_related('company', 'content_type')
+            .filter(pk=kwargs['email_id'])
+            .first()
+        )
+        company = get_mail_company(self.request.user)
+        if outgoing is None or (
+            not self.request.user.is_superuser
+            and outgoing.company_id != company.pk
+        ):
+            raise Http404('Письмо не найдено')
+        context.update({
+            'outgoing': outgoing,
+            'related': outgoing.related_object,
+            'can_send': can_assign_email(self.request.user),
+            'can_edit': can_convert_email(self.request.user),
+        })
+        return context
+
+
+class MailOutgoingSendActionView(MailAccessMixin, View):
+    """Отправка черновика/ошибки через боевой транспорт (ГИП/РО)."""
+
+    def post(self, request, email_id: int):
+        try:
+            sent = send_outgoing_email(request.user, email_id)
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            messages.error(request, str(error))
+        else:
+            if sent.status == OutgoingEmail.Status.SENT:
+                messages.success(
+                    request,
+                    f'Письмо отправлено, рег. № {sent.registered_no}.',
+                )
+            else:
+                messages.error(
+                    request,
+                    'SMTP-транспорт не принял письмо — статус «Ошибка отправки»; '
+                    'повтор возможен после устранения причины.',
+                )
+        return redirect(reverse('mail:outgoing_card', args=[email_id]))
+
+
+class MailTaskReplyActionView(MailAccessMixin, View):
+    """«Ответить письмом» из задания (Спека P3 п. 3): черновик «Re: …»
+    с адресом отправителя письма-источника; related_object — задание."""
+
+    def post(self, request, task_id: int):
+        body_text = request.POST.get('body_text') or ''
+        try:
+            draft = reply_to_task(request.user, task_id, body_text=body_text)
+        except PermissionDenied:
+            raise
+        except ValueError as error:
+            messages.error(request, str(error))
+            fallback = request.POST.get('next') or reverse('mail:inbox')
+            return redirect(fallback)
+        messages.success(
+            request,
+            f'Черновик ответа «{draft.subject}» создан; отправка — отдельным действием.',
+        )
+        return redirect(reverse('mail:outgoing_card', args=[draft.pk]))
+
+
+class MailAttachmentDownloadView(MailAccessMixin, View):
+    """Выдача вложения (файл через FileStorage) — только своей компании."""
+
+    def get(self, request, attachment_id: int):
+        company = get_mail_company(request.user)
+        queryset = EmailAttachment.objects.select_related('incoming_email__company')
+        if request.user.is_superuser:
+            attachment = queryset.filter(pk=attachment_id).first()
+        else:
+            attachment = queryset.filter(pk=attachment_id, incoming_email__company=company).first()
+        if attachment is None:
+            raise Http404('Вложение не найдено')
+        return FileResponse(
+            attachment.file.open('rb'),
+            as_attachment=True,
+            filename=attachment.filename,
+        )
