@@ -1,0 +1,12 @@
+{% comment %}
+Прогресс пакета (шаг 5.1): подпись «Прогресс: done/total» и прогресс-бар
+Bootstrap. Включается в шапку batch_detail.html (в обёртку с id
+«conveyor-progress») и в OOB-фрагменте partial'а _batch_tasks.html, чтобы
+поллинг обновлял бар без перезагрузки страницы.
+{% endcomment %}
+<span class="small text-muted" data-role="conveyor-progress-label">Прогресс: {{ done_count }}/{{ total_count }}</span>
+<div class="progress" role="progressbar" aria-label="Прогресс пакета"
+     aria-valuenow="{{ progress_percent }}" aria-valuemin="0" aria-valuemax="100"
+     style="height: 6px; width: 120px;" data-role="conveyor-progress-bar">
+  <div class="progress-bar" style="width: {{ progress_percent }}%;"></div>
+</div>

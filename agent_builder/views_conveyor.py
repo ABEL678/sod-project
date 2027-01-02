@@ -34,6 +34,12 @@ from agent_builder.models import (
     AgentTaskBatch,
 )
 from agent_builder.services import conveyor as conveyor_service
+from agent_builder.views_conveyor_context import (
+    BATCH_STATUS_BADGES,
+    TASK_STATUS_BADGES,
+    batch_tasks_context as _batch_tasks_context,
+    events_context as _events_context,
+)
 from storage.domain.models import Section
 from storage.domain.services import (
     can_manage_project_participants,
@@ -55,29 +61,9 @@ __all__ = [
     'batch_pause_view',
     'batch_resume_view',
     'batch_report_view',
+    'batch_tasks_view',
     'task_start_view',
 ]
-
-#: Бейджи статусов пакета (Bootstrap bg-классы, без нового CSS).
-BATCH_STATUS_BADGES = {
-    AgentTaskBatch.BatchStatus.DRAFT: 'bg-secondary',
-    AgentTaskBatch.BatchStatus.RUNNING: 'bg-primary',
-    AgentTaskBatch.BatchStatus.PAUSED: 'bg-warning text-dark',
-    AgentTaskBatch.BatchStatus.STOPPING: 'bg-warning text-dark',
-    AgentTaskBatch.BatchStatus.CANCELLED: 'bg-dark',
-    AgentTaskBatch.BatchStatus.COMPLETED: 'bg-success',
-}
-
-#: Бейджи статусов задачи конвейера.
-TASK_STATUS_BADGES = {
-    AgentTask.TaskStatus.PENDING: 'bg-secondary',
-    AgentTask.TaskStatus.RUNNING: 'bg-primary',
-    AgentTask.TaskStatus.AWAITING_HUMAN: 'bg-warning text-dark',
-    AgentTask.TaskStatus.SUCCEEDED: 'bg-success',
-    AgentTask.TaskStatus.FAILED: 'bg-danger',
-    AgentTask.TaskStatus.CANCELLED: 'bg-dark',
-    AgentTask.TaskStatus.SKIPPED: 'bg-light text-dark border',
-}
 
 #: Разрешённый режим формы шага 2 — только ручной.
 FORM_MODE_MANUAL = 'manual'
@@ -404,59 +390,50 @@ def batch_create_view(request, project_id):
 
 @login_required
 @require_GET
-def batch_detail_view(request, project_id, batch_id):
-    """``GET /projects/<id>/conveyor/<batch_id>/`` — страница пакета.
+def batch_tasks_view(request, project_id, batch_id):
+    """``GET /projects/<id>/conveyor/<batch_id>/tasks/`` — partial задач (5.1).
 
-    Перед рендером — идемпотентная сверка задач с их запусками
-    (``sync_batch_tasks``), чтобы обновление страницы показывало актуальные
-    статусы. Таблица задач и кнопки ручного запуска (только режим ``manual``).
+    HTMX-поллинг: рендерит только ``_batch_tasks.html`` (таблица задач,
+    фильтры-чипы, прогресс). Права/404/сверка — как в ``batch_detail_view``.
+    Фильтры GET: ``?task_status=``, ``?task_kind=`` (неизвестные → «Все»).
     """
     project = _get_project_or_404(request.user, project_id)
     _require_manager(request.user, project)
     batch = _get_batch_or_404(project, batch_id)
     conveyor_service.sync_batch_tasks(batch)
     batch.refresh_from_db()
-    tasks = list(
-        AgentTask.objects.filter(batch=batch)
-        .select_related('graph', 'agent_run', 'position', 'skill')
-        .order_by('pk')
+    context = _batch_tasks_context(
+        project, batch,
+        status=request.GET.get('task_status'),
+        kind=request.GET.get('task_kind'),
     )
-    task_rows = []
-    for task in tasks:
-        can_start = (
-            batch.status == AgentTaskBatch.BatchStatus.RUNNING
-            and batch.mode == AgentTaskBatch.BatchMode.MANUAL
-            and task.status == AgentTask.TaskStatus.PENDING
-        )
-        run = task.agent_run
-        task_rows.append({
-            'task': task,
-            'status_label': task.get_status_display(),
-            'status_badge': TASK_STATUS_BADGES.get(task.status, 'bg-secondary'),
-            'kind_label': task.get_kind_display(),
-            'run': run,
-            'run_url': (
-                reverse('agent_builder:run-detail', args=[run.pk])
-                if run is not None else ''
-            ),
-            'show_error_code': (
-                task.status in (
-                    AgentTask.TaskStatus.SKIPPED,
-                    AgentTask.TaskStatus.FAILED,
-                )
-                and bool(task.error_code)
-            ),
-            'is_awaiting_human': (
-                task.status == AgentTask.TaskStatus.AWAITING_HUMAN
-            ),
-            'can_start': can_start,
-            'start_url': reverse(
-                'conveyor:task_start', args=[project.pk, batch.pk, task.pk],
-            ),
-        })
-    done = sum(
-        1 for task in tasks
-        if task.status in conveyor_states.TERMINAL_TASK_STATUSES
+    # В ответе partial — OOB-обновление прогресс-бара в шапке страницы.
+    context['tasks_oob'] = True
+    return render(
+        request, 'agent_builder/conveyor/_batch_tasks.html', context,
+    )
+
+
+@login_required
+@require_GET
+def batch_detail_view(request, project_id, batch_id):
+    """``GET /projects/<id>/conveyor/<batch_id>/`` — страница пакета.
+
+    Перед рендером — идемпотентная сверка задач с их запусками
+    (``sync_batch_tasks``), чтобы обновление страницы показывало актуальные
+    статусы. Таблица задач — через partial ``_batch_tasks.html`` (поллинг
+    HTMX, шаг 5.1), под ней — «Повтор сеанса» (лента событий, ``?events=all``).
+    """
+    project = _get_project_or_404(request.user, project_id)
+    _require_manager(request.user, project)
+    batch = _get_batch_or_404(project, batch_id)
+    conveyor_service.sync_batch_tasks(batch)
+    batch.refresh_from_db()
+    show_all_events = (request.GET.get('events') or '').strip() == 'all'
+    tasks_context = _batch_tasks_context(
+        project, batch,
+        status=request.GET.get('task_status'),
+        kind=request.GET.get('task_kind'),
     )
     status = batch.status
     context = {
@@ -466,9 +443,6 @@ def batch_detail_view(request, project_id, batch_id):
         'mode_label': batch.get_mode_display(),
         'status_label': batch.get_status_display(),
         'status_badge': BATCH_STATUS_BADGES.get(status, 'bg-secondary'),
-        'task_rows': task_rows,
-        'done_count': done,
-        'total_count': len(tasks),
         'can_start_batch': status == AgentTaskBatch.BatchStatus.DRAFT,
         'show_pause': status == AgentTaskBatch.BatchStatus.RUNNING,
         'show_resume': status == AgentTaskBatch.BatchStatus.PAUSED,
@@ -495,7 +469,9 @@ def batch_detail_view(request, project_id, batch_id):
         ),
         'report': _report_context(batch),
         'tab_url': reverse('conveyor:panel', args=[project.pk]),
+        **_events_context(project, batch, show_all=show_all_events),
     }
+    context.update(tasks_context)
     return render(request, 'agent_builder/conveyor/batch_detail.html', context)
 
 

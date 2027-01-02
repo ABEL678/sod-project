@@ -1,13 +1,15 @@
 {% extends 'storage/base.html' %}
 
 {% comment %}
-Страница пакета ИИ-задач (change agent-task-conveyor, шаги 2.2 и 4.1–4.2):
-шапка пакета с кнопками по статусу («Запустить пакет»/«Отменить пакет» —
-draft, «Пауза» — running, «Продолжить» — paused, «Остановить конвейер» —
-running/paused с подтверждением, «Сформировать отчёт» — не-draft), таблица
-задач с кнопкой «Запустить» (только batch=running, mode=manual,
-task=pending) и серверно отрендеренный блок «Отчёт» при непустом
-batch.report (тайминги/уроки «None» → «неизвестно»).
+Страница пакета ИИ-задач (change agent-task-conveyor, шаги 2.2, 4.1–4.2,
+5.1–5.2): шапка пакета с кнопками по статусу («Запустить пакет»/«Отменить
+пакет» — draft, «Пауза» — running, «Продолжить» — paused, «Остановить
+конвейер» — running/paused с подтверждением, «Сформировать отчёт» —
+не-draft) и прогресс-бар рядом с «Прогресс: done/total»; таблица задач —
+partial _batch_tasks.html в регионе #conveyor-tasks-region (HTMX-поллинг
+every 5s, фильтры-чипы, остановка на терминальном статусе); под таблицей —
+«Повтор сеанса» (лента событий пакета, ?events=all); блок «Отчёт» при
+непустом batch.report (тайминги/уроки «None» → «неизвестно»).
 {% endcomment %}
 
 {% block title %}{{ batch.name }} — Конвейер — Stream-CAD{% endblock %}
@@ -45,7 +47,7 @@ batch.report (тайминги/уроки «None» → «неизвестно»)
         <span class="badge {{ status_badge }}" data-role="conveyor-batch-status">{{ status_label }}</span>
         <span class="badge bg-light text-dark border" data-role="conveyor-batch-mode">{{ mode_label }}</span>
         <span class="small text-muted">Якорь: {{ anchor_label }}</span>
-        <span class="ms-auto small text-muted">Прогресс: {{ done_count }}/{{ total_count }}</span>
+        <span class="ms-auto d-inline-flex align-items-center gap-2" id="conveyor-progress" data-role="conveyor-progress">{% include 'agent_builder/conveyor/_progress.html' %}</span>
         {% if can_start_batch %}
           <form method="post" action="{{ batch_start_url }}" class="d-inline">
             {% csrf_token %}
@@ -104,61 +106,59 @@ batch.report (тайминги/уроки «None» → «неизвестно»)
     </div>
   </div>
 
-  {% if task_rows %}
-    <div class="table-responsive">
-      <table class="table table-sm table-hover align-middle" data-role="conveyor-tasks-table">
-        <thead class="table-light">
-          <tr>
-            <th scope="col">Название</th>
-            <th scope="col">Тип</th>
-            <th scope="col">Граф</th>
-            <th scope="col">Статус</th>
-            <th scope="col">Попытки</th>
-            <th scope="col">Запуск</th>
-            <th scope="col"><span class="visually-hidden">Действия</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in task_rows %}
-            <tr data-task-id="{{ row.task.pk }}" data-status="{{ row.task.status }}">
-              <td>{{ row.task.title }}</td>
-              <td>{{ row.kind_label }}</td>
-              <td>{% if row.task.graph %}{{ row.task.graph.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
-              <td>
-                <span class="badge {{ row.status_badge }}" data-role="conveyor-task-status">{{ row.status_label }}</span>
-                {% if row.show_error_code %}
-                  <div class="small text-muted" data-role="conveyor-task-error-code"><code>{{ row.task.error_code }}</code></div>
-                {% endif %}
-                {% if row.is_awaiting_human and row.run_url %}
-                  <div class="small"><a href="{{ row.run_url }}" data-role="conveyor-hitl-link">решить в конструкторе</a></div>
-                {% endif %}
-              </td>
-              <td>{{ row.task.attempts }}</td>
-              <td>
-                {% if row.run_url %}
-                  <a href="{{ row.run_url }}" data-role="conveyor-run-link">#{{ row.task.agent_run_id }}</a>
-                {% elif row.task.agent_run_id %}
-                  #{{ row.task.agent_run_id }}
-                {% else %}
-                  <span class="text-muted">—</span>
-                {% endif %}
-              </td>
-              <td class="text-end">
-                {% if row.can_start %}
-                  <form method="post" action="{{ row.start_url }}" class="d-inline">
-                    {% csrf_token %}
-                    <button type="submit" class="btn btn-sm btn-outline-primary" data-role="conveyor-start-task">Запустить</button>
-                  </form>
-                {% endif %}
-              </td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+  <div id="conveyor-tasks-region" data-role="conveyor-tasks-region">
+    {% include 'agent_builder/conveyor/_batch_tasks.html' %}
+  </div>
+
+  <div class="card shadow-sm mt-3" data-role="conveyor-session-replay">
+    <div class="card-header fw-semibold">
+      Повтор сеанса
+      <span class="ms-2 small fw-normal text-muted" data-role="conveyor-events-count">событий: {{ events_total }}{% if events_truncated %} · показаны последние {{ events_shown }}{% endif %}</span>
     </div>
-  {% else %}
-    <div class="alert alert-light border">В пакете нет задач.</div>
-  {% endif %}
+    <div class="card-body">
+      {% if event_rows %}
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0" data-role="conveyor-events-table">
+            <thead class="table-light">
+              <tr>
+                <th scope="col">Время</th>
+                <th scope="col">Событие</th>
+                <th scope="col">Актор</th>
+                <th scope="col">Задача</th>
+                <th scope="col">Запуск</th>
+                <th scope="col">Детали</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in event_rows %}
+                <tr data-event-id="{{ row.event.pk }}" data-event-kind="{{ row.event.kind }}">
+                  <td class="text-nowrap small">{{ row.time_label }}</td>
+                  <td>{{ row.kind_label }}</td>
+                  <td data-role="conveyor-event-actor">{{ row.actor_name }}</td>
+                  <td data-role="conveyor-event-task">{{ row.task_title }}</td>
+                  <td>
+                    {% if row.run_url %}
+                      <a href="{{ row.run_url }}" data-role="conveyor-event-run-link">#{{ row.event.run_id }}</a>
+                    {% else %}
+                      <span class="text-muted">—</span>
+                    {% endif %}
+                  </td>
+                  <td class="small text-muted" data-role="conveyor-event-meta">{{ row.meta_text }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if events_truncated %}
+          <div class="mt-2">
+            <a href="{{ events_all_url }}" class="btn btn-sm btn-outline-secondary" data-role="conveyor-events-all">Показать все ({{ events_total }})</a>
+          </div>
+        {% endif %}
+      {% else %}
+        <div class="text-muted small">Событий пока нет.</div>
+      {% endif %}
+    </div>
+  </div>
 
   {% if report %}
     <div class="card shadow-sm mt-3" data-role="conveyor-report">

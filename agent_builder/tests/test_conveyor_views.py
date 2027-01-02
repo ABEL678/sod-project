@@ -772,3 +772,11 @@ class ConveyorStep4ViewsTests(ConveyorViewsTestBase):
         self.client.force_login(self.gip)
         html = self.client.get(self._detail_url(batch)).content.decode('utf-8')
         self.assertNotIn('data-role="conveyor-report"', html)
+
+
+# Шаг 5: тесты живого холста и «Повтора сеанса» вынесены в отдельный модуль
+# (лимит 800 строк на файл); импорт подключает их к прогону
+# agent_builder.tests.test_conveyor_views.
+from agent_builder.tests.test_conveyor_live import (  # noqa: E402, F401
+    ConveyorStep5ViewsTests,
+)

@@ -1,0 +1,91 @@
+{% comment %}
+Partial таблицы задач пакета (шаг 5.1): HTMX-поллинг каждые 5 секунд.
+Корень несёт hx-get (URL partial'а с текущими фильтрами) + hx-trigger
+«every 5s» + hx-swap="innerHTML" на регион #conveyor-tasks-region: ответ
+заменяет содержимое региона (вместе с корнем), поэтому у терминального
+пакета (is_terminal) атрибутов поллинга нет — после последнего обновления
+опрос останавливается; у draft/paused/stopping — продолжается.
+Фильтры-чипы — ссылки страницы пакета с GET-параметрами task_status/
+task_kind; активный чип выделен btn-primary. В ответе partial'а
+(tasks_oob) — OOB-обновление прогресс-бара в шапке страницы.
+{% endcomment %}
+<div id="conveyor-tasks-live" data-role="conveyor-tasks-live"
+     data-batch-status="{{ batch.status }}"
+     {% if not is_terminal %}hx-get="{{ batch_tasks_url }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-target="#conveyor-tasks-region"{% endif %}>
+  {% if tasks_oob %}
+    <span id="conveyor-progress" hx-swap-oob="innerHTML" class="d-none">{% include 'agent_builder/conveyor/_progress.html' %}</span>
+  {% endif %}
+
+  <div class="d-flex flex-wrap align-items-center gap-1 mb-1" data-role="conveyor-task-status-chips">
+    <span class="small text-muted me-1">Статус:</span>
+    {% for chip in status_chips %}
+      <a href="{{ chip.url }}" class="btn btn-sm {% if chip.active %}btn-primary{% else %}btn-outline-secondary{% endif %}"
+         data-filter="task_status" data-value="{{ chip.code }}" data-active="{{ chip.active|yesno:'true,false' }}">{{ chip.label }}</a>
+    {% endfor %}
+  </div>
+  <div class="d-flex flex-wrap align-items-center gap-1 mb-2" data-role="conveyor-task-kind-chips">
+    <span class="small text-muted me-1">Тип:</span>
+    {% for chip in kind_chips %}
+      <a href="{{ chip.url }}" class="btn btn-sm {% if chip.active %}btn-primary{% else %}btn-outline-secondary{% endif %}"
+         data-filter="task_kind" data-value="{{ chip.code }}" data-active="{{ chip.active|yesno:'true,false' }}">{{ chip.label }}</a>
+    {% endfor %}
+  </div>
+
+  {% if task_rows %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle" data-role="conveyor-tasks-table">
+        <thead class="table-light">
+          <tr>
+            <th scope="col">Название</th>
+            <th scope="col">Тип</th>
+            <th scope="col">Граф</th>
+            <th scope="col">Статус</th>
+            <th scope="col">Попытки</th>
+            <th scope="col">Запуск</th>
+            <th scope="col"><span class="visually-hidden">Действия</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in task_rows %}
+            <tr data-task-id="{{ row.task.pk }}" data-status="{{ row.task.status }}">
+              <td>{{ row.task.title }}</td>
+              <td>{{ row.kind_label }}</td>
+              <td>{% if row.task.graph %}{{ row.task.graph.name }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+              <td>
+                <span class="badge {{ row.status_badge }}" data-role="conveyor-task-status">{{ row.status_label }}</span>
+                {% if row.show_error_code %}
+                  <div class="small text-muted" data-role="conveyor-task-error-code"><code>{{ row.task.error_code }}</code></div>
+                {% endif %}
+                {% if row.is_awaiting_human and row.run_url %}
+                  <div class="small"><a href="{{ row.run_url }}" data-role="conveyor-hitl-link">решить в конструкторе</a></div>
+                {% endif %}
+              </td>
+              <td>{{ row.task.attempts }}</td>
+              <td>
+                {% if row.run_url %}
+                  <a href="{{ row.run_url }}" data-role="conveyor-run-link">#{{ row.task.agent_run_id }}</a>
+                {% elif row.task.agent_run_id %}
+                  #{{ row.task.agent_run_id }}
+                {% else %}
+                  <span class="text-muted">—</span>
+                {% endif %}
+              </td>
+              <td class="text-end">
+                {% if row.can_start %}
+                  <form method="post" action="{{ row.start_url }}" class="d-inline">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-primary" data-role="conveyor-start-task">Запустить</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% elif has_any_tasks %}
+    <div class="alert alert-light border" data-role="conveyor-tasks-filter-empty">Нет задач с выбранным фильтром.</div>
+  {% else %}
+    <div class="alert alert-light border" data-role="conveyor-tasks-empty">В пакете нет задач.</div>
+  {% endif %}
+</div>
