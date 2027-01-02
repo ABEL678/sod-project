@@ -942,24 +942,42 @@ class ConveyorOnRunFinishedTests(ConveyorServiceTestBase):
 
 
 class EscalationNotificationTests(ConveyorServiceTestBase):
-    def test_awaiting_human_notifies_project_gip(self):
-        from issues.models import Notification
+    def _gip_membership(self):
         from storage.domain.models import ProjectMembership
 
         ProjectMembership.objects.update_or_create(
             project=self.project, user=self.gip,
             defaults={'role_in_project': 'gip'},
         )
-        batch = self._running_batch(
-            anchor_type='section', anchor_id=self.section_ar.pk,
+
+    def _assign_leader(self, section, username):
+        from storage.domain.models import SectionAssignment
+
+        leader = self._user(username, self.company, 'group_leader')
+        SectionAssignment.objects.create(
+            project=self.project, section=section,
+            user=leader, created_by=self.gip,
         )
-        task = batch.tasks.order_by('pk').first()
+        return leader
+
+    def _escalate(self, batch, task):
         conveyor.start_task(task, self.gip)
         task.refresh_from_db()
         self._set_run_status(task, 'paused_human')
         conveyor.sync_batch_tasks(batch)
         task.refresh_from_db()
         self.assertEqual(task.status, 'awaiting_human')
+        return task
+
+    def test_awaiting_human_notifies_project_gip(self):
+        from issues.models import Notification
+
+        self._gip_membership()
+        batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        task = batch.tasks.order_by('pk').first()
+        self._escalate(batch, task)
         notifications = list(Notification.objects.filter(
             recipient=self.gip, project=self.project,
         ))
@@ -967,6 +985,74 @@ class EscalationNotificationTests(ConveyorServiceTestBase):
         self.assertEqual(notifications[0].verb, 'status_changed')
         self.assertIn(str(task.agent_run_id), notifications[0].url)
         self.assertIsNone(notifications[0].actor)
+
+    def test_section_leader_receives_escalation_for_section_anchor(self):
+        from issues.models import Notification
+
+        self._gip_membership()
+        leader = self._assign_leader(self.section_ar, 'leader_ar_c')
+        batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        task = batch.tasks.order_by('pk').first()
+        self._escalate(batch, task)
+        notifications = list(Notification.objects.filter(project=self.project))
+        self.assertEqual(
+            {n.recipient_id for n in notifications},
+            {self.gip.pk, leader.pk},
+        )
+        self.assertEqual(len(notifications), 2)
+        for notification in notifications:
+            self.assertEqual(notification.verb, 'status_changed')
+            self.assertIsNone(notification.actor)
+            self.assertIn(str(task.agent_run_id), notification.url)
+            self.assertIn('ждёт решения человека', notification.message)
+
+    def test_increment_anchor_leader_resolved_via_input_ref(self):
+        from issues.models import Notification
+
+        self._gip_membership()
+        leader_ar = self._assign_leader(self.section_ar, 'leader_ar_c')
+        leader_kr = self._assign_leader(self.section_kr, 'leader_kr_c')
+        increment = self._increment()
+        batch = self._running_batch(
+            anchor_type='increment', anchor_id=increment.pk,
+        )
+        task = batch.tasks.order_by('pk').first()
+        self.assertEqual(
+            task.input_ref['document_version_id'], self.version_ar.pk,
+        )
+        self._escalate(batch, task)
+        recipients = set(
+            Notification.objects.filter(project=self.project)
+            .values_list('recipient_id', flat=True)
+        )
+        self.assertEqual(recipients, {self.gip.pk, leader_ar.pk})
+        self.assertNotIn(leader_kr.pk, recipients)
+
+    def test_deduplicates_when_gip_is_section_leader(self):
+        from issues.models import Notification
+        from storage.domain.models import SectionAssignment
+
+        self._gip_membership()
+        SectionAssignment.objects.create(
+            project=self.project, section=self.section_ar,
+            user=self.gip, created_by=self.gip,
+        )
+        batch = self._running_batch(
+            anchor_type='section', anchor_id=self.section_ar.pk,
+        )
+        task = batch.tasks.order_by('pk').first()
+        self._escalate(batch, task)
+        self.assertEqual(
+            Notification.objects.filter(
+                project=self.project, recipient=self.gip,
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Notification.objects.filter(project=self.project).count(), 1,
+        )
 
 
 class PlanDomainTests(TestCase):

@@ -38,7 +38,12 @@ from agent_builder.models import (
     AgentTaskBatch,
     AgentTaskEvent,
 )
-from storage.domain.models import Document, Section
+from storage.domain.models import (
+    Document,
+    DocumentVersion,
+    Section,
+    SectionAssignment,
+)
 from waves.domain.models import Increment, IncrementItem, Wave
 
 from .runs import create_run
@@ -388,38 +393,94 @@ def _task_event(task, kind, run, *, meta=None):
     )
 
 
+def _escalation_recipients(task):
+    """Получатели уведомления об эскалации (без дублей по ``user.pk``).
+
+    Базовый получатель — ГИП проекта (или автор пакета ``created_by``, если
+    ГИП не назначен). Дополнительно — руководитель группы раздела задачи
+    (``SectionAssignment``): для якоря-раздела это ``batch.section``, для
+    комплекта/цикла — раздел документа из
+    ``task.input_ref['document_version_id']`` (только в пределах проекта).
+    """
+    batch = task.batch
+    project = batch.project
+    recipients = []
+    seen = set()
+
+    def add(user):
+        if user is None or user.pk in seen:
+            return
+        seen.add(user.pk)
+        recipients.append(user)
+
+    add(project.gip or batch.created_by)
+    section_ids = set()
+    if batch.section_id:
+        section_ids.add(batch.section_id)
+    input_ref = task.input_ref if isinstance(task.input_ref, dict) else {}
+    version_id = input_ref.get('document_version_id')
+    if version_id is not None:
+        section_ids.update(
+            DocumentVersion.objects.filter(
+                pk=version_id, document__project_id=project.pk,
+            ).values_list('document__section_id', flat=True)
+        )
+    if section_ids:
+        assignments = (
+            SectionAssignment.objects.filter(
+                project=project, section_id__in=section_ids,
+            )
+            .select_related('user')
+            .order_by('pk')
+        )
+        for assignment in assignments:
+            add(assignment.user)
+    return recipients
+
+
 def _notify_escalation(task, run):
-    """Уведомление колокольчика об эскалации (задача ждёт решения человека).
+    """Уведомления колокольчика об эскалации (задача ждёт решения человека).
 
     Использует существующий серверный API уведомлений
     ``issues.notify.create_notification`` (Волна 3, модель
-    ``issues.Notification``); новый канал не заводится. Получатель — ГИП
-    проекта (или автор пакета, если ГИП не назначен). Ошибка уведомления не
-    ломает сверку.
+    ``issues.Notification``); новый канал не заводится. Получатели (без
+    дублей — ГИП может быть и руководителем раздела): ГИП проекта (или
+    автор пакета, если ГИП не назначен) и руководитель группы раздела
+    задачи (``SectionAssignment``). Ошибка уведомления не ломает сверку.
     """
     try:
         from issues.notify import create_notification
 
         batch = task.batch
         project = batch.project
-        recipient = project.gip or batch.created_by
-        if recipient is None:
+        recipients = _escalation_recipients(task)
+        if not recipients:
             return
         url = ''
         if run is not None:
             url = reverse('agent_builder:run-detail', args=[run.pk])
         run_label = f' #{run.pk}' if run is not None else ''
-        create_notification(
-            recipient=recipient,
-            actor=None,
-            verb='status_changed',
-            project=project,
-            message=(
-                f'Задача конвейера «{task.title[:120]}» ждёт решения человека '
-                f'(запуск{run_label}).'
-            ),
-            url=url,
+        message = (
+            f'Задача конвейера «{task.title[:120]}» ждёт решения человека '
+            f'(запуск{run_label}).'
         )
+        for recipient in recipients:
+            try:
+                create_notification(
+                    recipient=recipient,
+                    actor=None,
+                    verb='status_changed',
+                    project=project,
+                    message=message,
+                    url=url,
+                )
+            except Exception as exc:  # уведомления не роняют основной сценарий
+                logger.warning(
+                    'конвейер: не удалось создать уведомление об эскалации '
+                    'задачи %s для пользователя %s: %s',
+                    getattr(task, 'pk', None),
+                    getattr(recipient, 'pk', None), exc,
+                )
     except Exception as exc:  # уведомления не роняют основной сценарий
         logger.warning(
             'конвейер: не удалось создать уведомление об эскалации задачи %s: %s',
